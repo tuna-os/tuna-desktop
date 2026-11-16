@@ -107,6 +107,12 @@ before decoding.
   `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
   default, and a model the installed rules lack falls back to it in the
   compositor.
+- Switch monitor (0.66): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=66 only) is what GNOME's switch-monitor
+  popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
+  `get_switch_config`), sent on connect and on change; the shell answers
+  `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
+  compositor applies mutter's layout for it as a temporary configuration.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
