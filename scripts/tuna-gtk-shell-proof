@@ -21,6 +21,8 @@
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
 #   G-GRID-ON-DEMAND and G-SHELL-STABLE only.
+#   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
+#   G-WELCOME-TOUR, G-WELCOME-NO-TOUR and G-SHELL-STABLE only (#1196).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-QS-MENU-KEY, G-NOTIFICATION-KEYS,
 #   G-SCREENSHOT-CTRL-C) only.
@@ -687,6 +689,7 @@ APP_MENU_ONLY=0
 PANEL_DASH_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
+WELCOME_ONLY=0
 GRID_CANCEL_ONLY=0
 FOLDER_DND_ONLY=0
 SMOKE_ONLY=0
@@ -746,6 +749,7 @@ while [ $# -gt 0 ]; do
         --sound-alerts-only) SOUND_ALERTS_ONLY=1; only_mode "$1"; shift ;;
         --remote-access-only) REMOTE_ACCESS_ONLY=1; only_mode "$1"; shift ;;
         --subsurface-only) SUBSURFACE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --welcome-only) WELCOME_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --help|-h) sed -n '2,/^# end of --help$/{/^# end of --help$/!p;}' "$0"; exit 0 ;;
@@ -757,6 +761,9 @@ case "$ONLY_MODES" in
 esac
 if [ "$INSTALLED_PACKAGE" = 1 ] && [ -n "$ONLY_SOURCE_BUILD" ]; then
     echo "$ONLY_SOURCE_BUILD cannot be combined with --installed-package" >&2; exit 1
+fi
+if [ "$WELCOME_ONLY" = 1 ] && [ $((INSTALLED_PACKAGE + SCREENSHOT_KEYS_ONLY + A11Y_FOCUS_ONLY + NOTIFY_LOCK_ONLY + TRAY_ONLY + GRID_HOVER_ONLY + KEYBOARD_ROUTES_ONLY + DATEMENU_ONLY + SEARCH_LEAK_ONLY + WINDOW_LEAK_ONLY + LOCK_MENU_ONLY + GRID_CANCEL_ONLY)) -gt 0 ]; then
+    echo "--welcome-only cannot be combined with other focused or installed flags" >&2; exit 1
 fi
 if [ "$GRID_CANCEL_ONLY" = 1 ]; then
     if [ "$INSTALLED_PACKAGE" != 0 ] || [ -z "$GRID_CANCEL_ADMISSION" ]; then
@@ -1329,6 +1336,7 @@ cstate '.overview_open | not' "closed" || { xdotool key Escape; cstate '.overvie
 rm -f "$XDG_DATA_HOME"/applications/tuna-drag-*.desktop
 sleep 1.5
 }
+. "$ROOT/scripts/lib/tuna-welcome-proof.sh"
 
 # Compositor-side state (overview, focus, previews) for app stages.
 CSTATE="$ARTIFACTS/compositor-state.json"
@@ -1412,6 +1420,7 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.shell; then
     <key name="favorite-apps" type="as"><default>[]</default></key>
     <key name="app-picker-layout" type="aa{sv}"><default>[]</default></key>
     <key name="last-selected-power-profile" type="s"><default>"power-saver"</default></key>
+    <key name="welcome-dialog-last-shown-version" type="s"><default>''</default></key>
   </schema>
   <schema id="org.gnome.shell.keybindings" path="/org/gnome/shell/keybindings/">
     <key name="focus-active-notification" type="as"><default>['&lt;Super&gt;n']</default></key>
@@ -1555,6 +1564,30 @@ fi
 gsettings reset org.gnome.desktop.calendar week-start-day
 gsettings reset org.gnome.desktop.calendar show-weekdate
 gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled false
+# GNOME's welcome dialog (#1196) opens on a fresh session; every other
+# slice starts as if it had been shown, and --welcome-only starts fresh
+# with gnome-tour (a stub that records its launch) installed.
+if [ "$WELCOME_ONLY" = 1 ]; then
+    tour_share="$ARTIFACTS/tour-share"
+    mkdir -p "$tour_share/applications"
+    cat >"$tour_share/gnome-tour-stub" <<STUB
+#!/bin/sh
+echo launched >"$ARTIFACTS/tour-launched"
+STUB
+    chmod +x "$tour_share/gnome-tour-stub"
+    cat >"$tour_share/applications/org.gnome.Tour.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Tour
+Exec=$tour_share/gnome-tour-stub
+NoDisplay=true
+DESKTOP
+    XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export XDG_DATA_DIRS
+    gsettings reset org.gnome.shell welcome-dialog-last-shown-version
+else
+    gsettings set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
+fi
 # Candidate and thumbnail pixel gates assume GNOME's blue accent; pin it so
 # a vendor default (orange on Ubuntu) cannot move the highlight (#566).
 # Hosts without the key fall back to libadwaita's built-in blue.
@@ -2911,6 +2944,10 @@ if [ "$REMOTE_ACCESS_ONLY" = 1 ]; then
     remote_access_indicator_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
+    exit 0
+fi
+if [ "$WELCOME_ONLY" = 1 ]; then
+    welcome_proof
     exit 0
 fi
 if [ "$LOCK_MENU_ONLY" = 1 ]; then
