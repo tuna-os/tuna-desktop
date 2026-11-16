@@ -125,6 +125,12 @@ before decoding.
   shell-to-compositor `OskInput::Delete { enabled }` is
   `KeyboardController.toggleDelete`. The compositor refuses it from a
   shell with an older minor.
+- Switch monitor (0.69): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=69 only) is what GNOME's switch-monitor
+  popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
+  `get_switch_config`), sent on connect and on change; the shell answers
+  `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
+  compositor applies mutter's layout for it as a temporary configuration.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
