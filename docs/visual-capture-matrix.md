@@ -164,6 +164,9 @@ state records its state observation next to its stills and clips.
 | P-WM-12 | Auto-maximize and edge resistance | `unproven` | No adequate capture | first-map maximize, pointer and keyboard move resistance are cargo-tested; no capture state films a large first map or a move held at an edge yet |
 | P-OV-07 | `overlay-key` rebinding | `nonvisual` | No adequate capture | which key toggles the overview has no pixels of its own; the overview it opens is covered by stage:overview |
 | P-OV-08 | App drag-and-drop through the overview | `unproven` | No adequate capture | the G-DND-* gates drive real GTK drags in the nested proof and read compositor state; no capture state films a drag held over the hot corner, Activities, a preview or a thumbnail yet |
+| P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
+| P-PN-07 | Welcome dialog on first login | `unproven` | No adequate capture | the --welcome-only gates read the dialog from the accessibility tree; no capture state yet |
+| P-DS-05 | Switch-monitor popup (Super+P) | `unsupported-in-nested` | No adequate capture | the popup needs two monitors; the single nested output never shows it, so Corral with a second output |
 
 ## Walkthrough states
 
