@@ -1570,6 +1570,14 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --x11-frames-only --artifacts gtk-shell-artifacts/x11-frames
+      # GNOME's welcome dialog (#1196) shows only on a fresh session; every
+      # other slice starts as if it had been shown, so its gates run here.
+      - name: Welcome dialog on a fresh session
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --welcome-only --artifacts gtk-shell-artifacts/welcome
       # Searches with results must hand their shm buffers back (#1084):
       # the shell's GDK mappings and both processes' descriptors stay put.
       - name: Overview searches leave no shm buffers behind
