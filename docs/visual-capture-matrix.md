@@ -168,6 +168,9 @@ state records its state observation next to its stills and clips.
 | P-ST-13 | Camera-in-use indicator in the top bar | `unproven` | No adequate capture | the camera-stream detection is cargo-tested; no capture state has a running camera stream yet |
 | P-IN-08 | Scrolling: touchpad, wheel and high-resolution wheel events | `nonvisual` | No adequate capture | what a client is sent per scroll has no pixels of its own; G-SCROLL-PARITY proves the events in the nested session |
 | P-NT-06 | org.gtk.Notifications: GApplication and portal notifications | stage:notifications `nested` | No adequate capture | the banners and list entries are the P-NT-01/P-NT-02 stills; the org.gtk intake, action routing and buttons are proven by the nested G-GTK-NOTIFY proofs and have no capture state of their own |
+| P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
+| P-PN-07 | Welcome dialog on first login | `unproven` | No adequate capture | the --welcome-only gates read the dialog from the accessibility tree; no capture state yet |
+| P-DS-05 | Switch-monitor popup (Super+P) | `unsupported-in-nested` | No adequate capture | the popup needs two monitors; the single nested output never shows it, so Corral with a second output |
 
 ## Walkthrough states
 
