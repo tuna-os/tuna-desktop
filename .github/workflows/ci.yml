@@ -211,6 +211,7 @@ jobs:
       # The gdm51 overlay may update only gdm.service in the shipped-payload receipt.
       - run: python3 scripts/tests/test_gdm51_payload_reconcile.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
       - run: python3 scripts/tests/test_overview_recording.py
@@ -2609,7 +2610,8 @@ jobs:
       # X11 GTK client, Nautilus file chooser parenting from real X11 and
       # Wayland GTK callers, Introspect ScreenSize and the top bar across
       # virtio-gpu hotplug/rotation/unplug with a window on the unplugged
-      # output, and Flatpak sandbox identity through xdg-desktop-portal-gnome.
+      # output, Flatpak sandbox identity through xdg-desktop-portal-gnome, and
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: matrix.profile == 'lifecycle'
         # Picker (2 roles x 4 cases), Flatpak install (400 s cap) and the
