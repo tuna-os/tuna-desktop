@@ -2969,6 +2969,7 @@ jobs:
           --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt
           --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt
           --assertions ledger-in/journey/greeter/assertions.txt
+          --assertions ledger-in/gtk-shell/welcome/assertions.txt
           --assertions ledger-in/orca-speech/assertions.txt
           --assertions ledger-in/orca-speech/greeter/assertions.txt
           --assertions ledger-in/orca-speech/initial-setup/assertions.txt
