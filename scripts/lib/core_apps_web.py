@@ -147,9 +147,32 @@ def clipboard_text(desktop, expected):
 
 
 def _navigate(desktop, actor, url):
+    """Load exactly `url` from Epiphany's address bar.
+
+    Epiphany 51 completes a typed address inline from history: it inserts
+    the common prefix of the matching suggestions after the caret and
+    selects the inserted part (ephy-location-entry.c calc_and_set_prefix).
+    After the form submission the endpoint URL completed to its
+    .../submitted?payload=你好 history entry and Enter loaded that page
+    instead (run 46173659269, web-before-crosscut). Delete removes the
+    selected completion and, being a deletion, stops further inline
+    completion; Enter goes only once the focused entry holds `url` itself.
+    """
     desktop.select(actor)
     desktop.keys("ctrl", "l")
     desktop.type_ascii(url)
+    sent = []
+
+    def typed(row):
+        entries = [n for n in nodes(row) if n.get("focused") and n.get("editable")
+                   and isinstance(n.get("text"), str) and n["text"].startswith(url)]
+        if any(n["text"] == url for n in entries):
+            return True
+        if entries and (not sent or time.monotonic() - sent[-1] >= 1):
+            desktop.keys("delete")
+            sent.append(time.monotonic())
+        return False
+    desktop.await_state("web-address-typed", lambda: desktop.tree(actor), typed)
     desktop.keys("ret")
 
 

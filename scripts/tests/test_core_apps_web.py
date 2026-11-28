@@ -127,6 +127,63 @@ class ReplaceFieldFocus(unittest.TestCase):
         self.assertNotIn(('ctrl', 'a'), log)
 
 
+class NavigateExactAddress(unittest.TestCase):
+    """Run 46173659269: Epiphany completed the typed endpoint URL inline to
+    its .../submitted?payload= history entry, and Enter loaded that page."""
+
+    URL = 'http://127.0.0.1:38555/nonce/'
+
+    def rig(self, completion):
+        entry = dict(node('', 'text', [0, 1]), editable=True, text='', focused=True)
+        log = []
+
+        class Desktop:
+            def select(self, actor):
+                log.append('select')
+
+            def tree(self, actor):
+                return {'nodes': [DIALOG, dict(entry)]}
+
+            def keys(self, *chord):
+                log.append(chord)
+                if chord == ('delete',):
+                    entry['text'] = NavigateExactAddress.URL
+
+            def type_ascii(self, text):
+                log.append(('type', text))
+                entry['text'] = text + completion
+
+            def await_state(self, label, read, predicate, timeout=10):
+                for _ in range(3):
+                    value = read()
+                    if predicate(value):
+                        log.append(label)
+                        return value
+                raise TimeoutError(label)
+        return Desktop(), log
+
+    def test_inline_completion_is_deleted_before_enter(self):
+        from core_apps_web import _navigate
+        desktop, log = self.rig('submitted?payload=x')
+        _navigate(desktop, {'id': 'org.gnome.Epiphany'}, self.URL)
+        self.assertEqual(log[-3:], [('delete',), 'web-address-typed', ('ret',)])
+
+    def test_exact_address_goes_without_delete(self):
+        from core_apps_web import _navigate
+        desktop, log = self.rig('')
+        _navigate(desktop, {'id': 'org.gnome.Epiphany'}, self.URL)
+        self.assertNotIn(('delete',), log)
+        self.assertEqual(log[-2:], ['web-address-typed', ('ret',)])
+
+    def test_other_text_never_submits(self):
+        from core_apps_web import _navigate
+        desktop, log = self.rig('')
+        desktop.type_ascii = lambda text: None
+        with self.assertRaises(TimeoutError):
+            _navigate(desktop, {'id': 'org.gnome.Epiphany'}, self.URL)
+        self.assertNotIn(('ret',), log)
+
+
 class LabelledRow(unittest.TestCase):
     """Run 46133891606: Characters 51's sidebar rows are nameless list items
     holding their category label."""
