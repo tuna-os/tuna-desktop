@@ -664,6 +664,8 @@ def _scanner_ime(d, actor):
         _require(d.guest("media", "scanner-preferences")["postproc-enabled"] is False,
                  "turning the postprocessing switch off enabled postprocessing")
     d.keys("spc")
+    d.await_state("scanner-postprocessing-enabled",
+        lambda: d.guest("media", "scanner-preferences"), lambda value: value["postproc-enabled"] is True)
     try:
         entry = _focus_preference(d, actor,
             lambda n: n["editable"] and under(n, "Script arguments"), "Script arguments")
