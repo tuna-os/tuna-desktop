@@ -188,9 +188,11 @@ def _deny_shortcut_inhibit(desktop, actor, name):
     ordinary keyboard focus. The shell stores the verdict, so later grabs
     are answered without a prompt.
     """
-    shell = desktop.shell_actor()
-    prompt = desktop.await_state("shortcut-inhibit-consent", lambda: desktop.tree(shell),
+    # The shell's accessibility read can fail while the prompt maps (run
+    # 46173659269: shell-actor exited 1), so it is retried within the wait.
+    prompt = desktop.await_state("shortcut-inhibit-consent", lambda: desktop.tree(desktop.shell_actor()),
         lambda tree: any(n.get("name") == "Deny" and n.get("sensitive") for n in _visible(tree)))
+    shell = prompt["actor"]
     _require("Allow " + name + " to inhibit shortcuts?" in _strings(prompt),
              "shortcut inhibit consent belongs to a different app")
     deny = _node(desktop, shell, "Deny", roles=("push button", "button"))

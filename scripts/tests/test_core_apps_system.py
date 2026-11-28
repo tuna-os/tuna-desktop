@@ -319,12 +319,12 @@ class ShortcutConsentControls(unittest.TestCase):
 
     def desktop(self, title, states):
         shell = {"id": "tuna-shell-gtk", "kind": "shell"}
-        prompt = {"nodes": [
+        prompt = {"actor": shell, "nodes": [
             {"name": "Allow inhibiting shortcuts", "role": "frame", "path": [0], "showing": True},
             {"name": title, "role": "label", "path": [0, 0], "showing": True},
             {"name": "Deny", "role": "push button", "path": [0, 1], "showing": True, "sensitive": True},
             {"name": "Allow", "role": "push button", "path": [0, 2], "showing": True, "sensitive": True}]}
-        trees = [{"nodes": []}, prompt]
+        trees = [{"actor": shell, "nodes": []}, prompt]
         pressed = []
 
         def await_state(label, read, predicate, timeout=10):
