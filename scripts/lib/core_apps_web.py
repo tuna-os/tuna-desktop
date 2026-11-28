@@ -241,6 +241,28 @@ def _select_snowman(desktop, actor, label):
     return content(desktop, actor, label, "Snowman", "U+2603")
 
 
+def _close_character(desktop, actor, label):
+    """Escape the open character dialog until it is gone.
+
+    Copy Character raises a 2 s "Character copied to clipboard" toast in
+    the dialog's AdwToastOverlay, which binds Escape to dismiss that toast
+    (adw-toast-overlay.c), so an Escape inside its lifetime only dismisses
+    the toast. One Escape left Snowman open and the scale125 stage found
+    its backdrop as a second canvas (run 46155322618). Escape again only
+    while the dialog still shows, a second after the previous one, so the
+    close animation never draws an extra key.
+    """
+    sent = []
+    def closed(row):
+        if not any(n.get("role") == "dialog" for n in nodes(row)):
+            return True
+        if not sent or time.monotonic() - sent[-1] >= 1:
+            desktop.keys("esc")
+            sent.append(time.monotonic())
+        return False
+    return desktop.await_state(label, lambda: desktop.tree(actor), closed)
+
+
 def _characters(desktop):
     actor = desktop.start("org.gnome.Characters", "Characters")
     evidence = {}
@@ -259,8 +281,7 @@ def _characters(desktop):
     evidence["selection"] = _select_snowman(desktop, actor, "characters-selected-codepoint")
     press(desktop, actor, "Copy Character")
     evidence["copy"] = clipboard_text(desktop, "☃")
-    desktop.keys("esc")
-    desktop.keys("esc")
+    _close_character(desktop, actor, "characters-dialog-closed")
     recent = labelled_row(desktop, actor, "Recently Used")
     desktop.click_path(actor, recent["path"])
     state = desktop.guest("web", "state", app=actor["id"])
@@ -274,7 +295,7 @@ def _characters(desktop):
         dialog = _select_snowman(desktop, current, "characters-recent-consumer-" + stage)
         press(desktop, current, "Copy Character")
         copied = clipboard_text(desktop, "☃")
-        desktop.keys("esc")
+        _close_character(desktop, current, "characters-recent-dialog-closed-" + stage)
         return {"recent_ui": row, "rendered_exact_codepoint": dialog, "recent_exact_unicode": saved, "clipboard": copied}
     def restarted(current, stage):
         recent = labelled_row(desktop, current, "Recently Used")
