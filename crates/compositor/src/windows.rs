@@ -120,6 +120,10 @@ struct ManagedWindow {
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
     unplaced: bool,
+    /// The window size the client last committed (its xdg window
+    /// geometry, else its buffer): a change to a size the compositor did
+    /// not configure is the client resizing itself.
+    client_size: Option<Size<i32, Logical>>,
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
@@ -1954,6 +1958,7 @@ impl WindowManager {
             window.surface.on_commit();
         }
         self.place_committed(state);
+        self.adopt_client_sizes();
         self.refresh_strip_hints(state);
         self.refresh_workspace_affinity(state);
         // Focus tracks the active workspace: a model-level switch (e.g.
@@ -2127,6 +2132,7 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced,
+                client_size: None,
                 minimized: false,
                 above: false,
                 sticky: false,
@@ -2276,6 +2282,42 @@ impl WindowManager {
     fn settle(&mut self, id: u64) {
         if let Some(window) = self.windows.get_mut(&id) {
             window.unplaced = false;
+        }
+    }
+
+    /// A placed floating window whose client resizes itself takes the
+    /// size it committed, as Mutter's `meta_window_wayland_finish_move_
+    /// resize` adopts a new client geometry: the window is what the
+    /// client drew, for hit testing, placement and the state document
+    /// alike (run 46166901130: Papers sized its window to the document it
+    /// opened, drawing 1280x1280 while its rect stayed the 600x600 it was
+    /// configured). Only a change of the committed size counts, once the
+    /// client has acked the size it was last told; an interactive resize
+    /// owns its window's size until it ends.
+    fn adopt_client_sizes(&mut self) {
+        let resizing = match self.grab {
+            Some(PointerGrab::Resize { id, .. }) => Some(id),
+            _ => None,
+        };
+        for (id, window) in &mut self.windows {
+            let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                continue;
+            };
+            let Some(committed) = committed_size(toplevel.wl_surface()) else {
+                continue;
+            };
+            let previous = window.client_size.replace(committed);
+            if previous.is_none_or(|size| size == committed)
+                || window.unplaced
+                || window.layout != WindowLayout::Floating
+                || resizing == Some(*id)
+                || committed == window.geometry.size
+                || toplevel.current_state().size != Some(window.geometry.size)
+            {
+                continue;
+            }
+            window.geometry.size = committed;
+            self.pointer_scene_dirty.set(true);
         }
     }
 
@@ -2568,6 +2610,7 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced: false,
+                client_size: None,
                 minimized: false,
                 above: false,
                 sticky: false,

@@ -8229,3 +8229,134 @@ mod invisible_border {
         assert_eq!(f.client_b.pointer_enters, 0);
     }
 }
+
+/// A floating window whose client resizes itself (Papers sizing its
+/// window to a document) takes the size the client committed, as Mutter
+/// adopts a new client geometry; a configure the client has not followed
+/// yet does not.
+mod client_resize {
+    use std::os::fd::AsFd;
+
+    use wayland_client::protocol::wl_shm::Format;
+
+    use super::*;
+
+    /// Commit a buffer exactly `size` large, with that window geometry,
+    /// without reading the compositor's events.
+    fn attach(queue: &EventQueue<Client>, client: &Client, size: (i32, i32)) {
+        let qh = queue.handle();
+        let (w, h) = size;
+        let stride = w * 4;
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((stride * h) as u64).unwrap();
+        let pool = client
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(file.as_fd(), stride * h, &qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, Format::Argb8888, &qh, ());
+        client
+            .xdg_surface
+            .as_ref()
+            .unwrap()
+            .set_window_geometry(0, 0, w, h);
+        let surface = client.surface.as_ref().unwrap();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+    }
+
+    /// Draw at `size`, then drain the compositor's events.
+    fn draw(
+        comp: &mut TestCompositor,
+        conn: &Connection,
+        queue: &mut EventQueue<Client>,
+        client: &mut Client,
+        size: (i32, i32),
+    ) {
+        attach(queue, client, size);
+        sync_client(comp, conn, queue, client);
+    }
+
+    fn size(f: &Fixture, id: u64) -> (i32, i32) {
+        let size = f.manager.geometry(id).unwrap().size;
+        (size.w, size.h)
+    }
+
+    #[test]
+    fn a_client_that_resizes_itself_gets_the_size_it_drew() {
+        let mut f = two_windows();
+        let start = f.manager.geometry(f.id_a).unwrap();
+        assert_eq!((start.size.w, start.size.h), (800, 600));
+        draw(
+            &mut f.comp,
+            &f.conn_a,
+            &mut f.queue_a,
+            &mut f.client_a,
+            (800, 600),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        draw(
+            &mut f.comp,
+            &f.conn_a,
+            &mut f.queue_a,
+            &mut f.client_a,
+            (1000, 700),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        let now = f.manager.geometry(f.id_a).unwrap();
+        assert_eq!((now.size.w, now.size.h), (1000, 700));
+        assert_eq!(now.loc, start.loc, "the window grows from where it is");
+        assert_eq!(size(&f, f.id_b), (800, 600), "other windows keep theirs");
+    }
+
+    #[test]
+    fn a_configured_size_stands_until_the_client_draws_something_else() {
+        let mut f = two_windows();
+        draw(
+            &mut f.comp,
+            &f.conn_a,
+            &mut f.queue_a,
+            &mut f.client_a,
+            (800, 600),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.resize_window(f.id_a, 500, 400));
+        // The client acks without drawing: its committed size is unchanged.
+        pump(&mut f.comp, &mut f.queue_a, &mut f.client_a, |c| {
+            c.configure_sizes.last() == Some(&(500, 400))
+        });
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, f.id_a), (500, 400));
+        // Told 500x400, it draws 600x450 (say, its minimum): that is its size.
+        draw(
+            &mut f.comp,
+            &f.conn_a,
+            &mut f.queue_a,
+            &mut f.client_a,
+            (600, 450),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, f.id_a), (600, 450));
+    }
+
+    #[test]
+    fn a_resize_the_client_has_not_acked_is_not_undone() {
+        let mut f = two_windows();
+        draw(
+            &mut f.comp,
+            &f.conn_a,
+            &mut f.queue_a,
+            &mut f.client_a,
+            (800, 600),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.resize_window(f.id_a, 500, 400));
+        // The client draws for its last configure before it reads the new one.
+        attach(&f.queue_a, &f.client_a, (820, 610));
+        f.queue_a.flush().unwrap();
+        f.comp.pump();
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, f.id_a), (500, 400));
+    }
+}
