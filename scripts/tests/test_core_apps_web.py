@@ -224,5 +224,68 @@ class LabelledRow(unittest.TestCase):
                          {'id': 'org.gnome.Characters'}, 'Recently Used')
 
 
+class LocationSettingsPage(unittest.TestCase):
+    """Run 46182010858: GNOME 51 Settings answers a "Location" search with
+    Privacy & Security (plus Date & Time and System), never a Location
+    result; the Location page sits behind that panel's Location row."""
+
+    def rig(self):
+        search = node('Search', 'toggle button', [0, 0])
+        entry = dict(node('', 'entry', [0, 1]), text='', focused=False)
+        results = [node('Date & Time', 'button', [0, 2, 0]), node('Privacy & Security', 'button', [0, 2, 1]),
+                   node('System', 'button', [0, 2, 2])]
+        network = [node('Connected', 'switch', [0, 3, 0])]
+        privacy = [node('Screen Lock', 'button', [0, 3, 0]), node('Location', 'button', [0, 3, 1]),
+                   node('Location', 'label', [0, 3, 1, 0])]
+        page = [node('Location', 'label', [0, 3, 0]), node('Automatic Device Location', 'switch', [0, 3, 1])]
+        state = {'searching': False, 'content': network}
+        log = []
+
+        class Desktop:
+            def start(self, app_id, name):
+                return {'id': app_id}
+
+            def tree(self, actor):
+                return {'nodes': [DIALOG, search, dict(entry)] + (results if state['searching'] else []) +
+                        state['content']}
+
+            def click_path(self, actor, path):
+                log.append(tuple(path))
+                if path == search['path']:
+                    state['searching'] = entry['focused'] = True
+                elif path == results[1]['path']:
+                    state['content'] = privacy
+                elif path == privacy[1]['path'] and state['content'] is privacy:
+                    state['content'] = page
+
+            def keys(self, *chord):
+                pass
+
+            def type_ascii(self, text):
+                entry['text'] = text
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                log.append(label)
+                return value
+        return Desktop(), log
+
+    def test_location_page_is_reached_through_privacy(self):
+        from core_apps_web import _location_settings
+        desktop, log = self.rig()
+        _location_settings(desktop)
+        self.assertEqual(log[-4:], [(0, 2, 1), 'privacy-location-row', (0, 3, 1), 'actual-location-policy-page'])
+
+    def test_other_switches_are_not_the_location_page(self):
+        # The Network page shown before the search holds a "Connected"
+        # switch; any-switch readiness passed on it.
+        from core_apps_web import _LOCATION_MASTER, _switches
+        network = {'nodes': [DIALOG, node('Connected', 'switch', [0, 3, 0]),
+                             node('Location', 'label', [0, 3, 1])]}
+        self.assertEqual(_switches(network, _LOCATION_MASTER), [])
+
+
 if __name__ == '__main__':
     unittest.main()

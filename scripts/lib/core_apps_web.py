@@ -358,23 +358,37 @@ def settings_panel(desktop, title, actor=None, result_names=None):
     return actor
 
 
+_LOCATION_MASTER = ("Automatic Device Location", "Location Services")
+
+
+def _switches(observation, titles):
+    """Sensitive switches named by, or drawn inside a node named by, `titles`."""
+    named = [n for n in nodes(observation) if n.get("name") in titles]
+    return [node for node in nodes(observation)
+            if node.get("role") in ("switch", "toggle button", "check box") and node.get("sensitive") and
+            (node.get("name") in titles or any(node.get("path", [])[:len(row["path"])] == row["path"] for row in named))]
+
+
 def _location_settings(desktop):
-    actor = settings_panel(desktop, "Location", result_names=("Location", "Location Services"))
+    # GNOME 51 keeps Location as a page of Privacy & Security: searching
+    # "Location" offers that panel, never a Location result (run
+    # 46182010858), and the panel's Location row opens the page.
+    actor = settings_panel(desktop, "Location", result_names=("Privacy & Security",))
+    roles = ("button", "list item", "row")
+    panel = desktop.await_state("privacy-location-row", lambda: desktop.tree(actor),
+        lambda row: any(n.get("name") == "Location" and n.get("role") in roles and n.get("sensitive") for n in nodes(row)))
+    row = unique(panel, lambda n: n.get("name") == "Location" and n.get("role") in roles and n.get("sensitive"),
+                 "Privacy & Security Location row")
+    desktop.click_path(actor, row["path"])
     desktop.await_state("actual-location-policy-page", lambda: desktop.tree(actor),
-                        lambda row: any(n.get("role") in ("switch", "toggle button", "check box") for n in nodes(row)))
+                        lambda row: len(_switches(row, _LOCATION_MASTER)) == 1)
     return actor
 
 
 def _switch(desktop, settings, title, enabled):
     observation = desktop.tree(settings)
     titles = (title,) if isinstance(title, str) else title
-    named = [n for n in nodes(observation) if n.get("name") in titles]
-    candidates = []
-    for node in nodes(observation):
-        if node.get("role") not in ("switch", "toggle button", "check box") or not node.get("sensitive"):
-            continue
-        if node.get("name") in titles or any(node.get("path", [])[:len(row["path"])] == row["path"] for row in named):
-            candidates.append(node)
+    candidates = _switches(observation, titles)
     require(len(candidates) == 1, "actual Location policy switch is missing or ambiguous: " + str(titles))
     node = candidates[0]
     require(isinstance(node.get("checked"), bool), "Location switch lacks actual checked state")
@@ -386,7 +400,7 @@ def _switch(desktop, settings, title, enabled):
 
 def _master(desktop, settings, enabled, app):
     desktop.select(settings)
-    result = _switch(desktop, settings, ("Automatic Device Location", "Location Services"), enabled)
+    result = _switch(desktop, settings, _LOCATION_MASTER, enabled)
     actual = desktop.guest("web", "state", app=app)
     require(actual["location_master"] is enabled, "actual location master readback differs from Settings UI")
     return {"ui": result, "independent": actual}
