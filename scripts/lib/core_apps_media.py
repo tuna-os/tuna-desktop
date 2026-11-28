@@ -427,6 +427,15 @@ def _showtime(d, fixtures):
     evidence["corrupt_source"] = _codec_negative(d, actor, d.fixture + "/media/broken.webm",
                                                  "Unable to Play Video", "showtime-corrupt")
     d.open_file(actor, fixtures["video"], cancel_first=True)
+    # A window starts only its first source by itself: play_video() pauses,
+    # and the source-setup handler that unpauses disconnects after its first
+    # run (showtime window.py _setup_pipeline_source). A user presses Play.
+    # Keyboard focus keeps the auto-hiding controls revealed, as for Pause below.
+    d.keys("tab")
+    d.await_state("showtime-reopened-paused", lambda: d.tree(actor),
+                  lambda t: any(n["name"] == "Play" and n["sensitive"] and n["role"] in ("push button", "button", "toggle button")
+                                for n in _nodes(t)), timeout=30)
+    _button(d, actor, "Play")
     _wait_text(d, actor, "showtime-resumed", "Pause", timeout=30)
     actor, evidence["service"] = _audio_service_cycle(d, actor, fixtures["video"], "showtime-pulse", "Video Player")
     evidence["ime"] = _no_editable_interface(d, actor,
