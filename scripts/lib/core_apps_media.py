@@ -320,9 +320,16 @@ def _decibels(d, fixtures):
 
 
 def _music_search(d, actor, query):
+    # Open search as a user does, by typing (window.py _on_key_press, a
+    # capture-phase controller): only that sets the search view's text,
+    # without which an empty result never shows "No Results Found"
+    # (searchview.py _check_visibility); Ctrl+F leaves it empty.
     fields = [n for n in _nodes(d.tree(actor)) if n["editable"] and n["sensitive"]]
     if not fields:
-        d.keys("ctrl", "f")
+        _require(bool(query), "Music search opens by typing its first character")
+        d.type_ascii(query[0])
+        d.await_state("music-search-opened", lambda: d.tree(actor),
+                      lambda t: any(n["editable"] and n["sensitive"] and n["focused"] for n in _nodes(t)))
         node = _entry(d, actor)
     else:
         _require(len(fields) == 1, "ambiguous Music search input")
@@ -338,7 +345,11 @@ def _song_rows(tree):
 
 
 def _song_play(d, actor, label):
-    _music_search(d, actor, TITLE)
+    # Music 51 matches the typed text as given against case-folded titles
+    # (search_songs.rq: CONTAINS(tracker:case-fold(title), ~name)), so
+    # "Tuna Media Control" finds nothing (run 46182010858: "No Search
+    # Started" for 30 s); the lowercase text a user types finds the song.
+    _music_search(d, actor, TITLE.casefold())
     # The search entry itself holds TITLE; wait for the result row, which
     # Music lists only once its search ran (run 46173659269 still showed
     # "No Search Started" when the entry text alone satisfied the wait).
@@ -385,7 +396,7 @@ def _music(d, fixtures):
                            "restore": restored, "real_reindexed_consumer": recovered}
     latest = [actor]
     def probe(current, phase):
-        _music_search(d, current, TITLE)
+        _music_search(d, current, TITLE.casefold())
         _wait_text(d, current, "music-favorite-" + phase, "Unstar", timeout=30)
         return {"favorite_and_metadata": d.observe("music-content-" + phase, current),
                 "transport": _playback_probe(d, current, "music-" + phase),
