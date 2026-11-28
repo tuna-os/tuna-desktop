@@ -634,6 +634,16 @@ def _maps(desktop, settings, endpoint):
                           installed_signed_release_qualified=False, physical_geolocation_qualified=False)
 
 
+def _weather_places(desktop, actor):
+    """Weather's places menu button: welcome-page label, else "<City>, <Country>".
+
+    The city view relabels its places button with the shown location
+    (city.ts update: getNameAndCountry joined by ", ").
+    """
+    shown = ("Paris, France", "New York, United States")
+    return control(desktop, actor, ("Search for a city or country",) + shown, ("push button", "button", "toggle button"))
+
+
 def _weather_values(observation):
     text = words(observation)
     return [float(value.replace("−", "-")) for value in re.findall(r"([−-]?\d+(?:\.\d+)?)\s*°", text)]
@@ -651,11 +661,16 @@ def _weather(desktop, settings):
     place = unique(places, lambda n: n in _eiffel_tower_rows(places), "actual geographic handoff place")
     desktop.click_path(maps, place["path"])
     press(desktop, maps, ("Share Location", "Share location"))
-    transfer = desktop.await_state("weather-real-geographic-handoff-control", lambda: desktop.tree(maps),
-                                  lambda row: any(n.get("role") in ("list item", "row") and n.get("name") == "Add Paris to Weather" for n in nodes(row)))
-    target = unique(transfer, lambda n: n.get("role") in ("list item", "row") and n.get("name") == "Add Paris to Weather", "actual Maps to Weather location action")
+    # Maps' share dialog row is a nameless ListBoxRow drawing this label
+    # (send-to-dialog.blp weatherRow).
+    desktop.await_state("weather-real-geographic-handoff-control", lambda: desktop.tree(maps),
+                        lambda row: bool(_rows_holding(row, "Add Paris to Weather")))
+    target = labelled_row(desktop, maps, "Add Paris to Weather")
+    before = desktop.state()
     desktop.click_path(maps, target["path"])
-    desktop.select(actor)
+    # Weather's show-location action opens a new window in the running
+    # instance (application.ts onShowLocation); its city view is the consumer.
+    actor = desktop.opened_window(actor, before, "weather-show-location-window")
     evidence["geographic_handler"] = desktop.await_state("weather-actual-location-action-consumer",
         lambda: desktop.observe("weather-actual-location-action-consumer", actor),
         lambda row: "Paris" in words(row) and bool(_weather_values(row)), timeout=30)
@@ -663,7 +678,7 @@ def _weather(desktop, settings):
     desktop.select(actor)
     # Current-location startup may already select New York; the actual city
     # popover remains the application-supported search and IME surface.
-    city_button = control(desktop, actor, ("Search for a city or country", "New York", "Paris", "Places"), ("push button", "button", "toggle button"))
+    city_button = _weather_places(desktop, actor)
     desktop.click_path(actor, city_button["path"])
     search = field(desktop, actor)
     evidence["ime"] = desktop.ime(actor, search["name"], field_path=search["path"])
@@ -676,15 +691,17 @@ def _weather(desktop, settings):
     desktop.keys("esc")
     require(desktop.guest("web", "state", app=actor["id"])["settings"]["locations"] == negative_state["settings"]["locations"], "unmatched Weather city search changed actual saved cities")
     evidence["negative_search"] = desktop.observe("weather-no-fabricated-city", actor)
-    city_button = control(desktop, actor, ("Search for a city or country", "New York", "Paris", "Places"), ("push button", "button", "toggle button"))
+    city_button = _weather_places(desktop, actor)
     desktop.click_path(actor, city_button["path"])
     replace_field(desktop, actor, "New York")
     desktop.keys("ctrl", "a")
     desktop.keys("ctrl", "c")
     evidence["city_search_clipboard"] = clipboard_text(desktop, "New York")
+    # The popover's search rows are nameless list items drawing the city
+    # and country labels (entry.ts LocationRow).
     result = desktop.await_state("weather-installed-real-city-index", lambda: desktop.tree(actor),
-                                lambda row: any(n.get("role") in ("list item", "row") and "New York" in n.get("name", "") for n in nodes(row)), timeout=30)
-    city = unique(result, lambda n: n.get("role") in ("list item", "row") and "New York" in n.get("name", ""), "real indexed New York city")
+                                 lambda row: bool(_rows_holding(row, "New York", "United States")), timeout=30)
+    city = unique(result, lambda n: n in _rows_holding(result, "New York", "United States"), "real indexed New York city")
     desktop.click_path(actor, city["path"])
     content(desktop, actor, "weather-real-provider-content", "New York", timeout=30)
     evidence["provider"] = desktop.guest("web", "forecast", location="New York")
@@ -693,7 +710,7 @@ def _weather(desktop, settings):
     press(desktop, actor, "Main Menu")
     press(desktop, actor, "Celsius")
     desktop.keys("esc")
-    press(desktop, actor, "Daily Forecast")
+    press(desktop, actor, "Daily")
     evidence["forecast_ui"] = desktop.await_state("weather-dated-actual-forecast", lambda: desktop.observe("weather-dated-actual-forecast", actor),
                                                 lambda row: bool(_weather_values(row)) and "Forecast not Available" not in words(row), timeout=30)
     forecast_temperatures = [x["celsius"] for x in provider["forecast"]]
@@ -704,7 +721,7 @@ def _weather(desktop, settings):
     saved = desktop.guest("web", "state", app=actor["id"])
 
     def principal(current, stage):
-        press(desktop, current, "Daily Forecast")
+        press(desktop, current, "Daily")
         row = desktop.await_state("weather-content-" + stage, lambda: desktop.observe("weather-content-" + stage, current),
                                   lambda value: "New York" in words(value) and bool(_weather_values(value)) and "Forecast not Available" not in words(value), timeout=30)
         require(any(abs(actual - expected) <= 2 for actual in _weather_values(row) for expected in forecast_temperatures), "Weather lost actual network forecast content")
