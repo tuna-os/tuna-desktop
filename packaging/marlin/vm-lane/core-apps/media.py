@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import urllib.parse
 import wave
 
 
@@ -521,10 +522,17 @@ def _showtime_position(c, args, history=False):
 
 def _library(c):
     owner = _owner(c, INDEX_BUS)
+    # LocalSearch 3 names each nfo:FileDataObject by its file URL and keeps
+    # that object's own triples (nie:url among them) in tracker:FileSystem;
+    # only the extracted nmm:MusicPiece, album and artist live in
+    # tracker:Audio. `?f nie:url ?url` inside the Audio graph therefore never
+    # matches (run 46155322618: `Results: None` while the file was indexed).
+    # The piece's nie:isStoredAs object is the URL itself, as GNOME Music's
+    # own queries read it.
     query = ("SELECT ?title ?album ?artist ?url WHERE { GRAPH tracker:Audio { "
              "?song a nmm:MusicPiece ; nie:title ?title ; nmm:musicAlbum ?a ; "
-             "nmm:performer ?p ; nie:isStoredAs ?f . ?a nie:title ?album . "
-             "?p nmm:artistName ?artist . ?f nie:url ?url . "
+             "nmm:performer ?p ; nie:isStoredAs ?url . ?a nie:title ?album . "
+             "?p nmm:artistName ?artist . "
              "FILTER (?title = 'Tuna Media Control') } }")
     service = Path("/usr/share/dbus-1/services/" + INDEX_BUS + ".service")
     _require(service.is_file(), "installed indexer D-Bus activation identity missing")
@@ -533,10 +541,16 @@ def _library(c):
     # TinySPARQL 3.8 renamed tracker3's `sparql` subcommand to `query`
     # (src/cli/tracker-main.c): `tinysparql sparql` exits 1 as unknown.
     result = c.user(["tinysparql", "query", "--dbus-service", INDEX_BUS, "--query", query])
-    expected = str(Path(_state(c)["music_dir"]) / "native-control.ogg")
-    return {"owner": owner, "query": query, "rows": result.stdout,
-            "matches_metadata": all(s in result.stdout for s in
-                 ("Tuna Media Control", "Tuna Native Album", "Tuna Native Artist", Path(expected).as_uri()))}
+    expected = (Path(_state(c)["music_dir"]) / "native-control.ogg").resolve(strict=True)
+    # The indexer crawls its own unresolved $HOME (/home is a symlink to
+    # /var/home on this image), so its URL names the same file through
+    # another spelling than the resolved fixture path: compare files.
+    fields = [line.strip().split(", ") for line in result.stdout.splitlines()[1:] if line.strip()]
+    matches = [row for row in fields if len(row) == 4
+               and row[:3] == ["Tuna Media Control", "Tuna Native Album", "Tuna Native Artist"]
+               and row[3].startswith("file:///")
+               and Path(urllib.parse.unquote(urllib.parse.urlsplit(row[3]).path)).resolve() == expected]
+    return {"owner": owner, "query": query, "rows": result.stdout, "matches_metadata": len(matches) == 1}
 
 
 def _index_service(c, mode):
