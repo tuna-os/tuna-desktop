@@ -389,7 +389,10 @@ def _software(desktop):
     desktop.select(actor)
     _await_text(desktop, actor, "software-user-install-detail", "Install")
     # Software's source selector must explicitly select the user installation.
-    _click(desktop, actor, "Flathub", "Flatpak", roles=("push button", "button", "combo box", "toggle button"))
+    # The origin selector is a GtkMenuButton (gs-details-page.ui
+    # origin_button): a button holding a same-named toggle, which is the
+    # one with an accessible action.
+    _click(desktop, actor, "Flathub", "Flatpak", roles=("toggle button",))
     source_tree = desktop.tree(actor)
     user_rows = []
     for node in _visible(source_tree):
