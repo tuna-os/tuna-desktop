@@ -1171,6 +1171,26 @@ class EnterLocationCompletion(unittest.TestCase):
         state['pointer_position'] = None
         self.assertFalse(desktop._pointer_rests_on(self.PICKER, tree, node))
 
+    def test_cross_into_enters_only_after_the_pointer_was_seen_outside(self):
+        # Run 46182010858: gtk-vnc grabs only on a real enter of its display.
+        desktop, keys, model = self.rig()
+        seen = []
+        tree = desktop.tree
+        reads = iter([list(self.PARKED)] * 2)
+
+        def lagging(window):
+            value = tree(window)
+            value['state']['pointer_position'] = next(reads, value['state']['pointer_position'])
+            seen.append(list(model['pointer']))
+            return value
+        desktop.tree = lagging
+        outside = {'path': [0, 0], 'bounds': self.ENTRY}
+        inside = {'path': [0, 1], 'bounds': self.LIST}
+        desktop.cross_into(self.PICKER, tree(self.PICKER), outside, inside)
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(self.over({'pointer': p}, self.ENTRY) for p in seen))
+        self.assertTrue(self.over(model, self.LIST))
+
 
 class ShadowedSurfacePointer(unittest.TestCase):
     """AT-SPI window coordinates start where the toolkit's frame does.

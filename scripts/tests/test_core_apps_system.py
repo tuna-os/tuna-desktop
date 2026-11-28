@@ -317,14 +317,14 @@ import core_apps_system  # noqa: E402
 class ShortcutConsentControls(unittest.TestCase):
     """The host answers the shell's inhibit prompt through its own Deny."""
 
-    def desktop(self, title, states):
+    def desktop(self, title, states, empty=1):
         shell = {"id": "tuna-shell-gtk", "kind": "shell"}
         prompt = {"actor": shell, "nodes": [
             {"name": "Allow inhibiting shortcuts", "role": "frame", "path": [0], "showing": True},
             {"name": title, "role": "label", "path": [0, 0], "showing": True},
             {"name": "Deny", "role": "push button", "path": [0, 1], "showing": True, "sensitive": True},
             {"name": "Allow", "role": "push button", "path": [0, 2], "showing": True, "sensitive": True}]}
-        trees = [{"actor": shell, "nodes": []}, prompt]
+        trees = [{"actor": shell, "nodes": []}] * empty + [prompt]
         pressed = []
 
         def await_state(label, read, predicate, timeout=10):
@@ -350,20 +350,35 @@ class ShortcutConsentControls(unittest.TestCase):
     def test_deny_is_pressed_and_focus_returns_to_the_app(self):
         desktop, pressed = self.desktop("Allow Connections to inhibit shortcuts?",
                                         [self.state(True, 1), self.state(False, 42)])
-        result = core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections")
+        result = core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections", lambda: None)
         self.assertEqual(pressed, [("tuna-shell-gtk", "Deny", "push button")])
         self.assertEqual(result["answer"], "Deny")
 
     def test_a_prompt_for_another_app_is_not_answered(self):
         desktop, pressed = self.desktop("Allow Boxes to inhibit shortcuts?", [self.state(False, 42)])
         with self.assertRaisesRegex(RuntimeError, "different app"):
-            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections")
+            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections", lambda: None)
         self.assertEqual(pressed, [])
 
     def test_a_prompt_left_holding_the_keyboard_fails(self):
         desktop, _ = self.desktop("Allow Connections to inhibit shortcuts?", [self.state(True, 1)])
         with self.assertRaisesRegex(TimeoutError, "shortcut-inhibit-denied"):
-            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections")
+            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections", lambda: None)
+
+    def test_the_pointer_enters_again_only_while_no_prompt_shows(self):
+        # Run 46182010858: the pointer was over the display before its
+        # connection initialized, so gtk-vnc never grabbed and no prompt came.
+        desktop, pressed = self.desktop("Allow Connections to inhibit shortcuts?",
+                                        [self.state(False, 42)], empty=3)
+        entered = []
+        clock = iter(range(0, 100, 2))
+        with mock.patch.object(core_apps_system.time, "monotonic", lambda: next(clock)):
+            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections",
+                                                    lambda: entered.append(len(entered)))
+        # Empty reads at t=2, 4 and 8: only t=4 lies 3 s past the last entry
+        # (t=0, then t=6); the prompt read never re-enters.
+        self.assertEqual(entered, [0])
+        self.assertEqual(pressed, [("tuna-shell-gtk", "Deny", "push button")])
 
 
 if __name__ == "__main__":

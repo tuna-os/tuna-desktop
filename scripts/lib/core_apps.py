@@ -529,6 +529,19 @@ class Desktop(NativeDesktop):
         x, y, selected = self._move_to(actor, tree, node, 0.5, 0.5)
         return {'actor': actor, 'node': node, 'point': [x, y], 'mouse': selected}
 
+    def cross_into(self, actor, tree, outside, inside):
+        """Move the real pointer onto `outside`, then into `inside`.
+
+        A toolkit merges motions it reads together (GTK 3 motion
+        compression), which would skip `outside` and with it the crossing.
+        The pointer stays on `outside` until a read of the app reports it
+        there, so `inside` receives a real enter.
+        """
+        self.rest_pointer(actor, tree, outside)
+        self.await_state('pointer-outside', lambda: self.tree(actor),
+                         lambda value: self._pointer_rests_on(actor, value, outside))
+        return self.rest_pointer(actor, tree, inside)
+
     def _pointer_rests_on(self, actor, tree, node):
         """Whether the compositor's own pointer lies inside an observed widget."""
         position, bounds = tree['state'].get('pointer_position'), node['bounds']

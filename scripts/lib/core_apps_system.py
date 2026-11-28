@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import re
 import shlex
+import time
 
 
 def _require(value, message):
@@ -176,22 +177,36 @@ def _record(desktop, actor, operation, evidence):
     return desktop.result(actor, operation, evidence, **extras)
 
 
-def _deny_shortcut_inhibit(desktop, actor, name):
+def _deny_shortcut_inhibit(desktop, actor, name, reenter):
     """Answer the shell's shortcuts-inhibit prompt for `actor` with Deny.
 
-    gtk-vnc grabs the keyboard when its display takes focus, and GTK 3's
-    Wayland seat grab asks the compositor to inhibit its shortcuts. Like
-    GNOME 51's InhibitShortcutsDialog, the shell first asks in an overlay
-    that holds the keyboard until answered (run 46166901130: the typed
-    command never reached the remote session). Deny keeps the desktop's
-    shortcuts (the cross-cut locks with Super+L) while the display keeps
-    ordinary keyboard focus. The shell stores the verdict, so later grabs
-    are answered without a prompt.
+    gtk-vnc grabs the keyboard when the pointer enters its display, and
+    GTK 3's Wayland keyboard grab asks the compositor to inhibit its
+    shortcuts. Like GNOME 51's InhibitShortcutsDialog, the shell first asks
+    in an overlay that holds the keyboard until answered (run 46166901130:
+    the typed command never reached the remote session). Deny keeps the
+    desktop's shortcuts (the cross-cut locks with Super+L) while the
+    display keeps ordinary keyboard focus. The shell stores the verdict, so
+    later grabs are answered without a prompt.
+
+    Only a pointer entering the display once its connection is initialized
+    grabs; an earlier entry is ignored. While no prompt shows, `reenter`
+    moves the pointer out and back in every few seconds, never across a
+    prompt already up.
     """
+    entered = [time.monotonic()]
+
+    def asked(tree):
+        if any(n.get("name") == "Deny" and n.get("sensitive") for n in _visible(tree)):
+            return True
+        if time.monotonic() - entered[-1] >= 3:
+            reenter()
+            entered.append(time.monotonic())
+        return False
     # The shell's accessibility read can fail while the prompt maps (run
     # 46173659269: shell-actor exited 1), so it is retried within the wait.
     prompt = desktop.await_state("shortcut-inhibit-consent", lambda: desktop.tree(desktop.shell_actor()),
-        lambda tree: any(n.get("name") == "Deny" and n.get("sensitive") for n in _visible(tree)))
+                                 asked, timeout=30)
     shell = prompt["actor"]
     _require("Allow " + name + " to inhibit shortcuts?" in _strings(prompt),
              "shortcut inhibit consent belongs to a different app")
@@ -266,12 +281,29 @@ def _connections(desktop):
             password(current, endpoint["password"])
         return saved
 
-    def remote_focus(current):
+    def enter_display(current):
+        """Move the pointer from the header bar into the connected display.
+
+        gtk-vnc grabs the keyboard, the grab that asks to inhibit
+        shortcuts, only when the pointer enters its initialized display
+        (vncdisplay.c enter_event). The pointer still rested where the
+        saved-endpoint tile was when the display mapped under it (run
+        46182010858: (722, 540) throughout), so it never entered it and no
+        prompt came. A user's pointer arriving over the display enters it.
+        """
         tree = desktop.await_state("connections-real-rfb-display", lambda: desktop.tree(current),
             lambda data: any(n.get("role") == "drawing area" for n in _visible(data)))
         areas = [n for n in _visible(tree) if n.get("role") == "drawing area"]
         _require(len(areas) == 1, "real native RFB canvas is missing/ambiguous")
-        desktop.click_path(current, areas[0]["path"])
+        top = areas[0]["bounds"][1]
+        header = [n for n in _visible(tree) if n.get("role") == "label" and n.get("bounds")
+                  and n["bounds"][2] > 0 and n["bounds"][3] > 0 and n["bounds"][1] + n["bounds"][3] <= top]
+        _require(bool(header), "no header label above the real RFB canvas")
+        desktop.cross_into(current, tree, header[0], areas[0])
+        return areas[0]
+
+    def remote_focus(current):
+        desktop.click_path(current, enter_display(current)["path"])
 
     password(actor, "NotThePassword")
     evidence["wrong_auth"] = desktop.await_state("connections-wrong-password", lambda: desktop.tree(actor),
@@ -281,7 +313,8 @@ def _connections(desktop):
     evidence["wrong_auth_backend"] = denied
     reopen(actor)
     remote_focus(actor)
-    evidence["shortcut_consent"] = _deny_shortcut_inhibit(desktop, actor, "Connections")
+    evidence["shortcut_consent"] = _deny_shortcut_inhibit(desktop, actor, "Connections",
+                                                          reenter=lambda: enter_display(actor))
     # The prompt may have held the keyboard before the click reached the
     # display; focus it again (the stored verdict answers its next grab).
     remote_focus(actor)
