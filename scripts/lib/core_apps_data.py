@@ -556,10 +556,17 @@ def _calendar_new(desktop, actor, title, source, cancel=False, use_ime=False):
     # Actual calendar source selection, never a GSettings/EDS backend write.
     row = control(desktop, actor, "Calendar", roles=("combo box", "list item", "row", "push button", "button"))
     desktop.click_path(actor, row["path"])
-    tree = desktop.tree(actor)
-    target = unique(tree, lambda n: n["name"] == source["name"] and n["role"] in
-                    ("list item", "row", "menu item", "radio button", "push button", "button"), "local calendar source")
-    desktop.click_path(actor, target["path"])
+    # The popover lists each calendar as a nameless GcalCalendarRow drawing
+    # its title, inside the list view's item (gcal-calendar-combo-row.c);
+    # the combo row's face draws the selected one too, outside any item.
+    def offered(tree):
+        labels = [n for n in visible(tree) if n["role"] == "label" and n["name"] == source["name"]]
+        rows = [n for n in visible(tree) if n["role"] in ("list item", "row") and n["sensitive"]
+                and any(a["role"] in ("list item", "row") for a in n["ancestors"])
+                and any(label["path"][:len(n["path"])] == n["path"] for label in labels)]
+        return [n for n in rows if not any(o is not n and o["path"][:len(n["path"])] == n["path"] for o in rows)]
+    tree = desktop.await_state("calendar-source-offered", lambda: desktop.tree(actor), lambda t: len(offered(t)) == 1)
+    desktop.click_path(actor, offered(tree)[0]["path"])
     edit(desktop, actor, "Native location " + desktop.nonce, "Location")
     observation = desktop.observe("calendar-real-local-source-editor", actor)
     press(desktop, actor, "Cancel" if cancel else ("Save", "Done"))
