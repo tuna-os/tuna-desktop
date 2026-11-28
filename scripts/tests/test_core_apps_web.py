@@ -286,6 +286,13 @@ class LocationSettingsPage(unittest.TestCase):
                              node('Location', 'label', [0, 3, 1])]}
         self.assertEqual(_switches(network, _LOCATION_MASTER), [])
 
+    def test_switch_row_and_its_slider_are_one_switch(self):
+        # AdwSwitchRow is a named switch-role row holding its GtkSwitch.
+        from core_apps_web import _LOCATION_MASTER, _switches
+        page = {'nodes': [DIALOG, node('Automatic Device Location', 'switch', [0, 3, 1]),
+                          node('', 'switch', [0, 3, 1, 2])]}
+        self.assertEqual([n['path'] for n in _switches(page, _LOCATION_MASTER)], [[0, 3, 1, 2]])
+
 
 if __name__ == '__main__':
     unittest.main()

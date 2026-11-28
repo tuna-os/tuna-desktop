@@ -362,11 +362,18 @@ _LOCATION_MASTER = ("Automatic Device Location", "Location Services")
 
 
 def _switches(observation, titles):
-    """Sensitive switches named by, or drawn inside a node named by, `titles`."""
+    """Sensitive switches named by, or drawn inside a node named by, `titles`.
+
+    An AdwSwitchRow is itself a named switch holding its GtkSwitch slider,
+    one control: only the innermost of nested matches counts.
+    """
     named = [n for n in nodes(observation) if n.get("name") in titles]
-    return [node for node in nodes(observation)
-            if node.get("role") in ("switch", "toggle button", "check box") and node.get("sensitive") and
-            (node.get("name") in titles or any(node.get("path", [])[:len(row["path"])] == row["path"] for row in named))]
+    found = [node for node in nodes(observation)
+             if node.get("role") in ("switch", "toggle button", "check box") and node.get("sensitive") and
+             (node.get("name") in titles or any(node.get("path", [])[:len(row["path"])] == row["path"] for row in named))]
+    paths = [list(node.get("path", [])) for node in found]
+    return [node for node, path in zip(found, paths)
+            if not any(other != path and other[:len(path)] == path for other in paths)]
 
 
 def _location_settings(desktop):
