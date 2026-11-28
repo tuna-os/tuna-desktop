@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import core_apps_media
 from core_apps_media import video_pixels, vivid_gallery_pixels
 
 spec = importlib.util.spec_from_file_location(
@@ -226,6 +227,46 @@ class VideoControlEncodes(unittest.TestCase):
                                      capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual({s["codec_name"] for s in result["encoded_metadata"]["streams"]}, {"vp8", "vorbis"})
         self.assertEqual(formats, ["yuv420p"])
+
+
+class TypedEntryControls(unittest.TestCase):
+    """_write_entry waits for the typed text; text that never arrives fails."""
+
+    class Desktop:
+        def __init__(self, texts):
+            self.texts = list(texts)
+
+        def tree(self, actor):
+            text = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
+            return {"nodes": [{"name": "", "role": "entry", "path": [0, 1], "showing": True,
+                               "editable": True, "sensitive": True, "focused": True, "text": text}]}
+
+        def click_path(self, actor, path):
+            pass
+
+        def keys(self, *keys):
+            pass
+
+        def type_ascii(self, text):
+            pass
+
+        def await_state(self, label, read, predicate, timeout=10):
+            for _ in range(10):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+    def test_text_arriving_after_the_last_key_is_awaited(self):
+        # Run 46166901130: Music's search read "Tuna Media Contro" first.
+        d = self.Desktop(["", "Tuna Media Contro", "Tuna Media Control"])
+        self.assertEqual(core_apps_media._write_entry(d, {}, "Tuna Media Control")["text"],
+                         "Tuna Media Control")
+
+    def test_lost_keys_still_fail(self):
+        d = self.Desktop(["", "Tuna Media Contro"])
+        with self.assertRaisesRegex(TimeoutError, "media-exact-focused-edit"):
+            core_apps_media._write_entry(d, {}, "Tuna Media Control")
 
 
 class MonitorPayloadControls(unittest.TestCase):

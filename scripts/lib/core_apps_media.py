@@ -58,9 +58,11 @@ def _write_entry(d, actor, value):
     d.keys("backspace")
     if value:
         d.type_ascii(value)
-    after = _entry(d, actor)
-    _require(after["text"] == value, "native media text input did not reach original control")
-    return after
+    # The accessible text follows the typed keys asynchronously (run
+    # 46166901130: Music's search read "Tuna Media Contro" right after its
+    # last key went in), so wait for the exact text in the focused control.
+    return d.await_state("media-exact-focused-edit", lambda: _entry(d, actor),
+                         lambda after: after["text"] == value)
 
 
 def _monitor(d, actor, label, playing):
