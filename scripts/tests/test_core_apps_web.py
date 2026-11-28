@@ -51,27 +51,21 @@ class NestedProxyResolution(unittest.TestCase):
                        'preference switch')
         self.assertEqual(found['path'], [0, 1, 0])
 
-    def test_outermost_prefers_proxy_row(self):
-        row = node('Zoom to Specific Level', 'button', [0, 2, 2])
-        widget = node('Zoom to Specific Level', 'toggle button', [0, 2, 2, 0])
-        found = unique(self.tree([row, widget]),
-                       lambda n: n.get('name') == 'Zoom to Specific Level',
-                       'zoom control', outermost=True)
-        self.assertEqual(found['path'], [0, 2, 2])
-
-    def test_press_targets_proxy_row(self):
+    def test_press_targets_menu_button_toggle(self):
+        # Run 46173659269: a GtkMenuButton's outer button refused the
+        # accessible action; its inner toggle button holds it.
         from core_apps_web import press
-        row = node('Zoom to Specific Level', 'button', [0, 2, 2])
-        widget = node('Zoom to Specific Level', 'toggle button', [0, 2, 2, 0])
+        outer = node('Main Menu', 'button', [0, 2, 2])
+        toggle = node('Main Menu', 'toggle button', [0, 2, 2, 0])
         calls = {}
 
         class Desktop:
             def tree(self, actor):
-                return {'nodes': [row, widget]}
+                return {'nodes': [outer, toggle]}
             def press(self, actor, name, role=None):
                 calls['press'] = (name, role)
-        press(Desktop(), {'id': 'org.gnome.Loupe'}, 'Zoom to Specific Level')
-        self.assertEqual(calls['press'], ('Zoom to Specific Level', 'button'))
+        press(Desktop(), {'id': 'org.gnome.Maps'}, 'Main Menu')
+        self.assertEqual(calls['press'], ('Main Menu', 'toggle button'))
 
 
 class ReplaceFieldFocus(unittest.TestCase):

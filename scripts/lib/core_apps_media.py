@@ -38,6 +38,11 @@ def _button(d, actor, names):
     candidates = [n for n in _nodes(tree) if n["name"] in names and n["sensitive"]
                   and n["role"] in ("push button", "toggle button", "button", "menu button",
                                     "menu item", "radio menu item", "check menu item")]
+    # A GtkMenuButton is a button holding a same-named toggle button; only
+    # the toggle has an accessible action (run 46173659269). Keep the leaf.
+    paths = [n["path"] for n in candidates]
+    candidates = [n for n in candidates
+                  if not any(other != n["path"] and other[:len(n["path"])] == n["path"] for other in paths)]
     _require(len(candidates) == 1, "no unique real native action: " + repr(names))
     node = candidates[0]
     d.press(actor, node["name"], role=node["role"])

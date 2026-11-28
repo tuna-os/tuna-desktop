@@ -54,28 +54,24 @@ def content(desktop, actor, label, *phrases, timeout=10):
                                lambda row: all(" ".join(phrase.split()) in " ".join(words(row).split()) for phrase in phrases), timeout=timeout)
 
 
-def unique(observation, predicate, description, outermost=False):
+def unique(observation, predicate, description):
     matches = [node for node in nodes(observation) if predicate(node)]
     if len(matches) != 1:
-        # A container proxy (activatable row) and the leaf widget it forwards
-        # to can share one name and role. Pointer clicks drive the precise
-        # leaf; AT-SPI actions drive the proxy row, whose activation the
-        # toolkit forwards while a leaf indicator may expose no action at
-        # all. Genuinely distinct duplicates still fail below either way.
+        # A container and the leaf widget inside it can share one name and
+        # role. The leaf is the actionable one: a GtkMenuButton is a button
+        # holding a same-named toggle button, and only that toggle has an
+        # accessible action (run 46173659269: the outer press was rejected).
+        # Genuinely distinct duplicates still fail below.
         paths = [list(node.get("path", [])) for node in matches]
-        if outermost:
-            keeps = [node for node, path in zip(matches, paths)
-                     if not any(other != path and path[:len(other)] == other for other in paths)]
-        else:
-            keeps = [node for node, path in zip(matches, paths)
-                     if not any(other != path and other[:len(path)] == path for other in paths)]
+        keeps = [node for node, path in zip(matches, paths)
+                 if not any(other != path and other[:len(path)] == path for other in paths)]
         if len(keeps) == 1:
             return keeps[0]
     require(len(matches) == 1, f"expected unique actual {description}, observed {len(matches)}")
     return matches[0]
 
 
-def control(desktop, actor, names, roles=None, outermost=False):
+def control(desktop, actor, names, roles=None):
     tree = desktop.tree(actor)
     if isinstance(names, str):
         names = (names,)
@@ -83,11 +79,11 @@ def control(desktop, actor, names, roles=None, outermost=False):
         roles = ("push button", "button", "toggle button", "page tab", "menu item", "check menu item",
                  "radio menu item", "link", "list item", "row", "check box", "switch")
     return unique(tree, lambda n: n.get("name") in names and n.get("sensitive") and
-                  (roles is None or n.get("role") in roles), "/".join(names), outermost=outermost)
+                  (roles is None or n.get("role") in roles), "/".join(names))
 
 
 def press(desktop, actor, names, roles=None):
-    node = control(desktop, actor, names, roles, outermost=True)
+    node = control(desktop, actor, names, roles)
     return desktop.press(actor, node["name"], role=node["role"])
 
 
