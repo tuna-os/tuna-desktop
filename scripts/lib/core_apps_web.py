@@ -109,14 +109,17 @@ def labelled_row(desktop, actor, label):
     return rows[0]
 
 
-def field(desktop, actor, name=None):
-    return unique(desktop.tree(actor), lambda n: n.get("role") in ("text", "entry", "search box", "spin button")
+EDITABLE_ROLES = ("text", "entry", "search box", "spin button")
+
+
+def field(desktop, actor, name=None, roles=EDITABLE_ROLES):
+    return unique(desktop.tree(actor), lambda n: n.get("role") in roles
                   and n.get("editable") and n.get("text") is not None and n.get("sensitive")
                   and (name is None or n.get("name") == name), "editable " + str(name))
 
 
-def replace_field(desktop, actor, value, name=None):
-    node = field(desktop, actor, name)
+def replace_field(desktop, actor, value, name=None, roles=EDITABLE_ROLES):
+    node = field(desktop, actor, name, roles)
     # Click only a field that does not hold focus yet, and type only once it
     # does. A guest clipboard read maps wl-clipboard's own toplevel to take
     # keyboard focus (no data-control protocol, as in GNOME). In run
@@ -782,7 +785,15 @@ def _copy_help_page(desktop, actor, title, paragraph):
 def _alarm_time(desktop, actor, hour, minute, clock_format):
     require(clock_format in ("12h", "24h"), "unknown actual native clock format")
     replace_field(desktop, actor, str(hour if clock_format == "24h" else (hour % 12 or 12)), "Hours")
+    minutes = field(desktop, actor, "Minutes")
     replace_field(desktop, actor, str(minute), "Minutes")
+    # The dialog saves m_spinbutton.get_value_as_int() (alarm-setup-dialog.vala
+    # apply_to_alarm): typed text reaches the adjustment only once the spin
+    # button commits it on focus-out, shown back zero-padded (show_leading_zeros).
+    desktop.keys("tab")
+    desktop.await_state("actual-native-alarm-minute-committed", lambda: desktop.tree(actor),
+                        lambda row: any(n.get("path") == minutes["path"] and n.get("text") == "%02d" % minute
+                                        for n in nodes(row)))
     if clock_format == "12h":
         expected = "PM" if hour >= 12 else "AM"
         current = control(desktop, actor, ("AM", "PM"), ("push button", "button"))
@@ -817,7 +828,9 @@ def _clocks(desktop):
     require(_elapsed(desktop.tree(actor)) == 0, "actual Stopwatch Clear did not reset elapsed")
     press(desktop, actor, "Timer")
     replace_field(desktop, actor, "30", "Seconds")
-    replace_field(desktop, actor, "core-timer-" + desktop.nonce, "Title")
+    # The Title entry is named only by its placeholder, which GTK does not
+    # expose as its accessible name; it is the setup's one plain entry.
+    replace_field(desktop, actor, "core-timer-" + desktop.nonce, roles=("text", "entry"))
     press(desktop, actor, "Start")
     desktop.await_state("timer-real-countdown", lambda: desktop.tree(actor), lambda row: 20 <= _elapsed(row) <= 28)
     press(desktop, actor, "Pause")
@@ -827,10 +840,14 @@ def _clocks(desktop):
     require(_elapsed(evidence["timer_paused"]) == paused, "paused actual timer decremented")
     press(desktop, actor, "World")
     desktop.keys("ctrl", "n")
-    replace_field(desktop, actor, "Tokyo", "Search cities")
+    # The search entry is likewise placeholder-only ("Search cities"), and the
+    # dialog's sole editable field holding focus (focus-widget location_entry).
+    replace_field(desktop, actor, "Tokyo")
+    # Result rows are nameless ListBoxRows drawing the city and country
+    # labels (world-location-dialog-row.ui).
     search = desktop.await_state("clocks-real-world-city", lambda: desktop.tree(actor),
-                                 lambda row: "Tokyo" in words(row), timeout=30)
-    tokyo = unique(search, lambda n: n.get("role") in ("row", "list item") and "Tokyo" in n.get("name", ""), "indexed Tokyo world clock")
+                                 lambda row: bool(_rows_holding(row, "Tokyo", "Japan")), timeout=30)
+    tokyo = unique(search, lambda n: n in _rows_holding(search, "Tokyo", "Japan"), "indexed Tokyo world clock")
     desktop.click_path(actor, tokyo["path"])
     press(desktop, actor, "Add")
     content(desktop, actor, "clocks-world-ui", "Tokyo")

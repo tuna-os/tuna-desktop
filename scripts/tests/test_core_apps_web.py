@@ -294,5 +294,73 @@ class LocationSettingsPage(unittest.TestCase):
         self.assertEqual([n['path'] for n in _switches(page, _LOCATION_MASTER)], [[0, 3, 1, 2]])
 
 
+class RowsHolding(unittest.TestCase):
+    """Nameless list rows found by the labels they draw. The real geocoder
+    answers "Eiffel Tower" with about a dozen same-titled places."""
+
+    def place(self, index, title, details):
+        return [node('', 'list item', [0, 2, index]), node(title, 'label', [0, 2, index, 0, 0]),
+                node(details, 'label', [0, 2, index, 0, 1])]
+
+    def test_only_the_paris_eiffel_tower_is_the_result(self):
+        from core_apps_web import _eiffel_tower_rows
+        tree = {'nodes': [DIALOG] + self.place(0, 'Eiffel Tower', 'Avenue Anatole France, 75007, Paris')
+                + self.place(1, 'Eiffel Tower', 'United States')
+                + self.place(2, 'Eiffel Tower Park', 'Paris')}
+        self.assertEqual([n['path'] for n in _eiffel_tower_rows(tree)], [[0, 2, 0]])
+
+    def test_label_outside_a_row_is_no_row(self):
+        from core_apps_web import _rows_holding
+        tree = {'nodes': [DIALOG, node('Tokyo', 'label', [0, 1]), node('Japan', 'label', [0, 2])]}
+        self.assertEqual(_rows_holding(tree, 'Tokyo', 'Japan'), [])
+
+    def test_nested_rows_resolve_to_the_innermost(self):
+        from core_apps_web import _rows_holding
+        tree = {'nodes': [DIALOG, node('', 'list item', [0, 1]), node('', 'row', [0, 1, 0]),
+                          node('Tokyo', 'label', [0, 1, 0, 0]), node('Japan', 'label', [0, 1, 0, 1])]}
+        self.assertEqual([n['path'] for n in _rows_holding(tree, 'Tokyo', 'Japan')], [[0, 1, 0]])
+
+
+class AlarmMinuteCommit(unittest.TestCase):
+    """Clocks saves the Minutes spin button's adjustment value, which typed
+    text reaches only when focus leaves the field."""
+
+    def test_typed_minute_is_committed_before_saving(self):
+        from core_apps_web import _alarm_time
+        hours = dict(node('Hours', 'spin button', [0, 1]), editable=True, text='00', focused=True)
+        minutes = dict(node('Minutes', 'spin button', [0, 2]), editable=True, text='00', focused=False)
+        fields = [hours, minutes]
+        log = []
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [DIALOG] + [dict(f) for f in fields]}
+
+            def click_path(self, actor, path):
+                for f in fields:
+                    if f['focused'] and f['path'] != path:
+                        f['text'] = '%02d' % int(f['text'])
+                    f['focused'] = f['path'] == path
+
+            def keys(self, *chord):
+                log.append(chord)
+                if chord == ('tab',):
+                    minutes['text'] = '%02d' % int(minutes['text'])
+                    minutes['focused'] = False
+
+            def type_ascii(self, text):
+                next(f for f in fields if f['focused'])['text'] = text
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                log.append(label)
+                return value
+        _alarm_time(Desktop(), {'id': 'org.gnome.clocks'}, 7, 5, '24h')
+        self.assertEqual((hours['text'], minutes['text']), ('07', '05'))
+        self.assertEqual(log[-2:], [('tab',), 'actual-native-alarm-minute-committed'])
+
+
 if __name__ == '__main__':
     unittest.main()
