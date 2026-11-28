@@ -87,9 +87,12 @@ def _write_entry(desktop, actor, node, value):
 
 
 def _search(desktop, actor, query):
+    # A search entry named only by its placeholder has the empty name, and
+    # Ctrl+F toggles search bars closed in System Monitor (interface.cpp
+    # on_activate_search) and Logs (gl-window.c win.search): an open bar's
+    # entry is used as it stands, focused or not.
     entries = [n for n in _visible(desktop.tree(actor)) if n.get("editable")
-               and n.get("role") != "password text"
-               and (n.get("focused") or "search" in n.get("name", "").lower())]
+               and n.get("role") not in ("password text", "spin button") and n.get("sensitive", True)]
     if entries:
         _require(len(entries) == 1, "native search entry is ambiguous")
         field = entries[0]
