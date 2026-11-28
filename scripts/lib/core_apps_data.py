@@ -519,7 +519,9 @@ def _calendar_open_event(desktop, actor, title, details=True):
         require(len(search_fields) == 1, "Calendar main search interface is ambiguous")
         desktop.click_path(actor, search_fields[0]["path"])
     else:
-        press(desktop, actor, "Search")
+        # The header's search is a GcalSearchButton bin holding the actual
+        # button, tooltip "Search Events" (gcal-search-button.blp).
+        press(desktop, actor, "Search Events")
     edit(desktop, actor, title, focused=True)
     tree = desktop.await_state("calendar-search-actual-event", lambda: desktop.tree(actor),
         lambda row: any(n["name"] == title and n["role"] not in ("entry", "text", "search box") for n in visible(row)))
