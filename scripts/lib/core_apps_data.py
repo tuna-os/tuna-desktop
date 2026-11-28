@@ -21,31 +21,32 @@ def visible(tree):
     return [node for node in tree["nodes"] if node["showing"]]
 
 
-def unique(tree, predicate, description, outermost=False):
+def unique(tree, predicate, description, innermost=False):
     matches = [node for node in visible(tree) if predicate(node)]
-    if outermost and len(matches) > 1:
+    if innermost and len(matches) > 1:
         # A GtkMenuButton exposes itself and the toggle button inside it
         # under one name (run 46166901130: Text Editor's "Main Menu" button
-        # holds a "Main Menu" toggle button). Its own action is the outer
-        # control's; duplicates neither of which holds the other still fail.
+        # holds a "Main Menu" toggle button). Only the inner toggle has an
+        # accessible action (run 46173659269: the outer button's press was
+        # rejected); duplicates neither of which holds the other still fail.
         paths = [node["path"] for node in matches]
         matches = [node for node in matches
-                   if not any(other != node["path"] and node["path"][:len(other)] == other for other in paths)]
+                   if not any(other != node["path"] and other[:len(node["path"])] == node["path"] for other in paths)]
     require(len(matches) == 1, "actual " + description + " not unique: " + str(len(matches)))
     return matches[0]
 
 
-def control(desktop, actor, names, roles=None, outermost=False):
+def control(desktop, actor, names, roles=None, innermost=False):
     if isinstance(names, str):
         names = (names,)
     roles = roles or ("push button", "button", "toggle button", "menu item", "check menu item",
                       "radio menu item", "radio button", "page tab", "list item", "row", "combo box", "check box", "switch")
     return unique(desktop.tree(actor), lambda node: node["name"] in names and node["sensitive"]
-                  and node["role"] in roles, "control " + "/".join(names), outermost=outermost)
+                  and node["role"] in roles, "control " + "/".join(names), innermost=innermost)
 
 
 def press(desktop, actor, names, roles=None):
-    node = control(desktop, actor, names, roles, outermost=True)
+    node = control(desktop, actor, names, roles, innermost=True)
     return desktop.press(actor, node["name"], node["role"])
 
 
