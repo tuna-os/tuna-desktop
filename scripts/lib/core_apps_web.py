@@ -514,6 +514,31 @@ def _policy_paths(desktop, actor, search_name, settings, principal):
     return actor, evidence
 
 
+def _rows_holding(observation, title, *details):
+    """Sensitive list rows drawing a label exactly `title` plus labels holding each of `details`.
+
+    GNOME list rows are often nameless list items whose labels are children,
+    and real-world searches return many same-titled places, so the row is
+    told apart by what it draws rather than by its own name.
+    """
+    shown = nodes(observation)
+    labels = [n for n in shown if n.get("role") == "label"]
+    def inside(label, row):
+        return label["path"][:len(row["path"])] == row["path"]
+    def text(label):
+        return label.get("text") or label.get("name") or ""
+    rows = [n for n in shown if n.get("role") in ("list item", "row") and n.get("sensitive")
+            and any(inside(label, n) and text(label) == title for label in labels)
+            and all(any(inside(label, n) and detail in text(label) for label in labels) for detail in details)]
+    return [row for row in rows if not any(other is not row and other["path"][:len(row["path"])] == row["path"] for other in rows)]
+
+
+def _eiffel_tower_rows(observation):
+    # The geocoder returns about a dozen places titled "Eiffel Tower"
+    # (Paris, Virginia, Billund, Beijing...); only one is in Paris.
+    return _rows_holding(observation, "Eiffel Tower", "Paris")
+
+
 def _maps(desktop, settings, endpoint):
     actor = desktop.start("org.gnome.Maps", "Maps")
     evidence = {"consent": _consent(desktop, "org.gnome.Maps"), "named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
@@ -524,9 +549,8 @@ def _maps(desktop, settings, endpoint):
     evidence["ime"] = desktop.ime(actor, search["name"], field_path=search["path"])
     replace_field(desktop, actor, "Eiffel Tower")
     results = desktop.await_state("maps-real-geocoding-results", lambda: desktop.tree(actor),
-        lambda row: any(n.get("sensitive") and n.get("role") in ("list item", "row") and "Eiffel Tower" in n.get("name", "") for n in nodes(row)), timeout=30)
-    result = unique(results, lambda n: n.get("sensitive") and n.get("role") in ("list item", "row")
-                    and "Eiffel Tower" in n.get("name", ""), "network geocoded Eiffel Tower result")
+                                  lambda row: bool(_eiffel_tower_rows(row)), timeout=30)
+    result = unique(results, lambda n: n in _eiffel_tower_rows(results), "network geocoded Eiffel Tower result")
     desktop.click_path(actor, result["path"])
     evidence["search"] = content(desktop, actor, "maps-real-geographic-content", "Eiffel Tower", timeout=30)
     old_clipboard = desktop.clipboard()
@@ -620,8 +644,8 @@ def _weather(desktop, settings):
     desktop.keys("ctrl", "f")
     replace_field(desktop, maps, "Eiffel Tower")
     places = desktop.await_state("weather-handoff-real-map-place", lambda: desktop.tree(maps),
-        lambda row: any(n.get("role") in ("list item", "row") and "Eiffel Tower" in n.get("name", "") for n in nodes(row)), timeout=30)
-    place = unique(places, lambda n: n.get("role") in ("list item", "row") and "Eiffel Tower" in n.get("name", ""), "actual geographic handoff place")
+                                 lambda row: bool(_eiffel_tower_rows(row)), timeout=30)
+    place = unique(places, lambda n: n in _eiffel_tower_rows(places), "actual geographic handoff place")
     desktop.click_path(maps, place["path"])
     press(desktop, maps, ("Share Location", "Share location"))
     transfer = desktop.await_state("weather-real-geographic-handoff-control", lambda: desktop.tree(maps),
