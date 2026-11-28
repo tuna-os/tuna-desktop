@@ -666,6 +666,16 @@ class Desktop(NativeDesktop):
         picker = self.file_picker(actor)
         self.enter_location(picker, target)
         if save:
+            # Nautilus 51's chooser shows the save name as an "Edit File Name"
+            # button and its "File Name" entry only transiently: the entry
+            # hides once focus leaves it (on_filename_entry_focus_leave), and
+            # the location entry above just took focus (run 46155322618: no
+            # "File Name" text left). Ctrl+E is the chooser's own binding
+            # back into the entry (chooser.focus-entry).
+            self.keys('ctrl', 'e')
+            self.await_state('picker-filename-entry', lambda: self.tree(picker),
+                             lambda value: any(node['showing'] and node['role'] == 'text'
+                                               and node['name'] == 'File Name' for node in value['nodes']))
             self.replace(picker, 'File Name', Path(path).name)
         elif not directory:
             basename = Path(path).name
