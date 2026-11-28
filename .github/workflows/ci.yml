@@ -210,6 +210,7 @@ jobs:
       - run: /usr/bin/python3 scripts/tests/test_core_apps_desktop.py
       - run: /usr/bin/python3 scripts/tests/test_core_apps_media_payloads.py
       - run: python3 scripts/tests/test_core_apps_basic.py
+      - run: python3 scripts/tests/test_core_apps_data.py
       - run: python3 scripts/tests/test_core_apps_discover.py
       - run: python3 scripts/tests/test_core_apps_system.py
       - run: python3 scripts/tests/test_core_apps_web.py
