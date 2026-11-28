@@ -897,9 +897,9 @@ class PreeditInkIsolation(unittest.TestCase):
 class PickerAcceptGesture(unittest.TestCase):
     def picker_tree(self, default):
         cell = {'path': [0, 1], 'name': 'principal.png. File', 'role': 'table cell',
-                'showing': True, 'sensitive': True, 'selected': True, 'default': False}
+                'showing': True, 'sensitive': True, 'selected': True, 'default': False, 'focused': True}
         accept = {'path': [1], 'name': 'Open', 'role': 'push button',
-                  'showing': True, 'sensitive': True, 'default': default}
+                  'showing': True, 'sensitive': True, 'default': default, 'focused': False}
         return {'nodes': [cell, accept]}
 
     def desktop(self, default):
@@ -927,11 +927,24 @@ class PickerAcceptGesture(unittest.TestCase):
         self.assertNotIn('press', [a[1] for a in calls.get('guest', [])])
         self.assertEqual(result['picker'], picker)
 
-    def test_save_still_presses_default_button(self):
-        desktop, calls, picker, actor = self.desktop(default=True)
-        desktop._accept_picker(actor, picker, 'fixture/out.png', save=True)
-        pressed = [a for a in calls.get('guest', []) if a[0][1] == 'press']
-        self.assertEqual(len(pressed), 1)
+    def test_save_activates_default_from_focused_exact_name(self):
+        desktop, calls, picker, actor = self.desktop(default=False)
+        name = {'path': [2], 'name': 'File Name', 'role': 'text', 'text': 'out.png',
+                'showing': True, 'sensitive': True, 'focused': True, 'default': False}
+        desktop.tree = lambda actor: {'nodes': self.picker_tree(False)['nodes'] + [name]}
+        result = desktop._accept_picker(actor, picker, 'fixture/out.png', save=True)
+        self.assertIn(('ret',), calls.get('keys', []))
+        self.assertNotIn('press', [a[0][1] for a in calls.get('guest', [])])
+        self.assertEqual(result['accepted_name_entry']['path'], [2])
+
+    def test_save_refuses_unfocused_or_inexact_name(self):
+        desktop, calls, picker, actor = self.desktop(default=False)
+        name = {'path': [2], 'name': 'File Name', 'role': 'text', 'text': 'other.png',
+                'showing': True, 'sensitive': True, 'focused': True, 'default': False}
+        desktop.tree = lambda actor: {'nodes': self.picker_tree(False)['nodes'] + [name]}
+        with self.assertRaises(TimeoutError):
+            desktop._accept_picker(actor, picker, 'fixture/out.png', save=True)
+        self.assertNotIn(('ret',), calls.get('keys', []))
 
     def realistic_entry(self, text_left=60, text_width=80, border=False, caret=False):
         # Pango-realistic geometry: the composition sits directly above its

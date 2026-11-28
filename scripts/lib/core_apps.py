@@ -768,17 +768,24 @@ class Desktop(NativeDesktop):
             return {'picker': picker, 'path': str(path), 'save': save,
                     'accepted_via': 'keyboard-row-activation',
                     'caller': self.tree(actor), 'consent': 'actual-native-accept'}
-        tree = self.await_state('picker-real-default-accept-control', lambda: self.tree(picker),
-                                lambda value: len([node for node in value['nodes'] if node['showing']
-                                    and node['sensitive'] and node['default']
-                                    and node['role'] in ('button', 'push button')]) == 1)
-        button = next(node for node in tree['nodes'] if node['showing'] and node['sensitive']
-                      and node['default'] and node['role'] in ('button', 'push button'))
-        self.guest('desktop', 'press', actor=picker, path=button['path'])
+        # GTK 4 exports no AT-SPI IS_DEFAULT state (gtkatspicontext.c maps
+        # none), so the chooser's default Save button is never observable as
+        # the default. Its File Name entry activates that default
+        # (activates-default: true, default-widget: accept_button), so Return
+        # in the focused, exact name is the ordinary keyboard accept.
+        name = Path(path).name
+        def focused_name(value):
+            return [node for node in value['nodes'] if node['showing'] and node['focused']
+                    and node['role'] == 'text' and node['name'] == 'File Name' and node['text'] == name]
+        tree = self.await_state('picker-focused-save-name', lambda: self.tree(picker),
+                                lambda value: len(focused_name(value)) == 1)
+        entry = focused_name(tree)[0]
+        self.keys('ret')
         self.await_state('picker-caller-focus-restored', self.state,
                          lambda value: value['focused'] == actor['window_id']
                          and not any(row['id'] == picker['window_id'] for row in value['windows']))
-        return {'picker': picker, 'path': str(path), 'save': save, 'actual_accept_control': button,
+        return {'picker': picker, 'path': str(path), 'save': save,
+                'accepted_via': 'keyboard-name-entry-activates-default', 'accepted_name_entry': entry,
                 'caller': self.tree(actor), 'consent': 'actual-native-accept'}
 
     def _choose(self, actor, path, save=False):
