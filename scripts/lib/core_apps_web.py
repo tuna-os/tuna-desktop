@@ -980,10 +980,20 @@ def _help(desktop, endpoint):
     evidence["negative_search"] = content(desktop, actor, "help-no-real-search-result", "No matching help pages found", timeout=30)
     desktop.keys("ctrl", "s")
     replace_field(desktop, actor, "keyboard")
-    desktop.keys("ret")
+    # Return activates the first completion (yelp-search-entry.c
+    # entry_activate_cb), and "keyboard" matches page titles, so Return would
+    # open one page directly; the last completion runs the full-text search.
+    query = "Search for “keyboard”"
+    completions = desktop.await_state("help-search-completion", lambda: desktop.tree(actor),
+                                      lambda row: bool(_rows_holding(row, query)))
+    desktop.click_path(actor, unique(completions, lambda n: n in _rows_holding(completions, query), "Help full-text search completion")["path"])
     expected = installed["pages"][2]
-    content(desktop, actor, "help-real-installed-search", expected["title"], timeout=30)
-    press(desktop, actor, expected["title"], ("link",))
+    results = content(desktop, actor, "help-real-installed-search", expected["title"], timeout=30)
+    # A result link is named by its content: the title span, then the
+    # description span (links2html.xsl).
+    link = unique(results, lambda n: n.get("role") == "link" and (n.get("name") or "").startswith(expected["title"]),
+                  "installed Help search result " + expected["title"])
+    desktop.press(actor, link["name"], role="link")
     paragraph = next(p for p in expected["paragraphs"] if len(p) >= 35)
     evidence["rendered"] = content(desktop, actor, "help-rendered-installed-mallard", expected["title"], paragraph, timeout=30)
     evidence["rendered_clipboard"] = _copy_help_page(desktop, actor, expected["title"], paragraph)
@@ -1024,7 +1034,9 @@ def _help(desktop, endpoint):
 
     def restarted(current, stage):
         press(desktop, current, "Bookmarks")
-        press(desktop, current, expected["title"])
+        # Bookmark rows are nameless ListBoxRows drawing the page title
+        # beside a delete button (yelp-window.c window_set_bookmarks).
+        desktop.click_path(current, labelled_row(desktop, current, expected["title"])["path"])
         return probe(current, stage)
 
     evidence["crosscut"] = desktop.crosscut(actor, probe, restart_probe=restarted)
