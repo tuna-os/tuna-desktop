@@ -558,8 +558,11 @@ def _maps(desktop, settings, endpoint):
     share = desktop.observe("maps-real-share-content", actor)
     summary = unique(share, lambda n: n.get("role") == "label" and "Eiffel Tower" in (n.get("text") or n.get("name", ""))
                      and "\n" in (n.get("text") or n.get("name", "")), "rendered geographic share summary")
-    link = unique(share, lambda n: n.get("role") == "link" and n.get("name", "").startswith("https://openstreetmap.org/"), "actual OSM geographic URI")
-    expected_copy = (summary.get("text") or summary["name"]) + "\n" + link["name"]
+    # GTK 4.24 also exposes the markup anchor as a link child of this label;
+    # the label's own text is the rendered URI.
+    link = unique(share, lambda n: n.get("role") == "label" and
+                  (n.get("text") or n.get("name") or "").startswith("https://openstreetmap.org/"), "actual OSM geographic URI")
+    expected_copy = (summary.get("text") or summary["name"]) + "\n" + (link.get("text") or link["name"])
     press(desktop, actor, "Cancel")
     require(desktop.clipboard()["base64"] == old_clipboard["base64"], "cancelled Maps sharing changed clipboard")
     press(desktop, actor, ("Share Location", "Share location"))
