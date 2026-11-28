@@ -332,11 +332,18 @@ def _music_search(d, actor, query):
     return node
 
 
+def _song_rows(tree):
+    return [n for n in _nodes(tree) if n["name"] == TITLE and n["role"] == "label"
+            and any(a["role"] in ("list item", "list row", "table row") for a in n["ancestors"])]
+
+
 def _song_play(d, actor, label):
     _music_search(d, actor, TITLE)
-    tree = _wait_text(d, actor, label + "-indexed-song", TITLE, timeout=30)
-    labels = [n for n in _nodes(tree) if n["name"] == TITLE and n["role"] == "label"
-              and any(a["role"] in ("list item", "list row", "table row") for a in n["ancestors"])]
+    # The search entry itself holds TITLE; wait for the result row, which
+    # Music lists only once its search ran (run 46173659269 still showed
+    # "No Search Started" when the entry text alone satisfied the wait).
+    tree = d.await_state(label + "-indexed-song", lambda: d.tree(actor), _song_rows, timeout=30)
+    labels = _song_rows(tree)
     _require(len(labels) == 1, "indexed song does not have a unique actual library row")
     d.click_path(actor, labels[0]["path"])
     _wait_text(d, actor, label + "-started", "Pause", timeout=30)

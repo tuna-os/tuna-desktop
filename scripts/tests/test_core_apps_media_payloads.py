@@ -269,6 +269,21 @@ class TypedEntryControls(unittest.TestCase):
             core_apps_media._write_entry(d, {}, "Tuna Media Control")
 
 
+class SongRowControls(unittest.TestCase):
+    """Run 46173659269: the search entry's own text is not a result row."""
+
+    ENTRY = {"name": "", "role": "entry", "text": core_apps_media.TITLE, "showing": True,
+             "path": [0, 1], "ancestors": [{"role": "panel"}]}
+    ROW = {"name": core_apps_media.TITLE, "role": "label", "showing": True,
+           "path": [0, 2, 0], "ancestors": [{"role": "panel"}, {"role": "list item"}]}
+
+    def test_search_text_alone_is_no_row(self):
+        self.assertEqual(core_apps_media._song_rows({"nodes": [self.ENTRY]}), [])
+
+    def test_listed_song_is_the_row(self):
+        self.assertEqual(core_apps_media._song_rows({"nodes": [self.ENTRY, self.ROW]}), [self.ROW])
+
+
 class MonitorPayloadControls(unittest.TestCase):
     def tone(self, *frequencies):
         return [round(32767 * .18 * sum(math.sin(2 * math.pi * f * i / 48000)
