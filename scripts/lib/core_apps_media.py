@@ -332,6 +332,12 @@ def _music_search(d, actor, query):
     fields = [n for n in _nodes(d.tree(actor)) if n["editable"] and n["sensitive"]]
     if not fields:
         _require(bool(query), "Music search opens by typing its first character")
+        # Typing opens search only once the search view exists, created with
+        # the Albums/Artists/Playlists views when songs become available
+        # (window.py _switch_to_player_view); until then the key is dropped.
+        d.await_state("music-views-ready", lambda: d.tree(actor),
+                      lambda t: any(n["name"] == "Albums" and n["role"] in ("page tab", "toggle button", "radio button", "button")
+                                    for n in _nodes(t)), timeout=30)
         d.type_ascii(query[0])
         d.await_state("music-search-opened", lambda: d.tree(actor),
                       lambda t: any(n["editable"] and n["sensitive"] and n["focused"] for n in _nodes(t)))
