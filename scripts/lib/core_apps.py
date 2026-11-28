@@ -914,6 +914,29 @@ class Desktop(NativeDesktop):
         self.select(replacement)
         return replacement
 
+    def transient(self, actor, label):
+        """Bind the original app's own window parented to `actor`'s window.
+
+        A GTK 3 modal dialog, such as Connections' authentication window
+        (dialogs.vala: set_transient_for the main window), is its own
+        toplevel outside the parent's accessibility frame, so reads scoped to
+        the parent never see its fields. The compositor's parent link and the
+        same app process identify it.
+        """
+        def children(value):
+            return [row for row in value['windows'] if row['parent_window_id'] == actor['window_id']
+                    and row['app_id'] == actor['id']]
+        state = self.await_state(label, self.state, lambda value: len(children(value)) == 1)
+        window = children(state)[0]
+        dialog = self.await_state('native-owner-' + label,
+                                  lambda: self.guest('desktop', 'discover', app_id=actor['id'],
+                                                     window_id=window['id']),
+                                  lambda value: value.get('pid') is not None)
+        if (dialog['pid'], dialog['start_ticks']) != (actor['pid'], actor['start_ticks']):
+            raise RuntimeError('transient dialog is not owned by the original app process')
+        dialog['search_name'] = actor.get('search_name')
+        return dialog
+
     def retire_frontends(self):
         """Failure cleanup only; never an operation, close or persistence receipt."""
         return self.guest('desktop', 'retire-frontends', actors=list(self._actors.values()))

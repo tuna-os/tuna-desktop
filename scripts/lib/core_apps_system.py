@@ -196,25 +196,46 @@ def _connections(desktop):
     _require(desktop.guest("system", "remote-read")["result"] is None, "cancelled connection editor produced remote output")
     evidence["native_vnc_handler"] = desktop.open_default(endpoint["descriptor"])
     desktop.select(actor)
+    # Connections is DBusActivatable, so the default handler reaches it as
+    # Application.open(): add_connection_from_file() imports the descriptor
+    # as an unsaved tile and connects nothing (application.vala). That
+    # import sets no protocol, so the tile reads the scheme-less
+    # Uri.join() "//127.0.0.1:5991" (run 46155322618), and it is never
+    # written to the connections database.
+    evidence["imported_descriptor"] = _await_text(desktop, actor, "connections-imported-descriptor",
+                                                  endpoint["uri"].removeprefix("vnc:"))
+    # The persisted endpoint is the one the New Connection editor's Connect
+    # adds (Database.add_connection); its tile reads that exact URI.
+    _click(desktop, actor, "New", "New Connection", "Add Connection", roles=("push button", "button", "toggle button"))
+    _write_entry(desktop, actor, _focused_entry(desktop, actor), endpoint["uri"])
+    _click(desktop, actor, "Connect", roles=("push button", "button"))
 
     def password(current, value):
-        tree = desktop.await_state("connections-password", lambda: desktop.tree(current),
+        # The credential prompt is Connections' own modal DialogsWindow, a
+        # separate toplevel transient for the main window.
+        dialog = desktop.transient(current, "connections-auth-dialog")
+        tree = desktop.await_state("connections-password", lambda: desktop.tree(dialog),
             lambda data: any(n.get("role") == "password text" for n in _visible(data)))
         matches = [n for n in _visible(tree) if n.get("role") == "password text"]
         _require(len(matches) == 1, "remote password field missing/ambiguous")
-        desktop.click_path(current, matches[0]["path"])
+        desktop.click_path(dialog, matches[0]["path"])
         desktop.keys("ctrl", "a")
         desktop.type_ascii(value)
-        _click(desktop, current, "Sign In", "Authenticate", "Connect", roles=("push button", "button"))
+        _click(desktop, dialog, "Sign In", "Authenticate", "Connect", roles=("push button", "button"))
+        desktop.await_state("connections-auth-dialog-closed", desktop.state,
+                            lambda state: not any(row["id"] == dialog["window_id"] for row in state["windows"]))
 
     def reopen(current):
-        saved = _await_text(desktop, current, "connections-saved-endpoint", "127.0.0.1")
-        names = [n for n in _visible(saved) if n.get("name") == "127.0.0.1" and n.get("role") == "label"]
+        saved = _await_text(desktop, current, "connections-saved-endpoint", endpoint["uri"])
+        names = [n for n in _visible(saved) if n.get("name") == endpoint["uri"] and n.get("role") == "label"]
         _require(len(names) == 1, "saved native endpoint is missing or ambiguous")
         desktop.click_path(current, names[0]["path"])
-        ready = desktop.await_state("connections-auth-or-rfb", lambda: desktop.tree(current),
-            lambda data: any(n.get("role") in ("password text", "drawing area") for n in _visible(data)))
-        if any(n.get("role") == "password text" for n in _visible(ready)):
+        ready = desktop.await_state("connections-auth-or-rfb",
+            lambda: {"state": desktop.state(), "tree": desktop.tree(current)},
+            lambda data: any(row["parent_window_id"] == current["window_id"] and row["app_id"] == current["id"]
+                             for row in data["state"]["windows"])
+            or any(n.get("role") == "drawing area" for n in _visible(data["tree"])))
+        if not any(n.get("role") == "drawing area" for n in _visible(ready["tree"])):
             password(current, endpoint["password"])
         return saved
 
