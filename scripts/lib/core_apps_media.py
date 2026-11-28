@@ -591,6 +591,10 @@ def _camera(d):
         latest[0] = current
         _wait_text(d, current, "camera-restart-shutter", "Take Picture", timeout=30)
         # Gallery is the native persisted-image consumer, not a generated source.
+        # Its button is swapped in and enabled only once the gallery has
+        # loaded an item, asynchronously (camera_controls.rs, gallery.rs).
+        d.await_state("camera-gallery-ready", lambda: d.tree(current),
+                      lambda t: any(n["name"] == "Open Gallery" and n["sensitive"] for n in _nodes(t)), timeout=30)
         _button(d, current, "Open Gallery")
         gallery = d.await_state("camera-persistent-gallery",
             lambda: d.observe("camera-persistent-gallery-frame", current),
