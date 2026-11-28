@@ -51,5 +51,67 @@ class MenuButtonProxy(unittest.TestCase):
             core_apps_data.unique(tree, lambda n: n['name'] == 'Main Menu', 'control Main Menu')
 
 
+class DialogTabFocus(unittest.TestCase):
+    """Run 46182010858: Display Line Numbers sat below the Preferences viewport."""
+
+    STOPS = [[0, 0, 1, 0], [0, 0, 1, 1], [0, 0, 1, 2, 0]]
+
+    def rig(self, dialog=True, lag=0):
+        desktop = Desktop([])
+        state = {'at': 0, 'shown': 0, 'pending': 0, 'keys': []}
+        names = ['Close', 'Font', 'Display Line Numbers']
+
+        def tree(actor):
+            # A lagging read still shows focus where it was before the Tab.
+            if state['pending']:
+                state['pending'] -= 1
+            else:
+                state['shown'] = state['at']
+            nodes = [dict(node('Text Editor', 'frame', [0]), focused=False)]
+            if dialog:
+                nodes.append(dict(node('Preferences', 'dialog', [0, 0, 1]), focused=False))
+                for index, (path, name) in enumerate(zip(self.STOPS, names)):
+                    nodes.append(dict(node(name, 'switch' if index == 2 else 'button', path),
+                                      focused=index == state['shown']))
+            else:
+                nodes.append(dict(node('Document', 'text', [0, 1]), focused=True))
+            return {'nodes': nodes}
+
+        def keys(*chord):
+            state['keys'].append(chord)
+            state['at'] = (state['at'] + 1) % len(self.STOPS)
+            state['pending'] = lag
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(12):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError(label)
+        desktop.tree, desktop.keys, desktop.await_state = tree, keys, await_state
+        return desktop, state
+
+    def focus(self, desktop):
+        return core_apps_data.focus_in_dialog(
+            desktop, {'id': 'org.gnome.TextEditor'}, 'Preferences', 'line-numbers',
+            lambda n: n['name'] == 'Display Line Numbers' and n['role'] == 'switch')
+
+    def test_tabs_until_the_row_has_focus(self):
+        desktop, state = self.rig()
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_a_lagging_read_never_skips_a_stop(self):
+        desktop, state = self.rig(lag=2)
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_no_tab_reaches_the_window_without_the_dialog(self):
+        desktop, state = self.rig(dialog=False)
+        with self.assertRaises(TimeoutError):
+            self.focus(desktop)
+        self.assertEqual(state['keys'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

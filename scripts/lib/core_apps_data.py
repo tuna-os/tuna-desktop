@@ -10,6 +10,7 @@ import base64
 import hashlib
 from pathlib import PurePosixPath
 import shlex
+import time
 
 
 def require(condition, message):
@@ -48,6 +49,31 @@ def control(desktop, actor, names, roles=None, innermost=False):
 def press(desktop, actor, names, roles=None):
     node = control(desktop, actor, names, roles, innermost=True)
     return desktop.press(actor, node["name"], node["role"])
+
+
+def focus_in_dialog(desktop, actor, dialog, label, predicate):
+    """Tab through the open `dialog` until a node matching `predicate` has focus.
+
+    Tab goes only while focus is inside the dialog, so no key reaches the
+    window behind it, and again only once focus moved from where the last
+    Tab left it (or a second passed), so a lagging read never skips a stop.
+    """
+    last = {"at": None, "sent": 0.0}
+
+    def focused(tree):
+        shown = visible(tree)
+        frames = [n for n in shown if n["role"] == "dialog" and n["name"] == dialog]
+        if len(frames) != 1:
+            return False
+        inside = [n for n in shown if n["focused"] and n["path"][:len(frames[0]["path"])] == frames[0]["path"]]
+        if any(n["sensitive"] and predicate(n) for n in inside):
+            return True
+        at = [n["path"] for n in inside]
+        if at and (at != last["at"] or time.monotonic() - last["sent"] >= 1):
+            desktop.keys("tab")
+            last.update(at=at, sent=time.monotonic())
+        return False
+    return desktop.await_state(label, lambda: desktop.tree(actor), focused, timeout=30)
 
 
 def field(desktop, actor, name=None, focused=False, document=False):
@@ -305,12 +331,18 @@ def _editor(desktop):
     evidence["settings"] = desktop.guest("data", "settings", app="editor")
     press(desktop, actor, "Main Menu")
     press(desktop, actor, "Preferences")
-    line_numbers = control(desktop, actor, "Display Line Numbers", roles=("switch", "list item", "row", "check box"))
-    desktop.click_path(actor, line_numbers["path"])
-    evidence["line_number_setting"] = desktop.guest("data", "settings", app="editor")
-    require(evidence["settings"]["values"]["show-line-numbers"] !=
-            evidence["line_number_setting"]["values"]["show-line-numbers"],
-            "Text Editor's actual preference control did not change its persisted setting")
+    # Text Editor 51's Preferences page lists Display Line Numbers below its
+    # 520 px viewport (run 46182010858: the row at y=536 of the dialog, with
+    # an inner GtkSwitch under the same name and role), where a pointer click
+    # lands outside the window. Tab focus scrolls the row into view, as for
+    # a keyboard user, and Space toggles the focused row.
+    focus_in_dialog(desktop, actor, "Preferences", "editor-line-numbers-focused",
+                    lambda n: n["name"] == "Display Line Numbers" and n["role"] == "switch")
+    desktop.keys("spc")
+    before = evidence["settings"]["values"]["show-line-numbers"]
+    evidence["line_number_setting"] = desktop.await_state(
+        "editor-line-numbers-persisted", lambda: desktop.guest("data", "settings", app="editor"),
+        lambda settings: settings["values"]["show-line-numbers"] != before)
     desktop.keys("esc")
     current = [actor]
     def probe(live, stage):
