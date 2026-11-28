@@ -445,5 +445,78 @@ class SecondaryPointerControls(unittest.TestCase):
             self.press("middle")
 
 
+class DisksControls(unittest.TestCase):
+    """GTK 3 Disks: combo menus by keyboard, the volume grid by its name."""
+
+    def test_combo_keys_step_from_the_active_item_and_activate(self):
+        self.assertEqual(core_apps_system._combo_keys(core_apps_system._PARTITIONING, "dos", "gpt"), ("down", "ret"))
+        self.assertEqual(core_apps_system._combo_keys(core_apps_system._SIZE_UNITS, "GB", "MB"), ("up", "ret"))
+        self.assertEqual(core_apps_system._combo_keys(core_apps_system._SIZE_UNITS, "MB", "MB"), ("ret",))
+
+    def test_combo_keys_refuse_an_unknown_value(self):
+        with self.assertRaisesRegex(RuntimeError, "known model"):
+            core_apps_system._combo_keys(core_apps_system._PARTITIONING, "Partitioning", "gpt")
+
+    def test_topmost_is_the_unique_highest_node(self):
+        size = {"path": [1], "bounds": [10, 40, 80, 30]}
+        following = {"path": [2], "bounds": [10, 76, 80, 30]}
+        self.assertIs(core_apps_system._topmost([following, size]), size)
+        for nodes in ([], [size, dict(following, bounds=[100, 40, 80, 30])], [size, dict(following, bounds=None)]):
+            with self.assertRaisesRegex(RuntimeError, "topmost"):
+                core_apps_system._topmost(nodes)
+
+    @staticmethod
+    def tree(name, focused=True):
+        return {"nodes": [
+            {"path": [0], "role": "frame", "name": "Disks", "showing": True},
+            {"path": [0, 0], "role": "panel", "name": "", "showing": True},
+            {"path": [0, 0, 0], "role": "panel", "name": name, "showing": True, "focused": focused},
+            {"path": [0, 0, 1], "role": "push button", "name": "Play", "showing": True}]}
+
+    def test_volume_grid_is_the_named_childless_panel(self):
+        self.assertEqual(core_apps_system._volume_grid(self.tree("Volumes Grid"))["path"], [0, 0, 0])
+        tree = self.tree("Volumes Grid")
+        tree["nodes"].append({"path": [0, 0, 0, 0], "role": "label", "name": "x", "showing": True})
+        with self.assertRaisesRegex(RuntimeError, "volume grid"):
+            core_apps_system._volume_grid(tree)
+
+    def walk(self, names, focused=True):
+        pressed = []
+        clock = iter(range(0, 1000))
+        walker = core_apps_system._grid_walker("TCLABEL", pressed.append)
+        results = []
+        with mock.patch.object(core_apps_system.time, "monotonic", lambda: next(clock)):
+            for name in names:
+                results.append(walker(self.tree(name, focused)))
+        return pressed, results
+
+    def test_walker_stops_on_the_label_line_without_a_key(self):
+        pressed, results = self.walk(["TCLABEL\nPartition 1\n134 MB Ext4"])
+        self.assertEqual((pressed, results), ([], [True]))
+
+    def test_walker_steps_only_after_a_rename_or_settle(self):
+        free = "Free Space\n400 MB"
+        # The clock ticks a second per read: t=0 presses; t=1 shows the same
+        # name, unsettled; the rename at t=2 lets the next key go at once.
+        pressed, results = self.walk([free, free, "Free Space\n1 MB", "TCLABEL\nPartition 1\n134 MB Ext4"])
+        self.assertEqual(pressed, ["left", "left"])
+        self.assertEqual(results, [False, False, False, True])
+
+    def test_walker_turns_right_after_the_left_end(self):
+        # An unchanged name lets a key go every second read (1.5 s settle).
+        pressed, _ = self.walk(["Free Space\n400 MB"] * 7)
+        self.assertEqual(pressed, ["left"] * 4)
+        pressed, _ = self.walk(["Free Space\n400 MB"] * 9)
+        self.assertEqual(pressed, ["left"] * 4 + ["right"])
+
+    def test_walker_never_presses_into_an_unfocused_grid(self):
+        pressed, _ = self.walk(["Free Space\n400 MB"] * 3, focused=False)
+        self.assertEqual(pressed, [])
+
+    def test_walker_fails_once_every_element_was_passed(self):
+        with self.assertRaisesRegex(RuntimeError, "no element headed"):
+            self.walk(["Free Space\n%d MB" % n for n in range(10)])
+
+
 if __name__ == "__main__":
     unittest.main()

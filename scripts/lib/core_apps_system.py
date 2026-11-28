@@ -118,22 +118,6 @@ def _copy_entry(desktop, actor, expected):
     return result
 
 
-def _row_control(desktop, actor, text, name):
-    tree = desktop.tree(actor)
-    nodes = _visible(tree)
-    rows = [node for node in nodes if node.get("role") in ("list item", "table row")
-            and any(text in child.get("name", "") and child["path"][:len(node["path"])] == node["path"]
-                    for child in nodes)]
-    matches = [child for row in rows for child in nodes
-               if child.get("name") == name and child.get("sensitive")
-               and child["path"][:len(row["path"])] == row["path"]]
-    unique = {tuple(node["path"]): node for node in matches}
-    _require(len(unique) == 1, "expected exactly one row-owned native control for " + text + ": " + name)
-    node = next(iter(unique.values()))
-    desktop.click_path(actor, node["path"])
-    return {"tree": tree, "control": node}
-
-
 def _select_table_row(desktop, actor, name):
     nodes = _visible(desktop.tree(actor))
     tables = [node for node in nodes if node.get("role") in ("table", "tree table", "tree")
@@ -455,45 +439,177 @@ def _software(desktop):
     return _record(desktop, actor, "user-flathub-native-install-update-remove", evidence)
 
 
+# GTK 3 combo menus, in model order without separators (gtkcombobox.c moves
+# across selectable menu items only): the Format Disk dialog's partitioning
+# ids (gduformatdiskdialog.c populate_partitioning_combobox) and the create
+# partition page's size units (create-partition-page.ui size_unit_combobox).
+_PARTITIONING = ("dos", "gpt", "empty")
+_SIZE_UNITS = ("bytes", "kB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "PiB")
+
+# Arrow keys stepping the Disks volume grid: left to its first element, then
+# right to its last, which passes every top-level element on the way.
+_GRID_WALK = ("left",) * 4 + ("right",) * 4
+# Seconds a key may leave the grid's name unchanged (it was at an end)
+# before the next key goes.
+_GRID_SETTLE = 1.5
+
+
+def _combo_keys(order, current, wanted):
+    """Keys moving a popped-up GTK 3 combo menu from `current` to `wanted` and activating it.
+
+    The menu opens with the active item selected (gtkcombobox.c
+    gtk_combo_box_menu_popup: gtk_menu_shell_select_item), Up/Down step
+    across selectable items and Return activates one.
+    """
+    _require(current in order and wanted in order, "GTK combo choice outside its known model: " + repr((current, wanted)))
+    steps = order.index(wanted) - order.index(current)
+    return ("down" if steps > 0 else "up",) * abs(steps) + ("ret",)
+
+
+def _choose_combo(desktop, actor, order, wanted, label):
+    """Pick `wanted` in the one combo of `actor` named by an `order` entry, by pointer and keyboard.
+
+    A GTK 3 combo box is named by the first string column of its active row
+    (gtkcomboboxaccessible.c gtk_combo_box_accessible_get_name), so it is
+    found by its current value and the choice is read back from its name. A
+    press opens its menu (gtk_combo_box_menu_button_press) and the release
+    that follows within MENU_SHELL_TIMEOUT leaves it open
+    (gtkmenushell.c gtk_menu_shell_button_release); its items are reached by
+    keyboard, the popup's own surface placing them outside window extents.
+    """
+    combos = [n for n in _visible(desktop.tree(actor)) if n.get("role") == "combo box" and n.get("name") in order]
+    _require(len(combos) == 1, "GTK combo holding one of " + repr(order) + " is missing or ambiguous")
+    combo = combos[0]
+    depth = len(combo["path"])
+    desktop.click_path(actor, combo["path"])
+    # The popup menu is the combo's accessible child
+    # (gtk_combo_box_accessible_ref_child) and a popup of the window.
+    desktop.await_state(label + "-menu", lambda: {"tree": desktop.tree(actor), "state": desktop.state()},
+        lambda data: any(n.get("role") == "menu" and len(n["path"]) > depth and n["path"][:depth] == combo["path"]
+                         for n in _visible(data["tree"]))
+        or any(row["id"] == actor["window_id"] and row.get("popups") for row in data["state"]["windows"]))
+    for key in _combo_keys(order, combo["name"], wanted):
+        desktop.keys(key)
+    return desktop.await_state(label, lambda: desktop.tree(actor),
+        lambda tree: any(n["path"] == combo["path"] and n.get("role") == "combo box" and n.get("name") == wanted
+                         for n in _visible(tree)))
+
+
+def _topmost(nodes):
+    """The one node drawn above all others in `nodes`."""
+    placed = sorted((n for n in nodes if n.get("bounds")), key=lambda n: n["bounds"][1])
+    _require(len(placed) == len(nodes) and placed and (len(placed) == 1 or placed[0]["bounds"][1] < placed[1]["bounds"][1]),
+             "topmost native control is missing, unplaced or ambiguous")
+    return placed[0]
+
+
+def _volume_grid(tree):
+    """The Disks volume map's accessible.
+
+    GduVolumeGrid draws its elements itself; its only accessible is a
+    childless panel named "Volumes Grid" (gduvolumegrid.c
+    gdu_volume_grid_constructed), renamed to the selected element's text
+    on every selection (gdu_volume_grid_set_accessible_name_for_grid_element):
+    "<label>\\nPartition 1\\n134 MB Ext4" for a filesystem
+    (grid_element_set_details_for_device), "Free Space\\n<size>" for
+    unallocated space (grid_element_set_details).
+    """
+    grids = [n for n in _visible(tree) if n.get("role") == "panel" and n.get("name")
+             and not any(len(c["path"]) > len(n["path"]) and c["path"][:len(n["path"])] == n["path"]
+                         for c in tree["nodes"])]
+    _require(len(grids) == 1, "Disks volume grid is missing or ambiguous")
+    return grids[0]
+
+
+def _grid_walker(first_line, press):
+    """A tree predicate stepping the focused volume grid until `first_line` heads its name.
+
+    Left/Right select the neighbouring element and rename the grid
+    (gduvolumegrid.c gdu_volume_grid_key_press_event); at an end they change
+    nothing. A key goes once the previous one renamed the grid, or left it
+    unchanged for _GRID_SETTLE seconds, so no element is stepped over unseen.
+    """
+    keys = list(_GRID_WALK)
+    last = {"name": None, "at": None}
+
+    def reached(tree):
+        grid = _volume_grid(tree)
+        name = grid["name"]
+        if name.split("\n")[0] == first_line:
+            return True
+        now = time.monotonic()
+        if not grid.get("focused") or not (last["at"] is None or name != last["name"]
+                                           or now - last["at"] >= _GRID_SETTLE):
+            return False
+        _require(bool(keys), "Disks volume grid holds no element headed " + repr(first_line))
+        press(keys.pop(0))
+        last.update(name=name, at=now)
+        return False
+    return reached
+
+
 def _disks(desktop):
     fixture = desktop.guest("system", "disk-prepare")
     actor = desktop.start("org.gnome.DiskUtility", "Disks")
     evidence = {"fixture": fixture}
-    device = fixture["before"]["device"]
 
     def select_disposable(current):
-        tree = desktop.tree(current)
-        rows = [n for n in _visible(tree) if n.get("role") in ("table cell", "list item")]
-        candidates = [n for n in rows if device in n.get("name", "")]
-        if not candidates:
-            candidates = [n for n in rows if _display_size_matches(n.get("name", ""), int(fixture["before"]["disk"]["size"]))]
-        _require(len(candidates) == 1, "native Disks cannot uniquely select the disposable device")
-        desktop.click_path(current, candidates[0]["path"])
-        tree = desktop.tree(current)
-        if fixture["before"]["serial"] not in _content_strings(tree):
-            _click(desktop, current, "Drive Information", roles=("push button", "button"))
-            tree = _await_text(desktop, current, "disks-selected-serial", fixture["before"]["serial"])
-            desktop.keys("esc")
-        _require(fixture["before"]["serial"] in _content_strings(tree), "native selected device serial differs from admitted removable fixture")
-        return tree
+        # A drive row reads "<description>\n<vendor model>" (gdudevicetreemodel.c
+        # update_drive), a removable drive's description "<size> Drive"
+        # (udisks udisksobjectinfo.c): no /dev path, so the size picks it.
+        size = int(fixture["before"]["disk"]["size"])
+        rows = [n for n in _visible(desktop.tree(current)) if n.get("role") in ("table cell", "list item")
+                and _display_size_matches(n.get("name", ""), size)]
+        _require(len(rows) == 1, "native Disks cannot uniquely select the disposable device")
+        desktop.click_path(current, rows[0]["path"])
+        # The drive pane shows the selected drive's serial (gduwindow.c
+        # update_device_page_for_drive: devtab-drive-serial-number-value-label).
+        return _await_text(desktop, current, "disks-selected-serial", fixture["before"]["serial"])
+
+    def select_volume(current, first_line):
+        # A press selects the element under the pointer and focuses the grid
+        # (gdu_volume_grid_button_press_event); arrow keys walk from there.
+        desktop.click_at(current, _volume_grid(desktop.tree(current))["path"], 0.05, 0.5)
+        desktop.await_state("disks-volume-grid-focused", lambda: desktop.tree(current),
+                            lambda tree: bool(_volume_grid(tree).get("focused")))
+        return desktop.await_state("disks-volume-" + first_line.lower().replace(" ", "-"), lambda: desktop.tree(current),
+                                   _grid_walker(first_line, desktop.keys), timeout=30)
+
+    def windows_over(current):
+        return [row for row in desktop.state()["windows"]
+                if row["parent_window_id"] == current["window_id"] and row["app_id"] == current["id"]]
+
+    def gone(window, label):
+        desktop.await_state(label, desktop.state,
+                            lambda state: not any(row["id"] == window["window_id"] for row in state["windows"]))
 
     def format_dialog():
-        _click(desktop, actor, "Drive Options", "Drive options", roles=("push button", "button", "toggle button"))
-        _click(desktop, actor, "Format Disk…", "Format Disk...", roles=("menu item", "push button", "button"))
-        tree = desktop.tree(actor)
-        combos = [n for n in _visible(tree) if n.get("role") == "combo box" and n.get("name") == "Partitioning"]
-        if combos:
-            _require(len(combos) == 1, "partition-table selector is ambiguous")
-            desktop.click_path(actor, combos[0]["path"])
-            tree = desktop.tree(actor)
-        for role in ("menu item", "radio button", "check box", "label"):
-            options = [n for n in _visible(tree) if "GPT" in n.get("name", "") and n.get("role") == role]
-            if options:
-                _require(len(options) == 1, "native GPT choice is ambiguous")
-                desktop.click_path(actor, options[0]["path"])
-                break
-        else:
-            raise RuntimeError("native Disks does not expose supported GPT partitioning")
+        # Ctrl+D is win.format-disk's accelerator (gduapplication.c
+        # gdu_application_startup); Drive Options is an icon-only menu button
+        # (disks.ui drive-menu-button: view-more-symbolic), which
+        # gtkimageaccessible.c name_from_icon_name leaves unnamed. The dialog
+        # is its own toplevel transient for the window
+        # (gduformatdiskdialog.c gdu_format_disk_dialog_show).
+        desktop.select(actor)
+        desktop.keys("ctrl", "d")
+        dialog = desktop.transient(actor, "disks-format-disk-dialog")
+        _await_text(desktop, dialog, "disks-format-disk-partitioning", "Partitioning")
+        # Removable drives under 2 TB default to MBR
+        # (populate_partitioning_combobox), so GPT is chosen in the menu.
+        evidence.setdefault("gpt_choices", []).append(
+            _choose_combo(desktop, dialog, _PARTITIONING, "gpt", "disks-format-disk-gpt"))
+        return dialog
+
+    def confirm_format(dialog, answer):
+        _click(desktop, dialog, "Format…", roles=("push button",))
+        # format_disk_dialog_response_cb hides the dialog, then asks through
+        # a GtkMessageDialog transient for the main window
+        # (gduutils.c gdu_utils_show_confirmation).
+        gone(dialog, "disks-format-disk-dialog-hidden")
+        confirm = desktop.transient(actor, "disks-format-confirmation")
+        _await_text(desktop, confirm, "disks-format-confirmation-question", "Are you sure you want to format the disk?")
+        _click(desktop, confirm, answer, roles=("push button",))
+        gone(confirm, "disks-format-confirmation-answered")
 
     def filesystem(state):
         matches = [n for n in state["filesystems"] if n.get("fstype") == "ext4" and n.get("label") == fixture["label"]]
@@ -505,17 +621,22 @@ def _disks(desktop):
         _require(state["unallocated_mib_sha256"] == fixture["before"]["unallocated_mib_sha256"], "native operation changed unallocated block control")
         return fs
 
+    # Mount and Unmount act on the grid's selected volume from the icon-only
+    # volume toolbar (disks.ui toolbutton-mount, toolbutton-unmount). GTK 3
+    # names such a button by its image (gtkbuttonaccessible.c
+    # gtk_button_accessible_get_name), and media-playback-start/-stop read
+    # "Play"/"Stop" (gtkimageaccessible.c name_from_icon_name).
     def mount(current):
-        _row_control(desktop, current, fixture["label"], "Partition Options")
-        _click(desktop, current, "Mount", roles=("menu item",))
+        select_volume(current, fixture["label"])
+        _click(desktop, current, "Play", roles=("push button",))
         state = desktop.await_state("disks-native-mount", lambda: desktop.guest("system", "disk-read"),
                                     lambda data: bool(data["mounted"]))
         _await_text(desktop, current, "disks-native-mounted-path", state["mounted"][0])
         return state
 
     def unmount(current):
-        _row_control(desktop, current, fixture["label"], "Partition Options")
-        _click(desktop, current, "Unmount", roles=("menu item",))
+        select_volume(current, fixture["label"])
+        _click(desktop, current, "Stop", roles=("push button",))
         return desktop.await_state("disks-native-unmount", lambda: desktop.guest("system", "disk-read"), lambda state: not state["mounted"])
 
     def payload_matches(state, raw=False):
@@ -524,55 +645,53 @@ def _disks(desktop):
 
     evidence["selected_device"] = select_disposable(actor)
     evidence["actual_active_allow_inactive_deny_policy"] = desktop.guest("system", "disk-policy", actor=actor)
-    format_dialog()
-    _click(desktop, actor, "Format", "Format…", roles=("push button", "button"))
-    _click(desktop, actor, "Cancel", roles=("push button", "button"))
+    confirm_format(format_dialog(), "Cancel")
+    # A cancelled confirmation destroys the Format Disk dialog too
+    # (format_disk_dialog_response_cb), so nothing of Disks stays open over it.
+    _require(not windows_over(actor), "cancelled destructive confirmation left a Disks dialog open")
     denied = desktop.guest("system", "disk-read")
     _require(denied["device_sha256"] == fixture["before"]["device_sha256"] and not denied["mounted"], "cancelled destructive confirmation changed disposable storage")
     evidence["cancelled_destructive_consent"] = denied
-    # The original format dialog survives a rejected destructive confirmation.
-    _click(desktop, actor, "Format", "Format…", roles=("push button", "button"))
-    _click(desktop, actor, "Format", roles=("push button", "button"))
+    confirm_format(format_dialog(), "Format")
     evidence["native_gpt_format"] = desktop.await_state("disks-native-gpt-format", lambda: desktop.guest("system", "disk-read"),
         lambda state: state["disk"].get("pttype") == "gpt" and state["device_sha256"] != fixture["before"]["device_sha256"])
-    _click(desktop, actor, "Create partition in unallocated space", "Create Partition", "Create partition", roles=("push button", "button"))
-    # Select the real Units popover's MB option, then physically edit its spin row.
-    unit_nodes = [n for n in _visible(desktop.tree(actor)) if n.get("role") == "combo box" and n.get("name") in ("Units", "Unit")]
-    if unit_nodes:
-        _require(len(unit_nodes) == 1, "native partition units control is ambiguous")
-        desktop.click_path(actor, unit_nodes[0]["path"])
-    else:
-        _click(desktop, actor, "Units", roles=("label",))
-    option_tree = desktop.tree(actor)
-    options = [n for n in _visible(option_tree) if n.get("name") == "MB" and n.get("role") in ("menu item", "list item")]
-    if not options:
-        lists = [n for n in _visible(option_tree) if n.get("role") in ("list", "menu") and
-                 all(any(c.get("name") == unit and c["path"][:len(n["path"])] == n["path"] for c in _visible(option_tree))
-                     for unit in ("MB", "GB", "MiB"))]
-        _require(len(lists) == 1, "cannot identify real units option list")
-        options = [n for n in _visible(option_tree) if n.get("name") == "MB" and n["path"][:len(lists[0]["path"])] == lists[0]["path"]]
-    _require(len(options) == 1, "native MB partition-size unit is missing/ambiguous")
-    desktop.click_path(actor, options[0]["path"])
-    size = _node(desktop, actor, ("Partition Size", "Partition size"), ("spin button",))
-    desktop.click_path(actor, size["path"])
+    # The partition-create button (toolbutton-partition-create, list-add)
+    # reads "Add" and shows while unallocated space is selected.
+    select_volume(actor, "Free Space")
+    _click(desktop, actor, "Add", roles=("push button",))
+    create = desktop.transient(actor, "disks-create-partition-dialog")
+    desktop.await_state("disks-create-partition-page", lambda: desktop.tree(create),
+                        lambda tree: any(n.get("role") == "spin button" for n in _visible(tree)))
+    # The size unit is a GtkComboBoxText named by its active text, MB for
+    # any 10 MB..10 GB space (gduutils.c gdu_utils_get_default_unit); the
+    # partition size is a mnemonic-labelled spin, unnamed, above the Free
+    # Space Following spin (create-partition-page.ui).
+    evidence["size_unit"] = _choose_combo(desktop, create, _SIZE_UNITS, "MB", "disks-partition-size-unit")
+    size = _topmost([n for n in _visible(desktop.tree(create)) if n.get("role") == "spin button"])
+    desktop.click_path(create, size["path"])
     desktop.keys("ctrl", "a")
     desktop.type_ascii("128")
     desktop.keys("tab")
-    _click(desktop, actor, "Next", roles=("push button", "button"))
-    name = _node(desktop, actor, ("Volume Name", "Volume name"), ("text", "entry"))
-    desktop.click_path(actor, name["path"])
-    evidence["ime"] = desktop.ime(actor, name.get("name", ""), field_path=name["path"])
-    _write_entry(desktop, actor, _focused_entry(desktop, actor), fixture["label"])
-    evidence["volume_label_clipboard"] = _copy_entry(desktop, actor, fixture["label"])
-    for role in ("radio button", "check box", "label"):
-        types = [n for n in _visible(desktop.tree(actor)) if "ext4" in n.get("name", "").lower() and n.get("role") == role]
-        if types:
-            _require(len(types) == 1, "native Ext4 filesystem choice is ambiguous")
-            desktop.click_path(actor, types[0]["path"])
-            break
-    else:
-        raise RuntimeError("native Ext4 format option missing")
-    _click(desktop, actor, "Create", roles=("push button", "button"))
+    desktop.await_state("disks-partition-size-128", lambda: desktop.tree(create),
+        lambda tree: any(n["path"] == size["path"] and re.fullmatch(r"128(?:[.,]0*)?", n.get("text") or "")
+                         for n in tree["nodes"]))
+    _click(desktop, create, "Next", roles=("push button",))
+    # The Format Volume page's name entry is mnemonic-labelled, unnamed
+    # (create-filesystem-page.ui name_entry), and the page's only text field.
+    def name_entries(tree):
+        return [n for n in _visible(tree) if n.get("editable") and n.get("role") in ("text", "entry")]
+    page = desktop.await_state("disks-format-volume-page", lambda: desktop.tree(create),
+                               lambda tree: len(name_entries(tree)) == 1)
+    name = name_entries(page)[0]
+    evidence["ime"] = desktop.ime(create, name.get("name", ""), field_path=name["path"])
+    _write_entry(desktop, create, _focused_entry(desktop, create), fixture["label"])
+    evidence["volume_label_clipboard"] = _copy_entry(desktop, create, fixture["label"])
+    types = [n for n in _visible(desktop.tree(create)) if "ext4" in n.get("name", "").lower() and n.get("role") == "radio button"]
+    _require(len(types) == 1, "native Ext4 filesystem choice is missing or ambiguous")
+    desktop.click_path(create, types[0]["path"])
+    desktop.await_state("disks-ext4-chosen", lambda: desktop.tree(create),
+        lambda tree: any(n["path"] == types[0]["path"] and n.get("checked") for n in tree["nodes"]))
+    _click(desktop, create, "Create", roles=("push button",))
     formatted = desktop.await_state("disks-native-ext4-create", lambda: desktop.guest("system", "disk-read"), lambda state: filesystem(state) is not None, timeout=30)
     fs_identity = filesystem(formatted)
     _require(bool(fs_identity.get("uuid")), "native formatted filesystem lacks actual persistent UUID")
@@ -613,6 +732,9 @@ def _disks(desktop):
 
     def restart_probe(current, phase):
         selected = select_disposable(current)
+        # The restarted grid selects its first element; the label shows once
+        # the filesystem is the selected volume.
+        select_volume(current, fixture["label"])
         data = probe(current, phase)
         data["selected_serial"] = selected
         mount(current)
