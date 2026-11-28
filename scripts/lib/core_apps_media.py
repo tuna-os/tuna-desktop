@@ -641,7 +641,18 @@ def _scanner_ime(d, actor):
     enabled = _focus_preference(d, actor,
         lambda n: n["role"] == "switch" and under(n, "Enable Postprocessing"),
         "Enable Postprocessing")
-    _require(not enabled["checked"], "scanner postprocessing UI differs from its actual settings")
+    # Simple Scan 50 restores this switch with gtk_switch_set_state() alone
+    # (preferences-dialog.vala), keeping the .ui's active=True, which AT-SPI
+    # reports as checked while the stored setting (False, required above)
+    # keeps postprocessing off. Space flips :active, and each flip's
+    # state-set handler writes postproc-enabled: a checked switch turns off
+    # first, then on.
+    if enabled["checked"]:
+        d.keys("spc")
+        d.await_state("scanner-postprocessing-switch-off", lambda: d.tree(actor),
+            lambda t: any(n["path"] == enabled["path"] and not n["checked"] for n in _nodes(t)))
+        _require(d.guest("media", "scanner-preferences")["postproc-enabled"] is False,
+                 "turning the postprocessing switch off enabled postprocessing")
     d.keys("spc")
     try:
         entry = _focus_preference(d, actor,
