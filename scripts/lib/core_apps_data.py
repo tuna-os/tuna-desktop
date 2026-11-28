@@ -881,9 +881,12 @@ def _contact_new(desktop, actor, name, cancel=False, use_ime=False):
 
 
 def _contact_select(desktop, actor, name):
-    search = field(desktop, actor, "Search contacts")
+    # The filter entry is named only by its placeholder "Search contacts"
+    # (contacts-main-window.blp), which GTK does not expose as its name; it
+    # is the window's one editable field outside the contact editor.
+    search = field(desktop, actor)
     desktop.click_path(actor, search["path"])
-    edit(desktop, actor, name, "Search contacts")
+    edit(desktop, actor, name)
     def result_labels(row):
         return [n for n in visible(row) if n["name"] == name and n["role"] == "label" and any(
             parent["role"] in ("list item", "row") and n["path"][:len(parent["path"])] == parent["path"]
@@ -957,7 +960,7 @@ def _contacts(desktop):
     evidence["default_import_cancel"] = _default_import_cancel(desktop, actor, "data/contacts-export.vcf",
                                                                kind, edited, source_uid, record["uid"])
     # Clear the actual search filter before attempting a new person.
-    edit(desktop, actor, "", "Search contacts")
+    edit(desktop, actor, "")
     evidence["service_fault"] = desktop.guest("data", "service-down", kind=kind)
     blocked = "Unavailable Contact " + desktop.nonce
     try:
