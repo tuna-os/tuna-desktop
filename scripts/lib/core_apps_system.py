@@ -176,6 +176,31 @@ def _record(desktop, actor, operation, evidence):
     return desktop.result(actor, operation, evidence, **extras)
 
 
+def _deny_shortcut_inhibit(desktop, actor, name):
+    """Answer the shell's shortcuts-inhibit prompt for `actor` with Deny.
+
+    gtk-vnc grabs the keyboard when its display takes focus, and GTK 3's
+    Wayland seat grab asks the compositor to inhibit its shortcuts. Like
+    GNOME 51's InhibitShortcutsDialog, the shell first asks in an overlay
+    that holds the keyboard until answered (run 46166901130: the typed
+    command never reached the remote session). Deny keeps the desktop's
+    shortcuts (the cross-cut locks with Super+L) while the display keeps
+    ordinary keyboard focus. The shell stores the verdict, so later grabs
+    are answered without a prompt.
+    """
+    shell = desktop.shell_actor()
+    prompt = desktop.await_state("shortcut-inhibit-consent", lambda: desktop.tree(shell),
+        lambda tree: any(n.get("name") == "Deny" and n.get("sensitive") for n in _visible(tree)))
+    _require("Allow " + name + " to inhibit shortcuts?" in _strings(prompt),
+             "shortcut inhibit consent belongs to a different app")
+    deny = _node(desktop, shell, "Deny", roles=("push button", "button"))
+    desktop.press(shell, deny["name"], deny["role"])
+    answered = desktop.await_state("shortcut-inhibit-denied", desktop.state,
+        lambda state: not any(row["namespace"] == "tuna-shortcut-consent" for row in state["layers"])
+        and (state.get("native_keyboard_focus") or {}).get("client_pid") == actor["pid"])
+    return {"prompt": prompt, "answer": "Deny", "after": answered}
+
+
 def _connections(desktop):
     endpoint = desktop.guest("system", "remote-prepare")
     actor = desktop.start("org.gnome.Connections", "Connections")
@@ -253,6 +278,10 @@ def _connections(desktop):
     _require(denied["result"] is None, "wrong-auth control unexpectedly executed remote command")
     evidence["wrong_auth_backend"] = denied
     reopen(actor)
+    remote_focus(actor)
+    evidence["shortcut_consent"] = _deny_shortcut_inhibit(desktop, actor, "Connections")
+    # The prompt may have held the keyboard before the click reached the
+    # display; focus it again (the stored verdict answers its next grab).
     remote_focus(actor)
     command = "printf '%s\\n' " + shlex.quote(endpoint["token"]) + " > " + shlex.quote(endpoint["output"]) + "; cat " + shlex.quote(endpoint["output"])
     desktop.type_ascii(command)

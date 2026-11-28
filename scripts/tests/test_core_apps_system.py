@@ -310,5 +310,61 @@ class RfbSocketAuthorityControls(unittest.TestCase):
         self.assertEqual(guest._rfb_sockets(context, self.process, False)["rows"], [])
 
 
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import core_apps_system  # noqa: E402
+
+
+class ShortcutConsentControls(unittest.TestCase):
+    """The host answers the shell's inhibit prompt through its own Deny."""
+
+    def desktop(self, title, states):
+        shell = {"id": "tuna-shell-gtk", "kind": "shell"}
+        prompt = {"nodes": [
+            {"name": "Allow inhibiting shortcuts", "role": "frame", "path": [0], "showing": True},
+            {"name": title, "role": "label", "path": [0, 0], "showing": True},
+            {"name": "Deny", "role": "push button", "path": [0, 1], "showing": True, "sensitive": True},
+            {"name": "Allow", "role": "push button", "path": [0, 2], "showing": True, "sensitive": True}]}
+        trees = [{"nodes": []}, prompt]
+        pressed = []
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        desktop = SimpleNamespace(
+            shell_actor=lambda: shell,
+            tree=lambda actor: trees.pop(0) if len(trees) > 1 else trees[0],
+            press=lambda actor, name, role=None: pressed.append((actor["id"], name, role)),
+            state=lambda: states.pop(0) if len(states) > 1 else states[0],
+            await_state=await_state)
+        return desktop, pressed
+
+    @staticmethod
+    def state(layer, pid):
+        layers = [{"namespace": "tuna-panel"}] + ([{"namespace": "tuna-shortcut-consent"}] if layer else [])
+        return {"layers": layers, "native_keyboard_focus": {"client_pid": pid}}
+
+    def test_deny_is_pressed_and_focus_returns_to_the_app(self):
+        desktop, pressed = self.desktop("Allow Connections to inhibit shortcuts?",
+                                        [self.state(True, 1), self.state(False, 42)])
+        result = core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections")
+        self.assertEqual(pressed, [("tuna-shell-gtk", "Deny", "push button")])
+        self.assertEqual(result["answer"], "Deny")
+
+    def test_a_prompt_for_another_app_is_not_answered(self):
+        desktop, pressed = self.desktop("Allow Boxes to inhibit shortcuts?", [self.state(False, 42)])
+        with self.assertRaisesRegex(RuntimeError, "different app"):
+            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections")
+        self.assertEqual(pressed, [])
+
+    def test_a_prompt_left_holding_the_keyboard_fails(self):
+        desktop, _ = self.desktop("Allow Connections to inhibit shortcuts?", [self.state(True, 1)])
+        with self.assertRaisesRegex(TimeoutError, "shortcut-inhibit-denied"):
+            core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections")
+
+
 if __name__ == "__main__":
     unittest.main()
