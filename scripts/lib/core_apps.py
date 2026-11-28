@@ -486,14 +486,14 @@ class Desktop(NativeDesktop):
     def click_path(self, actor, path):
         return self.click_at(actor, path, 0.5, 0.5)
 
-    def click_at(self, actor, path, x_fraction, y_fraction):
+    def click_at(self, actor, path, x_fraction, y_fraction, button='left'):
         if not (0 < x_fraction < 1 and 0 < y_fraction < 1):
             raise ValueError('actual point must lie strictly inside the observed widget')
         tree = self.tree(actor)
         found = [node for node in tree['nodes'] if node['path'] == list(path)]
         if len(found) != 1 or not found[0]['showing'] or not found[0]['sensitive']:
             raise RuntimeError('actual pointer target no longer showing/sensitive')
-        return self._point(actor, tree, found[0], x_fraction, y_fraction)
+        return self._point(actor, tree, found[0], x_fraction, y_fraction, button)
 
     def _move_to(self, actor, tree, node, fx, fy):
         bounds = node['bounds']
@@ -515,14 +515,18 @@ class Desktop(NativeDesktop):
             {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (self.height - 1))}}])
         return x, y, selected
 
-    def _point(self, actor, tree, node, fx, fy):
+    def _point(self, actor, tree, node, fx, fy, button='left'):
+        # QMP InputButton: 'right' is the secondary button that opens
+        # context menus (GDK_BUTTON_SECONDARY).
+        if button not in ('left', 'right'):
+            raise ValueError('unsupported actual pointer button')
         x, y, selected = self._move_to(actor, tree, node, fx, fy)
         # Separate transactions avoid the observed PS/2/tablet old-position race.
         time.sleep(0.08)
-        self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': True, 'button': 'left'}}])
+        self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': True, 'button': button}}])
         time.sleep(0.08)
-        self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': False, 'button': 'left'}}])
-        return {'actor': actor, 'node': node, 'point': [x, y], 'mouse': selected}
+        self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': False, 'button': button}}])
+        return {'actor': actor, 'node': node, 'point': [x, y], 'mouse': selected, 'button': button}
 
     def rest_pointer(self, actor, tree, node):
         """Move the real pointer onto an observed widget's center, unpressed."""

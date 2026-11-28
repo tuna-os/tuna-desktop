@@ -381,5 +381,69 @@ class ShortcutConsentControls(unittest.TestCase):
         self.assertEqual(pressed, [("tuna-shell-gtk", "Deny", "push button")])
 
 
+class MonitorProcessRowControls(unittest.TestCase):
+    """System Monitor's GtkTreeView rows are located under the Name header."""
+
+    @staticmethod
+    def tree(header=(12, 0, 300, 30), view=(12, 100, 600, 400), name_on_button=True, extra=()):
+        nodes = [
+            {"name": "", "role": "panel", "path": [0, 4], "showing": True, "bounds": list(view)},
+            {"name": "Name" if name_on_button else "", "role": "push button", "path": [0, 4, 0],
+             "showing": True, "bounds": [view[0] + header[0] - 12, view[1] + header[1], header[2], header[3]]},
+            {"name": "", "role": "panel", "path": [0, 4, 0, 0], "showing": True, "bounds": None},
+            {"name": "Name", "role": "label", "path": [0, 4, 0, 0, 0], "showing": True, "bounds": None},
+            {"name": "CPU 3 %", "role": "push button", "path": [0, 4, 1], "showing": True,
+             "bounds": [view[0] + 300, view[1], 100, header[3]]},
+        ]
+        return {"nodes": nodes + list(extra)}
+
+    def test_point_lies_in_first_row_below_the_name_header(self):
+        view, fx, fy = core_apps_system._first_process_row(self.tree())
+        self.assertEqual(view["path"], [0, 4])
+        self.assertAlmostEqual(12 + 600 * fx, 12 + 150)
+        self.assertAlmostEqual(100 + 400 * fy, 100 + 30 + 6)
+
+    def test_nameless_header_button_is_found_through_its_title_label(self):
+        view, _, fy = core_apps_system._first_process_row(self.tree(name_on_button=False))
+        self.assertEqual(view["path"], [0, 4])
+        self.assertAlmostEqual(400 * fy, 36)
+
+    def test_header_scrolled_past_the_view_edge_uses_its_visible_part(self):
+        _, fx, _ = core_apps_system._first_process_row(self.tree(header=(-188, 0, 300, 30)))
+        self.assertAlmostEqual(12 + 600 * fx, 12 + 50)
+
+    def test_second_name_header_is_ambiguous(self):
+        other = {"name": "Name", "role": "push button", "path": [1, 0], "showing": True, "bounds": [0, 0, 9, 9]}
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            core_apps_system._first_process_row(self.tree(extra=[other]))
+
+    def test_view_without_row_area_under_headers_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "no row area"):
+            core_apps_system._first_process_row(self.tree(view=(12, 100, 600, 33)))
+
+
+class SecondaryPointerControls(unittest.TestCase):
+    """A context-menu press is the real QMP secondary button, down then up."""
+
+    def press(self, button):
+        import core_apps
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        sent = []
+        desktop._move_to = lambda actor, tree, node, fx, fy: (10, 20, "tablet")
+        desktop.qmp = SimpleNamespace(cmd=lambda command, events: sent.append(events[0]["data"]))
+        with mock.patch.object(core_apps.time, "sleep", lambda seconds: None):
+            result = desktop._point({"id": "app"}, {"nodes": []}, {"path": [0]}, 0.5, 0.5, button)
+        return sent, result
+
+    def test_right_press_and_release(self):
+        sent, result = self.press("right")
+        self.assertEqual(sent, [{"down": True, "button": "right"}, {"down": False, "button": "right"}])
+        self.assertEqual(result["button"], "right")
+
+    def test_unknown_button_is_refused_before_any_input(self):
+        with self.assertRaises(ValueError):
+            self.press("middle")
+
+
 if __name__ == "__main__":
     unittest.main()

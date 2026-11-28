@@ -623,34 +623,111 @@ def _disks(desktop):
     return _record(desktop, actor, "serial-isolated-removable-native-format-data-mount-unmount", evidence)
 
 
+# Distance below the column headers at which a pointer press lands in the
+# first process row; any rendered row (icon and text cell) is taller.
+_FIRST_ROW_OFFSET = 6
+
+
+def _first_process_row(tree):
+    """The process table and the point fractions of its first row, under "Name".
+
+    gnome-system-monitor 51.1 lists processes in a GtkTreeView (proctable.cpp
+    proctable_new: gsm_tree_view_new), and GTK 4's GtkTreeView exposes no row
+    or cell accessibles (gtk/deprecated/gtktreeview.c), so a process row
+    cannot be named. Its column headers are real GtkButton children of the
+    view (gtktreeviewcolumn.c _gtk_tree_view_column_set_tree_view), each
+    allocated at the view's top with the header height
+    (_gtk_tree_view_column_allocate), and row 0 starts right below that
+    height (gtktreeview.c gtk_tree_view_convert_widget_to_bin_window_coords).
+    """
+    by_path = {tuple(node["path"]): node for node in tree["nodes"]}
+    headers = {}
+    for node in _visible(tree):
+        if node.get("name") != "Name":
+            continue
+        for depth in range(len(node["path"]), 0, -1):
+            owner = by_path.get(tuple(node["path"][:depth]))
+            if owner is not None and owner.get("role") in ("push button", "button"):
+                headers[tuple(owner["path"])] = owner
+                break
+    _require(len(headers) == 1, "System Monitor process table Name column header missing or ambiguous")
+    header = next(iter(headers.values()))
+    view = by_path.get(tuple(header["path"][:-1]))
+    _require(view is not None and view.get("showing") and view.get("bounds") and header.get("bounds"),
+             "System Monitor process table has no observable extents")
+    hx, hy, hw, hh = header["bounds"]
+    vx, vy, vw, vh = view["bounds"]
+    left, right = max(hx, vx), min(hx + hw, vx + vw)
+    y = hy + hh + _FIRST_ROW_OFFSET
+    _require(left < right and vy <= hy and y < vy + vh, "System Monitor process table shows no row area under its headers")
+    return view, ((left + right) / 2 - vx) / vw, (y - vy) / vh
+
+
 def _monitor(desktop):
     fixture = desktop.guest("system", "process-prepare")
     selected, negative = fixture["selected"], fixture["unselected"]
     _require(selected is not None and selected["nice"] == negative["nice"] == 0, "controlled process baseline invalid")
     actor = desktop.start("org.gnome.SystemMonitor", "System Monitor")
-    _click(desktop, actor, "Processes", roles=("page tab", "push button", "button"))
+    def table_shown(tree):
+        try:
+            return _first_process_row(tree) is not None
+        except RuntimeError:
+            return False
+    def processes_page(current):
+        # Alt+2 is the app's own accel for win.show-page('processes')
+        # (application.cpp); the page is up once its table header shows.
+        desktop.keys("alt", "2")
+        return desktop.await_state("monitor-processes-page", lambda: desktop.tree(current), table_shown)
+    processes_page(actor)
     evidence = {"processes": fixture, "ime": _ime_search(desktop, actor, selected["comm"])}
     evidence["search_clipboard"] = _copy_entry(desktop, actor, selected["comm"])
     def select_process(current):
+        # Rows have no accessibles (_first_process_row), so the search leaves
+        # the selected comm's row first and a real click selects it. The old
+        # "negative row hidden" read has no row to read; the End
+        # confirmation heading (end_dialog) and the guest effect reads
+        # prove that the GUI acted on the selected process alone.
+        processes_page(current)
         _search(desktop, current, selected["comm"])
-        tree = _await_text(desktop, current, "monitor-selected-real-process", selected["comm"])
-        _require(negative["comm"] not in _strings(tree), "System Monitor search shows unselected negative process")
-        cells = [n for n in _visible(tree) if n.get("name") == selected["comm"] and n.get("role") in ("table cell", "list item")]
-        _require(len(cells) == 1, "real selected process row missing or ambiguous")
-        desktop.click_path(current, cells[0]["path"])
-        return tree
-    select_process(actor)
-    desktop.keys("shift", "f10")
-    _click(desktop, actor, "Change Priority", roles=("menu item",))
+        view, fx, fy = _first_process_row(desktop.tree(current))
+        desktop.click_at(current, view["path"], fx, fy)
+        # A selection reveals the End Process action bar (interface.cpp
+        # update_sensitivity: proc_actionbar_revealer).
+        return desktop.await_state("monitor-selected-real-process", lambda: desktop.tree(current),
+            lambda tree: any(n.get("name") == "End Process…" and n.get("role") in ("push button", "button")
+                             and n.get("sensitive") for n in _visible(tree)))
+    def context_menu(current, item):
+        # Shift+F10 opens nothing: the process popover pops up only on a
+        # secondary press over a row (proctable.cpp cb_tree_button_pressed).
+        view, fx, fy = _first_process_row(desktop.tree(current))
+        desktop.click_at(current, view["path"], fx, fy, button="right")
+        desktop.await_state("monitor-process-context-menu", lambda: desktop.tree(current),
+            lambda tree: any(n.get("name") == item and n.get("role") == "menu item" for n in _visible(tree)))
+        _click(desktop, current, item, roles=("menu item",))
+    def end_dialog(current):
+        context_menu(current, "End…")
+        # A single selection names its process in the heading, more than one
+        # is counted (procdialogs.cpp procdialog_create_kill_dialog).
+        heading = "End " + selected["comm"] + "?"
+        dialog = _await_text(desktop, current, "monitor-end-selected-process-confirmation", heading)
+        _require(negative["comm"] not in _content_strings(dialog), "End confirmation includes unselected negative process")
+        return heading, dialog
+    evidence["selection"] = select_process(actor)
+    context_menu(actor, "Change Priority")
+    # The submenu slides in (gtkpopovermenu.c: SLIDE_LEFT_RIGHT stack); the
+    # main page's "End…" is unmapped, so absent, once the slide is done.
+    desktop.await_state("monitor-priority-submenu", lambda: desktop.tree(actor),
+        lambda tree: any(n.get("name") == "Very Low" for n in _visible(tree))
+        and not any(n.get("name") == "End…" for n in _visible(tree)))
     _click(desktop, actor, "Very Low", roles=("menu item", "radio menu item"))
     low = desktop.await_state("monitor-native-priority-change", lambda: desktop.guest("system", "process-read"),
         lambda state: state["selected"] is not None and state["selected"]["nice"] == 19)
     _require(low["unselected"]["nice"] == 0 and low["unselected"]["start_ticks"] == negative["start_ticks"], "selected GUI priority operation affected unselected control")
     evidence["priority"] = low
     select_process(actor)
-    desktop.keys("shift", "f10")
-    _click(desktop, actor, "End…", roles=("menu item",))
+    heading, evidence["cancel_confirmation"] = end_dialog(actor)
     _click(desktop, actor, "Cancel", roles=("push button", "button"))
+    _await_text(desktop, actor, "monitor-end-cancelled", heading, present=False)
     cancelled = desktop.guest("system", "process-read")
     _require(cancelled["selected"] is not None and cancelled["selected"]["start_ticks"] == selected["start_ticks"], "cancelled End Process terminated selected process")
     evidence["cancel_end"] = cancelled
@@ -662,11 +739,9 @@ def _monitor(desktop):
         _require(state["unselected"]["start_ticks"] == negative["start_ticks"] and state["unselected"]["nice"] == 0, "negative process changed")
         return {"gui": tree, "processes": state, "frame": desktop.observe("monitor-" + phase, current)}
     def restart_probe(current, phase):
-        _click(desktop, current, "Processes", roles=("page tab", "push button", "button"))
         data = probe(current, phase)
-        desktop.keys("shift", "f10")
-        _click(desktop, current, "End…", roles=("menu item",))
-        _click(desktop, current, "End Process", "End", roles=("push button", "button"))
+        _, data["end_confirmation"] = end_dialog(current)
+        _click(desktop, current, "End", roles=("push button", "button"))
         final = desktop.await_state("monitor-native-end-process", lambda: desktop.guest("system", "process-read"), lambda state: state["selected"] is None)
         _require(final["unselected"]["start_ticks"] == negative["start_ticks"], "native process termination affected unselected control")
         data["end_process"] = final
