@@ -151,10 +151,19 @@ class LabelledRow(unittest.TestCase):
             labelled_row(self.desktop(node('Search Result', 'label', [0, 2])),
                          {'id': 'org.gnome.Characters'}, 'Search Result')
 
-    def test_duplicate_label_fails(self):
+    def test_content_title_repeating_the_label_is_not_a_row(self):
+        # Run 46166901130: after restart the selected category's header
+        # title repeats "Recently Used" outside any row.
+        from core_apps_web import labelled_row
+        found = labelled_row(self.desktop(node('Recently Used', 'label', [0, 3])),
+                             {'id': 'org.gnome.Characters'}, 'Recently Used')
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_two_rows_holding_the_label_fail(self):
         from core_apps_web import labelled_row
         with self.assertRaises(RuntimeError):
-            labelled_row(self.desktop(node('Recently Used', 'label', [0, 3])),
+            labelled_row(self.desktop(node('', 'list item', [0, 1, 2]),
+                                      node('Recently Used', 'label', [0, 1, 2, 0, 0])),
                          {'id': 'org.gnome.Characters'}, 'Recently Used')
 
 

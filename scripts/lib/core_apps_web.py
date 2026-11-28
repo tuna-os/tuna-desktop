@@ -92,17 +92,19 @@ def press(desktop, actor, names, roles=None):
 
 
 def labelled_row(desktop, actor, label):
-    """The sensitive list row whose own content shows the unique `label`.
+    """The unique sensitive list row whose own content shows `label`.
 
     Characters 51's sidebar rows are nameless list items holding their
     category label (run 46133891606: "Recently Used" is a label child of
     an unnamed list item), so the row is found through the label it draws.
+    The selected category's title repeats the same label in the content
+    header, outside any row (run 46166901130, after restart), so only
+    labels inside a row count.
     """
-    tree = desktop.tree(actor)
-    shown = nodes(tree)
-    text = unique(tree, lambda n: n.get("name") == label and n.get("role") == "label", "label " + label)
+    shown = nodes(desktop.tree(actor))
+    texts = [n for n in shown if n.get("name") == label and n.get("role") == "label"]
     rows = [n for n in shown if n.get("role") in ("list item", "row") and n.get("sensitive")
-            and text["path"][:len(n["path"])] == n["path"]]
+            and any(text["path"][:len(n["path"])] == n["path"] for text in texts)]
     require(len(rows) == 1, f"expected one actual row holding {label}, observed {len(rows)}")
     return rows[0]
 
