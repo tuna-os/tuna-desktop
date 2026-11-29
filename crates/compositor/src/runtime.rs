@@ -1278,6 +1278,11 @@ impl Runtime {
     pub fn launch(
         session: &NestedSession,
     ) -> Result<(Self, EventLoop<'static, Self>), RuntimeError> {
+        // First: gsd-power, gsd-usb-protection and the portals ask for it
+        // while the outputs come up (login_screen_saver.rs).
+        if session.greeter {
+            crate::login_screen_saver::start();
+        }
         let display: Display<State> =
             Display::new().map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let dh = display.handle();

@@ -18,6 +18,9 @@
 //! login screen runs only what GNOME's has, and refuses the rest by not
 //! serving it at all (no bus name and no object), which is stricter than
 //! Mutter's inhibited sessions.
+//!
+//! The login screen alone also answers `org.gnome.ScreenSaver`, which a
+//! user session's shell owns (`login_screen_saver.rs`).
 
 /// One service (or helper process) of the compositor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

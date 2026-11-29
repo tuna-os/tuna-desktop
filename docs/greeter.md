@@ -385,6 +385,7 @@ name and no object, and each refusal is logged once at startup
 |---|---|---|
 | `org.gnome.Mutter.DisplayConfig`, `IdleMonitor`, `ServiceChannel`, `ColorManager`, `org.freedesktop.a11y.Manager` (KeyboardMonitor) | served | Mutter 51.1 serves them in every mode |
 | `org.gnome.Shell.Introspect`, `org.gnome.Shell.Screenshot` | served | gnome-shell keeps them, restricted to allowed callers (the compositor has equivalent caller checks) |
+| `org.gnome.ScreenSaver` | served: never active, `Lock` and `SetActive(true)` refused (`login_screen_saver.rs`) | gnome-shell's activatable service answers it there because the shell owns `org.gnome.Shell`, forwarding to its inactive screen shield; nothing owns `org.gnome.Shell` in Tuna's login session, so that service bails out and exits 0, and when it exits before its name request lands, dbus-broker keeps the activation pending (bus1/dbus-broker#209): gsd-power, gsd-usb-protection and xdg-desktop-portal-gtk's inhibit backend then waited 25 s, and the login screen with them |
 | `org.gnome.Mutter.ScreenCast`, `RemoteDesktop`, `InputCapture` | refused | gnome-shell inhibits remote access in a mode without `allowScreencast` (`main.js`); the `gdm` mode has none |
 | `org.gnome.SettingsDaemon.Color` | refused | GDM's login session starts no colour plugin |
 | `org.gnome.SessionManager` | refused | gnome-session (`--session gnome-login`) owns it |

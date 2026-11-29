@@ -121,9 +121,10 @@
 # the greeter, which runs with TUNA_SESSION_KIND=hardware against that bus:
 #   G-GREETER-SERVICES   the compositor owns exactly the gdm mode's session-bus
 #                        names (DisplayConfig, IdleMonitor, a11y.Manager,
-#                        ServiceChannel, ColorManager, Introspect, Screenshot;
-#                        no ScreenCast, RemoteDesktop, InputCapture,
-#                        SettingsDaemon.Color, SessionManager, IBus bridge)
+#                        ServiceChannel, ColorManager, Introspect, Screenshot,
+#                        and the login screen's ScreenSaver; no ScreenCast,
+#                        RemoteDesktop, InputCapture, SettingsDaemon.Color,
+#                        SessionManager, IBus bridge)
 #   G-GREETER-LOGO       banner text, banner file and logo follow
 #                        org.gnome.login-screen live (F-0-chrome.png)
 #   G-GREETER-INPUT-SOURCE localed's us,de make the compositor's keymap and
@@ -982,11 +983,26 @@ for name in org.gnome.Mutter.ScreenCast org.gnome.Mutter.RemoteDesktop org.gnome
     grep -qF "tuna-compositor: greeter: not serving $name (" "$LOG" ||
         fail G-GREETER-SERVICES "the compositor did not say it refuses $name"
 done
+# login_screen_saver.rs: the compositor itself answers org.gnome.ScreenSaver,
+# never active and without a lock, so no caller waits on gnome-shell's
+# bailing activatable service.
+saver_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetConnectionUnixProcessID org.gnome.ScreenSaver)" ||
+    fail G-GREETER-SERVICES "org.gnome.ScreenSaver is not served at the login screen"
+[ "$saver_pid" = "(uint32 $COMPOSITOR_PID,)" ] ||
+    fail G-GREETER-SERVICES "org.gnome.ScreenSaver is owned by $saver_pid, not the compositor ($COMPOSITOR_PID)"
+saver_active="$(gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.GetActive)"
+[ "$saver_active" = "(false,)" ] ||
+    fail G-GREETER-SERVICES "the login screen's GetActive answered $saver_active"
+! gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1 ||
+    fail G-GREETER-SERVICES "the login screen's org.gnome.ScreenSaver.Lock succeeded"
 pgrep -P "$COMPOSITOR_PID" -f tuna-ibus-bridge >/dev/null &&
     fail G-GREETER-SERVICES "tuna-ibus-bridge runs at the login screen"
 grep -qF "tuna-compositor: greeter: not serving tuna-ibus-bridge (" "$LOG" ||
     fail G-GREETER-SERVICES "the compositor did not say it starts no IBus bridge"
-pass G-GREETER-SERVICES "DisplayConfig, IdleMonitor, a11y.Manager, ServiceChannel, ColorManager, Introspect and Screenshot are owned; ScreenCast, RemoteDesktop, InputCapture, SettingsDaemon.Color and SessionManager are not, each refusal logged; no tuna-ibus-bridge"
+pass G-GREETER-SERVICES "DisplayConfig, IdleMonitor, a11y.Manager, ServiceChannel, ColorManager, Introspect and Screenshot are owned; the compositor answers org.gnome.ScreenSaver inactive and refuses Lock; ScreenCast, RemoteDesktop, InputCapture, SettingsDaemon.Color and SessionManager are not, each refusal logged; no tuna-ibus-bridge"
 
 CURRENT_GATE=G-GREETER-LOGO
 twait 0 "greeter logo path=" 5 >/dev/null || fail G-GREETER-LOGO "the greeter did not read the logo key"

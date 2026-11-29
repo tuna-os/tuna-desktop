@@ -5561,7 +5561,12 @@ class OrcaDepartureProbe(unittest.TestCase):
 
     def test_orca_departed_action_uses_the_departure_probe(self):
         source = LIFECYCLE_SOURCE.read_text()
-        self.assertIn('result = {"original_alive": alive, **orca_observation(session_settings=False)}', source)
+        self.assertIn('observed = orca_observation(session_settings=False)', source)
+        # Only a removed user runtime (and with it the user bus) stands in
+        # for an empty owner; a missing file while it exists still fails.
+        self.assertIn('if pathlib.Path(RUNTIME).is_dir():\n                raise\n'
+                      '            observed = {"owner": None, "runtime_removed": True}', source)
+        self.assertIn('result = {"original_alive": alive, **observed}', source)
 
 
 class VmSoak(unittest.TestCase):

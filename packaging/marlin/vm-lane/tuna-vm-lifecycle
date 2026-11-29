@@ -3301,7 +3301,16 @@ print(json.dumps(result))
         except (FileNotFoundError, ProcessLookupError):
             alive = False
         # Departure needs only the original process and the bus names.
-        result = {"original_alive": alive, **orca_observation(session_settings=False)}
+        # After logout, logind removes the user's runtime directory once its
+        # user manager stops (UserStopDelaySec, 10 s), and the user bus
+        # socket in it with that bus: no name can have an owner any more.
+        try:
+            observed = orca_observation(session_settings=False)
+        except FileNotFoundError:
+            if pathlib.Path(RUNTIME).is_dir():
+                raise
+            observed = {"owner": None, "runtime_removed": True}
+        result = {"original_alive": alive, **observed}
     elif action == "orca-read":
         try:
             result = orca_observation()
