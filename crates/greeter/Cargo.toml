@@ -27,7 +27,7 @@ tuna-osk = { path = "../osk", version = "0.1.0" }
 tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] }
 # libintl's bindtextdomain for gnome-shell's catalogs (i18n.rs); the C
 # library's own gettext, as freedesktop-desktop-entry already uses it.
-gettext-rs = { version = "0.8", features = ["gettext-system"] }
+gettext-rs = { version = "0.9", features = ["gettext-system"] }
 tuna-gdm = { path = "../gdm", version = "0.1.0" }
 # SSSD's CustomJSON auth-mechanisms requests and replies; serde for the
 # mechanisms in SSSD's order.
