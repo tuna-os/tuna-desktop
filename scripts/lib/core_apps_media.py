@@ -283,6 +283,8 @@ def _audio_service_cycle(d, actor, source, label, search):
         failed = _wait_text(d, actor, label + "-service-unavailable", title, timeout=30)
         disconnected = d.guest("media", "audio-service-observe", app=actor["id"],
                                pid=actor["pid"], start_ticks=actor["start_ticks"])
+        _require(disconnected["no_running_original_audio_stream"],
+                 "original app still has a running audio output during the claimed outage")
     finally:
         restored = d.guest("media", "audio-service", mode="restore")
     replacement = d.restart(actor, search)

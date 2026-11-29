@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import time
 import urllib.parse
 import wave
 
@@ -464,21 +465,36 @@ def _audio_service_observe(c, args):
              "audio loss consumer identity changed")
     unavailable = c.user(["pactl", "info"], check=False)
     _require(unavailable.returncode != 0, "owned Pulse outage unexpectedly became available")
-    graph = json.loads(c.user(["pw-dump"], timeout=5).stdout)
-    clients = {row["id"] for row in graph if row["type"] == "PipeWire:Interface:Client"
-               and str(row.get("info", {}).get("props", {}).get("application.process.id"))
-               == str(args["pid"])}
-    nodes = [row for row in graph if row["type"] == "PipeWire:Interface:Node"
-             and (row.get("info", {}).get("props", {}).get("client.id") in clients
-                  or str(row.get("info", {}).get("props", {}).get("application.process.id"))
-                  == str(args["pid"]))
-             and row.get("info", {}).get("props", {}).get("media.class") == "Stream/Output/Audio"]
-    _require(not any(row["info"]["state"] == "running" for row in nodes),
-             "original app still has a running audio output during the claimed outage")
+    def original_outputs():
+        graph = json.loads(c.user(["pw-dump"], timeout=5).stdout)
+        clients = {row["id"] for row in graph if row["type"] == "PipeWire:Interface:Client"
+                   and str(row.get("info", {}).get("props", {}).get("application.process.id"))
+                   == str(args["pid"])}
+        nodes = [row for row in graph if row["type"] == "PipeWire:Interface:Node"
+                 and (row.get("info", {}).get("props", {}).get("client.id") in clients
+                      or str(row.get("info", {}).get("props", {}).get("application.process.id"))
+                      == str(args["pid"]))
+                 and row.get("info", {}).get("props", {}).get("media.class") == "Stream/Output/Audio"]
+        return clients, nodes
+
+    # The daemon tears down a departed server's client nodes asynchronously,
+    # so the graph is sampled until the original app has no running output
+    # or the bound expires. Every sample is returned and the verdict is the
+    # host's, so a stream that survives the outage is retained evidence.
+    samples = []
+    deadline = time.monotonic() + 5
+    while True:
+        clients, nodes = original_outputs()
+        running = [row for row in nodes if row.get("info", {}).get("state") == "running"]
+        samples.append({"monotonic": time.monotonic(), "pipewire_client_ids": sorted(clients),
+                        "actual_original_output_nodes": nodes})
+        if not running or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
     return {"actor_pid": args["pid"], "start_ticks": str(args["start_ticks"]),
             "pulse_unavailable": {"returncode": unavailable.returncode, "stderr": unavailable.stderr},
             "actual_original_output_nodes": nodes, "pipewire_client_ids": sorted(clients),
-            "no_running_original_audio_stream": True}
+            "graph_samples": samples, "no_running_original_audio_stream": not running}
 
 
 def _scanner_preferences(c):
