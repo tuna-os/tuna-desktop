@@ -61,6 +61,16 @@ def _click(desktop, actor, *names, roles=None):
     return node
 
 
+def _click_described(desktop, actor, description):
+    """Click the one live button described by `description`: a GTK 3 tooltip
+    (gtkwidgetaccessible.c gtk_widget_accessible_get_description)."""
+    matches = [n for n in _visible(desktop.tree(actor)) if n.get("description") == description
+               and n.get("role") in ("push button", "button") and n.get("sensitive", True)]
+    _require(len(matches) == 1, "expected one live native control described " + repr(description) + "; found " + str(len(matches)))
+    desktop.click_path(actor, matches[0]["path"])
+    return matches[0]
+
+
 def _shown(desktop, actor, *names):
     return any(n.get("name") in names for n in _visible(desktop.tree(actor)))
 
@@ -735,14 +745,15 @@ def _disks(desktop):
         _require(state["unallocated_mib_sha256"] == fixture["before"]["unallocated_mib_sha256"], "native operation changed unallocated block control")
         return fs
 
-    # Mount and Unmount act on the grid's selected volume from the icon-only
-    # volume toolbar (disks.ui toolbutton-mount, toolbutton-unmount). GTK 3
-    # names such a button by its image (gtkbuttonaccessible.c
-    # gtk_button_accessible_get_name), and media-playback-start/-stop read
-    # "Play"/"Stop" (gtkimageaccessible.c name_from_icon_name).
+    # Mount, Unmount and Create Partition act on the grid's selected volume
+    # from the icon-only volume toolbar (disks.ui 46.1 toolbutton-mount,
+    # toolbutton-unmount, toolbutton-partition-create). Each holds its
+    # GtkImage as a child, not as its image property, which is all
+    # gtkbuttonaccessible.c gtk_button_accessible_get_name reads, so they are
+    # unnamed (run 46309595052); their tooltips describe them.
     def mount(current):
         select_volume(current, fixture["label"])
-        _click(desktop, current, "Play", roles=("push button", "button"))
+        _click_described(desktop, current, "Mount selected partition")
         state = desktop.await_state("disks-native-mount", lambda: desktop.guest("system", "disk-read"),
                                     lambda data: bool(data["mounted"]))
         _await_text(desktop, current, "disks-native-mounted-path", state["mounted"][0])
@@ -750,7 +761,7 @@ def _disks(desktop):
 
     def unmount(current):
         select_volume(current, fixture["label"])
-        _click(desktop, current, "Stop", roles=("push button", "button"))
+        _click_described(desktop, current, "Unmount selected partition")
         return desktop.await_state("disks-native-unmount", lambda: desktop.guest("system", "disk-read"), lambda state: not state["mounted"])
 
     def payload_matches(state, raw=False):
@@ -769,10 +780,8 @@ def _disks(desktop):
     confirm_format(format_dialog(), "Format")
     evidence["native_gpt_format"] = desktop.await_state("disks-native-gpt-format", lambda: desktop.guest("system", "disk-read"),
         lambda state: state["disk"].get("pttype") == "gpt" and state["device_sha256"] != fixture["before"]["device_sha256"])
-    # The partition-create button (toolbutton-partition-create, list-add)
-    # reads "Add" and shows while unallocated space is selected.
     select_volume(actor, "Free Space")
-    _click(desktop, actor, "Add", roles=("push button", "button"))
+    _click_described(desktop, actor, "Create partition in unallocated space")
     create = desktop.transient(actor, "disks-create-partition-dialog")
     desktop.await_state("disks-create-partition-page", lambda: desktop.tree(create),
                         lambda tree: any(n.get("role") == "spin button" for n in _visible(tree)))

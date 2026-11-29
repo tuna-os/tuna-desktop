@@ -341,8 +341,11 @@ def user_observe(operation, arguments):
             node.clear_cache()
             states = node.get_state_set()
             role = node.get_role_name()
+            # GTK 3 describes a widget by its tooltip (gtkwidgetaccessible.c
+            # gtk_widget_accessible_get_description): an icon-only button's
+            # only identity when its image is a child, not its image property.
             row = {'path': list(path), 'object_path': node.path, 'name': node.get_name(), 'role': role,
-                   'ancestors': ancestors, 'text': None, 'bounds': None}
+                   'description': node.get_description(), 'ancestors': ancestors, 'text': None, 'bounds': None}
             for key, state_type in (('showing', Atspi.StateType.SHOWING),
                                     ('focused', Atspi.StateType.FOCUSED),
                                     ('active', Atspi.StateType.ACTIVE),
