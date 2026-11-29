@@ -1384,6 +1384,18 @@ The partition, the per-leg share and the join verdict are covered by
 `scripts/tests/test_core_apps_legs.py`, and selection by
 `scripts/lib/ci-select-lanes-tests.py`; the split itself has not yet run in CI.
 
+Connections' clipboard is checked from local to remote only: the URI copied
+from its own entry must reach the VNC server's clipboard, which Connections
+forwards from its local clipboard (`vnc-connection.vala`
+`on_owner_change_cb` → `client_cut_text`). Copying remote text to the local
+clipboard is an upstream GNOME 51 gap, not a Tuna one. gtk-vnc 1.6.0
+negotiates the extended clipboard and, with clipboard sync off by default,
+drops inbound text in `vncdisplay.c` `on_clipboard_text_received`, while
+Connections 51 listens only to `vnc-server-cut-text`. The system leg
+therefore claims no remote → local copy, and it does not assert that the
+local clipboard stays unchanged, which would pin the upstream bug
+(parity-ledger row P-SY-15).
+
 
 ## Marlin VM lane
 

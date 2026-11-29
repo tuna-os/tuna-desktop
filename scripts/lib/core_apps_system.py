@@ -345,14 +345,19 @@ def _connections(desktop):
         desktop.observe("connections-remote-command-timeout", actor)
         raise
     evidence["typed_command"] = {"command": command, "readback": typed, "frame": desktop.observe("connections-remote-output", actor)}
-    copy_command = "printf %s " + shlex.quote(endpoint["token"]) + " | xclip -selection clipboard"
-    desktop.type_ascii(copy_command)
-    desktop.keys("ret")
-    remote_clip = desktop.await_state("connections-remote-clipboard", lambda: desktop.guest("system", "remote-read"),
-        lambda state: state["clipboard_status"]["returncode"] == 0 and state["clipboard"] == endpoint["token"])
-    local_clip = desktop.await_state("connections-local-clipboard", desktop.clipboard,
-        lambda state: base64.b64decode(state["base64"]).decode() == endpoint["token"])
-    evidence["clipboard"] = {"remote": remote_clip, "local": local_clip}
+    # Local → remote: the URI copied from Connections' own entry above is
+    # the local clipboard, and Connections forwards it to the server
+    # (vnc-connection.vala on_owner_change_cb → display.client_cut_text).
+    # Remote → local is not claimed: gtk-vnc 1.6.0 negotiates the extended
+    # clipboard and, with clipboard sync off by default, discards inbound
+    # text (vncdisplay.c on_clipboard_text_received), while Connections 51
+    # listens only to vnc-server-cut-text; GNOME itself does not deliver it.
+    local_source = desktop.clipboard()
+    _require(base64.b64decode(local_source["base64"]).decode() == endpoint["uri"],
+             "local clipboard no longer holds the URI copied from Connections")
+    remote_clip = desktop.await_state("connections-local-to-remote-clipboard", lambda: desktop.guest("system", "remote-read"),
+        lambda state: state["clipboard_status"]["returncode"] == 0 and state["clipboard"] == endpoint["uri"])
+    evidence["clipboard"] = {"local_source": local_source, "remote": remote_clip}
     _click(desktop, actor, "Disconnect", roles=("push button", "button"))
     evidence["disconnected_ui"] = _await_text(desktop, actor, "connections-disconnected-saved-endpoint", "127.0.0.1")
     evidence["disconnected_backend"] = desktop.await_state("connections-native-disconnect", lambda: desktop.guest("system", "remote-read"),
