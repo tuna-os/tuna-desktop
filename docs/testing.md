@@ -1413,6 +1413,22 @@ therefore claims no remote → local copy, and it does not assert that the
 local clipboard stays unchanged, which would pin the upstream bug
 (parity-ledger row P-SY-15).
 
+Software opens its `.flatpakref` fixture explicitly, not through the
+session's default handler. The Marlin image configures
+`io.github.kolunmi.Bazaar` as the default for `application/vnd.flatpak.ref`,
+a TunaOS image choice outside this repository, and Bazaar is not the app
+under test. The system leg records the default three ways (GIO's default for
+the file, `xdg-mime query default application/vnd.flatpak.ref`, and the
+`mimeapps.list` entry that configures it, by the XDG MIME Applications
+lookup order) and requires them to agree: the claim is that Tuna honours the
+image's configured default, not that Software is the default. It then opens
+the file with GNOME Software's own `.flatpakref` entry,
+`gnome-software-local-file-flatpak.desktop`
+(`Exec=gnome-software --local-filename %f`), via `gio launch`;
+`gs-application.c` hands `--local-filename` to the running Software's
+`filename` action, whose details page the install/update/remove journey
+continues from.
+
 
 ## Marlin VM lane
 

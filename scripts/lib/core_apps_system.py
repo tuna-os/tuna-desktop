@@ -406,9 +406,24 @@ def _software(desktop):
     evidence["ime"] = _ime_search(desktop, actor, args["app_id"])
     evidence["search_clipboard"] = _copy_entry(desktop, actor, args["app_id"])
     _await_text(desktop, actor, "software-real-appstream-result", "gitg", timeout=30)
-    evidence["native_flatpakref_handler"] = desktop.open_default(fixture["flatpakref"])
+    # The image configures its own .flatpakref default (Marlin: Bazaar), so
+    # the session's default is recorded as honouring that configuration and
+    # the file is opened in Software, the app under test, through Software's
+    # own .flatpakref entry (system.py _flatpakref_open).
+    default = desktop.guest("desktop", "default-handler", path=fixture["flatpakref"])
+    opened = desktop.guest("system", "flatpakref-open", **args)
+    _require(default["default_handler"] == opened["xdg_mime_default"] == opened["configured_default"]["desktop_id"],
+             "session .flatpakref default handler differs from the image's configured default")
+    evidence["flatpakref_default_handler"] = {"gio": default, "xdg_mime": opened["xdg_mime_default"],
+                                              "configured": opened["configured_default"],
+                                              "claim": "session honours the image's configured default; Software is not asserted as default"}
+    evidence["software_flatpakref_open"] = opened
     desktop.select(actor)
-    _await_text(desktop, actor, "software-user-install-detail", "Install")
+    # The details page appears once Software has resolved the ref against
+    # its remote: a temporary-installation transaction aborted when ready,
+    # then the remote ref fetched (gs-flatpak.c gs_flatpak_file_to_app_ref),
+    # both network round trips.
+    _await_text(desktop, actor, "software-user-install-detail", "Install", timeout=30)
     # Software's source selector must explicitly select the user installation.
     # The origin selector is a GtkMenuButton (gs-details-page.ui
     # origin_button): a button holding a same-named toggle, which is the

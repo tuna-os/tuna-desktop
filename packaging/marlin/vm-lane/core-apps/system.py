@@ -630,6 +630,102 @@ def _flatpak_old_baseline(context, arguments):
     return receipt
 
 
+_FLATPAKREF_MIME = "application/vnd.flatpak.ref"
+
+
+def _desktop_entry(path):
+    import configparser
+    parsed = configparser.ConfigParser(interpolation=None, strict=False)
+    parsed.optionxform = str
+    parsed.read(path, encoding="utf-8")
+    return dict(parsed["Desktop Entry"]) if parsed.has_section("Desktop Entry") else {}
+
+
+def _xdg_dirs(variable, default):
+    return [Path(value) for value in (os.environ.get(variable) or default).split(":") if value]
+
+
+def _configured_default(context, mime):
+    """The `mime` default that mimeapps.list configures for the session.
+
+    XDG MIME Applications spec lookup order: config home, config dirs,
+    data home, data dirs (each `<desktop>-mimeapps.list` before
+    `mimeapps.list`); in the first list naming `mime` under
+    [Default Applications], the first installed desktop id wins. Same
+    directories the user-side xdg-mime/GIO queries resolve with.
+    """
+    import configparser
+    desktops = [name.lower() for name in context.environment().get("XDG_CURRENT_DESKTOP", "").split(":") if name]
+    data = [context.home / ".local/share"] + _xdg_dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    lists = [context.home / ".config"] + _xdg_dirs("XDG_CONFIG_DIRS", "/etc/xdg") + [base / "applications" for base in data]
+    searched = []
+    for directory in lists:
+        for path in [directory / (desktop + "-mimeapps.list") for desktop in desktops] + [directory / "mimeapps.list"]:
+            if not path.is_file():
+                continue
+            parsed = configparser.ConfigParser(interpolation=None, strict=False)
+            parsed.optionxform = str
+            parsed.read(path, encoding="utf-8")
+            listed = [value for value in parsed.get("Default Applications", mime, fallback="").split(";") if value]
+            searched.append({"path": str(path), "listed": listed})
+            for desktop_id in listed:
+                entries = [base / "applications" / desktop_id for base in data if (base / "applications" / desktop_id).is_file()]
+                if entries:
+                    owner = context.command(["pacman", "-Qoq", str(path)], check=False).stdout.strip()
+                    return {"mime": mime, "desktop_id": desktop_id, "mimeapps": str(path), "mimeapps_sha256": _digest(path),
+                            "mimeapps_package": owner or None, "entry": str(entries[0]), "searched": searched}
+    raise RuntimeError("no mimeapps.list configures an installed default for " + mime)
+
+
+def _software_flatpakref_entry(context):
+    """GNOME Software's own desktop entry for opening a .flatpakref file.
+
+    gnome-software ships it beside org.gnome.Software.desktop
+    (src/gnome-software-local-file-flatpak.desktop.in: NoDisplay,
+    Exec=gnome-software --local-filename %f, MimeType with
+    application/vnd.flatpak.ref). gs-application.c handles --local-filename
+    by registering, which makes the running Software the primary, and
+    activating its "filename" action there (filename_activated →
+    gs_shell_show_local_file): the file's details page in that window.
+    """
+    import shlex
+    entries = []
+    for path in sorted(Path("/usr/share/applications").glob("*.desktop")):
+        entry = _desktop_entry(path)
+        if _FLATPAKREF_MIME in entry.get("MimeType", "").split(";"):
+            if context.command(["pacman", "-Qoq", str(path)], check=False).stdout.strip() == "gnome-software":
+                entries.append((path, entry))
+    _require(len(entries) == 1, "gnome-software must ship exactly one .flatpakref desktop entry")
+    path, entry = entries[0]
+    _require(path.stat().st_uid == 0 and not path.stat().st_mode & 0o022, "Software .flatpakref entry is not root-owned immutable")
+    _require(shlex.split(entry["Exec"]) == ["gnome-software", "--local-filename", "%f"],
+             "Software .flatpakref entry does not open the file in GNOME Software")
+    return {"desktop_file": str(path), "sha256": _digest(path), "entry": entry, "package": "gnome-software"}
+
+
+def _flatpakref_open(context, arguments):
+    """Record the session's .flatpakref default, then open the file in GNOME Software.
+
+    The image configures its own default .flatpakref handler (Marlin names
+    io.github.kolunmi.Bazaar); the claim is that the session honours that
+    configuration, not that Software is the default. Software is the app
+    under test, so the file goes to Software's own .flatpakref entry.
+    """
+    plan = _flatpak_plan(context, arguments)
+    _require(plan["stage"] == "history", "Software .flatpakref open requires original signed remote history")
+    query = context.user(["xdg-mime", "query", "default", _FLATPAKREF_MIME]).stdout.strip()
+    configured = _configured_default(context, _FLATPAKREF_MIME)
+    _require(query == configured["desktop_id"], "session .flatpakref default differs from the configured mimeapps default")
+    software = _software_flatpakref_entry(context)
+    launch = context.user(["gio", "launch", software["desktop_file"], plan["flatpakref"]])
+    receipt = {"flatpakref": plan["flatpakref"], "xdg_mime_default": query, "configured_default": configured,
+               "software_entry": software, "launch": {"argv": launch.args, "returncode": launch.returncode,
+                                                      "stdout": launch.stdout, "stderr": launch.stderr},
+               "identity": context.identity()}
+    context.save_control("system-software-flatpakref-open", receipt)
+    return receipt
+
+
 def _flatpak_read(context, arguments):
     app, branch, remote = _flatpak_configuration(context, arguments)
     plan = _flatpak_plan(context, arguments)
@@ -738,6 +834,8 @@ def dispatch(operation, arguments, context):
         return _flatpak_history_prepare(context, arguments)
     if operation == "flatpak-read":
         return _flatpak_read(context, arguments)
+    if operation == "flatpakref-open":
+        return _flatpakref_open(context, arguments)
     if operation == "flatpak-old-baseline":
         return _flatpak_old_baseline(context, arguments)
     if operation == "cleanup":

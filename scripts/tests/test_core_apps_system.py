@@ -277,6 +277,76 @@ class FiniteSoftwarePreparationControls(unittest.TestCase):
                 self.assertFalse(self.context.control_exists("system-software-plan"))
 
 
+class FlatpakrefDefaultControls(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        (self.root / "home").mkdir()
+        self.context = Controls(self.root / "home")
+        self.context.environment = lambda: {"XDG_CURRENT_DESKTOP": "Tuna:GNOME"}
+        self.context.command = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "marlin-config\n", "")
+        self.config, self.data = self.root / "etc/xdg", self.root / "usr/share"
+        (self.data / "applications").mkdir(parents=True)
+        self.config.mkdir(parents=True)
+        environment = {"XDG_CONFIG_DIRS": str(self.config), "XDG_DATA_DIRS": str(self.data)}
+        patcher = mock.patch.dict(os.environ, environment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def lists(self, path, *ids):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[Default Applications]\n" + guest._FLATPAKREF_MIME + "=" + ";".join(ids) + ";\n")
+
+    def install(self, desktop_id):
+        (self.data / "applications" / desktop_id).write_text("[Desktop Entry]\nName=x\n")
+
+    def test_spec_order_desktop_list_first_and_first_installed_entry(self):
+        self.install("io.github.kolunmi.Bazaar.desktop")
+        self.install("org.gnome.Software.desktop")
+        self.lists(self.data / "applications/mimeapps.list", "org.gnome.Software.desktop")
+        self.lists(self.config / "mimeapps.list", "org.gnome.Software.desktop")
+        self.lists(self.config / "gnome-mimeapps.list", "absent.desktop", "io.github.kolunmi.Bazaar.desktop")
+        configured = guest._configured_default(self.context, guest._FLATPAKREF_MIME)
+        self.assertEqual(configured["desktop_id"], "io.github.kolunmi.Bazaar.desktop")
+        self.assertEqual(configured["mimeapps"], str(self.config / "gnome-mimeapps.list"))
+        self.assertEqual(configured["mimeapps_package"], "marlin-config")
+
+    def test_user_list_precedes_image_and_nothing_configured_fails(self):
+        with self.assertRaises(RuntimeError):
+            guest._configured_default(self.context, guest._FLATPAKREF_MIME)
+        self.install("io.github.kolunmi.Bazaar.desktop")
+        self.install("org.gnome.Software.desktop")
+        self.lists(self.config / "mimeapps.list", "io.github.kolunmi.Bazaar.desktop")
+        self.lists(self.context.home / ".config/mimeapps.list", "org.gnome.Software.desktop")
+        configured = guest._configured_default(self.context, guest._FLATPAKREF_MIME)
+        self.assertEqual(configured["desktop_id"], "org.gnome.Software.desktop")
+
+    def test_open_records_agreeing_default_then_launches_software_entry(self):
+        self.install("io.github.kolunmi.Bazaar.desktop")
+        self.lists(self.config / "mimeapps.list", "io.github.kolunmi.Bazaar.desktop")
+        plan = {"stage": "history", "flatpakref": str(self.context.fixture / "org.gnome.gitg.flatpakref")}
+        entry = {"desktop_file": "/usr/share/applications/gnome-software-local-file-flatpak.desktop"}
+        for answer, launched in (("org.gnome.Software.desktop", False), ("io.github.kolunmi.Bazaar.desktop", True)):
+            with self.subTest(answer=answer):
+                calls = []
+                def user(argv, **kwargs):
+                    calls.append(argv)
+                    return subprocess.CompletedProcess(argv, 0, answer + "\n" if argv[0] == "xdg-mime" else "", "")
+                self.context.user = user
+                with mock.patch.object(guest, "_flatpak_plan", return_value=plan), mock.patch.object(
+                        guest, "_software_flatpakref_entry", return_value=entry):
+                    if not launched:
+                        with self.assertRaises(RuntimeError):
+                            guest._flatpakref_open(self.context, {})
+                        self.assertEqual(calls, [["xdg-mime", "query", "default", guest._FLATPAKREF_MIME]])
+                        continue
+                    receipt = guest._flatpakref_open(self.context, {})
+                self.assertEqual(calls[-1], ["gio", "launch", entry["desktop_file"], plan["flatpakref"]])
+                self.assertEqual(receipt["xdg_mime_default"], answer)
+                self.assertEqual(receipt, self.context.read_control("system-software-flatpakref-open"))
+
+
 class RfbSocketAuthorityControls(unittest.TestCase):
     process = {"pid": 4711}
 
