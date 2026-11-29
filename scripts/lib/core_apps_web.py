@@ -897,12 +897,19 @@ def _clocks(desktop):
     evidence["future_alarm_payload_control"] = initial_clock
     press(desktop, actor, "Stopwatch")
     require(_elapsed(desktop.tree(actor)) == 0, "new native stopwatch unexpectedly nonzero")
+    # The stopwatch runs from the Start press to the Pause press, each
+    # landing inside its call's wall-clock span; a harness press takes
+    # seconds (run 46302219572: about 3 s for Showtime's seek press), so
+    # the spans, not one end of them, bound the real elapsed time.
+    start_sent = time.monotonic()
     press(desktop, actor, "Start")
     started = time.monotonic()
     desktop.await_state("stopwatch-real-elapsed", lambda: desktop.tree(actor), lambda row: _elapsed(row) >= 2, timeout=10)
+    pause_sent = time.monotonic()
     press(desktop, actor, "Pause")
+    pause_done = time.monotonic()
     elapsed = _elapsed(desktop.tree(actor))
-    require(abs(elapsed - (time.monotonic() - started)) < 2, "native stopwatch elapsed differs from real monotonic elapsed")
+    require(pause_sent - started - 1 < elapsed < pause_done - start_sent + 1, "native stopwatch elapsed differs from real monotonic elapsed")
     time.sleep(1.2)
     evidence["paused_negative"] = desktop.observe("stopwatch-pause-unchanged", actor)
     require(_elapsed(evidence["paused_negative"]) == elapsed, "paused native stopwatch advanced")
