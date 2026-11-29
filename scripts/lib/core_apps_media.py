@@ -471,7 +471,21 @@ def _showtime(d, fixtures):
     def position(current):
         return d.guest("media", "showtime-position", pid=current["pid"], start_ticks=current["start_ticks"])
     def probe(current, phase):
+        ended = None
+        if not _contains(d.tree(current), "Pause"):
+            # The 3:00 fixture can run out while the crosscut locks the
+            # session (run 46244760650: 2:37 before the lock, 0:00 and
+            # paused after unlock): at its end a window pauses and seeks to
+            # the start (showtime window.py _on_end_of_stream). Only that
+            # state is replayed; a pause anywhere else still fails below.
+            ended = position(current)
+            _require(ended["position_us"] < 1_000_000, "Showtime paused mid-video, not at its end of stream")
+            d.keys("tab")
+            _button(d, current, "Play")
+            _wait_text(d, current, "showtime-" + phase + "-replayed", "Pause", timeout=30)
         observed = _playback_probe(d, current, "showtime-" + phase, video=True)
+        if ended is not None:
+            observed["end_of_stream_replay"] = ended
         if phase == "after-unlock":
             # The real app only offers saved-position restore after sixty seconds.
             # Each intentional 10s seek has its own independent owner-bound readback.
