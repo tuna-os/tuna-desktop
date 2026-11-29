@@ -344,6 +344,20 @@ def _editor(desktop):
         "editor-line-numbers-persisted", lambda: desktop.guest("data", "settings", app="editor"),
         lambda settings: settings["values"]["show-line-numbers"] != before)
     desktop.keys("esc")
+    # Restoring the IME scratch draft's text left its buffer modified
+    # ("● New Document"), and Text Editor's quit asks to save modified pages
+    # first (editor-application-actions.c quit → "Save Changes?"), which held
+    # the crosscut restart's Ctrl+Q open (run 46196257385). Close the scratch
+    # tab, discarding it, as a user would, then return to the saved document.
+    desktop.click_path(actor, control(desktop, actor, "New Document", roles=("page tab",))["path"])
+    desktop.keys("ctrl", "w")
+    desktop.await_state("editor-scratch-save-changes", lambda: desktop.tree(actor),
+                        lambda tree: any(n["name"] == "Discard" and n["sensitive"] for n in visible(tree)))
+    press(desktop, actor, "Discard")
+    desktop.await_state("editor-scratch-discarded", lambda: desktop.tree(actor),
+                        lambda tree: not any(n["name"] in ("Discard", "New Document") for n in visible(tree)))
+    desktop.click_path(actor, control(desktop, actor, "editor-saved.txt", roles=("page tab",))["path"])
+    _document(desktop, actor, expected_buffer, "editor-saved-document-reselected")
     current = [actor]
     def probe(live, stage):
         current[0] = live
