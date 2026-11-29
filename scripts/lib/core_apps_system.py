@@ -478,40 +478,61 @@ def _software(desktop):
              "supported user Flatpak historical update precondition was not installed")
     evidence["explicit_update_precondition_not_gui_proof"] = {"preparation": preparation, "readback": baseline}
     desktop.keys("alt", "left")
-    _click(desktop, actor, "Updates", roles=("page tab", "push button", "button"))
-    # Ctrl+R is the supported native refresh, not a helper-performed update.
-    desktop.keys("ctrl", "r")
-    _await_text(desktop, actor, "software-real-update-available", "gitg", timeout=30)
-    # The online section lists gitg's row with its own "Update" button
-    # (gs-app-row.c refresh, UPDATABLE_LIVE with show-update) beside the
-    # section's "Update All" (gs-updates-section.c _update_buttons, ONLINE
-    # kind). The row's button updates exactly that app
-    # (_app_row_button_clicked_cb → gs_page_update_app); Update All would
-    # update every online-updatable app the image happens to carry.
-    updates = desktop.tree(actor)
-    shown = _visible(updates)
-    row_buttons = []
-    for row in shown:
-        if row.get("role") != "list item":
-            continue
-        subtree = [n for n in shown if n["path"][:len(row["path"])] == row["path"]]
-        if "gitg" in _content_strings({"nodes": subtree}):
-            row_buttons += [n for n in subtree if n.get("name") == "Update" and n.get("sensitive", True)
-                            and n.get("role") in ("push button", "button")]
-    _require(len(row_buttons) == 1, "Software's updates page must show exactly one Update button on gitg's row")
-    evidence["update_control"] = {"tree": updates, "row_button": row_buttons[0]}
-    desktop.click_path(actor, row_buttons[0]["path"])
-    updated = desktop.await_state("software-native-ui-update", lambda: desktop.guest("system", "flatpak-read", **args),
-        lambda state: state["installed"] and state["commit"] == fixture["current_commit"], timeout=30)
-    _require(updated["permissions_sha256"] == installed["permissions_sha256"] and updated["runtime"] == installed["runtime"],
-             "updated app permissions/runtime differ from genuine current install")
-    evidence["updated"] = updated
+    def page_tabs(tree):
+        return {n.get("name") for n in _visible(tree) if n.get("role") == "page tab"}
+    tabs = page_tabs(desktop.await_state("software-overview-tabs", lambda: desktop.tree(actor),
+                                         lambda tree: {"Explore", "Installed"} <= page_tabs(tree)))
+    policy = desktop.guest("system", "software-update-policy")
+    evidence["update_policy"] = policy
+    deployed = baseline
+    journey = "user-flathub-native-install-remove-update-disallowed-by-image"
+    if not policy["allow_updates"]:
+        # The image disables Software's update path (Marlin ships
+        # org.gnome.software allow-updates=false, dconf-locked): GsShell binds
+        # the Updates page's visibility to the loader's allow-updates
+        # (gs-shell.c gs_shell_setup), so Software offers no update even for
+        # the outdated gitg; updates belong to the image's own updater.
+        _require("Updates" not in tabs, "Software shows its Updates page although the image disallows updates")
+        evidence["update_disallowed_by_image"] = {"page_tabs": sorted(tabs), "frame": desktop.observe("software-no-updates-page", actor),
+                                                  "outdated": desktop.guest("system", "flatpak-read", **args)}
+        _require(evidence["update_disallowed_by_image"]["outdated"]["commit"] == fixture["previous_commit"],
+                 "Software changed the outdated app although the image disallows updates")
+    else:
+        _click(desktop, actor, "Updates", roles=("page tab",))
+        # Ctrl+R is the supported native refresh, not a helper-performed update.
+        desktop.keys("ctrl", "r")
+        _await_text(desktop, actor, "software-real-update-available", "gitg", timeout=30)
+        # The online section lists gitg's row with its own "Update" button
+        # (gs-app-row.c refresh, UPDATABLE_LIVE with show-update) beside the
+        # section's "Update All" (gs-updates-section.c _update_buttons, ONLINE
+        # kind). The row's button updates exactly that app
+        # (_app_row_button_clicked_cb → gs_page_update_app); Update All would
+        # update every online-updatable app the image happens to carry.
+        updates = desktop.tree(actor)
+        shown = _visible(updates)
+        row_buttons = []
+        for row in shown:
+            if row.get("role") != "list item":
+                continue
+            subtree = [n for n in shown if n["path"][:len(row["path"])] == row["path"]]
+            if "gitg" in _content_strings({"nodes": subtree}):
+                row_buttons += [n for n in subtree if n.get("name") == "Update" and n.get("sensitive", True)
+                                and n.get("role") in ("push button", "button")]
+        _require(len(row_buttons) == 1, "Software's updates page must show exactly one Update button on gitg's row")
+        evidence["update_control"] = {"tree": updates, "row_button": row_buttons[0]}
+        desktop.click_path(actor, row_buttons[0]["path"])
+        deployed = desktop.await_state("software-native-ui-update", lambda: desktop.guest("system", "flatpak-read", **args),
+            lambda state: state["installed"] and state["commit"] == fixture["current_commit"], timeout=30)
+        _require(deployed["permissions_sha256"] == installed["permissions_sha256"] and deployed["runtime"] == installed["runtime"],
+                 "updated app permissions/runtime differ from genuine current install")
+        evidence["updated"] = deployed
+        journey = "user-flathub-native-install-update-remove"
     def probe(current, phase):
         desktop.select(current)
         _search(desktop, current, args["app_id"])
         frame = _await_text(desktop, current, "software-search-" + phase, "gitg", timeout=30)
         state = desktop.guest("system", "flatpak-read", **args)
-        _require(state["installed"] and state["commit"] == updated["commit"] and state["permissions_sha256"] == updated["permissions_sha256"], "Software persistence/readback changed exact installed content")
+        _require(state["installed"] and state["commit"] == deployed["commit"] and state["permissions_sha256"] == deployed["permissions_sha256"], "Software persistence/readback changed exact installed content")
         return {"search": frame, "installed": state, "frame": desktop.observe("software-" + phase, current)}
     def restart_probe(current, phase):
         data = probe(current, phase)
@@ -527,7 +548,7 @@ def _software(desktop):
         data["native_remove"] = removed
         return data
     desktop.crosscut(actor, probe, restart_probe=restart_probe)
-    return _record(desktop, actor, "user-flathub-native-install-update-remove", evidence)
+    return _record(desktop, actor, journey, evidence)
 
 
 # GTK 3 combo menus, in model order without separators (gtkcombobox.c moves

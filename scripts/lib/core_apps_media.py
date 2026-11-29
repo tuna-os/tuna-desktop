@@ -826,6 +826,12 @@ def run(desktop):
         # Release only the parent's exact admitted user processes before unloading
         # the wholly owned Vivid module. Uncertain transport retirement stays fatal.
         d.retain("media-failed-frontends-retired", d.retire_frontends())
+        # A consumer that crashed leaves only a core; its fault and code are
+        # the evidence for the crash's owner (media.py _crash_reports).
+        try:
+            d.retain("media-crash-reports", d.guest("media", "crash-reports"))
+        except Exception as report_error:
+            d.retain("media-crash-reports-unavailable", {"error": str(report_error)})
         raise
     finally:
         d.guest("media", "cleanup")

@@ -887,6 +887,13 @@ def _calendar(desktop):
     recovered = _eds_read(desktop, kind, "calendar-recovered-no-phantom-event",
         lambda row: len(_records(row, edited)) == 1 and not _records(row, blocked), source_uid)
     evidence["recovered"] = recovered
+    # Calendar does not reconnect to a restarted EDS: each calendar's
+    # ECalClient is connected once (gcal-calendar.c
+    # gcal_calendar_initable_init, e_cal_client_connect_sync) and Calendar
+    # handles no backend-died, so the dead client stays read-only (its event
+    # popover offers "View Additional Details", gcal-event-popover.c) until
+    # Calendar restarts, as on GNOME 51.
+    actor = desktop.restart(actor, "Calendar")
     _calendar_open_event(desktop, actor, edited)
     press(desktop, actor, "Delete Event")
     tree = desktop.tree(actor)
@@ -1049,6 +1056,11 @@ def _contacts(desktop):
         evidence["service_recovered"] = desktop.guest("data", "service-restore", kind=kind)
     evidence["recovered"] = _eds_read(desktop, kind, "contacts-service-recovery-no-phantom-vCard",
         lambda row: len(_records(row, edited)) == 1 and not _records(row, blocked), source_uid)
+    # As Calendar, Contacts does not reconnect to a restarted EDS: folks
+    # connects each address book's E.BookClient once
+    # (edsf-persona-store.vala prepare) and handles no backend-died, so the
+    # recovered book is reached by a restarted Contacts.
+    actor = desktop.restart(actor, "Contacts")
     _contact_select(desktop, actor, edited)
     press(desktop, actor, "Contact Menu")
     press(desktop, actor, "Delete Contact")

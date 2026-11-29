@@ -347,6 +347,33 @@ class FlatpakrefDefaultControls(unittest.TestCase):
                 self.assertEqual(receipt, self.context.read_control("system-software-flatpakref-open"))
 
 
+class SoftwareUpdatePolicyControls(unittest.TestCase):
+    def test_reads_setting_lock_and_the_image_files_that_set_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            schemas, dconf = root / "schemas", root / "dconf"
+            (dconf / "distro.d/locks").mkdir(parents=True)
+            schemas.mkdir()
+            (schemas / "zz0-image.gschema.override").write_text("[org.gnome.software]\nallow-updates=false\n")
+            (schemas / "other.gschema.override").write_text("[org.gnome.shell]\nfavorite-apps=[]\n")
+            (dconf / "distro.d/locks/01-locked").write_text("/org/gnome/software/allow-updates\n")
+            (dconf / "distro.d/locks/02-other").write_text("/org/gnome/software/allow-updates-notify\n")
+            (root / "home").mkdir()
+            context = Controls(root / "home")
+            answers = {"get": "false\n", "writable": "false\n"}
+            context.user = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, answers[argv[1]], "")
+            with mock.patch.object(guest, "_GSCHEMA_DIR", schemas), mock.patch.object(guest, "_DCONF_DB", dconf):
+                policy = guest._software_update_policy(context, {})
+            self.assertFalse(policy["allow_updates"])
+            self.assertFalse(policy["writable"])
+            self.assertEqual([o["path"] for o in policy["schema_overrides"]], [str(schemas / "zz0-image.gschema.override")])
+            self.assertEqual(policy["schema_overrides"][0]["value"], "false")
+            self.assertEqual([l["path"] for l in policy["dconf_locks"]], [str(dconf / "distro.d/locks/01-locked")])
+            answers["get"] = "maybe\n"
+            with self.assertRaises(RuntimeError):
+                guest._software_update_policy(context, {})
+
+
 class RfbSocketAuthorityControls(unittest.TestCase):
     process = {"pid": 4711}
 

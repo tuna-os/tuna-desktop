@@ -630,6 +630,41 @@ def _flatpak_old_baseline(context, arguments):
     return receipt
 
 
+_GSCHEMA_DIR = Path("/usr/share/glib-2.0/schemas")
+_DCONF_DB = Path("/etc/dconf/db")
+
+
+def _software_update_policy(context, arguments):
+    """GNOME Software's allow-updates setting and where the image sets it.
+
+    With allow-updates false Software disables its whole update path: the
+    Updates page's visibility is bound to the plugin loader's allow-updates
+    (gs-shell.c gs_shell_setup), which follows this GSettings key
+    (gs-plugin-loader.c gs_plugin_loader_allow_updates_recheck); the updates
+    page refuses to refresh (gs-updates-page.c) and the update monitor does
+    not check (gs-update-monitor.c). Marlin ships the key false and
+    dconf-locked, leaving updates to the image's own updater.
+    """
+    import configparser
+    schema, key = "org.gnome.software", "allow-updates"
+    value = context.user(["gsettings", "get", schema, key]).stdout.strip()
+    writable = context.user(["gsettings", "writable", schema, key]).stdout.strip()
+    _require(value in ("true", "false") and writable in ("true", "false"), "Software allow-updates setting unreadable")
+    overrides = []
+    for path in sorted(_GSCHEMA_DIR.glob("*.gschema.override")):
+        parsed = configparser.ConfigParser(interpolation=None, strict=False)
+        parsed.optionxform = str
+        parsed.read(path, encoding="utf-8")
+        if parsed.has_option(schema, key):
+            overrides.append({"path": str(path), "sha256": _digest(path), "value": parsed.get(schema, key)})
+    dconf_key = "/org/gnome/software/allow-updates"
+    locks = [{"path": str(path), "sha256": _digest(path)}
+             for path in sorted(_DCONF_DB.glob("*.d/locks/*"))
+             if path.is_file() and dconf_key in path.read_text(encoding="utf-8").split()]
+    return {"schema": schema, "key": key, "allow_updates": value == "true", "writable": writable == "true",
+            "schema_overrides": overrides, "dconf_locks": locks, "identity": context.identity()}
+
+
 _FLATPAKREF_MIME = "application/vnd.flatpak.ref"
 
 
@@ -838,6 +873,8 @@ def dispatch(operation, arguments, context):
         return _flatpakref_open(context, arguments)
     if operation == "flatpak-old-baseline":
         return _flatpak_old_baseline(context, arguments)
+    if operation == "software-update-policy":
+        return _software_update_policy(context, arguments)
     if operation == "cleanup":
         storage = None
         if context.control_exists("system-disk"):

@@ -1440,8 +1440,35 @@ the file with GNOME Software's own `.flatpakref` entry,
 `gnome-software-local-file-flatpak.desktop`
 (`Exec=gnome-software --local-filename %f`), via `gio launch`;
 `gs-application.c` hands `--local-filename` to the running Software's
-`filename` action, whose details page the install/update/remove journey
+`filename` action, whose details page the install/remove journey
 continues from.
+
+Software offers no updates on the Marlin image. The image sets
+`org.gnome.software allow-updates=false` and locks the key in dconf, which
+leaves updates to the image's own updater. GNOME Software binds its Updates
+page's visibility to that setting (`gs-shell.c` `gs_shell_setup`), and the
+updates page and update monitor refuse to check (`gs-updates-page.c`,
+`gs-update-monitor.c`). The system leg records the setting, its schema
+override and its lock, and with gitg rolled back to its previous commit it
+requires that Software shows no Updates page and leaves the outdated app
+alone. If an image allows updates, the leg updates gitg from that app's own
+row on the Updates page instead.
+
+Calendar and Contacts are restarted after the EDS outage before the
+delete step. Neither reconnects to a restarted EDS factory. Calendar
+connects each calendar's `ECalClient` once (`gcal-calendar.c`
+`gcal_calendar_initable_init`), folks connects each address book's
+`E.BookClient` once (`edsf-persona-store.vala` `prepare`), and neither
+handles `backend-died`. Until restarted, Calendar shows the recovered
+calendar read-only, with its event popover offering "View Additional
+Details" (`gcal-event-popover.c`).
+
+Maps opens the searched place at the viewport's maximum zoom, 18: libshumate
+raises the vector source's limit to at least 18 (`shumate-vector-renderer.c`)
+and Maps disables zoom-in there (`mainWindow.js`
+`_updateZoomButtonsSensitivity`). The web leg therefore requires the Zoom In
+control to be insensitive, then checks that Ctrl+minus and Ctrl+= each store
+the expected zoom level.
 
 Maps' place view keeps a spinner instead of its title and Share Location
 until the public Overpass server answers for the chosen OSM object

@@ -628,10 +628,26 @@ def _maps(desktop, settings, endpoint):
     desktop.select(actor)
     evidence["network_tiles"] = desktop.guest("web", "map-tiles")
     zoom_before = desktop.guest("web", "state", app=actor["id"])["values"]["zoom-level"]
+    # The place view sits at the viewport's maximum zoom: Maps' vector
+    # source caps it at 18 (libshumate shumate-vector-renderer.c: maxzoom =
+    # MAX (maxzoom, 18) over Maps' maxzoom-14 tiles, applied by
+    # shumate_viewport_set_reference_map_source), and there Maps disables
+    # its zoom-in action (mainWindow.js _updateZoomButtonsSensitivity), so
+    # Ctrl+= is a no-op. Ctrl+minus steps out one whole level
+    # (mapView.js zoomOut from an integral zoom), Ctrl+= back in; Maps
+    # stores each settled zoom (mapView.js _storeLocation).
+    at_max = desktop.tree(actor)
+    zoom_in = unique(at_max, lambda n: n.get("name") == "Zoom In" and n.get("role") in ("button", "push button"),
+                     "Maps zoom-in control")
+    require(not zoom_in["sensitive"], "Maps place view is not at its maximum zoom")
+    desktop.keys("ctrl", "minus")
+    zoomed_out = desktop.await_state("maps-real-keyboard-zoom-out-persisted", lambda: desktop.guest("web", "state", app=actor["id"]),
+                                     lambda row: row["values"]["zoom-level"] == zoom_before - 1)
     desktop.keys("ctrl", "equal")
-    evidence["keyboard_zoom"] = desktop.observe("maps-actual-keyboard-zoom", actor)
+    evidence["keyboard_zoom"] = {"at_max": zoom_in, "zoomed_out": zoomed_out,
+                                 "frame": desktop.observe("maps-actual-keyboard-zoom", actor)}
     persisted = desktop.await_state("maps-real-keyboard-zoom-persisted", lambda: desktop.guest("web", "state", app=actor["id"]),
-                                   lambda row: row["values"]["zoom-level"] == zoom_before + 1)
+                                   lambda row: row["values"]["zoom-level"] == zoom_before)
     coords = persisted["values"]["last-viewed-location"]
     require(len(coords) == 2 and abs(coords[0] - 48.85837) < .1 and abs(coords[1] - 2.29448) < .1, "Maps actual UI search did not persist real geographic coordinates")
     evidence["persistence"] = persisted

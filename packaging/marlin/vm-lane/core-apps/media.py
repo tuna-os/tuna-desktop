@@ -10,6 +10,7 @@ import array
 import hashlib
 import json
 import math
+import mmap
 import os
 from pathlib import Path
 import re
@@ -951,6 +952,117 @@ def _cleanup(c):
     return {"status": "restored", "installed_signed_release_qualified": False}
 
 
+_GPRS = ("r15", "r14", "r13", "r12", "rbp", "rbx", "r11", "r10", "r9", "r8", "rax", "rcx",
+         "rdx", "rsi", "rdi", "orig_rax", "rip", "cs", "eflags", "rsp")
+
+
+def _core_report(data):
+    """Fault, registers and code of one x86-64 ELF core.
+
+    The image ships no debugger, so the core's own notes are read: the
+    signal's fault address (NT_SIGINFO), each thread's registers
+    (NT_PRSTATUS, struct elf_prstatus: pr_cursig at 12, pr_pid at 32,
+    pr_reg at 112) and the file mappings (NT_FILE); anonymous memory is
+    the PT_LOAD segments. Addresses are resolved to their mapping, and the
+    faulting thread's code and stack are copied for offline disassembly.
+    """
+    import struct
+    _require(data[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", data, 18)[0] == 62,
+             "core is not an x86-64 little-endian ELF64 file")
+    phoff, = struct.unpack_from("<Q", data, 32)
+    phentsize, phnum = struct.unpack_from("<HH", data, 54)
+    loads, threads, files, siginfo = [], [], [], None
+    for index in range(phnum):
+        kind, flags, offset, vaddr, _, filesz, memsz, _ = struct.unpack_from("<IIQQQQQQ", data, phoff + index * phentsize)
+        if kind == 1:
+            perm = "".join(letter for bit, letter in ((4, "r"), (2, "w"), (1, "x")) if flags & bit)
+            loads.append({"start": vaddr, "end": vaddr + memsz, "flags": perm, "offset": offset, "filesz": filesz})
+        elif kind == 4:
+            cursor = offset
+            while cursor + 12 <= offset + filesz:
+                namesz, descsz, note = struct.unpack_from("<III", data, cursor)
+                desc = cursor + 12 + (namesz + 3) // 4 * 4
+                if note == 1:
+                    regs = struct.unpack_from("<20Q", data, desc + 112)
+                    threads.append({"pid": struct.unpack_from("<i", data, desc + 32)[0],
+                                    "cursig": struct.unpack_from("<h", data, desc + 12)[0],
+                                    "regs": dict(zip(_GPRS, regs))})
+                elif note == 0x53494749:
+                    signo, _, code = struct.unpack_from("<iii", data, desc)
+                    siginfo = {"signo": signo, "code": code, "addr": struct.unpack_from("<Q", data, desc + 16)[0]}
+                elif note == 0x46494C45:
+                    count, page = struct.unpack_from("<QQ", data, desc)
+                    names = data[desc + 16 + count * 24:desc + descsz].split(b"\0")
+                    for entry in range(count):
+                        start, end, pgoff = struct.unpack_from("<QQQ", data, desc + 16 + entry * 24)
+                        files.append({"start": start, "end": end, "offset": pgoff * page,
+                                      "path": names[entry].decode(errors="replace")})
+                cursor = desc + (descsz + 3) // 4 * 4
+    _require(siginfo is not None and threads, "core lacks its signal or thread registers")
+
+    def where(address):
+        for row in files:
+            if row["start"] <= address < row["end"]:
+                return {"path": row["path"], "offset": hex(address - row["start"] + row["offset"])}
+        for row in loads:
+            if row["start"] <= address < row["end"]:
+                return {"anonymous": hex(row["start"]), "size": row["end"] - row["start"], "perm": row["flags"],
+                        "dumped": row["filesz"] > 0, "at": hex(address - row["start"])}
+        below = max((row for row in loads if row["end"] <= address), key=lambda row: row["end"], default=None)
+        above = min((row for row in loads if row["start"] > address), key=lambda row: row["start"], default=None)
+        return {"unmapped": True, "below_end": below and hex(below["end"]), "above_start": above and hex(above["start"])}
+
+    def read(address, size):
+        for row in loads:
+            if row["start"] <= address and address + size <= row["start"] + row["filesz"]:
+                start = row["offset"] + address - row["start"]
+                return data[start:start + size]
+        return None
+
+    faulting = next((t for t in threads if t["cursig"] == siginfo["signo"]), threads[0])
+    rip, rsp = faulting["regs"]["rip"], faulting["regs"]["rsp"]
+    code_start = rip - 256 if read(rip - 256, 320) is not None else rip
+    code = read(code_start, rip + 64 - code_start)
+    stack = read(rsp, 256)
+    return {"signal": {**siginfo, "addr": hex(siginfo["addr"]), "mapping": where(siginfo["addr"])},
+            "faulting_thread": faulting["pid"],
+            "registers": {name: {"value": hex(value), "mapping": where(value)} for name, value in faulting["regs"].items()
+                          if name not in ("cs", "eflags", "orig_rax")},
+            "code": {"start": hex(code_start), "hex": code.hex()} if code else None,
+            "stack_qwords": [{"value": hex(value), "mapping": where(value)}
+                             for value in struct.unpack_from("<32Q", stack)] if stack else None,
+            "threads_with_signal": [t["pid"] for t in threads if t["cursig"]],
+            "other_thread_rips": {t["pid"]: where(t["regs"]["rip"]) for t in threads if t is not faulting},
+            "mapping_count": {"file": len(files), "anonymous": len(loads)}}
+
+
+def _crash_reports(c):
+    """The session user's crashed processes this boot, read from systemd-coredump.
+
+    Diagnostic evidence for a failed consumer only, never a result: the
+    image has no debugger, so each core's fault is reported from its own
+    notes (_core_report) for offline symbolization.
+    """
+    listed = c.command(["coredumpctl", "--no-pager", "--json=short", "list"], check=False)
+    if listed.returncode:
+        return {"cores": [], "coredumpctl": listed.stderr.strip()}
+    rows = [row for row in json.loads(listed.stdout) if row.get("uid") == c.owner.pw_uid and row.get("corefile") == "present"]
+    reports = []
+    for row in sorted(rows, key=lambda row: row["time"])[-3:]:
+        # On disk, not /run: a core is hundreds of MiB and /run is RAM.
+        core = Path("/var/tmp/tuna-core-apps-crash.core")
+        try:
+            c.command(["coredumpctl", "--no-pager", "dump", str(row["pid"]), "--output=" + str(core)])
+            with core.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                report = _core_report(data)
+        except Exception as error:
+            report = {"error": str(error)}
+        finally:
+            core.unlink(missing_ok=True)
+        reports.append({"pid": row["pid"], "exe": row.get("exe"), "signal": row.get("sig"), "time": row["time"], **report})
+    return {"cores": reports}
+
+
 def dispatch(operation, arguments, context):
     """Finite typed operations only; no caller-supplied commands, buses, devices or code."""
     c, a = context, arguments
@@ -998,6 +1110,8 @@ def dispatch(operation, arguments, context):
         state["permission_owned"] = True
         _save(c, state)
         return _permission(c, a["action"], a.get("value"))
+    if operation == "crash-reports":
+        return _crash_reports(c)
     if operation == "cleanup":
         return _cleanup(c)
     raise ValueError("unknown media operation: " + operation)
