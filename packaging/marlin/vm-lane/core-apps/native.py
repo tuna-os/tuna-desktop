@@ -611,14 +611,20 @@ def dispatch(operation, arguments, context):
         return {'original_process_departed': fields[0] == 'Z' or int(fields[19]) != actor['start_ticks'],
                 'pid_reused': int(fields[19]) != actor['start_ticks']}
     if operation == 'quit-service':
-        # Calendar's D-Bus activation runs it as a service
-        # (org.gnome.Calendar.service: gnome-calendar --gapplication-service),
-        # which lives 3 minutes past its last window (gcal-application.c
+        # D-Bus activation (DBusActivatable=true) runs Calendar and Software
+        # as services (--gapplication-service), and neither Quit ends one.
+        # Calendar lives 3 minutes past its last window (gcal-application.c
         # gcal_application_startup: inactivity timeout 3 * 60 * 1000) since
-        # its Quit action only destroys the window (gcal_application_quit).
-        # Its own --quit option quits that running instance
-        # (gcal_application_command_line → g_application_quit).
-        commands = {'org.gnome.Calendar': ['/usr/bin/gnome-calendar', '--quit']}
+        # its Quit action only destroys the window (gcal_application_quit);
+        # its own --quit option quits that running instance
+        # (gcal_application_command_line → g_application_quit). Software's
+        # quit action only hides the window of a service (gs-application.c
+        # quit_activated: G_APPLICATION_IS_SERVICE); its --quit option
+        # activates the running instance's shutdown action, which stops the
+        # job manager and quits (gs_application_handle_local_options →
+        # shutdown_activated).
+        commands = {'org.gnome.Calendar': ['/usr/bin/gnome-calendar', '--quit'],
+                    'org.gnome.Software': ['/usr/bin/gnome-software', '--quit']}
         actor = arguments['actor']
         if actor['id'] not in commands:
             raise ValueError('application has no supported service quit')

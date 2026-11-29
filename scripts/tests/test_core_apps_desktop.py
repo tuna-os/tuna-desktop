@@ -1619,14 +1619,16 @@ class ConnectionsRestart(unittest.TestCase):
         self.assertEqual(calls, [('keys', 'ctrl', 'q')])
 
 
-class CalendarRestart(unittest.TestCase):
+class ServiceRestart(unittest.TestCase):
     """Run 46251591807: Calendar's service instance outlived Ctrl+Q by its
-    3-minute inactivity timeout, past the 30 s departure wait."""
+    3-minute inactivity timeout, past the 30 s departure wait. Run
+    46285973263: Software's service instance only hid its window on Ctrl+Q
+    (gs-application.c quit_activated)."""
 
-    def test_window_close_then_own_quit_before_departure(self):
+    def restart(self, app_id, search_name):
         calls = []
         desktop = core_apps.Desktop.__new__(core_apps.Desktop)
-        actor = {'id': 'org.gnome.Calendar', 'window_id': 7, 'pid': 1, 'start_ticks': 1, 'exe': 'e',
+        actor = {'id': app_id, 'window_id': 7, 'pid': 1, 'start_ticks': 1, 'exe': 'e',
                  'exe_sha256': 'h', 'package': 'p', 'version': 'v', 'desktop_sha256': 'd'}
         windows = [{'id': 7}]
         def keys(*keys):
@@ -1643,9 +1645,51 @@ class CalendarRestart(unittest.TestCase):
         desktop.await_state = lambda label, read, predicate, timeout=10: (
             read() if predicate(read()) else (_ for _ in ()).throw(TimeoutError(label)))
         desktop.start = lambda app_id, search: dict(actor, pid=2)
-        self.assertEqual(desktop.restart(actor, 'Calendar')['pid'], 2)
-        self.assertEqual(calls[:3], [('keys', 'ctrl', 'q'), ('desktop', 'quit-service'),
-                                     ('retain', 'calendar-service-quit')])
+        self.assertEqual(desktop.restart(actor, search_name)['pid'], 2)
+        return calls
+
+    def test_calendar_window_close_then_own_quit_before_departure(self):
+        self.assertEqual(self.restart('org.gnome.Calendar', 'Calendar')[:3],
+                         [('keys', 'ctrl', 'q'), ('desktop', 'quit-service'),
+                          ('retain', 'calendar-service-quit')])
+
+    def test_software_window_hidden_then_own_quit_before_departure(self):
+        self.assertEqual(self.restart('org.gnome.Software', 'Software')[:3],
+                         [('keys', 'ctrl', 'q'), ('desktop', 'quit-service'),
+                          ('retain', 'software-service-quit')])
+
+
+class ClickRevealed(unittest.TestCase):
+    """Run 46285973263: Calendar's Delete Event row lay below its editor's
+    scrolled pane and its accessible press failed."""
+
+    def test_wheels_the_pane_until_the_row_is_in_view_then_clicks_it(self):
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        offsets = [0]
+        sent, clicks = [], []
+        def tree(actor):
+            top = 749 - offsets[0]
+            return {'nodes': [
+                {'path': [0], 'role': 'scroll pane', 'name': '', 'showing': True, 'sensitive': True,
+                 'bounds': [290, 72, 700, 670]},
+                {'path': [0, 5], 'role': 'button', 'name': 'Delete Event', 'showing': True, 'sensitive': True,
+                 'bounds': [364, top, 551, 44]}]}
+        class Qmp:
+            def cmd(self, name, events):
+                sent.append(events[0]['data']['button'])
+                if events[0]['data']['down']:
+                    offsets[0] += 20
+        desktop.qmp = Qmp()
+        desktop.tree = tree
+        desktop.rest_pointer = lambda actor, value, node: None
+        desktop.await_state = lambda label, read, predicate, timeout=10: next(
+            value for value in iter(read, None) if predicate(value))
+        desktop.click = lambda actor, name, role=None: clicks.append((name, role, tree(actor)['nodes'][1]['bounds'][1]))
+        with mock.patch.object(core_apps.time, 'sleep'):
+            desktop.click_revealed({'id': 'org.gnome.Calendar'}, 'Delete Event', 'button')
+        self.assertEqual(set(sent), {'wheel-down'})
+        self.assertEqual(len(clicks), 1)
+        self.assertLess(clicks[0][2] + 22, 742)
 
 
 if __name__ == '__main__':

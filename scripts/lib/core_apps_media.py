@@ -489,6 +489,18 @@ def _showtime(d, fixtures):
         if phase == "after-unlock":
             # The real app only offers saved-position restore after sixty seconds.
             # Each intentional 10s seek has its own independent owner-bound readback.
+            # The fixture keeps playing through the earlier phases, so the
+            # checkpoint is first brought back to at most 1:40: run 46285973263
+            # paused at 2:53, and the restarted window, resumed there, reached
+            # the end of the 3:00 fixture during its own probe (silent monitor).
+            for step in range(20):
+                previous = position(current)["position_us"]
+                if previous <= 100_000_000:
+                    break
+                d.keys("tab")
+                _button(d, current, "Go Back 10 Seconds")
+                d.await_state("showtime-native-seek-back-" + str(step), lambda: position(current),
+                              lambda r: r["position_us"] <= previous - 9_000_000, timeout=10)
             for step in range(7):
                 previous = position(current)["position_us"]
                 if previous >= 70_000_000:
@@ -500,6 +512,7 @@ def _showtime(d, fixtures):
             _button(d, current, "Pause")
             expected_resume[0] = position(current)["position_us"]
             _require(expected_resume[0] >= 60_000_000, "native seek did not reach resumable position")
+            _require(expected_resume[0] <= 120_000_000, "native seek left too little of the fixture for the restart probe")
             observed["paused_resume_checkpoint"] = expected_resume[0]
             observed["checkpoint_monitor"] = _monitor(d, current, "showtime-checkpoint-silent", False)
         return observed

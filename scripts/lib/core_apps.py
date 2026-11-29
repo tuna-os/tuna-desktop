@@ -524,6 +524,41 @@ class Desktop(NativeDesktop):
         tree, node = self._node(actor, name, role, actionable=True)
         return self._point(actor, tree, node, 0.5, 0.5)
 
+    def click_revealed(self, actor, name, role=None):
+        """Click a control after scrolling it into its pane's view, as a user does.
+
+        A scrolled pane maps all its content, so a row below the visible
+        part reads as showing and sensitive while no pointer reaches it.
+        Some rows also offer no accessible action of their own: Calendar's
+        Delete Event is an AdwButtonRow (gcal-event-editor-dialog.blp),
+        a GtkListBoxRow, which GTK gives only the widget's muxer actions
+        (gtkatspiaction.c gtk_atspi_get_action_vtable), and its press failed
+        in run 46285973263 with the row at y 749-793 under an editor pane
+        ending at 742. The wheel over the pane brings the control in, a few
+        notches per read, and the pointer then clicks it, which activates
+        the row (row-activated → AdwButtonRow::activated).
+        """
+        def revealed(tree):
+            matches = self._matches(tree, name, role, actionable=True)
+            if len(matches) != 1:
+                return False
+            node = matches[0]
+            if self._in_viewport(tree, node):
+                return True
+            panes = [other for other in tree['nodes'] if other.get('role') == 'scroll pane' and other.get('bounds')
+                     and len(other['path']) < len(node['path']) and node['path'][:len(other['path'])] == other['path']]
+            pane = max(panes, key=lambda other: len(other['path']))
+            middle = node['bounds'][1] + node['bounds'][3] / 2
+            button = 'wheel-up' if middle < pane['bounds'][1] else 'wheel-down'
+            self.rest_pointer(actor, tree, pane)
+            for _ in range(3):
+                time.sleep(0.08)
+                self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': True, 'button': button}}])
+                self.qmp.cmd('input-send-event', events=[{'type': 'btn', 'data': {'down': False, 'button': button}}])
+            return False
+        self.await_state('control-revealed', lambda: self.tree(actor), revealed, timeout=30)
+        return self.click(actor, name, role)
+
     def click_path(self, actor, path):
         return self.click_at(actor, path, 0.5, 0.5)
 
@@ -1089,14 +1124,18 @@ class Desktop(NativeDesktop):
             self.keys('ctrl', 'q')
         else:
             self.keys('ctrl', 'q')
-        if actor['id'] == 'org.gnome.Calendar':
-            # D-Bus activation runs Calendar as a service that stays 3
-            # minutes after Quit destroys its window (gcal-application.c:
-            # inactivity timeout 3 * 60 * 1000, gcal_application_quit), so
-            # its own --quit ends that instance (native.py quit-service).
-            self.await_state('calendar-window-closed', self.state,
+        if actor['id'] in ('org.gnome.Calendar', 'org.gnome.Software'):
+            # D-Bus activation runs Calendar and Software as services that
+            # outlive Quit: Calendar's stays 3 minutes after Quit destroys
+            # its window (gcal-application.c: inactivity timeout
+            # 3 * 60 * 1000, gcal_application_quit), and Software's quit
+            # action only hides a service's window (gs-application.c
+            # quit_activated). Each one's own --quit ends that instance
+            # (native.py quit-service).
+            label = actor['id'].rsplit('.', 1)[1].lower()
+            self.await_state(label + '-window-closed', self.state,
                              lambda value: not any(row['id'] == actor['window_id'] for row in value['windows']))
-            self.retain('calendar-service-quit', self.guest('desktop', 'quit-service', actor=actor))
+            self.retain(label + '-service-quit', self.guest('desktop', 'quit-service', actor=actor))
         # A D-Bus-activated GApplication outlives its last window by its
         # inactivity timeout: Nautilus' is 12 s (nautilus-application.c),
         # and run 46102176916 polled it for only 10 s after the unmap.

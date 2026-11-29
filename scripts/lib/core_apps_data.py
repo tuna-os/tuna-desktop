@@ -578,6 +578,27 @@ def _calendar_open_event(desktop, actor, title, details=True):
     return tree
 
 
+def _calendar_delete(desktop, actor):
+    """Delete the open event from its editor, as a user does.
+
+    The editor's Delete Event row sits at the bottom of its scrolled page
+    (gcal-event-editor-dialog.blp delete_group). For an event without
+    recurrence, activating it emits remove-event and hides the editor
+    (on_delete_row_activated_cb); the window then removes the event from
+    EDS when its "Event deleted" toast is dismissed (gcal-window.c
+    on_event_editor_dialog_remove_event_cb, on_toast_dismissed_cb), with no
+    confirmation. AdwToastWidget pauses that timeout while the pointer is
+    over the toast, which shows at the bottom of the window where the row
+    was clicked, so the pointer then rests on the window's middle.
+    """
+    desktop.click_revealed(actor, "Delete Event", "button")
+    tree = desktop.await_state("calendar-editor-closed-by-delete", lambda: desktop.tree(actor),
+                               lambda row: not any(n["name"] == "Delete Event" for n in visible(row)))
+    frame = min((n for n in visible(tree) if n["role"] == "frame" and n["bounds"]), key=lambda n: len(n["path"]))
+    desktop.rest_pointer(actor, tree, frame)
+    return tree
+
+
 def _calendar_new(desktop, actor, title, source, cancel=False, use_ime=False):
     press(desktop, actor, "Add Event")
     edit(desktop, actor, title, "Title")
@@ -764,7 +785,7 @@ def _remote_journey(desktop, actor, kind, local_source):
     actor = current[0]
     if kind == "calendar":
         _calendar_open_event(desktop, actor, edited)
-        press(desktop, actor, "Delete Event")
+        _calendar_delete(desktop, actor)
     else:
         _contact_select(desktop, actor, edited)
         press(desktop, actor, "Contact Menu")
@@ -895,12 +916,7 @@ def _calendar(desktop):
     # Calendar restarts, as on GNOME 51.
     actor = desktop.restart(actor, "Calendar")
     _calendar_open_event(desktop, actor, edited)
-    press(desktop, actor, "Delete Event")
-    tree = desktop.tree(actor)
-    confirms = [n for n in visible(tree) if n["name"] in ("Delete", "Delete Event") and n["role"] in ("button", "push button")]
-    if confirms:
-        require(len(confirms) == 1, "Calendar delete confirmation ambiguous")
-        desktop.press(actor, confirms[0]["name"], confirms[0]["role"])
+    _calendar_delete(desktop, actor)
     evidence["deleted"] = _eds_read(desktop, kind, "calendar-real-delete-EDS", lambda row: not _records(row, edited), source_uid)
     require(evidence["deleted"]["unrelated_sha256"] == baseline["unrelated_sha256"], "Calendar Delete changed unrelated events")
     evidence["deleted_ICS"] = _disk(desktop, kind, edited, present=False)

@@ -437,6 +437,10 @@ def _same_actor(observed, actor):
         observed.get(key) == actor[key] for key in ("pid", "uid", "start_ticks", "exe_sha256"))
 
 
+# geoclue gclue-location-source.c: degrees of latitude per kilometre.
+_GEOCLUE_LATITUDE_IN_KM = .00899928005759539236
+
+
 def _fix_for(row, actor):
     fixes = [client for client in row["clients"] if _same_actor(client["actor"], actor) and
              (client["properties"].get("DesktopId") == actor["id"] or
@@ -445,8 +449,20 @@ def _fix_for(row, actor):
     if len(fixes) != 1:
         return False
     fix = fixes[0]["location"]
-    return (abs(fix.get("Latitude", 1000) - 40.6893129) < .01 and
-            abs(fix.get("Longitude", 1000) + 74.0445531) < .01 and fix.get("Accuracy", 0) > 0)
+    # A client below exact accuracy gets the static source's scrambled
+    # copy (gclue_static_source_get_singleton: scramble-location for any
+    # level but EXACT): GeoClue moves the latitude by up to 3 km, leaves the
+    # longitude, and widens Accuracy by that range
+    # (gclue_location_source_set_location). Run 46285973263: Weather, at
+    # RequestedAccuracyLevel 4 (city), got latitude 40.70844 with Accuracy
+    # 3001.83, where exact Maps got the fixture itself with 1.83. So the
+    # fix keeps the fixture's longitude and lies within its own reported
+    # accuracy of the fixture's latitude.
+    latitude, longitude, accuracy = fix.get("Latitude"), fix.get("Longitude"), fix.get("Accuracy", 0)
+    if latitude is None or longitude is None or accuracy <= 0:
+        return False
+    offset_m = abs(latitude - 40.6893129) / _GEOCLUE_LATITUDE_IN_KM * 1000
+    return abs(longitude + 74.0445531) < 1e-6 and offset_m <= accuracy
 
 
 def _active_fix(desktop, actor):

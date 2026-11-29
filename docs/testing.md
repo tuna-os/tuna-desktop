@@ -1493,6 +1493,39 @@ reused it. After Ctrl+Q has closed the window, the data leg runs
 (`gcal_application_command_line`), and the new process must differ from the
 original.
 
+Software's restart ends its process the same way, with Software's own
+`--quit`. Its desktop entry is `DBusActivatable`, so a launch from the
+shell starts `gnome-software --gapplication-service`, and for a service
+the quit action (Ctrl+Q) only hides the window (`gs-application.c`
+`quit_activated`); run 46285973263 saw the process stay. After Ctrl+Q has
+hidden the window, the system leg runs `gnome-software --quit`, which the
+running instance handles with its `shutdown` action (job manager shutdown,
+then quit), and the new process must differ from the original.
+
+Calendar's editor deletes through its Delete Event row, an `AdwButtonRow`
+at the bottom of the editor's scrolled page
+(`gcal-event-editor-dialog.blp`). The data leg scrolls it into view with
+the wheel and clicks it, as a user does; an accessible press of the row
+failed in run 46285973263, and it lay below the pane's visible part. For an
+event without recurrence the editor closes with no confirmation and the
+event leaves EDS when the "Event deleted" toast times out
+(`gcal-window.c`), so the pointer then moves off the toast, which pauses
+its timeout while hovered (`adw-toast-widget.ui`).
+
+Weather's GeoClue fix is not the fixture's exact point. Weather asks for
+city accuracy (`RequestedAccuracyLevel` 4), and GeoClue then serves the
+static source's scrambled copy: latitude moved by up to 3 km, longitude
+kept, `Accuracy` widened by the same range
+(`gclue_location_source_set_location`). The web leg requires the fixture's
+longitude and a latitude within the fix's own reported accuracy; exact
+clients such as Maps get the fixture itself.
+
+Showtime's resume checkpoint is brought to between 1:00 and 2:00 of the
+3:00 fixture with its own seek buttons before the restart, since playback
+runs on through the earlier crosscut phases: run 46285973263 paused at
+2:53, and the restarted window reached the end of the video during its
+probe.
+
 
 ## Marlin VM lane
 
