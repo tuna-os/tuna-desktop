@@ -666,22 +666,21 @@ def _export(desktop, actor, path, opener, kind, record, name):
 
 
 def _default_import_cancel(desktop, actor, path, kind, name, source_uid, uid):
-    opened = desktop.open_default(desktop.fixture + "/" + path)
+    # GNOME 51 leaves a running Calendar unfocused when Files opens a file
+    # in it: gcal_application_open calls g_application_activate, whose
+    # local before_emit (GLib 1bb48a76, >= 2.85.2) drops the token Files
+    # passed, and Mutter refuses the token Calendar mints unfocused
+    # (token_can_activate). The window demands attention and gnome-shell
+    # posts "“<title>” is ready" under "Calendar" (org.gnome.Calendar's
+    # Name), whose activation focuses it (parity-ledger row P-WM-13).
+    opened = desktop.open_default(desktop.fixture + "/" + path,
+                                  attention="Calendar" if kind == "calendar" else None)
     require(opened["actor"]["id"] == actor["id"], "real exported data default-handler differs from original app")
     consumer = opened["actor"]
     consent = content(desktop, consumer, kind + "-real-default-import-consent", name)
     if kind == "calendar":
-        # GNOME 51 leaves a running Calendar unfocused when Files opens a
-        # file in it: gcal_application_open calls g_application_activate,
-        # whose local before_emit (GLib 1bb48a76, >= 2.85.2) drops the
-        # token Files passed, and Mutter refuses the token Calendar mints
-        # unfocused (token_can_activate). Mutter flags the window instead
-        # and gnome-shell posts "“Calendar” is ready", which Tuna lacks
-        # (parity-ledger row P-WM-13).
         require(any(n["role"] == "dialog" for n in visible(consent)),
                 "Calendar did not show its import dialog for the opened file")
-        require(consumer["initially_focused"] is False,
-                "Calendar took focus from Files, which GNOME 51 does not give it")
     press(desktop, consumer, "Cancel")
     desktop.select(actor)
     unchanged = _eds_read(desktop, kind, kind + "-default-import-cancel-unchanged",

@@ -125,6 +125,71 @@ class OpenDefaultCellSpellings(unittest.TestCase):
         self.assertEqual(calls['click'], ['pane', 15])
 
 
+class WindowAttention(unittest.TestCase):
+    """Calendar refused focus by Files' open: flag, banner, activation."""
+    BODY = '\u201cCalendar\u201d is ready'
+
+    def desktop(self, states, trees):
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        desktop.scale, desktop.width, desktop.height = 1, 1280, 800
+        desktop._sequence = 0
+        desktop.out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, desktop.out)
+        moves = []
+        desktop.qmp = mock.Mock()
+        desktop.qmp.cmd = lambda name, events: moves.append(events)
+        desktop._select_mouse = lambda qmp, relative: 'tablet'
+        desktop.shell_actor = lambda: {'id': 'tuna-shell-gtk', 'kind': 'shell', 'window_id': None}
+        desktop.state = lambda: states[0] if len(states) == 1 else states.pop(0)
+        desktop.tree = lambda actor: trees[0] if len(trees) == 1 else trees.pop(0)
+        desktop.guest = lambda domain, operation, **k: {'x': 440, 'y': 40}
+        desktop.retain = lambda *a: None
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(4):
+                value = read()
+                if predicate(value):
+                    return value
+            raise TimeoutError('not ready: ' + label)
+        desktop.await_state = await_state
+        return desktop, moves
+
+    def state(self, focused, flagged, banner=True):
+        return {'focused': focused, 'windows': [
+            {'id': 1, 'title': 'Calendar', 'demands_attention': flagged},
+            {'id': 2, 'title': 'Files', 'demands_attention': False}],
+            'layers': [{'namespace': 'tuna-shell-banners', 'rect': [440, 40, 400, 100]}] if banner else []}
+
+    def banner(self):
+        frame = [{'role': 'frame', 'name': 'Notifications'}]
+        return {'nodes': [
+            {'showing': True, 'name': 'Calendar', 'role': 'label', 'path': [0, 1], 'ancestors': frame},
+            {'showing': True, 'name': self.BODY, 'role': 'label', 'path': [0, 2], 'ancestors': frame,
+             'bounds': [20, 50, 200, 20]}]}
+
+    def test_the_refused_window_is_activated_from_its_banner(self):
+        desktop, moves = self.desktop(
+            [self.state(2, True), self.state(2, True), self.state(1, False, banner=False)],
+            [self.banner(), {'nodes': []}])
+        with mock.patch.object(core_apps.time, 'sleep'):
+            result = desktop.attention({'window_id': 1}, 'Calendar', {'window_id': 2, 'search_name': 'Files'})
+        self.assertEqual(result['body'], self.BODY)
+        self.assertEqual(result['focused']['focused'], 1)
+        points = [(events[0]['data']['value'], events[1]['data']['value'])
+                  for events in moves if events[0]['type'] == 'abs']
+        scaled = lambda x, y: (round(x * 32767 / 1279), round(y * 32767 / 799))
+        # From below the banner onto it, then onto its body (shell origin
+        # plus the label's centre).
+        self.assertEqual(points, [scaled(640, 164), scaled(640, 90), scaled(560, 100)])
+        self.assertEqual(sum(events[0]['type'] == 'btn' for events in moves), 2)
+
+    def test_a_window_that_took_focus_fails(self):
+        desktop, _ = self.desktop([self.state(1, True)], [self.banner()])
+        with mock.patch.object(core_apps.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'Calendar took focus from Files'):
+                desktop.attention({'window_id': 1}, 'Calendar', {'window_id': 2, 'search_name': 'Files'})
+
+
 class FakeEngine:
     def __init__(self, name):
         self._name = name

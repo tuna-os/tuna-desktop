@@ -1424,17 +1424,20 @@ local clipboard stays unchanged, which would pin the upstream bug
 
 Calendar, already running when Files opens the exported `.ics` in it,
 shows its import dialog in its existing window and stays unfocused behind
-Files, as on GNOME 51; the data leg asserts the dialog and that Calendar
-was not focused. Files passes a valid activation token, but
+Files, as on GNOME 51. Files passes a valid activation token, but
 `gcal_application_open` calls `g_application_activate`, and since GLib
 2.85.2 (commit 1bb48a76) that runs `before_emit` with the instance's own
 platform data, which resets GTK's startup id. Calendar then presents with
-a token it mints while unfocused, which Mutter refuses
-(`meta-wayland-activation.c` `token_can_activate`) and Tuna refuses at
-mint. Mutter marks the window as demanding attention and gnome-shell posts
-"“Calendar” is ready" (`windowAttentionHandler.js`); Tuna has neither
-yet, so the leg does not look for the notification (parity-ledger row
-P-WM-13).
+a token it mints while unfocused, which Mutter and Tuna refuse
+(`meta-wayland-activation.c` `token_can_activate`): the window demands
+attention and the shell posts "“<window title>” is ready" under
+"Calendar" (`windowAttentionHandler.js`). The data leg asserts that focus
+stayed on Files while the compositor state flags Calendar's window
+(`windows[].demands_attention`), moves the pointer onto the banner as it
+shows (it holds the banner past its four seconds), reads the title and
+body from the shell's accessibility tree, clicks the banner, and requires
+Calendar's window to take focus, its flag to clear and the notification to
+go before it cancels the import dialog (parity-ledger row P-WM-13).
 
 Software opens its `.flatpakref` fixture explicitly, not through the
 session's default handler. The Marlin image configures

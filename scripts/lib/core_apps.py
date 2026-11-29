@@ -582,6 +582,10 @@ class Desktop(NativeDesktop):
             left, top = self._extents_origin(actor, tree, node)
             x = left + bounds[0] + bounds[2] * fx
             y = top + bounds[1] + bounds[3] * fy
+        return self._pointer_to(x, y)
+
+    def _pointer_to(self, x, y):
+        """Move the real pointer to the output's logical point (x, y)."""
         x, y = int(x * self.scale), int(y * self.scale)
         if not (0 <= x < self.width and 0 <= y < self.height):
             raise RuntimeError('actual native pointer point outside admitted output')
@@ -953,7 +957,13 @@ class Desktop(NativeDesktop):
                 'before': before, 'after': after, 'actual_request_response': actual_response,
                 'permission_store': self.guest('desktop', 'camera-permission', actor=actor)}
 
-    def open_default(self, path):
+    def open_default(self, path, attention=None):
+        """Open `path` from Files with its default handler.
+
+        `attention`, the handler's app name, says the handler is already
+        running and is refused focus for the window it presents: it must
+        demand attention, and its notification is activated (`attention`).
+        """
         default = self.guest('desktop', 'default-handler', path=str(path))
         files = self.start('org.gnome.Nautilus', 'Files')
         self.enter_location(files, Path(path).parent, label='files-exact-directory-location')
@@ -991,12 +1001,74 @@ class Desktop(NativeDesktop):
                                            for node in value['nodes']))
         self.keys('ret')
         target_id = default['default_handler'].removesuffix('.desktop')
+        demanded = None
+        if attention is not None:
+            demanded = self.attention(self._actors[target_id], attention, files)
         target = self.await_state('actual-default-consumer',
                                  lambda: self.guest('desktop', 'discover', app_id=target_id),
                                  lambda value: value.get('pid') is not None)
         target['search_name'] = self._actors.get(target_id, {}).get('search_name')
         self._actors[target_id] = target
-        return default | {'actor': target, 'navigation': self.observe('files-default-open', target)}
+        return default | {'actor': target, 'attention': demanded,
+                          'navigation': self.observe('files-default-open', target)}
+
+    def attention(self, actor, app_name, front):
+        """Activate the notification of `actor`'s window refused focus.
+
+        mutter 51 `meta-wayland-activation.c` `maybe_activate`: a token
+        failing `token_can_activate` leaves focus where it is (`front`'s
+        window) and flags the window (`meta_window_set_demands_attention`);
+        gnome-shell's `windowAttentionHandler.js` posts a notification
+        titled with the app's name, body `_('“%s” is ready')` with the
+        window title, whose activation focuses the window
+        (`Main.activateWindow`) and withdraws it. The banner goes four
+        seconds after it is shown to an active user unless the pointer is
+        on it (messageTray.js `_updateState`; Tuna's notify.rs), so the
+        pointer goes onto the banner layer as soon as it maps, as a user
+        reaching for it, and the shell's accessible tree is read under it.
+        A pointer already there as it drops in does not hold it, so the
+        pointer comes from below it.
+        """
+        window_id = actor['window_id']
+        def demanding(state):
+            rows = [row for row in state['windows'] if row['id'] == window_id]
+            return (len(rows) == 1 and rows[0].get('demands_attention') is True
+                    and any(layer['namespace'] == 'tuna-shell-banners' for layer in state['layers']))
+        refused = self.await_state('attention-demanded', self.state, demanding)
+        if refused['focused'] != front['window_id']:
+            raise RuntimeError(app_name + ' took focus from ' + front['search_name']
+                               + ', which GNOME 51 refuses it')
+        # The banner slides in (messageTray.js ANIMATION_TIME, 200 ms)
+        # before it takes the pointer.
+        time.sleep(0.5)
+        layers = [layer['rect'] for layer in self.state()['layers'] if layer['namespace'] == 'tuna-shell-banners']
+        if len(layers) != 1:
+            raise RuntimeError('the shell banner left before the pointer reached it')
+        x, y, width, height = layers[0]
+        self._pointer_to(x + width / 2, y + height + 24)
+        time.sleep(0.1)
+        held = self._pointer_to(x + width / 2, y + height / 2)
+        body = '\u201c' + self._window(actor, refused)['title'] + '\u201d is ready'
+        shell = self.shell_actor()
+        def banner(tree):
+            shown = [node for node in tree['nodes'] if node['showing'] and any(
+                row['role'] == 'frame' and row['name'] == 'Notifications' for row in node['ancestors'])]
+            return (sum(node['name'] == body and node['role'] == 'label' for node in shown) == 1
+                    and any(node['name'] == app_name for node in shown))
+        tree = self.await_state('attention-banner', lambda: self.tree(shell), banner)
+        frame = self.out / f'{self._sequence + 1:05d}-attention-banner.png'
+        self.qmp.frame(str(frame))
+        node = next(node for node in tree['nodes'] if node['showing'] and node['name'] == body
+                    and node['role'] == 'label' and any(row['name'] == 'Notifications' for row in node['ancestors']))
+        click = self._point(shell, tree, node, 0.5, 0.5)
+        focused = self.await_state('attention-activated', self.state, lambda state: (
+            state['focused'] == window_id and self._window(actor, state).get('demands_attention') is False))
+        withdrawn = self.await_state('attention-withdrawn', lambda: self.tree(shell),
+                                     lambda tree: not any(node['showing'] and node['name'] == body
+                                                          for node in tree['nodes']))
+        return {'refused': refused, 'pointer_on_banner': held, 'banner': tree, 'banner_frame': str(frame),
+                'body': body, 'app_name': app_name, 'click': click, 'focused': focused,
+                'withdrawn': withdrawn}
 
     @staticmethod
     def _in_viewport(tree, node):

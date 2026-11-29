@@ -707,7 +707,7 @@ def dispatch(operation, arguments, context):
             raise RuntimeError('original shell control path changed')
         frames = [row['name'] for row in nodes[0]['ancestors'] if row['role'] in ('frame', 'dialog')]
         namespaces = {'Location access': 'tuna-location-consent', 'Top Bar': 'tuna-panel',
-                      'Input Method Candidates': 'tuna-ibus-candidates'}
+                      'Input Method Candidates': 'tuna-ibus-candidates', 'Notifications': 'tuna-shell-banners'}
         if not frames or frames[-1] not in namespaces:
             raise RuntimeError('actual shell layer coordinate contract unavailable for this frame')
         state = desktop('state', {}, context)
