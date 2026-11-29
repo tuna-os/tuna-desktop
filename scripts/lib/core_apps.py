@@ -102,6 +102,8 @@ def _isolate_preedit_ink(crop):
     whole crop.
     """
     try:
+        import colorsys
+        from collections import Counter
         from PIL import Image, ImageFilter, ImageOps
         crop, background = _normalize_preedit_field(crop)
         gray = crop.convert('L')
@@ -115,10 +117,20 @@ def _isolate_preedit_ink(crop):
         # composition underline (run 45936499585, Epiphany). The threshold
         # follows the background: GtkSourceView draws its composition
         # underline at luminance 153, which a fixed 150 missed (run
-        # 46118838058, Text Editor).
+        # 46118838058, Text Editor). `tone` is None for that neutral ink,
+        # or the hue bins of a chromatic ink chosen below.
+        tone = None
+
+        def hue_bin(red, green, blue):
+            return int(colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)[0] * 36) % 36
+
         def dark(x, y):
             red, green, blue = color[x, y]
-            return ink[x, y] < background - 80 and max(red, green, blue) - min(red, green, blue) < 64
+            if ink[x, y] >= background - 80:
+                return False
+            if tone is None:
+                return max(red, green, blue) - min(red, green, blue) < 64
+            return max(red, green, blue) - min(red, green, blue) >= 64 and hue_bin(red, green, blue) in tone
 
         def runs_in(line):
             runs = []
@@ -142,6 +154,18 @@ def _isolate_preedit_ink(crop):
             if longest >= 12 and longest >= 0.9 * total:
                 return max(runs, key=lambda row: row[1] - row[0])
             return None
+
+        # A GTK entry in the error state draws its text, composition
+        # underline and caret in the error colour (Calendar's empty
+        # required Title row, run 46222754387: red 你好 over a red
+        # underline). Without any neutral underline the ink is the
+        # capture's dominant chromatic hue instead.
+        if not any(dominant(line) for line in range(height)):
+            hues = Counter(hue_bin(*color[x, y]) for y in range(height) for x in range(width)
+                           if ink[x, y] < background - 80 and max(color[x, y]) - min(color[x, y]) >= 64)
+            if hues:
+                peak = hues.most_common(1)[0][0]
+                tone = {(peak - 1) % 36, peak, (peak + 1) % 36}
 
         rows = [y for y in range(height) if any(dark(x, y) for x in range(width))]
         if not rows:

@@ -950,6 +950,20 @@ class PreeditInkIsolation(unittest.TestCase):
         ImageDraw.Draw(image).line([(60, 30), (140, 30)], fill=(153, 152, 156), width=2)
         self.assertIsNotNone(core_apps._isolate_preedit_ink(image))
 
+    def test_error_coloured_composition_is_ink(self):
+        # Run 46222754387: Calendar's empty required Title row is in GTK's
+        # error state, so its composition and underline are error red and
+        # no neutral ink exists; isolation follows the red ink and matches
+        # the neutral capture.
+        from PIL import Image, ImageDraw
+        image = Image.new('RGB', (200, 40), 'white')
+        draw = ImageDraw.Draw(image)
+        draw.text((60, 8), 'ab', fill=(192, 28, 40))
+        draw.line([(60, 30), (140, 30)], fill=(192, 28, 40), width=2)
+        red = core_apps._isolate_preedit_ink(image)
+        self.assertIsNotNone(red)
+        self.assertEqual(red.size, core_apps._isolate_preedit_ink(self.entry(60, 80)).size)
+
 
 class PickerAcceptGesture(unittest.TestCase):
     def picker_tree(self, default):
