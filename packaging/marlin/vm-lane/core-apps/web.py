@@ -20,6 +20,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 
 
 APPS = {
@@ -613,6 +614,16 @@ def _map_tiles(context):
         with urllib.request.urlopen(request, timeout=12) as response:
             network = response.read(32 * 1024 * 1024 + 1)
             require(response.status == 200 and response.url.startswith("https://tileserver.gnome.org/"), "real GNOME tile endpoint failed")
+            encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+        # The tile server sends its vector tiles gzip-encoded even to an
+        # identity-only request (run 46268981841), and libshumate's libsoup 3
+        # session decodes Content-Encoding before caching (SoupSession's
+        # default SoupContentDecoder), so the cache holds the decoded tile.
+        require(encoding in ("identity", "gzip"), "unsupported GNOME tile content encoding")
+        if encoding == "gzip":
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            network = decoder.decompress(network, 32 * 1024 * 1024 + 1)
+            require(decoder.eof and len(network) <= 32 * 1024 * 1024, "GNOME tile gzip payload incomplete or over bound")
         require(digest(network) == digest(data), "native Maps cache differs from actual GNOME tile provider payload")
         evidence.append({"path": str(path), "url": url, "bytes": len(data), "sha256": digest(data), "layers": layers})
         if len(evidence) == 2:
