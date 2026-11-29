@@ -61,6 +61,14 @@ class AwaitStateFlappingReads(unittest.TestCase):
             await_on(stub, lambda: {'n': 1}, lambda value: value['n'] == 2)
         self.assertIsNone(stub.retained['failed-probe-label']['last_read_error'])
 
+    def test_only_designed_budgets_are_accepted(self):
+        for timeout in (10, 30, 180):
+            with self.subTest(timeout=timeout):
+                self.assertEqual(await_on(StubDesktop(), lambda: {'n': 1}, lambda value: True, timeout), {'n': 1})
+        for timeout in (5, 60, 120, 300):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                await_on(StubDesktop(), lambda: {'n': 1}, lambda value: True, timeout)
+
 
 if __name__ == '__main__':
     unittest.main()

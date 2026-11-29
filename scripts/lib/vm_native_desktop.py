@@ -7,6 +7,13 @@ import re
 import time
 import uuid
 
+# Readiness budgets are designed, not tuned: 10 s for a local reaction, 30 s
+# for a service or network round trip, and 180 s only where
+# the app itself waits that long on a public service: gnome-maps asks
+# Overpass for [timeout:180] (overpass.js _DEFAULT_TIMEOUT) and its libsoup 3
+# session sets no client timeout (SoupSession:timeout defaults to 0).
+READINESS_BUDGETS = (10, 30, 180)
+
 
 class NativeDesktop:
     def __init__(self, qmp, agent_factory, out, metadata, *, action, source_members, nonce=None):
@@ -90,8 +97,8 @@ class NativeDesktop:
                              f'guest-{domain}-{operation}', request)
 
     def await_state(self, label, read, predicate, timeout=10):
-        if timeout not in (10, 30):
-            raise ValueError('readiness budget must be explicitly designed as 10 or 30 seconds')
+        if timeout not in READINESS_BUDGETS:
+            raise ValueError('readiness budget must be explicitly designed as one of ' + repr(READINESS_BUDGETS) + ' seconds')
         previous = self._deadline
         deadline = time.monotonic() + timeout
         if previous is not None:

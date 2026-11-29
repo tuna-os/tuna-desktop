@@ -1429,6 +1429,18 @@ the file with GNOME Software's own `.flatpakref` entry,
 `filename` action, whose details page the install/update/remove journey
 continues from.
 
+Maps' place view keeps a spinner instead of its title and Share Location
+until the public Overpass server answers for the chosen OSM object
+(`placeView.js` → `overpass.js` `populatePlace`). Maps waits as long as its
+query allows, `[timeout:180]`, with no client timeout, and populates the
+view on any answer. Run 46251591807 still showed the spinner at 30 s, and
+the server took 33–51 s for that same query in the hour after, so the web
+leg waits for the place view with the 180-second budget that
+`scripts/lib/vm_native_desktop.py` reserves for waits an app itself makes on
+a public service. Maps stores the place once populated
+(`placeStore.addPlace`), so the Weather handoff's later view of it does not
+query Overpass again.
+
 
 ## Marlin VM lane
 

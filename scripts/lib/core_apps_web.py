@@ -537,11 +537,18 @@ def _place_view(desktop, actor, label):
     Overpass answers for the OSM object (placeView.js: loading until
     populatePlace → _onOverpass → _populate), so Share Location exists
     only then (run 46216224335: pressed while the spinner showed, and the
-    search entry's own "Eiffel Tower" passed for the place content).
+    search entry's own "Eiffel Tower" passed for the place content). Maps
+    waits on the public Overpass server for as long as its query allows,
+    180 s (overpass.js [timeout:180]; no client timeout), and a failed
+    answer still populates the view (_onOverpass ignores success). Run
+    46251591807 still showed the spinner at 30 s; the server took 33-51 s
+    for this same query in the hour after. Once populated the place is stored
+    (placeStore.addPlace), so a later view of it within a week loads
+    without Overpass.
     """
     return desktop.await_state(label, lambda: desktop.observe(label, actor),
         lambda row: any(n.get("name") in ("Share Location", "Share location") and n.get("sensitive")
-                        for n in nodes(row)) and "Eiffel Tower" in words(row), timeout=30)
+                        for n in nodes(row)) and "Eiffel Tower" in words(row), timeout=180)
 
 
 def _maps(desktop, settings, endpoint):
