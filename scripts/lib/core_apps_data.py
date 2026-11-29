@@ -454,26 +454,44 @@ def _console(desktop, editor):
     evidence["console_to_original_editor"] = desktop.await_state("editor-consumed-console-clipboard", lambda: desktop.observe("editor-console-paste", editor),
         lambda row: any(n["focused"] and n["text"] == incoming for n in visible(row)))
     desktop.keys("esc")
+    # Text Editor shows editor-saved.txt among its restored pages. Another
+    # page takes the view first so the opener's own effect is observable:
+    # opening an already-open file raises its page (editor-session.c
+    # editor_session_open: find_page_for_file → _editor_page_raise).
+    target_path = desktop.fixture + "/data/editor-saved.txt"
+    saved_text = base64.b64decode(files(desktop, "data/editor-saved.txt")[0]["base64"], validate=True).decode().removesuffix("\n")
+    other_text = base64.b64decode(files(desktop, "principal.txt")[0]["base64"], validate=True).decode().removesuffix("\n")
+    desktop.select(editor)
+    desktop.click_path(editor, control(desktop, editor, "principal.txt", roles=("page tab",))["path"])
+    evidence["editor_other_page_before_open"] = desktop.await_state(
+        "editor-other-page-before-file-opener", lambda: desktop.observe("editor-other-page-before-file-opener", editor),
+        lambda row: any(n["role"] in ("text", "document text") and n.get("text") == other_text for n in visible(row))
+        and not any(n.get("text") == saved_text for n in visible(row)))
     # The real Console shell, not a root helper, invokes the ordinary MIME
     # opener; the actual target's document is inspected under its own actor.
     desktop.select(actor)
     terminal = unique(desktop.tree(actor), lambda n: n["role"] == "terminal", "Console terminal for native file opener")
     desktop.click_path(actor, terminal["path"])
-    target_path = desktop.fixture + "/data/editor-saved.txt"
     default = desktop.guest("desktop", "default-handler", path=target_path)
     require(default["default_handler"].removesuffix(".desktop") == "org.gnome.TextEditor",
             "Console real text MIME handler is not original installed Text Editor")
     desktop.type_ascii("xdg-open " + shlex.quote(target_path) + "; printf 'OPEN-STATUS=%s\\n' \"$?\"")
     desktop.keys("ret")
-    desktop.await_state("console-ordinary-file-opener-focused-consumer", desktop.state,
-                        lambda row: row["focused_app_id"] == "org.gnome.TextEditor")
+    # xdg-open runs `gio open`, which launches without a launch context
+    # (gio-tool-open.c), so Text Editor's Open carries no activation token.
+    # GTK then mints one from its own unfocused window, and Mutter refuses
+    # focus to it (meta-wayland-activation.c token_can_activate → demands
+    # attention): the file's page comes forward in the editor while keyboard
+    # focus stays in Console (run 46216224335 waited for a focus change).
+    document = _document(desktop, editor, saved_text, "console-actual-default-file-consumer")
+    focus = desktop.state()
+    require(focus["focused_app_id"] == "org.gnome.Console",
+            "Console file opener took focus without an activation token")
     opened = desktop.guest("desktop", "discover", app_id="org.gnome.TextEditor")
     require((opened["pid"], opened["start_ticks"], opened["exe_sha256"]) ==
             (editor["pid"], editor["start_ticks"], editor["exe_sha256"]), "Console file opener changed original editor principal")
-    saved_text = base64.b64decode(files(desktop, "data/editor-saved.txt")[0]["base64"], validate=True).decode().removesuffix("\n")
     evidence["typed_native_file_default_open"] = {"default_handler": default, "actor": opened,
-        "document": _document(desktop, opened, saved_text, "console-actual-default-file-consumer")}
-    desktop.select(actor)
+        "document": document, "focus_after_open": focus}
     evidence["file_open_exit"] = desktop.await_state("console-real-file-opener-status",
         lambda: desktop.observe("console-native-opener-output", actor), lambda row: terminal_output(row, "OPEN-STATUS=0"))
     evidence["document_picker_applicability"] = {
