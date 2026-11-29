@@ -412,22 +412,24 @@ def _master(desktop, settings, enabled, app):
     return {"ui": result, "independent": actual}
 
 
-def _consent(desktop, app):
-    shell = desktop.shell_actor()
-    observed = desktop.await_state("real-location-consent-or-existing-grant",
-        lambda: {"shell": desktop.tree(shell), "permission": desktop.guest("web", "state", app=app)},
-        lambda row: any(n.get("name") == "Allow" and n.get("sensitive") for n in nodes(row["shell"])) or
-                    row["permission"]["location_permissions"].get(app, [None])[0] in ("EXACT", "CITY", "STREET", "NEIGHBORHOOD"))
-    tree = observed["shell"]
-    if any(n.get("name") == "Allow" and n.get("sensitive") for n in nodes(tree)):
-        display_name = {"org.gnome.Maps": "Maps", "org.gnome.Weather": "Weather"}[app]
-        require(app in words(tree, include_entries=True) or display_name in words(tree, include_entries=True),
-                "native shell consent belongs to a different app")
-        press(desktop, shell, "Allow")
-        return {"prompt": tree, "permission": desktop.await_state("real-location-grant-stored",
-            lambda: desktop.guest("web", "state", app=app),
-            lambda row: row["location_permissions"].get(app, [None])[0] in ("EXACT", "CITY", "STREET", "NEIGHBORHOOD"))}
-    return observed
+def _native_authorization(desktop, actor):
+    """GeoClue's own authorization of an unsandboxed app: no agent, no prompt.
+
+    GeoClue asks the agent (the shell's AuthorizeApp prompt) only about a
+    sandboxed client: one whose cgroup names no flatpak app is a system
+    app and starts on the agent's MaxAccuracyLevel alone (geoclue
+    gclue-service-client.c handle_post_agent_check_auth, system_app from
+    gclue-client-info.c get_xdg_id). Native Maps and Weather are never
+    prompted and never get a permission store row, as on GNOME (runs
+    46196257385, 46210964336: Maps located, no prompt, no row).
+    """
+    state = desktop.state()
+    require(not any(row["namespace"] == "tuna-location-consent" for row in state["layers"]),
+            "a location prompt opened for a native app GeoClue authorizes itself")
+    permission = desktop.guest("web", "state", app=actor["id"])
+    require(actor["id"] not in permission["location_permissions"],
+            "native app gained a location permission row it was never asked for")
+    return {"desktop": state, "permission": permission}
 
 
 def _same_actor(observed, actor):
@@ -470,30 +472,23 @@ def _not_active(desktop, actor, distinction):
 
 def _policy_paths(desktop, actor, search_name, settings, principal):
     app = actor["id"]
-    evidence = {"positive": _active_fix(desktop, actor)}
+    evidence = {"positive": _active_fix(desktop, actor), "authorization": _native_authorization(desktop, actor)}
     saved = desktop.guest("web", "state", app=app)
-    permission = saved["location_permissions"].get(app)
-    require(permission and permission[0] in ("EXACT", "CITY", "STREET", "NEIGHBORHOOD"), "actual shell permission store lacks positive app grant")
+    # Settings' Location page lists a per-app switch only for apps in the
+    # store's location table (gnome-control-center cc-location-page.c);
+    # GeoClue never asks about a native app, so none exists for it and
+    # only the master switch governs it.
+    desktop.select(settings)
+    listing = desktop.tree(settings)
+    require(not _switches(listing, (search_name,)), "Settings offers a per-app location switch for native " + app)
+    evidence["no_per_app_switch"] = listing
     try:
-        desktop.select(settings)
-        evidence["deny_ui"] = _switch(desktop, settings, search_name, False)
-        denied = desktop.guest("web", "state", app=app)
-        require(denied["location_permissions"].get(app, [None])[0] == "NONE", "per-app UI deny did not persist exact permission denial")
-        actor = desktop.restart(actor, search_name)
-        evidence["denied_service"] = _not_active(desktop, actor, "permission-denied")
-        evidence["denied_principal"] = principal(actor, "permission-denied")
-        desktop.select(settings)
-        evidence["grant_ui"] = _switch(desktop, settings, search_name, True)
-        actor = desktop.restart(actor, search_name)
-        _consent(desktop, app)
-        evidence["grant_recovery"] = _active_fix(desktop, actor)
         evidence["master_off"] = _master(desktop, settings, False, app)
         actor = desktop.restart(actor, search_name)
         evidence["master_denial"] = _not_active(desktop, actor, "master-disabled")
         evidence["master_principal"] = principal(actor, "master-disabled")
         evidence["master_on"] = _master(desktop, settings, True, app)
         actor = desktop.restart(actor, search_name)
-        _consent(desktop, app)
         evidence["master_recovery"] = _active_fix(desktop, actor)
         evidence["outage"] = desktop.guest("web", "location-stop")
         try:
@@ -503,12 +498,9 @@ def _policy_paths(desktop, actor, search_name, settings, principal):
         finally:
             evidence["service_restoration"] = desktop.guest("web", "location-restore")
         actor = desktop.restart(actor, search_name)
-        _consent(desktop, app)
         evidence["restart_recovery"] = _active_fix(desktop, actor)
         evidence["recovered_principal"] = principal(actor, "recovered")
     finally:
-        desktop.select(settings)
-        _switch(desktop, settings, search_name, True)
         _master(desktop, settings, saved["location_master"], app)
     return actor, evidence
 
@@ -540,8 +532,9 @@ def _eiffel_tower_rows(observation):
 
 def _maps(desktop, settings, endpoint):
     actor = desktop.start("org.gnome.Maps", "Maps")
-    evidence = {"consent": _consent(desktop, "org.gnome.Maps"), "named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
+    evidence = {"named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
     evidence["fix"] = _active_fix(desktop, actor)
+    evidence["authorization"] = _native_authorization(desktop, actor)
     press(desktop, actor, "Current Location")
     desktop.keys("ctrl", "f")
     search = field(desktop, actor)
@@ -594,7 +587,7 @@ def _maps(desktop, settings, endpoint):
     evidence["persistence"] = persisted
 
     def principal(current, stage):
-        if stage in ("permission-denied", "master-disabled", "unavailable-service"):
+        if stage in ("master-disabled", "unavailable-service"):
             desktop.select(current)
             tree = desktop.tree(current)
             action = unique(tree, lambda n: n.get("name") == "Current Location" and
@@ -650,8 +643,9 @@ def _weather_values(observation):
 
 def _weather(desktop, settings):
     actor = desktop.start("org.gnome.Weather", "Weather")
-    evidence = {"consent": _consent(desktop, "org.gnome.Weather"), "named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
+    evidence = {"named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
     evidence["fix"] = _active_fix(desktop, actor)
+    evidence["authorization"] = _native_authorization(desktop, actor)
     maps = desktop.start("org.gnome.Maps", "Maps")
     desktop.keys("ctrl", "f")
     replace_field(desktop, maps, "Eiffel Tower")
@@ -731,7 +725,7 @@ def _weather(desktop, settings):
         # Weather intentionally has no error toast for GeoClue errors: its
         # currentLocationController logs the error, leaves manual cities usable.
         # Independent real client/service state above distinguishes deny/outage.
-        service = None if stage in ("permission-denied", "master-disabled", "unavailable-service") else _active_fix(desktop, current)
+        service = None if stage in ("master-disabled", "unavailable-service") else _active_fix(desktop, current)
         return {"rendered_manual_forecast": row, "saved_city_readback": actual, "actual_native_location_callback": service,
                 "location_error_semantics": "manual-saved-city forecast remains usable; no invented GeoClue-error UI"}
 
