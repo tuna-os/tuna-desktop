@@ -713,14 +713,16 @@ def _disks(desktop):
         return dialog
 
     def confirm_format(dialog, answer):
-        _click(desktop, dialog, "Format…", roles=("push button",))
+        # at-spi2-core names ATSPI_ROLE_PUSH_BUTTON "button" (the tree's
+        # Cancel and Format… in run 46302219572); older ones "push button".
+        _click(desktop, dialog, "Format…", roles=("push button", "button"))
         # format_disk_dialog_response_cb hides the dialog, then asks through
         # a GtkMessageDialog transient for the main window
         # (gduutils.c gdu_utils_show_confirmation).
         gone(dialog, "disks-format-disk-dialog-hidden")
         confirm = desktop.transient(actor, "disks-format-confirmation")
         _await_text(desktop, confirm, "disks-format-confirmation-question", "Are you sure you want to format the disk?")
-        _click(desktop, confirm, answer, roles=("push button",))
+        _click(desktop, confirm, answer, roles=("push button", "button"))
         gone(confirm, "disks-format-confirmation-answered")
 
     def filesystem(state):
@@ -740,7 +742,7 @@ def _disks(desktop):
     # "Play"/"Stop" (gtkimageaccessible.c name_from_icon_name).
     def mount(current):
         select_volume(current, fixture["label"])
-        _click(desktop, current, "Play", roles=("push button",))
+        _click(desktop, current, "Play", roles=("push button", "button"))
         state = desktop.await_state("disks-native-mount", lambda: desktop.guest("system", "disk-read"),
                                     lambda data: bool(data["mounted"]))
         _await_text(desktop, current, "disks-native-mounted-path", state["mounted"][0])
@@ -748,7 +750,7 @@ def _disks(desktop):
 
     def unmount(current):
         select_volume(current, fixture["label"])
-        _click(desktop, current, "Stop", roles=("push button",))
+        _click(desktop, current, "Stop", roles=("push button", "button"))
         return desktop.await_state("disks-native-unmount", lambda: desktop.guest("system", "disk-read"), lambda state: not state["mounted"])
 
     def payload_matches(state, raw=False):
@@ -770,7 +772,7 @@ def _disks(desktop):
     # The partition-create button (toolbutton-partition-create, list-add)
     # reads "Add" and shows while unallocated space is selected.
     select_volume(actor, "Free Space")
-    _click(desktop, actor, "Add", roles=("push button",))
+    _click(desktop, actor, "Add", roles=("push button", "button"))
     create = desktop.transient(actor, "disks-create-partition-dialog")
     desktop.await_state("disks-create-partition-page", lambda: desktop.tree(create),
                         lambda tree: any(n.get("role") == "spin button" for n in _visible(tree)))
@@ -787,7 +789,7 @@ def _disks(desktop):
     desktop.await_state("disks-partition-size-128", lambda: desktop.tree(create),
         lambda tree: any(n["path"] == size["path"] and re.fullmatch(r"128(?:[.,]0*)?", n.get("text") or "")
                          for n in tree["nodes"]))
-    _click(desktop, create, "Next", roles=("push button",))
+    _click(desktop, create, "Next", roles=("push button", "button"))
     # The Format Volume page's name entry is mnemonic-labelled, unnamed
     # (create-filesystem-page.ui name_entry), and the page's only text field.
     def name_entries(tree):
@@ -803,7 +805,7 @@ def _disks(desktop):
     desktop.click_path(create, types[0]["path"])
     desktop.await_state("disks-ext4-chosen", lambda: desktop.tree(create),
         lambda tree: any(n["path"] == types[0]["path"] and n.get("checked") for n in tree["nodes"]))
-    _click(desktop, create, "Create", roles=("push button",))
+    _click(desktop, create, "Create", roles=("push button", "button"))
     formatted = desktop.await_state("disks-native-ext4-create", lambda: desktop.guest("system", "disk-read"), lambda state: filesystem(state) is not None, timeout=30)
     fs_identity = filesystem(formatted)
     _require(bool(fs_identity.get("uuid")), "native formatted filesystem lacks actual persistent UUID")
