@@ -309,7 +309,12 @@ class GuestAgent:
     confirmed retired. Otherwise its guest PID stays recorded for separate
     exact-owner cleanup by the installed proof runner.
     """
-    MAX_REPLY = 1024 * 1024
+    # One reply is bounded by what QGA itself can send: guest-exec captures at
+    # most GUEST_EXEC_MAX_OUTPUT (16 MiB, qemu qga/commands.c) per stream and
+    # guest-exec-status returns both streams base64-encoded. A smaller bound
+    # rejects complete in-bound guest output, e.g. an 8192-node AT-SPI tree.
+    GUEST_EXEC_MAX_OUTPUT = 16 * 1024 * 1024
+    MAX_REPLY = 2 * 4 * -(-GUEST_EXEC_MAX_OUTPUT // 3) + 65536
     # Bounds only the retirement observation after a missed deadline, never an
     # operation's own budget or verdict (#1013).
     RETIREMENT_GRACE = 10
