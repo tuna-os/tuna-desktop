@@ -269,6 +269,71 @@ class TypedEntryControls(unittest.TestCase):
             core_apps_media._write_entry(d, {}, "Tuna Media Control")
 
 
+class ShowtimeSeekControls(unittest.TestCase):
+    """_seek credits the play between the baseline read and the press."""
+
+    class Player:
+        """A clip playing at 1x on a fake clock; each press takes `press_s`."""
+
+        def __init__(self, position_s, jump_s, press_s=3.0):
+            self.now, self.position, self.jump, self.press_s = 0.0, position_s, jump_s, press_s
+
+        def clock(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += seconds
+            self.position += seconds
+
+        def read(self):
+            self.advance(.2)
+            return {"position_us": round(self.position * 1e6)}
+
+        def tree(self, actor):
+            return {"nodes": [{"name": name, "role": "button", "path": [0, index], "showing": True,
+                               "sensitive": True}
+                              for index, name in enumerate(("Go Back 10 Seconds", "Go Forward 10 Seconds"))]}
+
+        def keys(self, *keys):
+            pass
+
+        def press(self, actor, name, role=None):
+            self.advance(self.press_s)
+            self.position += self.jump
+
+        def await_state(self, label, read, predicate, timeout=10):
+            for _ in range(10):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+    def seek(self, player, button, direction):
+        with mock.patch.object(core_apps_media.time, "monotonic", player.clock):
+            return core_apps_media._seek(player, {}, player.read, "seek", button, direction)
+
+    def test_seek_back_after_a_slow_press_is_seen(self):
+        # Run 46302219572: 171.09 s read, the press about 3 s later, 164.35 s.
+        landed = self.seek(self.Player(171.09, -10), "Go Back 10 Seconds", -1)
+        self.assertLess(landed["position_us"], 171_090_000)
+
+    def test_playback_without_seek_back_fails(self):
+        with self.assertRaisesRegex(TimeoutError, "seek"):
+            self.seek(self.Player(171.09, 0), "Go Back 10 Seconds", -1)
+
+    def test_short_skip_back_is_not_a_ten_second_seek(self):
+        with self.assertRaisesRegex(TimeoutError, "seek"):
+            self.seek(self.Player(171.09, -2), "Go Back 10 Seconds", -1)
+
+    def test_seek_forward_is_seen(self):
+        self.seek(self.Player(60, 10), "Go Forward 10 Seconds", 1)
+
+    def test_playback_alone_is_no_seek_forward(self):
+        # Ten seconds of play also moves the clip 9 s on.
+        with self.assertRaisesRegex(TimeoutError, "seek"):
+            self.seek(self.Player(60, 0, press_s=10), "Go Forward 10 Seconds", 1)
+
+
 class SongRowControls(unittest.TestCase):
     """Run 46173659269: the search entry's own text is not a result row."""
 

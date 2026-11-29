@@ -6,6 +6,7 @@ Prepared payloads and emulated backend settings are controls, not app receipts.
 from __future__ import annotations
 
 import base64
+import time
 
 
 TITLE = "Tuna Media Control"
@@ -441,6 +442,33 @@ def _music(d, fixtures):
                     installed_signed_release_qualified=False)
 
 
+def _seek(d, actor, read, label, button, direction):
+    """Press Showtime's 10 s seek `button`; await a position only that jump explains.
+
+    Playback runs on between the baseline read and the press (run
+    46302219572: 171.09 s read, Go Back 10 Seconds pressed about 3 s later,
+    164.35 s read next), so the reads' wall-clock bounds stand in for the
+    play in between: a seek back lands below the baseline and at least 9 s
+    under the most the clip could have advanced; a seek forward lands at
+    least 9 s past the least it could have.
+    """
+    began = time.monotonic()
+    baseline = read()["position_us"]
+    read_end = time.monotonic()
+    d.keys("tab")
+    _button(d, actor, button)
+    def sample():
+        start = time.monotonic()
+        row = read()
+        return dict(row, played_bounds_us=[round((start - read_end) * 1e6), round((time.monotonic() - began) * 1e6)])
+    def jumped(row):
+        least, most = row["played_bounds_us"]
+        if direction < 0:
+            return row["position_us"] < baseline and row["position_us"] <= baseline + most - 9_000_000
+        return row["position_us"] >= baseline + least + 9_000_000
+    return d.await_state(label, sample, jumped, timeout=10)
+
+
 def _showtime(d, fixtures):
     default = _default_consumer(d, fixtures["video"], "video-default", "org.gnome.Showtime", "Video Player")
     actor = d.start("org.gnome.Showtime", "Video Player")
@@ -494,21 +522,15 @@ def _showtime(d, fixtures):
             # paused at 2:53, and the restarted window, resumed there, reached
             # the end of the 3:00 fixture during its own probe (silent monitor).
             for step in range(20):
-                previous = position(current)["position_us"]
-                if previous <= 100_000_000:
+                if position(current)["position_us"] <= 100_000_000:
                     break
-                d.keys("tab")
-                _button(d, current, "Go Back 10 Seconds")
-                d.await_state("showtime-native-seek-back-" + str(step), lambda: position(current),
-                              lambda r: r["position_us"] <= previous - 9_000_000, timeout=10)
+                _seek(d, current, lambda: position(current), "showtime-native-seek-back-" + str(step),
+                      "Go Back 10 Seconds", -1)
             for step in range(7):
-                previous = position(current)["position_us"]
-                if previous >= 70_000_000:
+                if position(current)["position_us"] >= 70_000_000:
                     break
-                d.keys("tab")
-                _button(d, current, "Go Forward 10 Seconds")
-                d.await_state("showtime-native-seek-" + str(step), lambda: position(current),
-                              lambda r: r["position_us"] >= previous + 9_000_000, timeout=10)
+                _seek(d, current, lambda: position(current), "showtime-native-seek-" + str(step),
+                      "Go Forward 10 Seconds", 1)
             _button(d, current, "Pause")
             expected_resume[0] = position(current)["position_us"]
             _require(expected_resume[0] >= 60_000_000, "native seek did not reach resumable position")
