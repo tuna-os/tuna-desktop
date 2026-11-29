@@ -197,6 +197,8 @@ OWNED = [
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
+    # Sourced by it: G-WINDOW-ATTENTION (#1185).
+    ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),

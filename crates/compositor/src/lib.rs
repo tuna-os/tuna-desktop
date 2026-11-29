@@ -538,6 +538,9 @@ pub(crate) enum WindowRequest {
     ),
     /// A valid xdg-activation request: focus and raise (#89).
     Activate,
+    /// An xdg-activation request with a token that may not activate:
+    /// demand attention instead (mutter's `maybe_activate`).
+    DemandAttention,
     /// Client asked to be minimized (GNOME's Hide).
     Minimize,
     /// Client asked for the window menu at this point of its window

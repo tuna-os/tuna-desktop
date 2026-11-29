@@ -12,6 +12,11 @@ replaces the 640x420 default size, and TUNA_TEST_APP_ID the app id
 (tuna-test-<lowercased TITLE>). With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
+TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
+and acknowledges each new generation in FILE.ack: R is fullscreen,
+unfullscreen, maximize, unmaximize or present (gtk_window_present: a
+window already shown asks for focus through xdg-activation with a token
+GTK mints itself, from its focused surface if it has one).
 """
 import os
 import sys
@@ -96,7 +101,8 @@ def build(loop):
                 generation = data["generation"]
                 if generation != handled[0]:
                     actions = {"fullscreen": win.fullscreen, "unfullscreen": win.unfullscreen,
-                               "maximize": win.maximize, "unmaximize": win.unmaximize}
+                               "maximize": win.maximize, "unmaximize": win.unmaximize,
+                               "present": win.present}
                     actions[data["request"]]()
                     handled[0] = generation
                     Path(request_path + ".ack").write_text(str(generation))

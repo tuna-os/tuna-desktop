@@ -11,7 +11,9 @@
 //! - xdg-activation v1: an app may hand focus to another only with a
 //!   token minted while the requesting client held keyboard focus,
 //!   used within [`ACTIVATION_TOKEN_TTL`] (Mutter's focus-stealing
-//!   shape). Valid requests focus and raise the window.
+//!   shape). Valid requests focus and raise the window; one with a token
+//!   minted without that right makes the window demand attention
+//!   instead, as Mutter's `maybe_activate` does.
 //! - viewporter, fractional-scale v1 (preferred scale follows the target output),
 //!   single-pixel-buffer, cursor-shape v1.
 //! - idle-inhibit: an inhibitor on a surface the user sees holds off the
@@ -180,6 +182,11 @@ pub(crate) struct Protocols {
         smithay::reexports::wayland_server::Weak<WlSurface>,
     )>,
     pub(crate) activation_state: XdgActivationState,
+    /// Tokens committed without the right to activate (a client without
+    /// keyboard focus, or no input serial): kept like the rest, so an
+    /// activation with one demands attention rather than being ignored
+    /// as an unknown token is.
+    pub(crate) refused_tokens: std::collections::HashSet<XdgActivationToken>,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _single_pixel_buffer: SinglePixelBufferState,
@@ -263,6 +270,7 @@ impl Protocols {
             #[cfg(feature = "drm")]
             acquire_waits: Vec::new(),
             activation_state: XdgActivationState::new::<State>(dh),
+            refused_tokens: Default::default(),
             _viewporter: ViewporterState::new::<State>(dh),
             _fractional_scale: FractionalScaleManagerState::new::<State>(dh),
             _single_pixel_buffer: SinglePixelBufferState::new::<State>(dh),
@@ -709,23 +717,36 @@ impl XdgActivationHandler for State {
         &mut self.protocols.activation_state
     }
 
-    /// Mint only for the client holding keyboard focus, and only with
-    /// an input serial: a background app cannot mint its way to focus.
-    /// A minted token starts a startup sequence, as mutter's
-    /// `token_commit` does: the busy cursor until a window activates with
-    /// it or it times out (#1193).
+    /// Only the client holding keyboard focus, with an input serial, gets
+    /// a token that activates: a background app cannot mint its way to
+    /// focus. Mutter (`token_commit`) keeps every committed token and
+    /// asks `token_can_activate` only at activation, where a refused one
+    /// demands attention; the refused ones are kept too, until they
+    /// expire as the rest do. A token that activates starts a startup
+    /// sequence, as mutter's `token_commit` does: the busy cursor until
+    /// a window activates with it or it times out (#1193).
     fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         let minted = data.serial.is_some()
             && data.client_id.is_some()
             && data.client_id == self.keyboard_client();
+        let protocols = &mut self.protocols;
+        protocols
+            .activation_state
+            .retain_tokens(|_, data| data.timestamp.elapsed() < ACTIVATION_TOKEN_TTL);
+        let known = &protocols.activation_state;
+        protocols
+            .refused_tokens
+            .retain(|token| known.data_for_token(token).is_some());
         if minted {
             self.startup.add_token(
                 token.to_string(),
                 data.app_id.clone(),
                 std::time::Instant::now(),
             );
+        } else {
+            protocols.refused_tokens.insert(token);
         }
-        minted
+        true
     }
 
     fn request_activation(
@@ -736,12 +757,21 @@ impl XdgActivationHandler for State {
     ) {
         // One use per token (ADR 0002's policy, now on the protocol).
         self.protocols.activation_state.remove_token(&token);
+        let refused = self.protocols.refused_tokens.remove(&token);
         // maybe_activate completes the sequence whether or not it focuses.
         self.startup.complete_token(&token);
-        if token_data.timestamp.elapsed() < ACTIVATION_TOKEN_TTL {
-            self.window_requests
-                .push((surface, WindowRequest::Activate));
+        if token_data.timestamp.elapsed() >= ACTIVATION_TOKEN_TTL {
+            // Past its startup sequence's timeout Mutter no longer knows
+            // the token, and ignores the request.
+            return;
         }
+        let request = if refused {
+            // `token_can_activate` failed: `meta_window_set_demands_attention`.
+            WindowRequest::DemandAttention
+        } else {
+            WindowRequest::Activate
+        };
+        self.window_requests.push((surface, request));
     }
 }
 delegate_xdg_activation!(State);

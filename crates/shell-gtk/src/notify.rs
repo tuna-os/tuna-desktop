@@ -956,6 +956,46 @@ impl NotifyUi {
         Some(id)
     }
 
+    /// Post the shell's own notification under an app's source, whose
+    /// notification policy decides it (gnome-shell's
+    /// `NotificationPolicy.newForApp(app)` sources); `desktop_id` names
+    /// the app, empty for none. Activating it runs the "default" handler
+    /// registered with [`Self::on_notification_action`]. Returns its id
+    /// (`None` when the store is unreachable).
+    pub fn post_for_app(
+        self: &Rc<Self>,
+        desktop_id: &str,
+        app: &str,
+        icon: &str,
+        summary: &str,
+        body: &str,
+    ) -> Option<u64> {
+        let default = NotificationAction {
+            id: "default".to_owned(),
+            label: String::new(),
+        };
+        let id = self.center.lock().ok()?.notify_for_app(
+            desktop_id,
+            app,
+            icon,
+            summary,
+            body,
+            vec![default],
+        );
+        // Arms the new banner's expiry, as for any other arrival.
+        self.update();
+        Some(id)
+    }
+
+    /// Change a notification's text in place, as `notification.set()`
+    /// does: no new banner.
+    pub fn retext(self: &Rc<Self>, id: u64, summary: &str, body: &str) {
+        if let Ok(mut center) = self.center.lock() {
+            center.retext(id, summary, body);
+        }
+        self.refresh();
+    }
+
     /// Remove a shell-own notification from the list and any banner it
     /// holds (GNOME's `notification.destroy()`).
     pub fn remove_notification(self: &Rc<Self>, id: u64) {

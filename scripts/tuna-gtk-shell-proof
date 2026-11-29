@@ -41,6 +41,10 @@
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
+#   --window-attention-only runs panel readiness, G-WINDOW-ATTENTION (a GTK
+#   window presenting itself without focus demands attention and gets
+#   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
+#   it, #1185) and G-SHELL-STABLE only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -668,6 +672,7 @@ X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
 SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
+WINDOW_ATTENTION_ONLY=0
 DND_OVERVIEW_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
@@ -721,6 +726,7 @@ while [ $# -gt 0 ]; do
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1243,6 +1249,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-datemenu-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
+. "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
@@ -2826,6 +2833,16 @@ if [ "$WINDOW_LEAK_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     window_leak_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "window attention desktop ready" ||
+        fail G-WINDOW-ATTENTION "desktop never became ready"
+    # Let the startup cover settle before the first window.
+    sleep 3
+    window_attention_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

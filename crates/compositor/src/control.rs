@@ -746,6 +746,24 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::WindowNearPanel { near })
     }
 
+    /// Send a window's attention flags (gnome-shell's "is ready"
+    /// notification). Peers older than 0.64 cannot decode it and receive
+    /// nothing.
+    pub fn send_window_attention(
+        &mut self,
+        window: u64,
+        (demands_attention, urgent): (bool, bool),
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 64 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::WindowAttention {
+            window,
+            demands_attention,
+            urgent,
+        })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -1511,6 +1529,7 @@ impl<'a> Session<'a> {
             | Message::OnScreenKeyboard { .. }
             | Message::HideInputPanel
             | Message::WindowNearPanel { .. }
+            | Message::WindowAttention { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1583,6 +1602,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
         Message::HideInputPanel => "HideInputPanel",
         Message::WindowNearPanel { .. } => "WindowNearPanel",
+        Message::WindowAttention { .. } => "WindowAttention",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2056,6 +2076,11 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
+    /// Each flagged window's attention flags `(demands_attention,
+    /// urgent)`, as last set by the runtime, and what every live session
+    /// holds.
+    attention: std::collections::BTreeMap<u64, (bool, bool)>,
+    attention_sent: std::collections::BTreeMap<u64, (bool, bool)>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2167,6 +2192,8 @@ impl ControlHub {
             // message.
             panel_near: false,
             panel_near_sent: Some(false),
+            attention: Default::default(),
+            attention_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
             remote_access: std::rc::Rc::default(),
@@ -2347,6 +2374,7 @@ impl ControlHub {
             || self.osk_sent != Some(self.osk)
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
+            || self.attention != self.attention_sent
             || self.lock_shown_sent != Some(self.lock_shown)
             || self.remote_access != self.remote_access_sent
             || !self.accelerator_queue.is_empty()
@@ -2426,6 +2454,16 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_window_near_panel(&mut self, near: bool) {
         self.panel_near = near;
+    }
+
+    /// Refresh the flagged windows' attention flags; the next
+    /// [`poll`](Self::poll) broadcasts each change, an unflagged or
+    /// departed window as both off.
+    pub fn set_window_attention(
+        &mut self,
+        attention: std::collections::BTreeMap<u64, (bool, bool)>,
+    ) {
+        self.attention = attention;
     }
 
     /// Refresh whether the lock screen is shown (the curtain landed on a
@@ -2984,6 +3022,32 @@ impl ControlHub {
                 self.panel_near_sent = Some(self.panel_near);
             }
         }
+        if self.attention != self.attention_sent {
+            let changed: Vec<(u64, (bool, bool))> = self
+                .attention
+                .keys()
+                .chain(self.attention_sent.keys())
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|id| {
+                    let now = self.attention.get(&id).copied().unwrap_or_default();
+                    let sent = self.attention_sent.get(&id).copied().unwrap_or_default();
+                    (now != sent).then_some((id, now))
+                })
+                .collect();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                for (id, flags) in &changed {
+                    if session.send_window_attention(*id, *flags).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.attention_sent = self.attention.clone();
+            }
+        }
         if self.lock_shown_sent != Some(self.lock_shown) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3121,6 +3185,9 @@ impl ControlHub {
                 }
                 if self.panel_near {
                     let _ = session.send_window_near_panel(true);
+                }
+                for (id, flags) in &self.attention {
+                    let _ = session.send_window_attention(*id, *flags);
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);

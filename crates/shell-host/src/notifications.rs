@@ -711,6 +711,66 @@ impl NotificationCenter {
         id
     }
 
+    /// File the shell's own notification under an app's source, as
+    /// gnome-shell's sources built with `NotificationPolicy.newForApp(app)`
+    /// are (`windowAttentionHandler.js`): `desktop_entry` names the app
+    /// (empty, or no installed app: the generic policy), whose policy
+    /// files it, banners it or keeps it hidden as for a `Notify` call
+    /// ([`deliver`](Self::deliver)). It stays the shell's: its action
+    /// keys run shell callbacks no sender can rewrite.
+    pub fn notify_for_app(
+        &mut self,
+        desktop_entry: &str,
+        app: &str,
+        icon: &str,
+        title: &str,
+        body: &str,
+        actions: Vec<NotificationAction>,
+    ) -> u64 {
+        let id = self.deliver(Incoming {
+            app: app.to_owned(),
+            icon: icon.to_owned(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+            actions,
+            urgency: Urgency::Normal,
+            replaces_id: None,
+            desktop_entry: desktop_entry.to_owned(),
+            sound: Sound::default(),
+            system_scope: false,
+        });
+        if let Some(entry) = self
+            .history
+            .iter_mut()
+            .chain(self.hidden.iter_mut())
+            .find(|n| n.id == id)
+        {
+            entry.shell_owned = true;
+        }
+        self.persist();
+        id
+    }
+
+    /// Change a notification's text in place, as gnome-shell's
+    /// `notification.set({title, body})`: no new banner, and its place
+    /// and seen state are kept. False when there is no such notification.
+    pub fn retext(&mut self, id: u64, title: &str, body: &str) -> bool {
+        let Some(entry) = self
+            .history
+            .iter_mut()
+            .chain(self.hidden.iter_mut())
+            .find(|n| n.id == id)
+        else {
+            return false;
+        };
+        entry.title = clip(title, MAX_TEXT_BYTES).to_owned();
+        entry.body = clip(body, MAX_BODY_BYTES).to_owned();
+        // The list keys its redraw on in-place changes.
+        self.replacements += 1;
+        self.persist();
+        true
+    }
+
     /// Store a notification in history, or with `hidden` among the
     /// disabled apps' ones, replacing `replaces_id` in place when it names
     /// an entry there; banners are left to the caller.
@@ -1066,10 +1126,12 @@ impl NotificationCenter {
         Ok(())
     }
 
-    /// Forget one notification entirely (its close button in the
-    /// list): history and banner both. Unknown ids are ignored.
+    /// Forget one notification entirely (its close button in the list,
+    /// or its source destroyed): history, banner, and the disabled apps'
+    /// store. Unknown ids are ignored.
     pub fn remove(&mut self, id: u64) {
         self.history.retain(|n| n.id != id);
+        self.hidden.retain(|n| n.id != id);
         self.banners.retain(|b| *b != id);
         self.persist();
     }
@@ -1158,6 +1220,65 @@ mod tests {
         let mut c = center();
         c.set_policy(store.clone());
         (c, store)
+    }
+
+    #[test]
+    fn app_sourced_shell_notices_follow_the_apps_policy_and_retext_in_place() {
+        // windowAttentionHandler.js: the source's policy is newForApp(app).
+        let (mut c, store) = policed();
+        let ready = |c: &mut NotificationCenter, entry: &str| {
+            c.notify_for_app(
+                entry,
+                "Mail",
+                "mail-icon",
+                "Mail",
+                "“Inbox” is ready",
+                vec![NotificationAction {
+                    id: "default".to_owned(),
+                    label: String::new(),
+                }],
+            )
+        };
+        let mail = ready(&mut c, "org.example.Mail");
+        let n = c.history().iter().find(|n| n.id == mail).unwrap();
+        assert_eq!((n.summary(), n.body()), ("Mail", "“Inbox” is ready"));
+        assert_eq!(n.app_id(), "org.example.Mail");
+        assert_eq!(c.banners().last().map(|n| n.id), Some(mail));
+        assert!(store
+            .registered
+            .lock()
+            .unwrap()
+            .contains(&"org.example.Mail".to_owned()));
+        // A sender cannot rewrite it: its default action is the shell's.
+        let mut sender = incoming("org.example.Mail", "Spoof", Urgency::Normal);
+        sender.replaces_id = Some(mail);
+        assert_ne!(c.deliver(sender), mail);
+
+        // In place: no new banner, the text follows.
+        c.acknowledge(&[mail]);
+        let banners = c.banners().len();
+        let replacements = c.replacements();
+        assert!(c.retext(mail, "Mail", "“Drafts” is ready"));
+        let n = c.history().iter().find(|n| n.id == mail).unwrap();
+        assert_eq!(n.body(), "“Drafts” is ready");
+        assert!(n.acknowledged(), "seen state kept");
+        assert_eq!(c.banners().len(), banners);
+        assert!(c.replacements() > replacements, "the list redraws");
+        assert!(!c.retext(9999, "x", "y"));
+
+        // A disabled app's is kept hidden, and removing it reaches there.
+        store.set("org.example.Chat", |a| a.enable = false);
+        let chat = ready(&mut c, "org.example.Chat");
+        assert!(c.history().iter().all(|n| n.id != chat));
+        assert!(c.hidden().iter().any(|n| n.id == chat));
+        c.remove(chat);
+        assert!(c.hidden().iter().all(|n| n.id != chat));
+        // No installed app: the generic policy.
+        let other = ready(&mut c, "");
+        assert_eq!(
+            c.history().iter().find(|n| n.id == other).unwrap().app_id(),
+            ""
+        );
     }
 
     #[test]

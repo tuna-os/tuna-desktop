@@ -260,6 +260,15 @@ and the traits it needs: `source-build` refuses `--installed-package`, and
 media-source receipt, example-client build and camera policy. No other
 slice's checks change.
 
+`scripts/tuna-gtk-shell-proof --window-attention-only --artifacts DIR` runs
+G-WINDOW-ATTENTION (#1185): a libadwaita window presents itself
+(`TUNA_TEST_REQUESTS` `present`) while another app's window has focus. Focus
+must stay, the compositor state must flag it (`demands_attention`), the
+shell's banner must read "“Attention Window” is ready" under the app's name,
+a click on the banner must focus the window and withdraw the notification, and
+after a second refusal a click on the window itself must withdraw it too.
+`window-attention.png` in DIR shows the banner.
+
 `scripts/tuna-gtk-shell-proof --window-leak-only --artifacts DIR` runs
 G-WINDOW-LEAK (#1088): after five warm-up windows, 100 libadwaita windows
 (`TUNA_WINDOW_LEAK_WINDOWS` sets the count) are opened and closed, odd ones

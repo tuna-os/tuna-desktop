@@ -704,6 +704,69 @@ fn hub_broadcasts_lock_screen_shown_and_hands_newcomers_the_value() {
     assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
+/// Mutter's attention flags reach the shell (`WindowAttention`, gnome-shell's
+/// "“%s” is ready"): each change once, a window that left the set as both
+/// off, nothing while they hold, every flagged window in a newcomer's
+/// handshake, and nothing to a peer older than 0.64.
+#[test]
+fn hub_broadcasts_window_attention_changes_and_hands_newcomers_the_flagged() {
+    use std::collections::BTreeMap;
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    let attention = |window, demands_attention, urgent| Message::WindowAttention {
+        window,
+        demands_attention,
+        urgent,
+    };
+
+    hub.set_window_attention(BTreeMap::from([(4, (true, false))]));
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), attention(4, true, false));
+    hub.set_window_attention(BTreeMap::from([(4, (true, false))]));
+    hub.poll(&mut model);
+    client.set_nonblocking(true).unwrap();
+    let mut prefix = [0u8; 4];
+    match client.read_exact(&mut prefix) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("unchanged flags must stay quiet, got {other:?}"),
+    }
+    client.set_nonblocking(false).unwrap();
+
+    hub.set_window_attention(BTreeMap::from([(4, (true, false)), (9, (false, true))]));
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), attention(4, true, false));
+    assert_eq!(client_read(&mut newcomer), attention(9, false, true));
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), attention(9, false, true));
+
+    // Focus cleared window 4.
+    hub.set_window_attention(BTreeMap::from([(9, (false, true))]));
+    hub.poll(&mut model);
+    for client in [&mut client, &mut newcomer] {
+        assert_eq!(client_read(client), attention(4, false, false));
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 63),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_window_attention(4, (true, false)).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
 /// Temp dir with owner-only permissions: the control socket refuses to
 /// bind anywhere less private (#30).
 fn private_tempdir() -> tempfile::TempDir {

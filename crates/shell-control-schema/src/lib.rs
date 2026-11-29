@@ -272,9 +272,13 @@ impl ProtocolVersion {
     /// window reaches the GTK shell's top bar, which the opt-in shell
     /// blur makes opaque again (Blur my Shell's window proximity).
     /// Positional postcard peers must ship together.
+    /// `0.64` appends compositor-to-shell `WindowAttention`: a window's
+    /// mutter `demands-attention` and `urgent` flags, for gnome-shell's
+    /// "“%s” is ready" notification (`windowAttentionHandler.js`).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 63,
+        minor: 64,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1366,6 +1370,22 @@ pub enum Message {
     /// and in each handshake while set, only to peers advertising
     /// minor >= 63.
     WindowNearPanel { near: bool },
+    /// Since 0.64: `window`'s attention flags changed: mutter 51's
+    /// `demands-attention` (`wm_state_demands_attention`: an activation
+    /// it refused, `meta-wayland-activation.c` `maybe_activate`, or an
+    /// X11 client's `_NET_WM_STATE_DEMANDS_ATTENTION`; cleared when the
+    /// window takes focus) and `urgent` (the X11 `WM_HINTS` urgency
+    /// hint). The shell posts gnome-shell's "“%s” is ready" notification
+    /// when either turns on for an unfocused window
+    /// (`windowAttentionHandler.js`) and withdraws it when both are off.
+    /// Windows the taskbar skips (`meta_window_is_skip_taskbar`) are not
+    /// reported. Sent on change and in each handshake for every flagged
+    /// window, only to peers advertising minor >= 64.
+    WindowAttention {
+        window: WindowId,
+        demands_attention: bool,
+        urgent: bool,
+    },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2572,6 +2592,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         | Message::OnScreenKeyboard { .. }
         | Message::HideInputPanel
         | Message::WindowNearPanel { .. }
+        | Message::WindowAttention { .. }
         | Message::ShortcutConsent { .. }
         | Message::Command { .. }
         | Message::CommandResult { .. }
@@ -2997,11 +3018,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_63() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 63));
-        // A 0.62 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 62).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_64() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 64));
+        // A 0.63 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 63).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 65).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4841,5 +4862,19 @@ mod input_panel_wire_tests {
             assert_eq!(&frame[4..], &[hide + 1, u8::from(near)]);
             assert_eq!(decode_frame(&frame).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn window_attention_follows_the_0_63_window_near_panel_and_round_trips() {
+        let near = encode_frame(&Message::WindowNearPanel { near: false })[4];
+        let message = Message::WindowAttention {
+            window: 300,
+            demands_attention: true,
+            urgent: false,
+        };
+        let frame = encode_frame(&message);
+        // The variant tag, the varint window id, then both flags.
+        assert_eq!(&frame[4..], &[near + 1, 0xac, 0x02, 1, 0]);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
     }
 }

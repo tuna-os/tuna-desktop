@@ -448,6 +448,9 @@ pub enum X11ManagerEvent {
     /// An X11 window property changed; the manager re-reads identity and
     /// the decoration decision.
     Property(u32),
+    /// A `_NET_WM_STATE` message adding (`true`), removing or toggling
+    /// `_NET_WM_STATE_DEMANDS_ATTENTION` (X11 window id, demands?).
+    DemandsAttention(u32, bool),
     /// An X11 maximize/unmaximize request (X11 window id, maximize?).
     Maximize(u32, bool),
     /// An X11 fullscreen/unfullscreen request (X11 window id, on?).
@@ -839,6 +842,18 @@ mod handlers {
                 // form (unminimize_request): a client restores by mapping.
                 fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
                     push($state(self), X11ManagerEvent::Minimize(window.window_id()));
+                }
+
+                fn demands_attention_request(
+                    &mut self,
+                    _xwm: XwmId,
+                    window: X11Surface,
+                    demands: bool,
+                ) {
+                    push(
+                        $state(self),
+                        X11ManagerEvent::DemandsAttention(window.window_id(), demands),
+                    );
                 }
 
                 fn bell(&mut self, _xwm: XwmId, window: Option<X11Window>, time: u32) {

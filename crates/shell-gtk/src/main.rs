@@ -121,6 +121,7 @@ mod grid_animation;
 mod grid_pager;
 mod group_animation;
 mod hotplug_sniffer;
+mod i18n;
 mod ibus_panel;
 mod ibus_property_menu;
 mod input_sources;
@@ -188,6 +189,7 @@ mod weather;
 mod weather_section;
 mod wellbeing;
 mod wifi;
+mod window_attention;
 mod window_menu;
 mod wired;
 mod world_clocks;
@@ -280,6 +282,9 @@ struct Drained {
     /// Whether a window reaches the bar, when the compositor changed it
     /// (wire 0.63; the opt-in shell blur follows it).
     window_near_panel: Option<bool>,
+    /// Windows' attention flags `(window, demands_attention, urgent)`, in
+    /// order (wire 0.64; GNOME's "“%s” is ready" notification).
+    window_attention: Vec<(u64, bool, bool)>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -442,6 +447,13 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::WindowAttention {
+                window,
+                demands_attention,
+                urgent,
+            } => out
+                .window_attention
+                .push((window, demands_attention, urgent)),
             // Read back through `lock_screen_shown`; a frame was handled,
             // so the screen saver syncs after this drain.
             Handled::LockScreenShown(_) => {}
@@ -4150,6 +4162,15 @@ fn build(app: &adw::Application) {
             overview::OverviewUi::set_previews(&overview_ui, chrome.clone());
             chrome
         };
+        // gnome-shell's windowAttentionHandler.js: "“%s” is ready" for
+        // a window that demands attention, which activates it.
+        let window_attention = {
+            let actions = ShellActions(shell.clone());
+            window_attention::WindowAttention::new(
+                notify.clone(),
+                Rc::new(move |id| overview::OverviewActions::activate_window(&actions, id)),
+            )
+        };
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
         let activities_button = activities.clone();
@@ -4183,6 +4204,7 @@ fn build(app: &adw::Application) {
                 (osd_ui.clone(), pad_osd_ui.clone(), pad_osd_service.clone());
             let resync_after = resync_after.clone();
             let gnome_shell = gnome_shell.clone();
+            let window_attention = window_attention.clone();
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4202,6 +4224,7 @@ fn build(app: &adw::Application) {
                     osk: osk_updates,
                     touch_mode,
                     window_near_panel,
+                    window_attention: attention_updates,
                     osk_gestures,
                     remote_access: remote_access_update,
                 } = drained;
@@ -4260,8 +4283,45 @@ fn build(app: &adw::Application) {
                             .map(|w| input_sources::Holder::Window(w.id))
                     })
                 };
+                let attention_windows: Vec<window_attention::WindowView> = shell
+                    .control
+                    .as_ref()
+                    .map(|c| {
+                        c.model()
+                            .windows()
+                            .iter()
+                            .map(|w| window_attention::WindowView {
+                                id: w.id,
+                                title: w.title.clone(),
+                                app_id: w.app_id.clone(),
+                                focused: w.active,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 drop(shell);
                 input_sources.focus(holder);
+                for (window, demands_attention, urgent) in attention_updates {
+                    window_attention.update(window, demands_attention, urgent);
+                }
+                {
+                    // `Shell.WindowTracker`'s app: its desktop entry, else
+                    // the window-backed app (generic policy).
+                    let apps = chrome_apps.get();
+                    window_attention.sync(&attention_windows, &|app_id| {
+                        let entry = app_id.and_then(|id| providers::provider_app(&apps, id));
+                        window_attention::Source {
+                            name: close_dialog::app_name(
+                                entry.map(|entry| entry.name.as_str()),
+                                app_id,
+                            ),
+                            icon: entry
+                                .and_then(|entry| entry.icon.clone())
+                                .unwrap_or_else(|| "application-x-executable".to_owned()),
+                            desktop_id: entry.map(|entry| entry.app_id.clone()).unwrap_or_default(),
+                        }
+                    });
+                }
                 // No banners while locked (GNOME's lock screen session
                 // mode); the lock screen lists what arrives instead.
                 notify.set_locked(locked);

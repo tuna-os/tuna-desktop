@@ -97,6 +97,12 @@ before decoding.
   workspace reaches within `PANEL_PROXIMITY_MARGIN` (5) logical pixels of
   the GTK top bar's bottom edge, Blur my Shell's window proximity rule;
   the shell's opt-in blur turns the bar opaque while it holds.
+- Window attention (0.64): `Message::WindowAttention { window,
+  demands_attention, urgent }` (peers >=64 only) carries mutter's
+  `demands-attention` (a refused xdg-activation, an X11
+  `_NET_WM_STATE_DEMANDS_ATTENTION`) and `urgent` (the X11 urgency hint)
+  for every flagged window the taskbar does not skip, on change and in each
+  handshake; the shell posts gnome-shell's "“%s” is ready" notification.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

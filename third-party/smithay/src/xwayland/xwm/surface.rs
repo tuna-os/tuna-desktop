@@ -1394,6 +1394,15 @@ impl X11Surface {
             .contains(&self.atoms._NET_WM_STATE_FOCUSED)
     }
 
+    /// Returns if the window carries `_NET_WM_STATE_DEMANDS_ATTENTION`
+    pub fn is_demanding_attention(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .net_state
+            .contains(&self.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
+    }
+
     /// Returns true if the window is client-side decorated
     pub fn is_decorated(&self) -> bool {
         let state = self.state.lock().unwrap();
@@ -1489,6 +1498,17 @@ impl X11Surface {
             self.change_net_state(&[self.atoms._NET_WM_STATE_FOCUSED], &[])?;
         } else {
             self.change_net_state(&[], &[self.atoms._NET_WM_STATE_FOCUSED])?;
+        }
+        Ok(())
+    }
+
+    /// Sets or clears `_NET_WM_STATE_DEMANDS_ATTENTION`, as Mutter's
+    /// `set_net_wm_state` reflects `wm_state_demands_attention`.
+    pub fn set_demands_attention(&self, demands: bool) -> Result<(), ConnectionError> {
+        if demands {
+            self.change_net_state(&[self.atoms._NET_WM_STATE_DEMANDS_ATTENTION], &[])?;
+        } else {
+            self.change_net_state(&[], &[self.atoms._NET_WM_STATE_DEMANDS_ATTENTION])?;
         }
         Ok(())
     }

@@ -379,7 +379,11 @@ A valid request focuses the window and raises it unless
 `org.gnome.desktop.wm.preferences raise-on-click` is off (Mutter activates
 these as `META_CLIENT_TYPE_APPLICATION`). This is Mutter's
 focus-stealing prevention in its simplest form: a background app cannot
-mint its way to the front.
+mint its way to the front. Like Mutter, the compositor keeps refused tokens
+too: activating with one makes the window demand attention (when another
+window covers it, or it is minimized or elsewhere), and the shell posts
+GNOME's "“%s” is ready" notification (P-WM-13). A token the compositor
+never issued, or one past its 10 seconds, is ignored.
 
 ### Explicit sync
 

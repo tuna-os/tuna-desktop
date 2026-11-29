@@ -1,0 +1,100 @@
+diff --git a/third-party/smithay/src/xwayland/xwm/mod.rs b/third-party/smithay/src/xwayland/xwm/mod.rs
+index 637c817c8..ec2c5ea22 100644
+--- a/third-party/smithay/src/xwayland/xwm/mod.rs
++++ b/third-party/smithay/src/xwayland/xwm/mod.rs
+@@ -215,6 +215,7 @@ mod atoms {
+             _NET_WM_STATE_HIDDEN,
+             _NET_WM_STATE_FULLSCREEN,
+             _NET_WM_STATE_FOCUSED,
++            _NET_WM_STATE_DEMANDS_ATTENTION,
+             _GTK_EDGE_CONSTRAINTS,
+             _NET_SUPPORTING_WM_CHECK,
+             _XSETTINGS_SETTINGS,
+@@ -365,6 +366,12 @@ pub trait XwmHandler {
+     fn minimize_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+     }
++    /// Window asks to demand attention (`true`) or no longer to
++    /// (`false`): a `_NET_WM_STATE` client message adding, removing or
++    /// toggling `_NET_WM_STATE_DEMANDS_ATTENTION`.
++    fn demands_attention_request(&mut self, xwm: XwmId, window: X11Surface, demands: bool) {
++        let _ = (xwm, window, demands);
++    }
+     /// Window requests to be unminimized.
+     fn unminimize_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+@@ -864,6 +871,7 @@ impl X11Wm {
+                 atoms._NET_WM_STATE_FULLSCREEN,
+                 atoms._NET_WM_STATE_MODAL,
+                 atoms._NET_WM_STATE_FOCUSED,
++                atoms._NET_WM_STATE_DEMANDS_ATTENTION,
+                 atoms._NET_ACTIVE_WINDOW,
+                 atoms._NET_WM_MOVERESIZE,
+                 atoms._NET_CLOSE_WINDOW,
+@@ -2691,6 +2699,18 @@ where
+                         .cloned()
+                     {
+                         drop(_guard);
++                        // window-x11.c handles each atom of the message on
++                        // its own: demands attention rides with anything.
++                        let attention = data[1..=2]
++                            .contains(&xwm.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
++                            .then(|| match data[0] {
++                                0 => Some(false),
++                                1 => Some(true),
++                                2 => Some(!surface.is_demanding_attention()),
++                                _ => None,
++                            })
++                            .flatten()
++                            .map(|demands| (surface.clone(), demands));
+                         match &data[1..=2] {
+                             &[x, y]
+                                 if (x == xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ
+@@ -2735,6 +2755,9 @@ where
+                             }
+                             _ => {}
+                         }
++                        if let Some((surface, demands)) = attention {
++                            state.demands_attention_request(xwm_id, surface, demands);
++                        }
+                     }
+                 }
+                 x if x == xwm.atoms._NET_WM_MOVERESIZE => {
+diff --git a/third-party/smithay/src/xwayland/xwm/surface.rs b/third-party/smithay/src/xwayland/xwm/surface.rs
+index 632891e87..9ca369226 100644
+--- a/third-party/smithay/src/xwayland/xwm/surface.rs
++++ b/third-party/smithay/src/xwayland/xwm/surface.rs
+@@ -1394,6 +1394,15 @@ impl X11Surface {
+             .contains(&self.atoms._NET_WM_STATE_FOCUSED)
+     }
+ 
++    /// Returns if the window carries `_NET_WM_STATE_DEMANDS_ATTENTION`
++    pub fn is_demanding_attention(&self) -> bool {
++        self.state
++            .lock()
++            .unwrap()
++            .net_state
++            .contains(&self.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
++    }
++
+     /// Returns true if the window is client-side decorated
+     pub fn is_decorated(&self) -> bool {
+         let state = self.state.lock().unwrap();
+@@ -1493,6 +1502,17 @@ impl X11Surface {
+         Ok(())
+     }
+ 
++    /// Sets or clears `_NET_WM_STATE_DEMANDS_ATTENTION`, as Mutter's
++    /// `set_net_wm_state` reflects `wm_state_demands_attention`.
++    pub fn set_demands_attention(&self, demands: bool) -> Result<(), ConnectionError> {
++        if demands {
++            self.change_net_state(&[self.atoms._NET_WM_STATE_DEMANDS_ATTENTION], &[])?;
++        } else {
++            self.change_net_state(&[], &[self.atoms._NET_WM_STATE_DEMANDS_ATTENTION])?;
++        }
++        Ok(())
++    }
++
+     /// Tells the window how each of its edges is held, as Mutter's
+     /// `update_gtk_edge_constraints`: `_GTK_EDGE_CONSTRAINTS` on the frame
+     /// window of a framed window, on the window itself otherwise; a frame

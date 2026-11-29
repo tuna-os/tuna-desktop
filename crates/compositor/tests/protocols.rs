@@ -1039,6 +1039,119 @@ fn launcher_token_activates_another_clients_mapped_window() {
     assert_eq!(focused_title(&manager).as_deref(), Some("app"));
 }
 
+fn window_id(manager: &WindowManager, title: &str) -> u64 {
+    manager
+        .model()
+        .windows()
+        .find(|w| w.title == title)
+        .map(|w| w.id)
+        .expect("window mapped")
+}
+
+/// mutter 51 `meta-wayland-activation.c` `maybe_activate`: a token the
+/// compositor committed but `token_can_activate` refuses ends in
+/// `meta_window_set_demands_attention` (only on an obscured window), and
+/// one it never issued is ignored; focus clears the flag (`meta_window_focus`).
+#[test]
+fn refused_activation_demands_attention_until_the_window_takes_focus() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut back = connect(&mut comp);
+    let mut front = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let back_window = window(&mut back, "back");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let front_window = window(&mut front, "front");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let (back_id, front_id) = (window_id(&manager, "back"), window_id(&manager, "front"));
+
+    // Never issued: no startup sequence, nothing happens.
+    back.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate("not-a-token".into(), &back_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(!manager.demands_attention(back_id));
+
+    // The background client's token is refused: the window it names,
+    // under the focused one, demands attention instead of taking focus.
+    let _t = mint(&mut back, true);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let token = back.client.token.take().expect("token string");
+    back.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &back_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("front"));
+    assert!(manager.demands_attention(back_id));
+    assert!(!manager.is_urgent(back_id));
+    assert_eq!(
+        manager.attention().into_iter().collect::<Vec<_>>(),
+        [(back_id, (true, false))]
+    );
+
+    // A refused token for the window on top, in full view: "there's no
+    // point setting the flag".
+    let _t = mint(&mut front, false);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let token = front.client.token.take().expect("token string");
+    front
+        .client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &front_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(!manager.demands_attention(front_id));
+
+    // Focus clears it.
+    manager.focus(&mut comp.state, Some(back_id));
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(!manager.demands_attention(back_id));
+    assert!(manager.attention().is_empty());
+}
+
+/// A window minimized or on another workspace is obscured by definition
+/// (`meta_window_set_demands_attention`), and one that closes takes its
+/// flag with it.
+#[test]
+fn a_hidden_window_demands_attention_and_closing_clears_it() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut back = connect(&mut comp);
+    let mut front = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let back_window = window(&mut back, "back");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let _front_window = window(&mut front, "front");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let back_id = window_id(&manager, "back");
+    manager.minimize(&mut comp.state, back_id);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+
+    let _t = mint(&mut back, false);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let token = back.client.token.take().expect("token string");
+    back.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &back_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(manager.demands_attention(back_id));
+    assert!(manager.is_minimized(back_id), "still hidden");
+
+    // The client goes, and its window with it (`unmanaged`).
+    drop((back_window, back));
+    pump(&mut comp, &mut manager, &mut [&mut front]);
+    assert!(manager.model().windows().all(|w| w.id != back_id));
+    assert!(!manager.demands_attention(back_id));
+    assert!(manager.attention().is_empty());
+}
+
 #[test]
 fn toplevel_icon_assignment_is_double_buffered_and_survives_resource_destroy() {
     let mut comp = TestCompositor::new();

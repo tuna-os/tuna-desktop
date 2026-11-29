@@ -215,6 +215,7 @@ mod atoms {
             _NET_WM_STATE_HIDDEN,
             _NET_WM_STATE_FULLSCREEN,
             _NET_WM_STATE_FOCUSED,
+            _NET_WM_STATE_DEMANDS_ATTENTION,
             _GTK_EDGE_CONSTRAINTS,
             _NET_SUPPORTING_WM_CHECK,
             _XSETTINGS_SETTINGS,
@@ -364,6 +365,12 @@ pub trait XwmHandler {
     /// Window requests to be minimized.
     fn minimize_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
+    }
+    /// Window asks to demand attention (`true`) or no longer to
+    /// (`false`): a `_NET_WM_STATE` client message adding, removing or
+    /// toggling `_NET_WM_STATE_DEMANDS_ATTENTION`.
+    fn demands_attention_request(&mut self, xwm: XwmId, window: X11Surface, demands: bool) {
+        let _ = (xwm, window, demands);
     }
     /// Window requests to be unminimized.
     fn unminimize_request(&mut self, xwm: XwmId, window: X11Surface) {
@@ -864,6 +871,7 @@ impl X11Wm {
                 atoms._NET_WM_STATE_FULLSCREEN,
                 atoms._NET_WM_STATE_MODAL,
                 atoms._NET_WM_STATE_FOCUSED,
+                atoms._NET_WM_STATE_DEMANDS_ATTENTION,
                 atoms._NET_ACTIVE_WINDOW,
                 atoms._NET_WM_MOVERESIZE,
                 atoms._NET_CLOSE_WINDOW,
@@ -2691,6 +2699,18 @@ where
                         .cloned()
                     {
                         drop(_guard);
+                        // window-x11.c handles each atom of the message on
+                        // its own: demands attention rides with anything.
+                        let attention = data[1..=2]
+                            .contains(&xwm.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
+                            .then(|| match data[0] {
+                                0 => Some(false),
+                                1 => Some(true),
+                                2 => Some(!surface.is_demanding_attention()),
+                                _ => None,
+                            })
+                            .flatten()
+                            .map(|demands| (surface.clone(), demands));
                         match &data[1..=2] {
                             &[x, y]
                                 if (x == xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ
@@ -2734,6 +2754,9 @@ where
                                 }
                             }
                             _ => {}
+                        }
+                        if let Some((surface, demands)) = attention {
+                            state.demands_attention_request(xwm_id, surface, demands);
                         }
                     }
                 }
