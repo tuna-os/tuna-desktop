@@ -24,13 +24,16 @@ group becomes. A pull_request runs
 what its changed files (`git diff --name-only HEAD^1 HEAD` on the merge
 commit, or --changed) can affect:
 
-- shared CI inputs (this script, the Cargo workspace manifests, vendored
-  third-party crates, the nested-session launcher, the proof session
-  helper and its preflight, and a ci.yml edit
-  outside the lane jobs or to a job that is not a lane) run every lane,
-  gtk-shell-smoke included, so a change to the queue's battery is proven
-  before it reaches the queue; with --base a ci.yml edit to lane jobs runs
-  only those lanes;
+- shared CI inputs (the Cargo workspace manifests, vendored third-party
+  crates, the nested-session launcher, the proof session helper and its
+  preflight, the other scripts/ci-* helpers, and a ci.yml edit outside the
+  lane jobs or to a job that is not a lane) run every lane, gtk-shell-smoke
+  included, so a change to the queue's battery is proven before it reaches
+  the queue; with --base a ci.yml edit to lane jobs runs only those lanes;
+- this script itself adds no lane: check runs its unit tests on every pull
+  request, the merge queue runs the battery it selects, and every lane runs
+  on the push to main (a selector edit used to run every lane, ~2 h of VM
+  and shell lanes for a one-line NO_LANE addition);
 - docs and other non-runtime files (including tooling of other workflows,
   see NO_LANE) add no lane;
 - a lane's own proof script, fixtures or packaging runs that lane, and a
@@ -103,22 +106,19 @@ NEEDS = {
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg and the
-# required native automatic-timezone leg. The Orca 51 leg runs on push, schedule and
-# dispatch, and on a pull request that runs parity-ledger: the ledger cites its
-# V-ORCA-* gates from `marlin-vm-orca51/assertions.txt`, as it cites V-AUTOTZ
-# from `marlin-vm-autotz/assertions.txt`. The paired GNOME/Tuna references run
+# required native automatic-timezone leg. The primary lifecycle leg runs the
+# V-ORCA-* gates against the image's own Arch Orca 51, and the ledger reads
+# them from `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
+# `marlin-vm-autotz/assertions.txt`. The paired GNOME/Tuna references run
 # off pull requests only (each leg rebuilds the image and boots a VM for ~30
 # hosted minutes).
 VM_PRIMARY = [
-    {"profile": "lifecycle", "orca": "distribution", "artifact": "marlin-vm"},
-    {"profile": "autotz", "orca": "distribution", "artifact": "marlin-vm-autotz"},
+    {"profile": "lifecycle", "artifact": "marlin-vm"},
+    {"profile": "autotz", "artifact": "marlin-vm-autotz"},
 ]
-VM_ORCA51 = {"profile": "lifecycle", "orca": "upstream51", "artifact": "marlin-vm-orca51"}
 VM_REFERENCES = [
-    {"profile": "gnome-reference", "session": "gnome", "orca": "distribution",
-     "artifact": "native-gnome51-reference"},
-    {"profile": "tuna-reference", "session": "tuna", "orca": "distribution",
-     "artifact": "native-tuna-reference"},
+    {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
+    {"profile": "tuna-reference", "session": "tuna", "artifact": "native-tuna-reference"},
 ]
 
 # Code (still CORE plus the rotation) whose only end-to-end proof is one
@@ -153,6 +153,10 @@ FULL = [
     "scripts/lib/tuna-proof-session",
     "scripts/lib/tuna-proof-preflight",
 ]
+
+# This script: check runs its tests (scripts/lib/ci-select-lanes-tests.py),
+# so an edit to it selects no lane of its own.
+SELF = "scripts/ci-select-lanes"
 
 PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
                      "niri-parity", "marlin-image", "marlin-vm"]
@@ -191,6 +195,12 @@ OWNED = [
     ("scripts/tuna-greeter-proof", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-gdm-mock.py", ["gtk-shell", "journey"]),
     ("scripts/lib/org.gnome.login-screen.gschema.xml", ["gtk-shell", "journey"]),
+    # Lock-screen verification through GDM's reauthentication channel and
+    # the GDM client it shares with the greeter: check runs them against a
+    # GDM fixture, only marlin-vm's V-LOCK-FAILLOCK against GDM itself; the
+    # nested lock and greeter proofs run in gtk-shell.
+    ("crates/compositor/src/gdm_reauth.rs", [*CORE, "marlin-vm"]),
+    ("crates/gdm/*", [*CORE, "marlin-vm"]),
     # Window motion paired with GNOME 51 (#493-#498): the gtk-shell job runs
     # these proofs on its frozen minimize build, against the distilled
     # capture.
@@ -344,9 +354,10 @@ NO_LANE = [
     # Products and workflows of their own, never run by a ci.yml lane
     # (WorkflowSync.test_no_lane_scripts_are_not_run_by_a_lane keeps this
     # true): corral installed-image tooling, variant qualification, hero
-    # media, the stress, coverage and VM-release workflows, and the
+    # media, the stress, coverage and VM-release workflows, the GitHub
+    # Pages site generator and its assets (pages.yml runs its tests), and the
     # contributor-facing try script and justfile. Each is covered by the
-    # always-on check job and by its own workflow's path filter.
+    # always-on check job or by its own workflow's path filter.
     "justfile",
     "scripts/try-tuna-desktop*",
     "scripts/tuna-corral-*",
@@ -357,6 +368,8 @@ NO_LANE = [
     "scripts/tuna-stress",
     "scripts/lib/vm_release*",
     "scripts/lib/vm_firstboot_diagnosis.py",
+    "scripts/tuna-site",
+    "site/*",
 ]
 
 
@@ -492,6 +505,9 @@ def select(event, run_number, size, changed, wf_lanes=None):
             chosen.update(wf_lanes)
             reasons.append(f"{path} edits only the {', '.join(sorted(wf_lanes)) or 'check/gate'} job(s)")
             continue
+        if path == SELF:
+            reasons.append(f"{path}: selector edit; check runs its tests, main runs every lane")
+            continue
         if matches(path, FULL):
             return list(LANES), f"{path} is shared CI input: every lane"
         owned = next((lanes for pattern, lanes in OWNED
@@ -523,11 +539,9 @@ def select(event, run_number, size, changed, wf_lanes=None):
     return [lane for lane in LANES if lane in chosen], "; ".join(reasons)
 
 
-def vm_matrix(event, lanes):
-    """The marlin-vm strategy matrix for this event and lane selection."""
+def vm_matrix(event):
+    """The marlin-vm strategy matrix for this event."""
     legs = list(VM_PRIMARY)
-    if event != "pull_request" or "parity-ledger" in lanes:
-        legs.append(VM_ORCA51)
     if event != "pull_request":
         legs += VM_REFERENCES
     return {"include": legs}
@@ -573,7 +587,7 @@ def main():
             wf_lanes = workflow_lanes(*workflow_texts(args.base))
         lanes, reason = select(args.event, args.run_number, args.size, changed, wf_lanes)
     print("lanes=" + json.dumps(lanes, separators=(",", ":")))
-    print("vm_matrix=" + json.dumps(vm_matrix(args.event, lanes), separators=(",", ":")))
+    print("vm_matrix=" + json.dumps(vm_matrix(args.event), separators=(",", ":")))
     core = core_apps(args.event, lanes, changed)
     print("core_apps=" + ("true" if core else "false"))
     message = (f"ci lanes: {', '.join(lanes) or 'none'}\nreason: {reason}\n"

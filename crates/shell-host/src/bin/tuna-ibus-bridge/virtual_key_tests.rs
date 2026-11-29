@@ -144,8 +144,23 @@ impl Drop for FaultContext {
         self.daemon.wait().unwrap();
     }
 }
+/// Cargo runs tests on parallel threads and GIO dispatches each async reply
+/// to the calling thread's thread-default context. With none pushed that is
+/// the one global default context, so a test pumping it could run another
+/// test's thread-bound callback and hit glib's ThreadGuard panic ("accessed
+/// from a different thread"). Each test runs in its own context instead.
+fn isolated(test: fn()) {
+    glib::MainContext::new()
+        .with_thread_default(test)
+        .expect("a fresh main context is free to acquire");
+}
+
 #[test]
 fn dbus_press_errors_forward_once_but_consumed_release_errors_never_replay() {
+    isolated(press_errors_body);
+}
+
+fn press_errors_body() {
     let fixture = FaultContext::start();
     assert_eq!(
         fixture.context.engine_requires_ibus(),
@@ -182,6 +197,10 @@ fn dbus_press_errors_forward_once_but_consumed_release_errors_never_replay() {
 
 #[test]
 fn retired_repeat_reply_cannot_complete_the_new_held_key() {
+    isolated(retired_repeat_body);
+}
+
+fn retired_repeat_body() {
     let fixture = FaultContext::start();
     let mut repeat = KeyRepeat::default();
     let now = Instant::now();
@@ -210,7 +229,7 @@ fn retired_repeat_reply_cannot_complete_the_new_held_key() {
     repeat.request(&fixture.context, u32::from('z'), 0, now);
     let pump = |duration| {
         let until = Instant::now() + duration;
-        let main = glib::MainContext::default();
+        let main = glib::MainContext::ref_thread_default();
         while Instant::now() < until {
             while main.pending() {
                 main.iteration(false);
@@ -232,6 +251,10 @@ fn retired_repeat_reply_cannot_complete_the_new_held_key() {
 
 #[test]
 fn physical_grab_uses_xkb_repeatability_not_keysym_guesses() {
+    isolated(physical_grab_body);
+}
+
+fn physical_grab_body() {
     let fixture = FaultContext::start();
     let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     let keymap = xkb::Keymap::new_from_names(

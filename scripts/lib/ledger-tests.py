@@ -69,7 +69,7 @@ class LedgerQualification(unittest.TestCase):
 
     def test_a_citation_passes_only_with_the_lane_file_that_records_it(self):
         # A partial row's citations are checked too: a gate recorded only by
-        # another lane's assertions.txt (the VM legs: marlin-vm-orca51,
+        # another lane's assertions.txt (a VM leg: marlin-vm's lifecycle,
         # marlin-vm-autotz) fails until that file is an input.
         row = self.row(status="partial", refs="proof:G-TEST, proof:V-ORCA-NATIVE-KEYBOARD")
         withheld = self.check(row)

@@ -1,0 +1,1025 @@
+#!/usr/bin/env python3
+"""tuna-site: build the GitHub Pages overview of Tuna Desktop against GNOME 51.
+
+Usage:
+  scripts/tuna-site fetch --out DIR [--repo OWNER/NAME]
+  scripts/tuna-site build --data DIR [--out _site]
+
+`fetch` finds, for each evidence artifact in ARTIFACTS, the newest
+successful run on main of its workflow that still holds it, downloads the
+artifact zip through the REST API (token from $GH_TOKEN or $GITHUB_TOKEN)
+and extracts only the listed members into DIR/<key>/. DIR/sources.json
+records the run behind every artifact, or why none was found. A missing
+artifact is never an error: the page section that needs it says that no
+current capture exists.
+
+`build` writes a static site to --out from DIR, the committed docs
+(docs/parity-ledger.md, docs/gnome-parity.md, committed reference images)
+and site/ (style sheet and script). Image pairs are measured as
+scripts/lib/tuna-parity-compare.py measures them: the mean channel
+difference and the share of pixels off by more than 24 levels. Pillow is
+needed only when there are images to measure. See docs/site.md.
+"""
+import argparse
+import datetime
+import fnmatch
+import html
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "tuna-os/tuna-desktop"
+REPO_URL = f"https://github.com/{REPO}"
+BLOB = f"{REPO_URL}/blob/main"
+API = "https://api.github.com"
+
+# key -> (workflow file, artifact name, member globs kept from the zip)
+ARTIFACTS = {
+    "native-gnome51-reference": ("ci.yml", "native-gnome51-reference",
+                                 ("wm-reference/*.png", "manifest.json")),
+    "native-tuna-reference": ("ci.yml", "native-tuna-reference",
+                              ("wm-reference/*.png", "manifest.json")),
+    "gtk-shell": ("ci.yml", "gtk-shell",
+                  ("motion-pairing/comparison.json", "motion-pairing/assertions.txt",
+                   "motion-pairing/manifest.json")),
+    "overview-demo": ("ci.yml", "overview-demo",
+                      ("overview-demo.mp4", "overview-demo.gif", "assertions.txt")),
+    "marlin-performance": ("performance-baseline.yml", "marlin-performance",
+                           ("perf-gate.json", "stock/gnome-version", "stock/installed-tuna-version",
+                            "stock/gnome/report.json", "stock/tuna/report.json",
+                            "stock/gnome/*.png", "stock/tuna/*.png")),
+}
+
+PERF_PAIR_NOTE = ("Same TunaOS Marlin image and VM profile, GNOME Shell session and "
+                  "Tuna Desktop session booted one after the other by the paired "
+                  "performance run.")
+NATIVE_PAIR_NOTE = ("TunaOS Marlin booted in a VM, driven by real QMP key presses: "
+                    "GNOME 51 from the shipped image, then Tuna Desktop.")
+
+# id, title, caption, gnome (key, member), tuna (key, member), provenance note
+PAIRS = [
+    ("overview", "Overview", "Super opens the overview over Disks, System Monitor and Files.",
+     ("marlin-performance", "stock/gnome/overview-00.png"),
+     ("marlin-performance", "stock/tuna/overview-00.png"), PERF_PAIR_NOTE),
+    ("desktop", "Desktop", "Back on the desktop after the overview closes, three apps open.",
+     ("marlin-performance", "stock/gnome/overview-01.png"),
+     ("marlin-performance", "stock/tuna/overview-01.png"), PERF_PAIR_NOTE),
+    ("notification", "Notification banner", "The first benchmark notification's banner.",
+     ("marlin-performance", "stock/gnome/notification-first.png"),
+     ("marlin-performance", "stock/tuna/notification-first.png"), PERF_PAIR_NOTE),
+    ("panel", "Top bar after login", "The session's first rendered top bar.",
+     ("marlin-performance", "stock/gnome/panel.png"),
+     ("marlin-performance", "stock/tuna/panel.png"), PERF_PAIR_NOTE),
+    ("wm-before", "Before switching", "Settings and two Files windows, before any switcher key.",
+     ("native-gnome51-reference", "wm-reference/before.png"),
+     ("native-tuna-reference", "wm-reference/before.png"), NATIVE_PAIR_NOTE),
+    ("wm-windows-held", "Alt+Tab held", "The window switcher while Alt is still held.",
+     ("native-gnome51-reference", "wm-reference/windows-held.png"),
+     ("native-tuna-reference", "wm-reference/windows-held.png"), NATIVE_PAIR_NOTE),
+    ("wm-windows-released", "Alt+Tab released", "The window Alt+Tab picked, raised and focused.",
+     ("native-gnome51-reference", "wm-reference/windows-released.png"),
+     ("native-tuna-reference", "wm-reference/windows-released.png"), NATIVE_PAIR_NOTE),
+    ("wm-applications-held", "Super+Tab held", "The app switcher while Super is still held.",
+     ("native-gnome51-reference", "wm-reference/applications-held.png"),
+     ("native-tuna-reference", "wm-reference/applications-held.png"), NATIVE_PAIR_NOTE),
+    ("wm-applications-down-held", "Super+Tab, then Down",
+     "The selected app's windows as thumbnails under the app switcher.",
+     ("native-gnome51-reference", "wm-reference/applications-down-held.png"),
+     ("native-tuna-reference", "wm-reference/applications-down-held.png"), NATIVE_PAIR_NOTE),
+    ("wm-applications-released", "Super+Tab released", "The app Super+Tab picked, raised and focused.",
+     ("native-gnome51-reference", "wm-reference/applications-released.png"),
+     ("native-tuna-reference", "wm-reference/applications-released.png"), NATIVE_PAIR_NOTE),
+]
+
+# Committed paired frames used when the performance artifact is gone.
+HERO_FALLBACK = ("docs/perf/2026-10-04-marlin-gnome51-fresh/gnome-overview-00.png",
+                 "docs/perf/2026-10-04-marlin-gnome51-fresh/roost-overview-00.png")
+HERO_FRAMES = 8
+COMMITTED_DEMO = "docs/walkthrough/overview-demo.mp4"
+COMMITTED_DEMO_POSTER = "docs/walkthrough/overview-demo.png"
+COMMITTED_COMPARISON = "tests/gnome-reference/workspace-insertion-strip.png"
+
+AREAS = {
+    "OV": "Overview", "PN": "Top bar and menus", "NT": "Notifications",
+    "WM": "Window management", "LK": "Lock screen", "SY": "Session and system",
+    "A11Y": "Accessibility", "IN": "Input", "ST": "Settings", "DS": "Displays",
+    "SN": "Sound", "TR": "Tray", "AN": "Animations",
+}
+STATUSES = ["pass", "pass (nested)", "partial", "missing", "deviation", "untested"]
+
+PERF_PHASES = [
+    ("idle", "Idle, 30 s without input"),
+    ("settle", "Settle, three apps open"),
+    ("frames", "Frame-pacer client, 480 frames"),
+    ("typing", "Typing app names in search"),
+    ("overview", "Ten overview open/close cycles"),
+    ("workspaces", "Ten workspace switches"),
+    ("window_cycling", "Ten Alt+Tab presses"),
+    ("notifications", "Thirty notifications"),
+]
+
+MOTION_METRICS = [("progress", "progress"), ("multiplier", "dim multiplier"),
+                  ("scale", "scale (width)"), ("opacity", "opacity")]
+MOTION_GROUPS = [("", "Default motion"), ("reduced-", "Reduced motion"), ("off-", "Animations off")]
+
+
+# --------------------------------------------------------------------------
+# fetch
+
+def api_json(path, token):
+    req = urllib.request.Request(f"{API}/{path}", headers={
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=60) as response:
+        return json.load(response)
+
+
+def newest_artifact(get, repo, workflow, name, runs=20):
+    """The newest successful main run of WORKFLOW holding unexpired NAME.
+
+    GET(path) returns decoded JSON. Returns (run, artifact) or (None, None).
+    """
+    listing = get(f"repos/{repo}/actions/workflows/{workflow}/runs"
+                  f"?branch=main&status=success&per_page={runs}")
+    for run in listing.get("workflow_runs", []):
+        artifacts = get(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100&name={name}")
+        for artifact in artifacts.get("artifacts", []):
+            if artifact.get("name") == name and not artifact.get("expired"):
+                return run, artifact
+    return None, None
+
+
+def safe_member(name):
+    path = Path(name)
+    return not path.is_absolute() and ".." not in path.parts and name and not name.endswith("/")
+
+
+def extract_members(archive, globs, dest):
+    """Extract the members of ARCHIVE matching GLOBS into DEST; return their names."""
+    kept = []
+    with zipfile.ZipFile(archive) as zf:
+        for member in zf.namelist():
+            if not safe_member(member) or not any(fnmatch.fnmatch(member, g) for g in globs):
+                continue
+            target = dest / member
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out)
+            kept.append(member)
+    return sorted(kept)
+
+
+def download(url, token, path):
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    if token:
+        # Not forwarded to the blob storage host the API redirects to.
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=600) as response, open(path, "wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def source_record(workflow, run, artifact):
+    return {
+        "workflow": workflow,
+        "artifact": artifact["name"],
+        "artifact_id": artifact["id"],
+        "run_id": run["id"],
+        "run_number": run.get("run_number"),
+        "run_url": run.get("html_url") or f"{REPO_URL}/actions/runs/{run['id']}",
+        "event": run.get("event"),
+        "head_sha": run.get("head_sha"),
+        "created_at": run.get("created_at"),
+    }
+
+
+def fetch(out, repo, token, get=None, fetch_zip=None):
+    """Fetch every artifact in ARTIFACTS into OUT; never raises for a missing one."""
+    get = get or (lambda path: api_json(path, token))
+    fetch_zip = fetch_zip or (lambda artifact, path: download(
+        f"{API}/repos/{repo}/actions/artifacts/{artifact['id']}/zip", token, path))
+    out.mkdir(parents=True, exist_ok=True)
+    sources = {}
+    for key, (workflow, name, globs) in ARTIFACTS.items():
+        try:
+            run, artifact = newest_artifact(get, repo, workflow, name)
+            if run is None:
+                sources[key] = {"workflow": workflow, "artifact": name,
+                                "missing": "no successful main run still holds it"}
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "artifact.zip"
+                fetch_zip(artifact, archive)
+                dest = out / key
+                shutil.rmtree(dest, ignore_errors=True)
+                members = extract_members(archive, globs, dest)
+            record = source_record(workflow, run, artifact)
+            record["members"] = members
+            sources[key] = record
+        except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
+            sources[key] = {"workflow": workflow, "artifact": name, "missing": f"fetch failed: {error}"}
+        print(f"{key}: {sources[key].get('missing') or sources[key]['run_url']}", file=sys.stderr)
+    (out / "sources.json").write_text(json.dumps(sources, indent=1, sort_keys=True) + "\n")
+    return sources
+
+
+# --------------------------------------------------------------------------
+# data parsing
+
+def load_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def load_sources(data):
+    sources = load_json(Path(data) / "sources.json")
+    return sources if isinstance(sources, dict) else {}
+
+
+def source_of(sources, key):
+    """The run record behind KEY, or None when it is missing."""
+    record = sources.get(key)
+    if not isinstance(record, dict) or record.get("missing") or not record.get("run_id"):
+        return None
+    return record
+
+
+def split_row(line):
+    cells = line.strip().strip("|").split("|")
+    return [c.strip() for c in cells]
+
+
+def markdown_tables(text):
+    """Every pipe table in TEXT: [(heading, header, [(line, cells)])]."""
+    tables, heading, current = [], "", None
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+        if line.startswith("|"):
+            cells = split_row(line)
+            if current is None:
+                current = (heading, cells, [])
+                tables.append(current)
+            elif all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+                continue
+            else:
+                current[2].append((number, cells))
+        else:
+            current = None
+    return tables
+
+
+def ledger_rows(text):
+    rows = []
+    for heading, header, body in markdown_tables(text):
+        if not header or header[0] != "ID":
+            continue
+        for line, cells in body:
+            match = re.fullmatch(r"P-([A-Z0-9]+)-\d+", cells[0])
+            if not match or len(cells) < 3:
+                continue
+            rows.append({"id": cells[0], "area": match.group(1), "behavior": cells[1],
+                         "status": cells[2], "line": line})
+    return rows
+
+
+def ledger_summary(rows):
+    """{area: {status: count}} plus the totals, in AREAS order then any others."""
+    areas = {}
+    for row in rows:
+        counts = areas.setdefault(row["area"], {})
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    order = [a for a in AREAS if a in areas] + sorted(a for a in areas if a not in AREAS)
+    totals = {}
+    for counts in areas.values():
+        for status, n in counts.items():
+            totals[status] = totals.get(status, 0) + n
+    return [(a, areas[a]) for a in order], totals
+
+
+def parity_measurements(text):
+    """The paired-measurement tables of docs/gnome-parity.md."""
+    return [(header, body) for heading, header, body in markdown_tables(text)
+            if heading == "Where Tuna Desktop stands"]
+
+
+def perf_results(gate):
+    """{metric: result} from perf-gate.json, or None when it has none."""
+    if not isinstance(gate, dict) or not isinstance(gate.get("results"), list):
+        return None
+    results = {}
+    for result in gate["results"]:
+        if isinstance(result, dict) and isinstance(result.get("metric"), str):
+            results[result["metric"]] = result
+    return results or None
+
+
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def motion_scalar(side, metric):
+    if not isinstance(side, dict):
+        return None
+    if metric == "scale":
+        rect = side.get("rect")
+        return number(rect[2]) if isinstance(rect, list) and len(rect) == 4 else None
+    return number(side.get(metric))
+
+
+def motion_family(name, family, tolerance):
+    samples = family.get("samples") or []
+    if family.get("instant") or not samples:
+        return {"name": name, "class": family.get("class", ""), "instant": True,
+                "metric": None, "points": [], "deltas": {}, "within": True}
+    metric = None
+    for candidate, _ in MOTION_METRICS:
+        if any(motion_scalar(s.get("gnome"), candidate) is not None for s in samples):
+            metric = candidate
+            break
+    points = [(s.get("t_ms"), motion_scalar(s.get("gnome"), metric), motion_scalar(s.get("tuna"), metric))
+              for s in samples if number(s.get("t_ms")) is not None]
+    deltas = {}
+    for sample in samples:
+        for key, values in (sample.get("delta") or {}).items():
+            values = values if isinstance(values, list) else [values]
+            worst = max((abs(v) for v in values if number(v) is not None), default=0.0)
+            deltas[key] = max(deltas.get(key, 0.0), worst)
+    within = all(deltas[k] <= tolerance.get(k, float("inf")) for k in deltas)
+    replay = [(s["t_ms"], s.get("gnome", {}).get("rect"), number(s.get("gnome", {}).get("opacity")),
+               s.get("tuna", {}).get("rect"), number(s.get("tuna", {}).get("opacity")))
+              for s in samples if number(s.get("t_ms")) is not None]
+    if not all(isinstance(g, list) and isinstance(t, list) and len(g) == len(t) == 4
+               for _, g, _, t, _ in replay):
+        replay = None
+    return {"name": name, "class": family.get("class", ""), "instant": False, "metric": metric,
+            "points": points, "deltas": deltas, "within": within, "replay": replay}
+
+
+def motion_summary(comparison):
+    if not isinstance(comparison, dict) or not isinstance(comparison.get("families"), dict):
+        return None
+    tolerance = comparison.get("tolerance") or {}
+    families = [motion_family(n, f, tolerance) for n, f in comparison["families"].items()
+                if isinstance(f, dict)]
+    return {"gnome": comparison.get("gnome") or {}, "tolerance": tolerance,
+            "failures": comparison.get("failures") or [], "families": families}
+
+
+def motion_group(name):
+    for prefix, label in MOTION_GROUPS[1:]:
+        if name.startswith(prefix):
+            return label
+    return MOTION_GROUPS[0][1]
+
+
+def pair_paths(data, pair):
+    """(gnome path, tuna path) of PAIR under DATA, or None when either is absent."""
+    _, _, _, (gkey, gmember), (tkey, tmember), _ = pair
+    gpath, tpath = Path(data) / gkey / gmember, Path(data) / tkey / tmember
+    return (gpath, tpath) if gpath.is_file() and tpath.is_file() else None
+
+
+def hero_frames(data, limit=HERO_FRAMES):
+    """Paired overview-NN frames from the performance artifact, oldest first."""
+    gdir = Path(data) / "marlin-performance/stock/gnome"
+    tdir = Path(data) / "marlin-performance/stock/tuna"
+    if not gdir.is_dir() or not tdir.is_dir():
+        return []
+    names = sorted(p.name for p in gdir.glob("overview-[0-9][0-9].png") if (tdir / p.name).is_file())
+    return [(gdir / n, tdir / n) for n in names[:limit]]
+
+
+# --------------------------------------------------------------------------
+# images
+
+def _pil():
+    from PIL import Image, ImageChops  # python3-pil; only needed when there are images
+    return Image, ImageChops
+
+
+def measure(gnome, tuna):
+    """Mean channel difference and % of pixels off by more than 24 levels."""
+    Image, ImageChops = _pil()
+    g = Image.open(gnome).convert("RGB")
+    t = Image.open(tuna).convert("RGB")
+    if t.size != g.size:
+        t = t.resize(g.size)
+    diff = ImageChops.difference(g, t)
+    hist = diff.convert("L").histogram()
+    total = g.width * g.height
+    return g, t, diff, {"mean": sum(i * n for i, n in enumerate(hist)) / total,
+                        "off": sum(hist[25:]) / total * 100, "width": g.width, "height": g.height}
+
+
+def save_jpeg(image, path, width=None, quality=85):
+    if width and image.width > width:
+        image = image.resize((width, round(image.height * width / image.width)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image.convert("RGB").save(path, "JPEG", quality=quality, optimize=True, progressive=True)
+    return image.size
+
+
+def compare_pair(gnome, tuna, out, stem):
+    g, t, diff, metrics = measure(gnome, tuna)
+    save_jpeg(g, out / f"{stem}-gnome.jpg")
+    save_jpeg(t, out / f"{stem}-tuna.jpg")
+    save_jpeg(diff.point(lambda v: min(255, v * 4)), out / f"{stem}-diff.jpg")
+    return metrics
+
+
+# --------------------------------------------------------------------------
+# SVG charts
+
+def fmt(value, digits=1):
+    if value is None:
+        return "—"
+    if abs(value) >= 100:
+        return f"{value:,.0f}"
+    return f"{value:.{digits}f}"
+
+
+def svg_line_chart(points, *, label, y_label, width=340, height=190):
+    """GNOME as a line, Tuna as markers, over t_ms. POINTS: [(t, gnome, tuna)]."""
+    pts = [(t, g, u) for t, g, u in points if t is not None]
+    values = [v for _, g, u in pts for v in (g, u) if v is not None]
+    if not pts or not values:
+        return ""
+    left, right, top, bottom = 40, 28, 12, 34
+    w, h = width - left - right, height - top - bottom
+    x_max = max(t for t, _, _ in pts) or 1
+    y_min, y_max = min(0.0, min(values)), max(1.0, max(values))
+    sx = lambda t: left + w * t / x_max
+    sy = lambda v: top + h * (1 - (v - y_min) / ((y_max - y_min) or 1))
+    out = [f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" '
+           f'aria-label="{html.escape(label)}"><title>{html.escape(label)}</title>']
+    for frac in (0, 0.5, 1):
+        v = y_min + (y_max - y_min) * frac
+        out.append(f'<line class="grid" x1="{left}" x2="{left + w}" y1="{sy(v):.1f}" y2="{sy(v):.1f}"/>'
+                   f'<text class="tick" x="{left - 6}" y="{sy(v) + 4:.1f}" text-anchor="end">{v:g}</text>')
+    for t in (0, x_max):
+        out.append(f'<text class="tick" x="{sx(t):.1f}" y="{top + h + 16}" text-anchor="middle">{t:g} ms</text>')
+    gline = " ".join(f"{sx(t):.1f},{sy(g):.1f}" for t, g, _ in pts if g is not None)
+    if gline:
+        out.append(f'<polyline class="series-gnome" points="{gline}"/>')
+    for t, _, u in pts:
+        if u is not None:
+            out.append(f'<circle class="series-tuna" cx="{sx(t):.1f}" cy="{sy(u):.1f}" r="4"/>')
+    out.append(f'<text class="axis" x="{left}" y="{height - 4}">{html.escape(y_label)} over time</text>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def svg_bar_chart(rows, *, label, unit, width=640):
+    """Grouped horizontal bars. ROWS: [(label, gnome or None, tuna or None)]."""
+    rows = [r for r in rows if r[1] is not None or r[2] is not None]
+    if not rows:
+        return ""
+    left, right, bar, gap = 230, 70, 13, 14
+    height = len(rows) * (2 * bar + gap) + 8
+    peak = max(v for _, g, t in rows for v in (g, t) if v is not None) or 1
+    scale = (width - left - right) / peak
+    out = [f'<svg class="chart bars" viewBox="0 0 {width} {height}" role="img" '
+           f'aria-label="{html.escape(label)}"><title>{html.escape(label)}</title>']
+    y = 4
+    for name, g, t in rows:
+        out.append(f'<text class="tick" x="{left - 8}" y="{y + bar + 4}" text-anchor="end">{html.escape(name)}</text>')
+        for value, cls, who in ((g, "gnome", "GNOME 51"), (t, "tuna", "Tuna")):
+            if value is None:
+                out.append(f'<text class="tick muted" x="{left + 4}" y="{y + bar - 2}">{who}: not measured</text>')
+            else:
+                out.append(f'<rect class="bar-{cls}" x="{left}" y="{y}" width="{max(1.0, value * scale):.1f}" '
+                           f'height="{bar}"><title>{who}: {fmt(value, 2)} {html.escape(unit)}</title></rect>'
+                           f'<text class="tick" x="{left + value * scale + 6:.1f}" y="{y + bar - 2}">{fmt(value)}</text>')
+            y += bar
+        y += gap
+    out.append("</svg>")
+    return "".join(out)
+
+
+def svg_stack(counts, total_width=220):
+    total = sum(counts.values()) or 1
+    out, x = [f'<svg class="stack" viewBox="0 0 {total_width} 14" role="img" aria-hidden="true">'], 0.0
+    for status in STATUSES + sorted(s for s in counts if s not in STATUSES):
+        n = counts.get(status, 0)
+        if not n:
+            continue
+        w = total_width * n / total
+        cls = "st-" + re.sub(r"[^a-z]+", "-", status).strip("-")
+        out.append(f'<rect class="{cls}" x="{x:.1f}" y="0" width="{w:.1f}" height="14"/>')
+        x += w
+    out.append("</svg>")
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------
+# HTML
+
+e = html.escape
+
+
+def run_label(record):
+    if not record:
+        return ""
+    date = (record.get("created_at") or "")[:10]
+    sha = (record.get("head_sha") or "")[:7]
+    what = f"{record['workflow']} run {record['run_id']}"
+    return (f'<a href="{e(record["run_url"])}">{e(what)}</a>'
+            + (f", {e(date)}" if date else "") + (f", main @ <code>{e(sha)}</code>" if sha else ""))
+
+
+def missing(text):
+    return f'<p class="missing" role="status">No current capture: {e(text)}</p>'
+
+
+def missing_reason(sources, key):
+    record = sources.get(key) or {}
+    reason = record.get("missing") or "the artifact was not fetched"
+    return f"{ARTIFACTS[key][1]} from {ARTIFACTS[key][0]} ({reason})"
+
+
+def section(ident, title, lead, body):
+    return (f'<section id="{ident}" aria-labelledby="{ident}-h"><div class="wrap">'
+            f'<h2 id="{ident}-h">{e(title)}</h2><p class="lead">{lead}</p>{body}</div></section>')
+
+
+def render_hero(ctx):
+    frames = ctx["hero"]
+    if frames:
+        record = source_of(ctx["sources"], "marlin-performance")
+        provenance = (f"Screens captured after each overview toggle in the paired performance run "
+                      f"({run_label(record)}). {e(PERF_PAIR_NOTE)}")
+    else:
+        provenance = ("The current performance artifact is missing, so these are the committed "
+                      f"2026-10-04 paired frames (<a href=\"{BLOB}/docs/perf/2026-10-04-marlin-gnome51-fresh\">"
+                      "docs/perf/2026-10-04-marlin-gnome51-fresh</a>).")
+    sides = []
+    for side, label in (("gnome", "GNOME 51"), ("tuna", "Tuna Desktop")):
+        names = [f[side] for f in ctx["hero_files"]]
+        if not names:
+            sides.append(f'<figure class="flip-side"><div class="frame">{missing("no paired overview frames")}</div>'
+                         f'<figcaption>{label}</figcaption></figure>')
+            continue
+        sides.append(
+            f'<figure class="flip-side"><div class="frame"><img src="{e(names[0])}" width="960" height="600" '
+            f'data-frames="{e(json.dumps(names))}" alt="{label}: the overview and desktop, frame 1 of '
+            f'{len(names)}"></div><figcaption>{label}</figcaption></figure>')
+    controls = ('<button type="button" class="flip-toggle" aria-pressed="false">Play</button>'
+                if len(ctx["hero_files"]) > 1 else "")
+    return f"""
+<header class="hero" id="top"><div class="wrap">
+<p class="eyebrow">Tuna Desktop · GNOME 51 parity</p>
+<h1>Tuna Desktop is a slop copy of GNOME 51.</h1>
+<p class="tagline">A slop copy that holds up under measurement: the same screens, the same motion curves,
+the same keys, checked frame by frame against GNOME Shell 51 and run at a lower CPU cost.</p>
+<div class="flipbook" aria-label="GNOME 51 and Tuna Desktop, side by side">{''.join(sides)}</div>
+<div class="flip-bar">{controls}<p class="provenance">{provenance}</p></div>
+</div></header>"""
+
+
+def render_intro(ctx):
+    rows, totals = ctx["ledger"]
+    passed = totals.get("pass", 0) + totals.get("pass (nested)", 0)
+    tracked = sum(totals.values())
+    perf = ctx["perf"]
+    cpu = perf and perf.get("cpu.whole.total.p50")
+    cpu_line = ""
+    if cpu and number(cpu.get("gnome")) and number(cpu.get("tuna")) is not None:
+        cpu_line = (f"<li>Median whole-session CPU in the paired benchmark: Tuna {fmt(cpu['tuna'])}% "
+                    f"of one core against GNOME's {fmt(cpu['gnome'])}% (<a href=\"#benchmarks\">Benchmarks</a>).</li>")
+    pairs = [p for p in ctx["pairs"] if p.get("metrics")]
+    pair_line = ""
+    if pairs:
+        best = sorted(p["metrics"]["off"] for p in pairs)
+        pair_line = (f"<li>{len(pairs)} paired GNOME/Tuna screens from current CI, {fmt(best[0])}–{fmt(best[-1])}% "
+                     f"of pixels visibly different, clocks and cursors included (<a href=\"#side-by-side\">Side by side</a>).</li>")
+    motion = ctx["motion"]
+    motion_line = ""
+    if motion:
+        families = motion["families"]
+        within = sum(1 for f in families if f["within"])
+        motion_line = (f"<li>{within} of {len(families)} window-motion families within tolerance of GNOME "
+                       f"{e(str(motion['gnome'].get('gnome_shell', '51')))} at every sampled delay "
+                       f"(<a href=\"#motion\">Motion</a>).</li>")
+    ledger_line = (f"<li>{passed} of {tracked} parity-ledger rows pass, every one citing a test CI runs "
+                   f"(<a href=\"#ledger\">Parity ledger</a>).</li>") if tracked else ""
+    return f"""
+<section id="intro" aria-labelledby="intro-h"><div class="wrap narrow">
+<h2 id="intro-h" class="visually-hidden">What this is</h2>
+<p><strong>Tuna Desktop is a slop copy of GNOME</strong>: an independent Rust compositor (Smithay) and a
+GTK4/libadwaita shell rebuilt, element by element and state by state, to look and behave like GNOME Shell 51.
+It runs no GNOME Shell code and no extensions. It ships as the <code>tuna</code> flavor of the TunaOS images.</p>
+<p>Calling it a copy is the point, and this page shows how close the copy is. Every frame, curve and number
+below comes from a CI run against a real GNOME 51 session, and links to that run.</p>
+<ul class="facts">{pair_line}{motion_line}{cpu_line}{ledger_line}</ul>
+</div></section>"""
+
+
+def render_pair(pair, record_g, record_t):
+    ident, title, caption, note = pair["id"], pair["title"], pair["caption"], pair["note"]
+    m = pair["metrics"]
+    size = f'width="{m["width"]}" height="{m["height"]}"'
+    src = lambda side: f"img/pairs/{ident}-{side}.jpg"
+    same_run = record_g and record_t and record_g.get("run_id") == record_t.get("run_id")
+    runs = run_label(record_g) if same_run else f"GNOME: {run_label(record_g)}; Tuna: {run_label(record_t)}"
+    return f"""
+<article class="pair" id="pair-{e(ident)}">
+<header><h3>{e(title)}</h3><p class="score"><span class="num">{fmt(m['off'])}%</span> of pixels visibly off
+<span class="sub">mean channel difference {fmt(m['mean'], 2)}</span></p></header>
+<div class="duo">
+<figure><img src="{src('gnome')}" {size} loading="lazy" alt="GNOME 51: {e(caption)}"><figcaption>GNOME 51</figcaption></figure>
+<figure><img src="{src('tuna')}" {size} loading="lazy" alt="Tuna Desktop: {e(caption)}"><figcaption>Tuna Desktop</figcaption></figure>
+</div>
+<details class="inspect"><summary>Compare with a slider, or see the difference</summary>
+<div class="compare" style="--pos:50%">
+<img src="{src('tuna')}" {size} loading="lazy" alt="Tuna Desktop, under the slider">
+<img class="top" src="{src('gnome')}" {size} loading="lazy" alt="GNOME 51, over the slider">
+<input type="range" min="0" max="100" value="50" aria-label="Slider position: GNOME 51 on the left, Tuna Desktop on the right">
+</div>
+<p class="hint">Left of the handle: GNOME 51. Right: Tuna Desktop.</p>
+<figure><img src="{src('diff')}" {size} loading="lazy" alt="Absolute difference of the two screens, amplified four times; black is identical">
+<figcaption>Difference ×4: black is identical.</figcaption></figure>
+</details>
+<p class="caption">{e(caption)} {e(note)} <span class="run">{runs}</span></p>
+</article>"""
+
+
+def render_side_by_side(ctx):
+    sources = ctx["sources"]
+    cards = "".join(render_pair(p, source_of(sources, p["gkey"]), source_of(sources, p["tkey"]))
+                    for p in ctx["pairs"] if p.get("metrics"))
+    absent = {}
+    for p in ctx["pairs"]:
+        if not p.get("metrics"):
+            absent.setdefault(p["reason"], []).append(p["title"])
+    cards += "".join(missing(f"{reason}; affects {', '.join(titles)}") for reason, titles in absent.items())
+    tables = []
+    for header, body in ctx["measurements"]:
+        head = "".join(f"<th scope=\"col\">{e(h)}</th>" for h in header)
+        rows = "".join("<tr>" + "".join(
+            (f'<th scope="row"><a href="{BLOB}/docs/gnome-parity.md?plain=1#L{line}">{e(c)}</a></th>' if i == 0
+             else f"<td>{e(c)}</td>") for i, c in enumerate(cells)) + "</tr>" for line, cells in body)
+        tables.append(f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>')
+    measured = (
+        "<h3>Element by element, against GNOME Shell 51 itself</h3>"
+        "<p>The nested harness runs <code>gnome-shell --headless</code> 51.0 in a container beside Tuna Desktop with the "
+        "same services, fonts, icons and wallpaper, and compares each state and element crop. "
+        f'Method and history: <a href="{BLOB}/docs/gnome-parity.md">docs/gnome-parity.md</a>.</p>'
+        + "".join(tables)) if tables else missing("docs/gnome-parity.md has no measurement tables")
+    committed = ""
+    if (ROOT / COMMITTED_COMPARISON).is_file():
+        committed = (f'<figure class="strip"><img src="img/workspace-insertion-strip.png" loading="lazy" '
+                     'alt="Workspace thumbnails strip: GNOME 51 on top, Tuna Desktop in the middle, their difference below">'
+                     "<figcaption>Workspace insertion marker: GNOME 51 (top), Tuna Desktop (middle), difference (bottom); "
+                     f'<a href="{BLOB}/tests/gnome-reference/workspace-insertion-comparison.json">recorded metrics</a>.</figcaption></figure>')
+    lead = ("Paired captures from the current CI runs, same machine, same image, same input. The score is the share of "
+            "pixels more than 24 levels apart, as "
+            f'<a href="{BLOB}/scripts/lib/tuna-parity-compare.py">tuna-parity-compare</a> measures it; '
+            "clock digits and the pointer count against Tuna.")
+    return section("side-by-side", "Side by side", lead, f'<div class="pairs">{cards}</div>{measured}{committed}')
+
+
+def render_motion(ctx):
+    motion, sources = ctx["motion"], ctx["sources"]
+    demo = ""
+    if ctx.get("demo"):
+        record = source_of(sources, "overview-demo")
+        origin = run_label(record) if record and ctx["demo"]["from_artifact"] else (
+            f'committed <a href="{BLOB}/docs/walkthrough/README-media.md">maintained media</a>')
+        poster = f' poster="{e(ctx["demo"]["poster"])}"' if ctx["demo"].get("poster") else ""
+        demo = (f'<figure class="demo"><video src="{e(ctx["demo"]["src"])}"{poster} controls muted loop playsinline '
+                'preload="metadata" data-autoplay aria-label="Tuna Desktop overview demo: Super opens the overview, '
+                'a preview is picked, the overview reopens and Escape dismisses it"></video>'
+                f"<figcaption>Input-driven recording of Tuna Desktop's overview with three windows ({origin}). "
+                "The GNOME side of this motion is measured below, family by family.</figcaption></figure>")
+    if not motion:
+        return section("motion", "Motion", "Window animations measured against GNOME 51.",
+                       demo + missing(missing_reason(sources, "gtk-shell")))
+    record = source_of(sources, "gtk-shell")
+    tolerance = motion["tolerance"]
+    gnome = motion["gnome"]
+    cards, rows = [], []
+    for family in motion["families"]:
+        group = motion_group(family["name"])
+        worst = ", ".join(f"{k} {v:.4f} (≤ {tolerance.get(k, '—')})" for k, v in sorted(family["deltas"].items())) or "—"
+        verdict = "within tolerance" if family["within"] else "outside tolerance"
+        rows.append(f'<tr><th scope="row">{e(family["name"])}</th><td>{e(group)}</td><td>{e(family["class"])}</td>'
+                    f'<td>{"instant, as in GNOME" if family["instant"] else len(family["points"])}</td>'
+                    f'<td>{e(worst)}</td><td class="{"ok" if family["within"] else "bad"}">{verdict}</td></tr>')
+        if group != MOTION_GROUPS[0][1] or family["instant"]:
+            continue
+        label = dict(MOTION_METRICS).get(family["metric"], family["metric"] or "")
+        chart = svg_line_chart(family["points"], label=f"{family['name']}: {label}, GNOME line and Tuna markers",
+                               y_label=label)
+        replay = ""
+        if family.get("replay"):
+            replay = (f'<div class="replay" data-samples="{e(json.dumps(family["replay"]))}" '
+                      f'aria-label="Replay of measured {e(family["name"])} geometry, GNOME left, Tuna right">'
+                      '<svg viewBox="0 0 220 70" aria-hidden="true"><rect class="screen" x="2" y="2" width="104" height="66"/>'
+                      '<rect class="screen" x="114" y="2" width="104" height="66"/>'
+                      '<rect class="win gnome" x="2" y="2" width="0" height="0"/><rect class="win tuna" x="114" y="2" width="0" height="0"/>'
+                      '<text x="54" y="64" text-anchor="middle">GNOME</text><text x="166" y="64" text-anchor="middle">Tuna</text></svg>'
+                      '<button type="button" class="replay-toggle" aria-pressed="false">Replay</button></div>')
+        cards.append(f'<article class="motion-card"><h3>{e(family["name"])}</h3>{chart}{replay}'
+                     f'<p class="caption">{e(verdict.capitalize())}; largest difference {e(worst)}.</p></article>')
+    legend = ('<p class="legend"><span class="key gnome"></span> GNOME 51 (line) '
+              '<span class="key tuna"></span> Tuna Desktop (markers)</p>')
+    image = gnome.get("image") or []
+    shell = ", ".join(x for x in image if isinstance(x, str) and x.startswith(("gnome-shell", "mutter")))
+    lead = (f"Each window animation is sampled at fixed delays in GNOME Shell {e(str(gnome.get('gnome_shell', '51')))} "
+            f"({e(shell)}) and in Tuna Desktop, and every sample is compared: geometry, opacity, dimming and progress. "
+            f'Run: {run_label(record)}. Proof: <a href="{BLOB}/scripts/tuna-motion-pairing-proof">tuna-motion-pairing-proof</a>, '
+            f'GNOME driver <a href="{BLOB}/tests/gnome-reference/motion.js">motion.js</a>.')
+    failures = (f'<p class="bad">{len(motion["failures"])} recorded failures.</p>' if motion["failures"] else "")
+    within = sum(1 for f in motion["families"] if f["within"])
+    table = (f'<details class="families"><summary>Every family: {within} of {len(motion["families"])} within tolerance, '
+             'including reduced motion and animations off</summary><div class="table-scroll"><table><thead><tr>'
+             '<th scope="col">Family</th><th scope="col">Setting</th><th scope="col">Class</th><th scope="col">Samples</th>'
+             '<th scope="col">Largest difference (tolerance)</th><th scope="col">Result</th></tr></thead>'
+             f'<tbody>{"".join(rows)}</tbody></table></div></details>')
+    return section("motion", "Motion", lead,
+                   demo + legend + failures + f'<div class="motion-grid">{"".join(cards)}</div>' + table)
+
+
+def render_benchmarks(ctx):
+    perf, sources = ctx["perf"], ctx["sources"]
+    if not perf:
+        return section("benchmarks", "Benchmarks", "Paired GNOME 51 and Tuna Desktop sessions on one image.",
+                       missing(missing_reason(sources, "marlin-performance")))
+    record = source_of(sources, "marlin-performance")
+    meta = ctx["perf_meta"]
+    get = lambda m: perf.get(m) or {}
+    charts = []
+    cpu_rows = [(label, number(get(f"cpu.{p}.total.mean").get("gnome")), number(get(f"cpu.{p}.total.mean").get("tuna")))
+                for p, label in PERF_PHASES]
+    charts.append(("CPU by phase: every session process", "% of one core, mean", cpu_rows))
+    desk_rows = [(label, number(get(f"cpu.{p}.desktop.mean").get("gnome")), number(get(f"cpu.{p}.desktop.mean").get("tuna")))
+                 for p, label in PERF_PHASES]
+    charts.append(("CPU by phase: compositor and shell", "% of one core, mean", desk_rows))
+    mem_rows = [(label, number(get(m).get("gnome")), number(get(m).get("tuna"))) for m, label in (
+        ("pss.idle.desktop.p50", "Idle, compositor and shell"), ("pss.idle.total.p50", "Idle, whole session"),
+        ("pss.whole.desktop.p50", "Whole run, compositor and shell"), ("pss.whole.total.p50", "Whole run, whole session"))]
+    charts.append(("Memory (PSS)", "MiB, median", mem_rows))
+    lat_rows = [(label, number(get(m).get("gnome")), number(get(m).get("tuna"))) for m, label in (
+        ("overview.response_ms.p50", "Overview response, median"), ("overview.response_ms.p95", "Overview response, p95"),
+        ("frame_pacing.interval_ms.p95", "Frame interval, p95"), ("frame_pacing.interval_ms.p99", "Frame interval, p99"))]
+    charts.append(("Latency and frame pacing", "ms, lower is better", lat_rows))
+    blocks = []
+    for title, unit, rows in charts:
+        svg = svg_bar_chart(rows, label=f"{title}, {unit}: GNOME 51 and Tuna Desktop", unit=unit)
+        blocks.append(f'<figure class="bench"><figcaption><strong>{e(title)}</strong> · {e(unit)}</figcaption>'
+                      f'{svg or missing("no metric in this group")}</figure>')
+    one_sided = [m for m, r in perf.items() if number(r.get("gnome")) is None or number(r.get("tuna")) is None]
+    table_rows = []
+    for metric, r in sorted(perf.items()):
+        ci = r.get("ci90")
+        ci_text = f"{ci[0]:.2f}–{ci[1]:.2f}" if isinstance(ci, list) and len(ci) == 2 and all(number(c) is not None for c in ci) else "—"
+        gate = "not enforced" if not r.get("enforced", True) else r.get("status", "—")
+        table_rows.append(f'<tr><th scope="row"><code>{e(metric)}</code></th><td>{e(r.get("unit", ""))}</td>'
+                          f'<td>{fmt(number(r.get("gnome")), 2) if number(r.get("gnome")) is not None else "not measured"}</td>'
+                          f'<td>{fmt(number(r.get("tuna")), 2)}</td><td>{fmt(number(r.get("ratio")), 2)}</td>'
+                          f'<td>{e(ci_text)}</td><td>{e(gate)}</td></tr>')
+    note_one_sided = (f'<p class="note">Tuna-only metrics (no GNOME measurement in this run): '
+                      f'{e(", ".join(one_sided))}.</p>' if one_sided else "")
+    limits = "".join(f"<li>{e(x)}</li>" for x in meta.get("limitations", []))
+    lead = (f"GNOME Shell and Tuna Desktop sessions booted from the same TunaOS Marlin image "
+            f"({e(meta.get('gnome_version', 'GNOME Shell 51'))}; {e(meta.get('tuna_version', 'tuna-desktop'))}), "
+            f"{e(meta.get('vm', 'the same VM profile'))}, the same scripted workload, three pairs. "
+            f"Run: {run_label(record)}. Method: <a href=\"{BLOB}/docs/perf/README.md\">docs/perf/README.md</a>.")
+    body = (f'<p class="legend"><span class="key gnome"></span> GNOME 51 <span class="key tuna"></span> Tuna Desktop</p>'
+            f'<div class="bench-grid">{"".join(blocks)}</div>{note_one_sided}'
+            '<p class="note">Login-to-desktop startup time is not part of the paired benchmark yet, so no startup '
+            'comparison is shown.</p>'
+            '<h3>Every gated metric</h3><div class="table-scroll"><table><thead><tr><th scope="col">Metric</th>'
+            '<th scope="col">Unit</th><th scope="col">GNOME 51</th><th scope="col">Tuna</th><th scope="col">Tuna ÷ GNOME</th>'
+            '<th scope="col">90% interval of the ratio</th><th scope="col">Gate</th></tr></thead>'
+            f'<tbody>{"".join(table_rows)}</tbody></table></div>'
+            + (f'<details><summary>What these numbers do not cover</summary><ul>{limits}</ul></details>' if limits else ""))
+    return section("benchmarks", "Benchmarks", lead, body)
+
+
+def render_ledger(ctx):
+    rows = ctx["ledger_rows"]
+    areas, totals = ctx["ledger"]
+    if not rows:
+        return section("ledger", "Parity ledger", "Capability by capability against GNOME 51.",
+                       missing("docs/parity-ledger.md has no rows"))
+    head = "".join(f'<th scope="col">{e(s)}</th>' for s in STATUSES)
+    body = []
+    for area, counts in areas:
+        cells = "".join(f"<td>{counts.get(s, 0) or ''}</td>" for s in STATUSES)
+        items = "".join(
+            f'<li><a href="{BLOB}/docs/parity-ledger.md?plain=1#L{r["line"]}"><code>{e(r["id"])}</code></a> '
+            f'<span class="badge st-{re.sub(r"[^a-z]+", "-", r["status"]).strip("-")}">{e(r["status"])}</span> '
+            f'{e(re.sub(r"`", "", r["behavior"]))}</li>'
+            for r in rows if r["area"] == area)
+        body.append(f'<tr><th scope="row"><details><summary>{e(AREAS.get(area, area))}</summary><ul class="rows">{items}</ul>'
+                    f'</details></th><td class="stack-cell">{svg_stack(counts)}</td>{cells}<td>{sum(counts.values())}</td></tr>')
+    total_cells = "".join(f"<td>{totals.get(s, 0)}</td>" for s in STATUSES)
+    legend = "".join(f'<span class="badge st-{re.sub(r"[^a-z]+", "-", s).strip("-")}">{e(s)}</span> ' for s in STATUSES)
+    lead = (f'Every GNOME 51 behavior in scope is a row of <a href="{BLOB}/docs/parity-ledger.md">docs/parity-ledger.md</a>. '
+            "A row passes only when it cites tests CI runs and passes; <code>pass (nested)</code> means proven in the nested "
+            "session but not yet on the installed image. Open an area to reach each row.")
+    table = (f'<p class="legend">{legend}</p><div class="table-scroll"><table class="ledger"><thead><tr><th scope="col">Area</th>'
+             f'<th scope="col">Share</th>{head}<th scope="col">Rows</th></tr></thead><tbody>{"".join(body)}</tbody>'
+             f'<tfoot><tr><th scope="row">All areas</th><td></td>{total_cells}<td>{sum(totals.values())}</td></tr></tfoot></table></div>')
+    return section("ledger", "Parity ledger", lead, table)
+
+
+def render_verified(ctx):
+    sources = ctx["sources"]
+    used = []
+    for key, (workflow, name, _) in ARTIFACTS.items():
+        record = source_of(sources, key)
+        used.append(f"<li><code>{e(name)}</code>: {run_label(record) if record else e('missing: ' + missing_reason(sources, key))}</li>")
+    lanes = [
+        ("GNOME 51 reference", f"{BLOB}/docs/gnome-parity.md",
+         "GNOME Shell 51 runs headless in a container with the same stubs, fonts, icons and wallpaper; each state is captured on both sides and compared by pixel and by actor geometry."),
+        ("Native reference pair", f"{BLOB}/.github/workflows/ci.yml",
+         "CI boots TunaOS Marlin with GNOME 51 and again with Tuna Desktop and presses the same keys through QMP (native-gnome51-reference, native-tuna-reference)."),
+        ("Motion pairing", f"{BLOB}/scripts/tuna-motion-pairing-proof",
+         "Window open, close, minimize, maximize, tile, fullscreen and dialog dimming sampled at fixed delays against GNOME 51's recorded curves; CI fails outside tolerance."),
+        ("GTK shell proof", f"{BLOB}/scripts/tuna-gtk-shell-proof",
+         "Hundreds of staged assertions in a real nested session; the ledger's proof: references name its stages."),
+        ("Paired performance", f"{BLOB}/.github/workflows/performance-baseline.yml",
+         "Scheduled paired GNOME/Tuna sessions on one image; budgets in docs/perf/budgets.json, enforced on schedule."),
+        ("Parity ledger check", f"{BLOB}/docs/parity-ledger.md",
+         "scripts/tuna-ledger fails CI when a passing row cites a test that is missing or failing."),
+        ("Testing guide", f"{BLOB}/docs/testing.md", "Every lane, what it proves and how to run it locally."),
+    ]
+    lane_items = "".join(f'<li><a href="{e(url)}"><strong>{e(name)}</strong></a>: {e(text)}</li>' for name, url, text in lanes)
+    built = ctx["built"]
+    return section("verified", "How it's verified",
+                   "Nothing on this page is drawn by hand. It is rebuilt on every push to main from the newest successful runs.",
+                   f'<ul class="lanes">{lane_items}</ul><h3>Runs behind this build</h3><ul class="runs">{"".join(used)}</ul>'
+                   f'<p class="note">Built {e(built)} by <a href="{BLOB}/scripts/tuna-site">scripts/tuna-site</a> '
+                   f'(<a href="{BLOB}/docs/site.md">how it is built</a>).</p>')
+
+
+def render_page(ctx):
+    nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in (
+        ("side-by-side", "Side by side"), ("motion", "Motion"), ("benchmarks", "Benchmarks"),
+        ("ledger", "Parity ledger"), ("verified", "How it's verified")))
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuna Desktop: a slop copy of GNOME 51, measured</title>
+<meta name="description" content="Tuna Desktop is a slop copy of GNOME 51. Side-by-side screens, motion curves and benchmarks against GNOME Shell 51, from CI.">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<a class="skip" href="#side-by-side">Skip to the comparisons</a>
+<nav class="top" aria-label="Sections"><div class="wrap"><a class="brand" href="#top">Tuna Desktop</a>{nav}
+<a class="gh" href="{REPO_URL}">GitHub</a></div></nav>
+<main>{render_hero(ctx)}{render_intro(ctx)}{render_side_by_side(ctx)}{render_motion(ctx)}
+{render_benchmarks(ctx)}{render_ledger(ctx)}{render_verified(ctx)}</main>
+<footer><div class="wrap"><p>Tuna Desktop is an independent project, not affiliated with the GNOME Foundation.
+GNOME frames are captures of GNOME Shell 51 running unmodified. <a href="{REPO_URL}">Source</a></p></div></footer>
+<script src="site.js" defer></script>
+</body></html>
+"""
+
+
+# --------------------------------------------------------------------------
+# build
+
+def perf_meta(data):
+    base = Path(data) / "marlin-performance/stock"
+    meta = {}
+    for name, key in (("gnome-version", "gnome_version"), ("installed-tuna-version", "tuna_version")):
+        try:
+            meta[key] = (base / name).read_text().strip()
+        except OSError:
+            pass
+    report = load_json(base / "gnome/report.json") or {}
+    vm = report.get("vm_profile") or {}
+    if vm:
+        res = vm.get("resolution") or []
+        meta["vm"] = (f"{vm.get('vcpus', '?')} vCPUs, {vm.get('memory_mib', '?')} MiB, "
+                      f"{'x'.join(str(x) for x in res) if res else '?'}" + (", KVM" if vm.get("kvm") else ""))
+    if isinstance(report.get("limitations"), list):
+        meta["limitations"] = [x for x in report["limitations"] if isinstance(x, str)]
+    return meta
+
+
+def build(data, out, built=None):
+    data, out = Path(data), Path(out)
+    if out.exists():
+        shutil.rmtree(out)
+    (out / "img/pairs").mkdir(parents=True)
+    (out / "img/hero").mkdir(parents=True)
+    (out / "media").mkdir(parents=True)
+    for asset in ("style.css", "site.js"):
+        shutil.copy(ROOT / "site" / asset, out / asset)
+    (out / ".nojekyll").write_text("")
+    sources = load_sources(data)
+
+    pairs = []
+    for pair in PAIRS:
+        ident, title, caption, (gkey, _), (tkey, _), note = pair
+        entry = {"id": ident, "title": title, "caption": caption, "note": note, "gkey": gkey, "tkey": tkey}
+        paths = pair_paths(data, pair)
+        if paths:
+            entry["metrics"] = compare_pair(*paths, out / "img/pairs", ident)
+        else:
+            absent = [k for k in (gkey, tkey) if not (data / k).is_dir()]
+            entry["reason"] = (missing_reason(sources, absent[0]) if absent
+                               else f"the current {gkey} artifact has no such frame")
+        pairs.append(entry)
+
+    hero_files = []
+    frames = hero_frames(data)
+    if frames:
+        Image, _ = _pil()
+        for i, (g, t) in enumerate(frames):
+            names = {"gnome": f"img/hero/gnome-{i:02d}.jpg", "tuna": f"img/hero/tuna-{i:02d}.jpg"}
+            save_jpeg(Image.open(g), out / names["gnome"], width=960, quality=80)
+            save_jpeg(Image.open(t), out / names["tuna"], width=960, quality=80)
+            hero_files.append(names)
+    elif all((ROOT / p).is_file() for p in HERO_FALLBACK):
+        # Committed frames are copied as they are, so a build without any
+        # artifact needs no Pillow.
+        for side, src in zip(("gnome", "tuna"), HERO_FALLBACK):
+            shutil.copy(ROOT / src, out / f"img/hero/{side}-00.png")
+        hero_files.append({"gnome": "img/hero/gnome-00.png", "tuna": "img/hero/tuna-00.png"})
+
+    demo = None
+    artifact_demo = data / "overview-demo/overview-demo.mp4"
+    if artifact_demo.is_file():
+        shutil.copy(artifact_demo, out / "media/overview-demo.mp4")
+        demo = {"src": "media/overview-demo.mp4", "from_artifact": True}
+        gif = data / "overview-demo/overview-demo.gif"
+        if gif.is_file():
+            Image, _ = _pil()
+            save_jpeg(Image.open(gif), out / "media/overview-demo-poster.jpg", width=1280)
+            demo["poster"] = "media/overview-demo-poster.jpg"
+    elif (ROOT / COMMITTED_DEMO).is_file():
+        shutil.copy(ROOT / COMMITTED_DEMO, out / "media/overview-demo.mp4")
+        demo = {"src": "media/overview-demo.mp4", "from_artifact": False}
+        if (ROOT / COMMITTED_DEMO_POSTER).is_file():
+            shutil.copy(ROOT / COMMITTED_DEMO_POSTER, out / "media/overview-demo-poster.png")
+            demo["poster"] = "media/overview-demo-poster.png"
+
+    if (ROOT / COMMITTED_COMPARISON).is_file():
+        shutil.copy(ROOT / COMMITTED_COMPARISON, out / "img/workspace-insertion-strip.png")
+
+    def read(rel):
+        try:
+            return (ROOT / rel).read_text()
+        except OSError:
+            return ""
+
+    rows = ledger_rows(read("docs/parity-ledger.md"))
+    ctx = {
+        "sources": sources,
+        "pairs": pairs,
+        "hero": bool(frames),
+        "hero_files": hero_files,
+        "demo": demo,
+        "motion": motion_summary(load_json(data / "gtk-shell/motion-pairing/comparison.json")),
+        "perf": perf_results(load_json(data / "marlin-performance/perf-gate.json")),
+        "perf_meta": perf_meta(data),
+        "ledger_rows": rows,
+        "ledger": ledger_summary(rows),
+        "measurements": parity_measurements(read("docs/gnome-parity.md")),
+        "built": built or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+    (out / "index.html").write_text(render_page(ctx))
+    return ctx
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    f = sub.add_parser("fetch", help="download the newest evidence artifacts from main")
+    f.add_argument("--out", required=True, type=Path)
+    f.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", REPO))
+    b = sub.add_parser("build", help="write the static site")
+    b.add_argument("--data", required=True, type=Path)
+    b.add_argument("--out", default=Path("_site"), type=Path)
+    args = parser.parse_args(argv)
+    if args.command == "fetch":
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if not token:
+            parser.error("fetch needs GH_TOKEN or GITHUB_TOKEN")
+        fetch(args.out, args.repo, token)
+    else:
+        ctx = build(args.data, args.out)
+        present = sum(1 for p in ctx["pairs"] if p.get("metrics"))
+        print(f"wrote {args.out}/index.html: {present}/{len(ctx['pairs'])} pairs, "
+              f"motion {'yes' if ctx['motion'] else 'missing'}, benchmarks {'yes' if ctx['perf'] else 'missing'}, "
+              f"{len(ctx['ledger_rows'])} ledger rows", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

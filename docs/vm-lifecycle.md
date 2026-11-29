@@ -1,6 +1,6 @@
 # Marlin VM lifecycle proof
 
-The `marlin-vm` and `marlin-vm-orca51` CI jobs install the ordinary Marlin
+The `marlin-vm` CI job's lifecycle leg installs the ordinary Marlin
 preview image built from source, then a CI-only fixture layer
 (`packaging/marlin/vm-lane/Containerfile`). The layer gives the image the
 published `marlin:tuna` login path: stock GDM with tunaOS's tuna-flavor GDM
@@ -13,8 +13,8 @@ No autologin or initial session exists: the lane drives GDM's user list and
 types the fixture password exactly as the published-flavor nightly does
 (`V-GREETER-LIST`, `V-GDM-FALLBACK`, `V-GDM-LOGIN`;
 `docs/marlin-tuna-nightly.md`), from the same `scripts/tuna-vm-lane` code.
-Logout must return to that GDM greeter. The ordinary two lifecycle/Orca rows
-retain five pristine boots, the default GPU, fresh-account journeys and all
+Logout must return to that GDM greeter. The ordinary lifecycle row
+retains five pristine boots, the default GPU, fresh-account journeys and all
 aggregate gates. These ordinary lifecycle fixtures do not change the shipped
 preview image; the independent paired DEV profiles below are separate members
 of the same existing VM producer. GDM's session worker opens a journal stream
@@ -22,9 +22,22 @@ for `gdm-wayland-session`, forwarded to the serial port. The fixture's
 session environment comes from `environment.d`,
 which gdm-wayland-session imports from the user manager; the per-login Orca
 test secret comes from a user environment generator.
-The ordinary CLI profile is `--profile lifecycle` (the default); its two
-matrix members keep their original distribution/upstream51 Orca contracts
-and `marlin-vm`/`marlin-vm-orca51` artifact identities.
+The ordinary CLI profile is `--profile lifecycle` (the default); its matrix
+member is the `marlin-vm` artifact.
+
+The lifecycle leg drives the image's own Arch Orca 51 through every
+V-ORCA-* gate the parity ledger cites. The fixture layer refuses to build
+unless the coherently upgraded image has `orca` 51 or newer, `at-spi2-core`
+2.58.6 or newer and AT-SPI's genuine Python overrides. Before the native
+keyboard, shell navigation and lock-privacy gates, the guest's
+`orca-provenance` receipt (`lifecycle/orca-runtime-provenance.json`)
+requires the live reader's `org.gnome.Orca1.Service` version to be the
+installed package's (Arch builds the signed git tag, so it appends
+`(rev <short hash>)`), and the loaded AT-SPI version and override package
+to match. Arch `extra` has shipped `orca 51.2-1` since 2026-11-21, so the
+separate `marlin-vm-orca51` leg, which built upstream Orca 51.0 from source
+while Arch shipped Orca 50, is retired. The published-flavor nightly keeps
+its activation and logout Orca scope.
 
 ## Required native Core applications
 
@@ -461,7 +474,7 @@ unchanged native gates above can qualify the fix. No setup script may
 create the fresh accounts' records or invoke a cache operation to do so.
 
 Receipts are in `fresh-accounts-receipts.json`; frames per attempt and
-session. Both native VM jobs must complete the standard and administrator
+session. The native lifecycle job must complete the standard and administrator
 first login, real record creation, sudo policy, logout, manual second
 login, reboot, record retention and post-reboot login gates. Only Arch/GDM
 51 is covered by this native lane; helper-execution tests also cover
@@ -640,7 +653,7 @@ The artifact has package hashes and the source identity.
 Those hashes need not equal the local hashes above.
 The manifest also binds the package members to their hashes.
 
-The final `gdm51` overlay runs after every `pacman -Syu` and Orca step.
+The final `gdm51` overlay runs after every `pacman -Syu`.
 It checks both archive hashes and package metadata.
 It installs both packages in one transaction.
 It checks their versions, owners and installed bytes.
@@ -1025,8 +1038,8 @@ value; existing performance callers keep working without a guest agent.
 The independent DEV profiles `--profile gnome-reference` and
 `--profile tuna-reference` use the existing `scripts/tuna-vm-lane.boot()`,
 raw-disk installer, QMP/QGA transport, native KVM requirement and unchanged
-1280×800 GPU topology. They do not replace either ordinary five-boot Tuna
-lifecycle/Orca row, its tour, fresh-account journey or any existing gate.
+1280×800 GPU topology. They do not replace the ordinary five-boot Tuna
+lifecycle row, its tour, fresh-account journey or any existing gate.
 Whenever lane selection includes `marlin-vm`, both paired DEV members and
 their artifact-context consumer are required by the normal aggregate gate.
 There is no dispatch-only, repository-variable or credential skip for them.
@@ -1149,16 +1162,17 @@ feature tour:
 | V-SUSPEND-UNLOCKED (with -GPU-PM / -GPU-UPLOAD) | The first real suspend starts from the unlocked desktop; the same checks as V-SUSPEND, so the first snapshot after wake must already be locked |
 | V-SUSPEND-LOCKED-FRAME | Across that suspend the compositor's `sleep_delay` record shows exactly one sleep whose inhibitor it released only once every lit output had scanned out a frame drawn locked, no release without that, no overrun of logind's `InhibitDelayMaxUSec`, and the inhibitor taken again after wake (lifecycle/sleep-delay-after.json). QEMU's display while suspended is logged as a non-gating observation |
 | V-SUSPEND | The second real suspend, from a locked session: real logind suspend reaches QEMU `suspended`; the first guest snapshot after `system_wakeup` must already be locked, with all application identities intact; the real varied lock mask must repaint within five seconds, matching the pre-suspend mask; QEMU inactive-output placeholders fail |
-| V-SLEEP-AUTH-FAIL-CLOSED / V-SLEEP-FRESH-AUTH | The second real suspend interrupts a correct password attempt delayed by actual pam_exec; the real PAM success from the old generation is refused, then fresh correct authentication succeeds |
+| V-SLEEP-AUTH-FAIL-CLOSED / V-SLEEP-FRESH-AUTH | The second real suspend interrupts a correct password attempt delayed by actual pam_exec (prepended to both unlock stacks: `gdm-password`, which GDM's reauthentication worker runs for the lock in this GDM session, and the private helper's `tuna-lock`); the method is the private helper or GDM's root `gdm-session-worker` started after the desktop, each bound to its own delay child and physically gone after the cancel; the real PAM success from the old generation is refused, then fresh correct authentication succeeds |
 | V-SLEEP-CLIENT-REPAINT | The same GTK client receives a fresh key and visibly repaints after wake/unlock |
 | V-VT-FAIL-CLOSED | VT away/back while locked keeps the mask and original application processes |
-| V-AUTH-FAIL-CLOSED | Real PAM service temporarily uses `pam_deny`; fresh submitted/refused milestones prove the correct test password was attempted and denied; original service restored afterward |
+| V-AUTH-FAIL-CLOSED | Real PAM services (`gdm-password` and `tuna-lock`) temporarily use `pam_deny`, written to `/etc/pam.d`, which Linux-PAM reads before `/usr/lib/pam.d` where GDM installs `gdm-password`; fresh submitted/refused milestones prove the correct test password was attempted and denied; original services restored afterward |
 | V-CAPTURE-INPUT-FAIL-CLOSED | Reachable real untrusted grim/wtype clients are denied capture/virtual-keyboard interfaces while locked; a successful Wayland connection is required and timeouts do not count as refusal; this does not assert that these interfaces are available while unlocked |
 | V-SHELL-FAIL-CLOSED | Stop the portal and kill the lock UI; original app/compositor identities survive and the supervised replacement stays locked |
 | V-GSD-PLUGINS | Each of the thirteen gnome-settings-daemon plugins the session target wants, MediaKeys included, is the packaged `gsd-*` binary, running as the session user as its unit's main PID and owning its bus name; `org.gnome.SettingsDaemon.Color` belongs to the compositor; A11ySettings has no owner; the session targets are active and the compositor holds `gnome-session-leader-fifo` (lifecycle/gsd-plugins.json, #355, #589) |
 | V-GSD-POWER-IDLE | With `idle-delay` set to 20 s and no input, dbus-monitor records gsd-power's own `SetDimming(true)` before its `PowerSaveMode=3`; the compositor snapshot reports locked and `power_save_mode` 3; Return wakes it to 0 and gsd-power undims; the original delay is restored (lifecycle/gsd-power-idle.json, #355) |
 | V-LOCKED-HINT | logind's `LockedHint` for the login session reads `no`; the session user's `loginctl lock-session` locks the compositor and the hint turns `yes`; the real password unlocks and it reads `no`; Super+L locks with `yes`; `loginctl unlock-session` unlocks with `no`, as GNOME 51's `screenShield.js` does (lifecycle/locked-hint.json, #846). Required on both acquisitions |
 | V-UNLOCK-WAKE | After V-LOCKED-HINT: Super+L locks (the gate's last input) and gsd-power blanks the output once the shield is active (PowerSaveMode 3 in the compositor snapshot); the session user's `loginctl unlock-session`, with no input, unlocks and gsd-power's answer to the shell's `WakeUpScreen` brings PowerSaveMode back to 0 within 15 s, and the snapshot's rendered frame count advances past the blanked output's, as GNOME 51's `screenShield.js` `_continueDeactivate` wakes the screen on every unlock (lifecycle/unlock-wake.json, #1194; `scripts/lib/vm_unlock_wake.py`). Whatever the verdict, the session is then unlocked by password or woken by a key so the tour goes on |
+| V-LOCK-FAILLOCK | With `pam_faillock` in `gdm-password`'s auth stack (read as Linux-PAM reads it: each service and include from `/etc/pam.d`, else `/usr/lib/pam.d`, where GDM installs `gdm-password`) and `deny = 3` in `faillock.conf` (from an empty tally), three wrong passwords at the lock screen are each refused, then the correct one is refused too: the session stays locked and `faillock --user` lists exactly three failures, recorded by GDM's worker, which runs the lock's verification through GDM's reauthentication channel as GNOME 51's unlock dialog does. `faillock --reset` and the original `faillock.conf` are restored before anything else runs; Escape cancels the shell's retry (whose `pam_faillock` preauth may have read the tally before the reset) and Return begins a fresh conversation, in which the correct password then unlocks (lifecycle/lock-faillock.json) |
 | V-POWER-BUTTON | gsd-media-keys (its unit's main PID, the session user) holds logind's `block` inhibitor on `handle-power-key:handle-suspend-key:handle-hibernate-key` with Why "GNOME handling keypresses". On a fixture desktop chassis, after each gsd restart a new gsd-media-keys must own its name, hold that inhibitor, have `XF86PowerOff` granted by `GrabAccelerators` and the shell must log that it yielded the bindings. QMP `system_powerdown` (ACPI power button) with `power-button-action` `interactive`: `AcceleratorActivated` reaches gsd, gsd calls `org.gnome.SessionManager.Shutdown`, the compositor calls `EndSessionDialog.Open(1, …)` and the `tuna-shell-end-session` layer shows within 15 s; 5 s after the press QEMU is `running` with the same compositor process and logind session and no logind power request; Escape (always sent, far inside the 60 s countdown) removes the layer, the shell emits `Canceled` and logs its D-Bus Power Off dialog. `nothing`: gsd receives the key, and for at least 8 s no Shutdown, dialog call, layer or logind request follows. On the image's `vm` chassis with a fixture `shutdown` block inhibitor held by root: the key reaches gsd and gsd's own process calls logind `PowerOffWithFlags(0)`; gsd sends it without a reply callback (NO_REPLY_EXPECTED), so logind's refusal has no bus reply, and 5 s later logind has emitted no `PrepareForShutdown`/`PrepareForSleep`, `PreparingForShutdown` is still false with the fixture inhibitor held, no other logind request or non-error reply followed, no dialog opened and QEMU, compositor and session are unchanged. Setting, chassis and `/etc/machine-info` are restored (lifecycle/power-button.json, #353, #589) |
 | V-RESTART-DIALOG | Both current-build and published guests must exercise the shell's own power menu by physical keys on the unlocked desktop after V-POWER-BUTTON (#589): Super+S opens quick settings; physical Tab moves until the shell's AT-SPI tree (`tuna-vm-shell-focus` end-session mode, observation only) reports Power Off Menu focused, Return opens the menu with Suspend, Restart…, Power Off… and Log Out… showing, and Tab/Return chooses Restart…. Within 15 s the shell (the `org.gnome.Shell` owner, not the compositor) has called `org.gnome.SessionManager.Reboot` and the compositor's manager has answered with the shell's `EndSessionDialog.Open(2, 0, 60, …)`, with the `tuna-shell-end-session` layer up; the dialog reads "The system will restart automatically in 60 seconds" with Cancel focused, as GNOME 51's endSessionDialog.js. It steps to 50 seconds with QEMU running, the session and compositor identity unchanged, no logind power request, `PrepareFor*` signal or `PreparingForShutdown`, and the request still unanswered; Return on the focused Cancel then emits the shell's `Canceled`, fails `Reboot` with gnome-session's `G_IO_ERROR_CANCELLED` and takes the layer down, still with logind untouched. Any failure presses Escape so no countdown is left running (lifecycle/end-session-menu.json). An older published shell does not waive the gate |
 | V-POWER-OFF-DIALOG | As V-RESTART-DIALOG for Power Off…: `org.gnome.SessionManager.Shutdown`, `Open(1, 0, 60, …)`, "The system will power off automatically in 60 seconds" stepping to 50, Cancel by Return, `Shutdown` failed as cancelled, logind untouched |

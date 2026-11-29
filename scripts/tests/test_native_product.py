@@ -83,7 +83,7 @@ def metadata(original, package, platform_seed=b'controlled base manifest'):
         'argv': cosign_argv('/controlled/cosign', platform), 'exit_code': 0,
         'begin_host_monotonic_ns': 1, 'end_host_monotonic_ns': 2,
         'stdout_sha256': hashlib.sha256(cosign).hexdigest(), 'stdout_bytes': len(cosign), 'stderr': ''}
-    files = {name: b'controlled retained metadata\n' for name in product.metadata_names('distribution')}
+    files = {name: b'controlled retained metadata\n' for name in product.metadata_names()}
     files.update({'native-base/index.json': json.dumps(index).encode(),
                   'native-base/platform-cosign.json': cosign,
                   'native-base/platform-verification.json': json.dumps(witness).encode(),
@@ -157,17 +157,12 @@ class ControlledAPI(product.GitHub):
             return super().download(artifact, destination, bound)
 
 
-def capsule(original, qualification=None, profile='distribution'):
+def capsule(original, qualification=None):
     qualification = qualification or original
     package = b'opaque original package bytes, not a package qualification'
     files = metadata(original, package)
-    if profile == 'upstream51':
-        files.update({name: b'controlled actual metadata bytes' for name in product.metadata_names(profile)
-                      if name.startswith('orca51-package-provenance/')})
-        for suffix in ('buildinfo', 'pkginfo'):
-            files['orca51-package-provenance/orca-51.0-1-any.pkg.tar.zst.' + suffix] = b'controlled package metadata'
     files.update({'product-image.oci.tar': b'opaque OCI fixture; never actually loaded', 'tuna.pkg.tar.zst': package})
-    provenance = {'schema': product.SCHEMA, 'profile': profile, 'image_id': IMAGE,
+    provenance = {'schema': product.SCHEMA, 'profile': 'distribution', 'image_id': IMAGE,
                   'package': {'file': 'tuna.pkg.tar.zst', 'basename': BASENAME, 'sha256': hashlib.sha256(package).hexdigest()},
                   'product_source': original, 'qualification_source': qualification,
                   'qualification_run': {'id': 10, 'attempt': 2},
@@ -208,14 +203,14 @@ class NativeProductTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def choose(self, api, profile='distribution'):
+    def choose(self, api):
         # This boundary records commands only; it does not prove an OCI load.
         calls = []
         def native(root, *args):
             calls.append(args)
             return PODMAN_ID if args[:2] == ('image', 'inspect') else ''
         with patch.object(product, 'podman', side_effect=native):
-            result = product.select(self.root, profile, self.out, self.package, api=api, **self.selection_args)
+            result = product.select(self.root, 'distribution', self.out, self.package, api=api, **self.selection_args)
         return result, calls
 
     def test_real_git_generated_change_keeps_original_product_and_current_capture(self):
@@ -420,8 +415,10 @@ class NativeProductTests(unittest.TestCase):
         for name in ('../evil.pkg.tar.zst', 'tuna-desktop-latest.pkg.tar.zst', 'evil\noutput=x', '/tmp/' + BASENAME):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 product.package_basename(name)
-        with self.assertRaises(ValueError):
-            product.artifact_name('paired-reference')
+        # The from-source Orca 51 product profile is retired with its VM leg.
+        for profile in ('paired-reference', 'upstream51'):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                product.artifact_name(profile)
 
     def test_current_index_change_even_same_platform_forces_fresh_before_data_download(self):
         api = capsule(self.original)
@@ -522,15 +519,6 @@ class NativeProductTests(unittest.TestCase):
         self.assertEqual(api.downloaded, [23])
         self.assertEqual(calls, [])
 
-    def test_upstream_profile_restores_actual_any_arch_orca_metadata(self):
-        api = capsule(self.original, profile='upstream51')
-        selected, _ = self.choose(api, profile='upstream51')
-        self.assertEqual(selected['profile'], 'upstream51')
-        self.assertEqual(selected['authenticated_origin']['data_artifact']['name'], 'native-product-DATA-upstream51')
-        self.assertEqual((self.root / 'orca51-package-provenance/orca-51.0-1-any.pkg.tar.zst.buildinfo').read_bytes(),
-                         b'controlled package metadata')
-        self.assertFalse((self.root / 'orca51-package-provenance/orca.PKGBUILD').exists())
-
     def test_missing_or_forged_current_base_evidence_never_reaches_lookup(self):
         api = capsule(self.original)
         self.selection_args['expected_base_index'] = 'sha256:' + 'f' * 64
@@ -621,7 +609,7 @@ class ArchiveSecurityTests(unittest.TestCase):
                 root = Path(scratch)
                 (root / 'source.zip').write_bytes(zip_bytes({'strip-image.json': b'{}', name: b'bad'}))
                 with self.assertRaises(ValueError):
-                    product.extract_zip(root / 'source.zip', root / 'target', 'distribution')
+                    product.extract_zip(root / 'source.zip', root / 'target')
                 self.assertFalse((root / 'target').exists())
 
     def test_symlink_fifo_executable_duplicate_and_size_bounds(self):
@@ -639,7 +627,7 @@ class ArchiveSecurityTests(unittest.TestCase):
                         archive.writestr(entry, b'{}')
                 with patch.object(product, 'MAX_METADATA', 1 if mode == 'bound' else product.MAX_METADATA):
                     with self.assertRaises(ValueError):
-                        product.extract_zip(root / 'source.zip', root / 'target', 'distribution')
+                        product.extract_zip(root / 'source.zip', root / 'target')
                 self.assertFalse((root / 'target').exists())
 
     def test_duplicate_json_keys_and_nonregular_local_files(self):

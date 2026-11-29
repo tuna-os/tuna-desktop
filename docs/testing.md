@@ -293,9 +293,13 @@ G-XWAYLAND-GRAB: an X11 probe on the session's
 Xwayland takes `XGrabKeyboard`; as WM_CLASS `remote-viewer` (Mutter's
 built-in list) its grab is granted, a real Super tap reaches it and the
 overview stays shut until Super+Escape gives the shortcuts back, while as
-`XTerm` its grab is refused and Super opens the overview. CI runs the
-slice in the `gtk-shell` job; its `protocols/assertions.txt` feeds the
-ledger.
+`XTerm` its grab is refused and Super opens the overview.
+G-TOPLEVEL-DRAG: a real button press in the probe's window starts a drag-and-drop with a new, unmapped toplevel
+attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
+moves the pointer the window's origin is the pointer less that offset,
+and releasing over nothing sends `dnd_drop_performed` then `cancelled`
+and leaves the window where it fell. CI runs the slice in the `gtk-shell`
+job; its `protocols/assertions.txt` feeds the ledger.
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
@@ -1749,11 +1753,11 @@ which the parity-ledger job reads.
 ## Parity ledger check
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
-from `check` and the `assertions.txt` files from the proofs, including all
-three marlin-vm legs it cites: `marlin-vm` (with `app-integration/`),
-`marlin-vm-autotz` (V-AUTOTZ) and `marlin-vm-orca51` (V-ORCA-* with upstream
-Orca 51). A pull request that runs `parity-ledger` therefore also runs the
-Orca 51 leg (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
+from `check` and the `assertions.txt` files from the proofs, including both
+marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
+lifecycle carries the V-ORCA-* gates on the image's own Arch Orca 51) and
+`marlin-vm-autotz` (V-AUTOTZ). A pull request that runs `parity-ledger`
+adds no VM leg (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the proofs above:
 

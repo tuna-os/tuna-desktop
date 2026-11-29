@@ -39,7 +39,7 @@ group's `*runner-24` jobs use GitHub-hosted `ubuntu-24.04`
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, native-core-apps (the join of the Core legs) |
 | `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity |
-| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle and automatic-timezone legs, plus the Orca 51 leg when parity-ledger runs; push, schedule and dispatch add the Orca 51 leg and both paired reference members), core-apps-image and core-apps-leg (the native Core image and its five parallel boots, when selected), marlin-image (push, schedule and dispatch only), gdm51-native-package, and the short coordination jobs select-lanes, native-reference-context, parity-ledger, docs-shots and ci-gate (`ubuntu-24.04`) |
+| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), core-apps-image and core-apps-leg (the native Core image and its five parallel boots, when selected), marlin-image (push, schedule and dispatch only), gdm51-native-package, and the short coordination jobs select-lanes, native-reference-context, parity-ledger, docs-shots and ci-gate (`ubuntu-24.04`) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -181,8 +181,8 @@ authenticate the exact uploaded source-artifact bytes before replaying
 receipts against proposed canonical media; dependency auditing remains
 tokenless and fatal. Its real recording tests require FFmpeg (including
 `ffprobe`) and Pillow in the check job, not just in a capture producer.
-The GDM 51 final overlay belongs to the lifecycle images after the
-distribution/Orca branches. The paired GNOME/Tuna reference rows retain
+The GDM 51 final overlay belongs to the lifecycle images after every
+`pacman -Syu`. The paired GNOME/Tuna reference rows retain
 their separately admitted immutable base, while lifecycle image receipts
 retain the verified native platform digest rather than rereading a mutable
 tag after the build. These are source and admission contracts, not a claim

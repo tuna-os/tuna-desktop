@@ -50,10 +50,18 @@ class Selection(unittest.TestCase):
 
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
-                     "third-party/smithay/src/lib.rs", "scripts/ci-select-lanes",
+                     "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
                      "scripts/tuna-nested", ".github/actions/ci-tool/action.yml",
                      "scripts/lib/tuna-proof-session", "scripts/lib/tuna-proof-preflight"):
             self.assertEqual(pr("docs/x.md", path), m.LANES, path)
+
+    def test_a_selector_edit_selects_no_lane_of_its_own(self):
+        # check runs these tests on every pull request; every lane runs on
+        # main. The selector's own edit must not cost a full PR run, and the
+        # other files of the change still select their lanes.
+        self.assertEqual(pr("scripts/ci-select-lanes", "scripts/lib/ci-select-lanes-tests.py"), [])
+        self.assertEqual(pr("scripts/ci-select-lanes", "scripts/tuna-app-content"), ["desktop-proofs"])
+        self.assertEqual(pr("scripts/ci-select-lanes", "Cargo.lock"), m.LANES)
 
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
@@ -221,19 +229,18 @@ class Selection(unittest.TestCase):
                          "third-party/smithay/src/wayland/text_input/text_input_handle.rs"):
                 self.assertIn("gtk-shell", pr(path, run=run), (path, run))
 
-    def test_vm_legs_follow_the_event_and_the_ledger(self):
-        def legs(event, lanes):
-            return [leg["artifact"] for leg in m.vm_matrix(event, lanes)["include"]]
+    def test_vm_legs_follow_the_event(self):
+        def legs(event):
+            return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
         primary = ["marlin-vm", "marlin-vm-autotz"]
-        self.assertEqual(legs("pull_request", pr("packaging/marlin/vm-lane/Containerfile")), primary)
-        self.assertEqual(legs("pull_request", []), primary)
-        # The ledger cites the Orca 51 leg's V-ORCA-* gates, so a pull request
-        # running it builds that leg too; the references stay off pull requests.
-        for lanes in (pr("docs/parity-ledger.md"), pr("scripts/tuna-ledger"), pr("Cargo.lock")):
-            self.assertEqual(legs("pull_request", lanes), primary + ["marlin-vm-orca51"])
+        # The primary lifecycle leg carries the V-ORCA-* gates the ledger
+        # cites, so a pull request running parity-ledger adds no leg; the
+        # references stay off pull requests.
+        self.assertEqual(legs("pull_request"), primary)
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(legs(event, m.LANES), primary + ["marlin-vm-orca51", "native-gnome51-reference",
-                                                              "native-tuna-reference"])
+            self.assertEqual(legs(event), primary + ["native-gnome51-reference", "native-tuna-reference"])
+        self.assertFalse(any("orca" in leg for event in ("pull_request", "push")
+                             for leg in m.vm_matrix(event)["include"]))
 
     def test_cli_prints_lanes_vm_matrix_and_core_apps(self):
         def run(*argv):
@@ -243,85 +250,26 @@ class Selection(unittest.TestCase):
             return [json.loads(line.split("=", 1)[1]) for line in out]
         # A draft pull request runs no lane and no Core consumer.
         lanes, matrix, core = run("--event", "pull_request", "--draft")
-        self.assertEqual((lanes, matrix, core), ([], m.vm_matrix("pull_request", []), False))
+        self.assertEqual((lanes, matrix, core), ([], m.vm_matrix("pull_request"), False))
         lanes, matrix, core = run("--event", "push")
         battery = [lane for lane in m.LANES if lane not in m.MERGE_QUEUE]
-        self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("push", battery), True))
+        self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("push"), True))
         # The merge queue's fast battery has no marlin-vm, so no Core consumer.
         lanes, _, core = run("--event", "merge_group")
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
 
-
-class CoreApps(unittest.TestCase):
-    """The native Core consumer (image, every leg, join) is selected as one."""
-
-    # The pull-request rule the select-lanes shell applied to the single
-    # core-apps matrix leg before it became parallel legs.
-    BEFORE = re.compile(r'^(scripts/lib/(core_apps|vm_native_desktop|vm_guest_agent|vm_strip_)'
-                        r'|scripts/tuna-vm-strip-image'
-                        r'|packaging/marlin/vm-lane/(core-apps|tuna-core-apps-install|tuna-native-session|Containerfile))')
-    SOURCES = ('scripts/lib/core_apps.py', 'scripts/lib/core_apps_legs.py', 'scripts/lib/core_apps_system.py',
-               'scripts/lib/vm_native_desktop.py', 'scripts/lib/vm_guest_agent.py',
-               'scripts/lib/vm_strip_image.py', 'scripts/lib/vm_strip_acceptance.py', 'scripts/tuna-vm-strip-image',
-               'packaging/marlin/vm-lane/core-apps/web.py', 'packaging/marlin/vm-lane/tuna-core-apps-install',
-               'packaging/marlin/vm-lane/tuna-native-session/native_session.py',
-               'packaging/marlin/vm-lane/Containerfile', 'packaging/marlin/vm-lane/Containerfile.core-apps')
-    OTHERS = ('scripts/tuna-vm-lane', 'scripts/lib/vm_gnome_reference.py', 'packaging/marlin/Containerfile',
-              'packaging/marlin/vm-lane/tuna-vm-lifecycle', 'packaging/marlin/vm-lane/gdm51/Containerfile',
-              'packaging/arch/PKGBUILD', 'share/pam.d/tuna-lock', 'crates/compositor/src/lib.rs',
-              'scripts/lib/core-apps.py', 'docs/vm-lifecycle.md', '.github/workflows/ci.yml',
-              'scripts/tests/test_core_apps_legs.py', 'xscripts/lib/core_apps.py')
-
-    def selected(self, event, *changed, run=0):
-        lanes = m.select(event, run, 2, list(changed))[0]
-        return m.core_apps(event, lanes, list(changed))
-
-    def test_every_event_but_a_pull_request_selects_it_with_marlin_vm(self):
-        for event in ('push', 'schedule', 'workflow_dispatch'):
-            self.assertTrue(self.selected(event))
-            self.assertFalse(m.core_apps(event, ['journey'], []))
-
-    def test_pull_request_selects_it_exactly_when_the_single_leg_was_selected(self):
-        for path in self.SOURCES + self.OTHERS:
+    def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
+        # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
+        # a change never waits for the round-robin to pick marlin-vm.
+        for path in ("crates/compositor/src/gdm_reauth.rs", "crates/gdm/src/lib.rs",
+                     "crates/gdm/Cargo.toml"):
             for run in range(len(m.ROTATION)):
-                lanes = pr(path, run=run)
-                before = 'marlin-vm' in lanes and self.BEFORE.search(path) is not None
                 with self.subTest(path=path, run=run):
-                    self.assertEqual(m.core_apps('pull_request', lanes, [path]), before)
-        for path in self.SOURCES:
-            self.assertTrue(self.selected('pull_request', path), path)
-            self.assertTrue(self.selected('pull_request', 'docs/x.md', path, 'crates/shell/src/lib.rs'), path)
-        # marlin-vm alone (rotated or owned) never selects the Core consumer.
-        rotated = next(run for run in range(len(m.ROTATION)) if 'marlin-vm' in m.rotation(run, 2))
-        self.assertIn('marlin-vm', pr('crates/compositor/src/lib.rs', run=rotated))
-        self.assertFalse(self.selected('pull_request', 'crates/compositor/src/lib.rs', run=rotated))
-        self.assertIn('marlin-vm', pr('scripts/tuna-vm-lane'))
-        self.assertFalse(self.selected('pull_request', 'scripts/tuna-vm-lane'))
-        self.assertEqual(pr('.github/workflows/ci.yml'), m.LANES)
-        self.assertFalse(self.selected('pull_request', '.github/workflows/ci.yml'))
-
-    def test_no_marlin_vm_lane_means_no_core_consumer(self):
-        self.assertFalse(self.selected('pull_request', 'docs/vm-lifecycle.md'))
-        self.assertFalse(m.core_apps('pull_request', [], ['scripts/lib/core_apps.py']))
-        self.assertFalse(m.core_apps('push', [], []))
-
-    def test_command_emits_both_outputs(self):
-        def outputs(*argv, changed=''):
-            result = subprocess.run([str(ROOT / 'scripts/ci-select-lanes'), *argv], input=changed, text=True,
-                                    capture_output=True, check=True, cwd=ROOT,
-                                    env={'PATH': '/usr/bin:/bin'})
-            return dict(line.split('=', 1) for line in result.stdout.splitlines())
-        primary = json.dumps(m.vm_matrix('pull_request', []), separators=(',', ':'))
-        selected = outputs('--event', 'pull_request', '--changed', '-', changed='scripts/lib/core_apps_legs.py\n')
-        self.assertEqual(selected, {'lanes': '["arch-package","marlin-vm"]', 'vm_matrix': primary,
-                                    'core_apps': 'true'})
-        self.assertEqual(outputs('--event', 'pull_request', '--changed', '-', changed='scripts/tuna-vm-lane\n'),
-                         {'lanes': '["arch-package","marlin-vm"]', 'vm_matrix': primary, 'core_apps': 'false'})
-        self.assertEqual(outputs('--event', 'pull_request', '--changed', '-', changed='README.md\n'),
-                         {'lanes': '[]', 'vm_matrix': primary, 'core_apps': 'false'})
-        every = outputs('--event', 'push')
-        battery = [lane for lane in m.LANES if lane not in m.MERGE_QUEUE]
-        self.assertEqual((json.loads(every['lanes']), every['core_apps']), (battery, 'true'))
+                    self.assertEqual(pr(path, run=run),
+                                     ["desktop-proofs", "gtk-shell",
+                                      "arch-package", "marlin-vm"])
+        self.assertIn("marlin-vm", pr("crates/compositor/src/gdm_reauth.rs",
+                                      "crates/compositor/src/lib.rs", run=0))
 
 
     def test_transition_policy_and_suite_always_run_journey(self):
@@ -397,7 +345,9 @@ class CoreApps(unittest.TestCase):
 
     def test_tooling_of_other_workflows_runs_no_lane(self):
         for path in ("justfile", "scripts/tuna-corral-journey", "scripts/lib/corral_raw.py",
-                     "scripts/tuna-variant-qualification", "scripts/lib/vm_release.py"):
+                     "scripts/tuna-variant-qualification", "scripts/lib/vm_release.py",
+                     "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
+                     "site/site.js", ".github/workflows/pages.yml"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
         # Control: a script that is not listed still rotates lanes.
         self.assertIn("gtk-shell", pr("scripts/tuna-journey-helper", run=3))
@@ -477,6 +427,79 @@ class CoreApps(unittest.TestCase):
         self.assertNotIn("marlin-image", m.ROTATION)
         for run in range(len(m.ROTATION)):
             self.assertNotIn("marlin-image", pr("crates/compositor/src/lib.rs", run=run))
+
+
+class CoreApps(unittest.TestCase):
+    """The native Core consumer (image, every leg, join) is selected as one."""
+
+    # The pull-request rule the select-lanes shell applied to the single
+    # core-apps matrix leg before it became parallel legs.
+    BEFORE = re.compile(r'^(scripts/lib/(core_apps|vm_native_desktop|vm_guest_agent|vm_strip_)'
+                        r'|scripts/tuna-vm-strip-image'
+                        r'|packaging/marlin/vm-lane/(core-apps|tuna-core-apps-install|tuna-native-session|Containerfile))')
+    SOURCES = ('scripts/lib/core_apps.py', 'scripts/lib/core_apps_legs.py', 'scripts/lib/core_apps_system.py',
+               'scripts/lib/vm_native_desktop.py', 'scripts/lib/vm_guest_agent.py',
+               'scripts/lib/vm_strip_image.py', 'scripts/lib/vm_strip_acceptance.py', 'scripts/tuna-vm-strip-image',
+               'packaging/marlin/vm-lane/core-apps/web.py', 'packaging/marlin/vm-lane/tuna-core-apps-install',
+               'packaging/marlin/vm-lane/tuna-native-session/native_session.py',
+               'packaging/marlin/vm-lane/Containerfile', 'packaging/marlin/vm-lane/Containerfile.core-apps')
+    OTHERS = ('scripts/tuna-vm-lane', 'scripts/lib/vm_gnome_reference.py', 'packaging/marlin/Containerfile',
+              'packaging/marlin/vm-lane/tuna-vm-lifecycle', 'packaging/marlin/vm-lane/gdm51/Containerfile',
+              'packaging/arch/PKGBUILD', 'share/pam.d/tuna-lock', 'crates/compositor/src/lib.rs',
+              'scripts/lib/core-apps.py', 'docs/vm-lifecycle.md', '.github/workflows/ci.yml',
+              'scripts/tests/test_core_apps_legs.py', 'xscripts/lib/core_apps.py')
+
+    def selected(self, event, *changed, run=0):
+        lanes = m.select(event, run, 2, list(changed))[0]
+        return m.core_apps(event, lanes, list(changed))
+
+    def test_every_event_but_a_pull_request_selects_it_with_marlin_vm(self):
+        for event in ('push', 'schedule', 'workflow_dispatch'):
+            self.assertTrue(self.selected(event))
+            self.assertFalse(m.core_apps(event, ['journey'], []))
+
+    def test_pull_request_selects_it_exactly_when_the_single_leg_was_selected(self):
+        for path in self.SOURCES + self.OTHERS:
+            for run in range(len(m.ROTATION)):
+                lanes = pr(path, run=run)
+                before = 'marlin-vm' in lanes and self.BEFORE.search(path) is not None
+                with self.subTest(path=path, run=run):
+                    self.assertEqual(m.core_apps('pull_request', lanes, [path]), before)
+        for path in self.SOURCES:
+            self.assertTrue(self.selected('pull_request', path), path)
+            self.assertTrue(self.selected('pull_request', 'docs/x.md', path, 'crates/shell/src/lib.rs'), path)
+        # marlin-vm alone (rotated or owned) never selects the Core consumer.
+        rotated = next(run for run in range(len(m.ROTATION)) if 'marlin-vm' in m.rotation(run, 2))
+        self.assertIn('marlin-vm', pr('crates/compositor/src/lib.rs', run=rotated))
+        self.assertFalse(self.selected('pull_request', 'crates/compositor/src/lib.rs', run=rotated))
+        self.assertIn('marlin-vm', pr('scripts/tuna-vm-lane'))
+        self.assertFalse(self.selected('pull_request', 'scripts/tuna-vm-lane'))
+        self.assertEqual(pr('.github/workflows/ci.yml'), m.LANES)
+        self.assertFalse(self.selected('pull_request', '.github/workflows/ci.yml'))
+
+    def test_no_marlin_vm_lane_means_no_core_consumer(self):
+        self.assertFalse(self.selected('pull_request', 'docs/vm-lifecycle.md'))
+        self.assertFalse(m.core_apps('pull_request', [], ['scripts/lib/core_apps.py']))
+        self.assertFalse(m.core_apps('push', [], []))
+
+    def test_command_emits_both_outputs(self):
+        def outputs(*argv, changed=''):
+            result = subprocess.run([str(ROOT / 'scripts/ci-select-lanes'), *argv], input=changed, text=True,
+                                    capture_output=True, check=True, cwd=ROOT,
+                                    env={'PATH': '/usr/bin:/bin'})
+            return dict(line.split('=', 1) for line in result.stdout.splitlines())
+        primary = json.dumps(m.vm_matrix('pull_request'), separators=(',', ':'))
+        selected = outputs('--event', 'pull_request', '--changed', '-', changed='scripts/lib/core_apps_legs.py\n')
+        self.assertEqual(selected, {'lanes': '["arch-package","marlin-vm"]', 'vm_matrix': primary,
+                                    'core_apps': 'true'})
+        self.assertEqual(outputs('--event', 'pull_request', '--changed', '-', changed='scripts/tuna-vm-lane\n'),
+                         {'lanes': '["arch-package","marlin-vm"]', 'vm_matrix': primary, 'core_apps': 'false'})
+        self.assertEqual(outputs('--event', 'pull_request', '--changed', '-', changed='README.md\n'),
+                         {'lanes': '[]', 'vm_matrix': primary, 'core_apps': 'false'})
+        every = outputs('--event', 'push')
+        battery = [lane for lane in m.LANES if lane not in m.MERGE_QUEUE]
+        self.assertEqual((json.loads(every['lanes']), every['core_apps']), (battery, 'true'))
+
 
 class WorkflowEdits(unittest.TestCase):
     """An edit to ci.yml selects the lanes whose job changed, not every lane."""
@@ -747,9 +770,10 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("scripts/ci-select-lanes --draft", step["run"])
 
     def test_parity_ledger_reads_every_vm_leg_assertion_file_it_cites(self):
-        # The ledger cites V-AUTOTZ (marlin-vm-autotz) and the Orca 51 V-ORCA-*
-        # gates (marlin-vm-orca51): each leg's artifact must be downloaded,
-        # passed with --assertions, and built whenever parity-ledger runs.
+        # The ledger cites V-AUTOTZ (marlin-vm-autotz) and the V-ORCA-* gates
+        # of the primary lifecycle leg (marlin-vm): each leg's artifact must
+        # be downloaded, passed with --assertions, and built whenever
+        # parity-ledger runs.
         job = self.jobs["parity-ledger"]
         self.assertIn("marlin-vm", self.needs(job))
         downloads = {step["with"]["name"]: step["with"]["path"] for step in job["steps"]
@@ -757,16 +781,13 @@ class WorkflowSync(unittest.TestCase):
                      and "name" in step.get("with", {})}
         command = next(step["run"] for step in job["steps"] if "tuna-ledger check" in str(step.get("run", "")))
         inputs = re.findall(r"--assertions (\S+)", command)
-        legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, m.VM_ORCA51, *m.VM_REFERENCES]}
+        legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
-        self.assertEqual(read, {"marlin-vm", "marlin-vm-autotz", "marlin-vm-orca51"})
+        self.assertEqual(read, {"marlin-vm", "marlin-vm-autotz"})
         for name in read:
             self.assertIn(f"{downloads[name]}/assertions.txt", inputs, name)
-        for lanes in (pr("docs/parity-ledger.md"), pr("scripts/tuna-ledger"), pr("Cargo.lock")):
-            built = {leg["artifact"] for leg in m.vm_matrix("pull_request", lanes)["include"]}
-            self.assertLessEqual(read, built, lanes)
-        for event in ("push", "schedule", "workflow_dispatch"):
-            built = {leg["artifact"] for leg in m.vm_matrix(event, m.LANES)["include"]}
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            built = {leg["artifact"] for leg in m.vm_matrix(event)["include"]}
             self.assertLessEqual(read, built, event)
 
     def test_vm_matrix_names_the_artifacts_the_vm_job_uploads(self):
@@ -789,7 +810,7 @@ class WorkflowSync(unittest.TestCase):
                          + selector.count('scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"'), 3)
         self.assertNotIn('core_apps=', selector)
         for event in ('pull_request', 'push'):
-            self.assertNotIn('core', json.dumps(m.vm_matrix(event, m.LANES)))
+            self.assertNotIn('core', json.dumps(m.vm_matrix(event)))
 
     def test_the_merge_queue_gets_its_required_check(self):
         # A repository rule requiring ci-gate from the merge queue holds

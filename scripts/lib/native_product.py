@@ -25,7 +25,7 @@ from vm_strip_image import canonical_image_id
 REPOSITORY = 'tuna-os/tuna-desktop'
 ORIGIN = 'https://github.com/' + REPOSITORY + '.git'
 WORKFLOW_PATH = '.github/workflows/ci.yml'
-PROFILES = ('distribution', 'upstream51')
+PROFILES = ('distribution',)
 IMAGE_TAG = 'localhost/marlin-tuna-vm:ci'
 SCHEMA = 'tuna-native-product-v1'
 SELECTION_SCHEMA = 'tuna-native-product-selection-v1'
@@ -41,9 +41,6 @@ BASE_FILES = ('index.json', 'platform-cosign.json', 'platform-verification.json'
 GDM_FILES = ('manifest.json', 'build-provenance.json', 'install-provenance.json',
              'installed-packages.txt', 'package-info.txt', 'prior-image-id',
              'final-image-id', 'final-image-inspect.json')
-ORCA_FILES = ('base-atspi.txt', 'base-orca.txt', 'coherent-atspi.txt',
-              'package-sha256.txt', 'installed-packages.txt', 'launcher-sha256.txt',
-              'source-sha256.txt', 'upstream-tag.txt', 'build-runtime-packages.txt')
 
 
 def require(condition, message):
@@ -155,26 +152,21 @@ def validate_source(value):
             hex_value(value.get('required_source_inputs_sha256'), 64), 'invalid source identity')
 
 
-def metadata_names(profile):
+def metadata_names():
     return ({'native-base/' + name for name in BASE_FILES} |
-            {'gdm51/' + name for name in GDM_FILES} |
-            ({'orca51-package-provenance/' + name for name in ORCA_FILES}
-             if profile == 'upstream51' else set()))
+            {'gdm51/' + name for name in GDM_FILES})
 
 
-def allowed_file(name, profile):
-    if name in {'product-image.oci.tar', 'tuna.pkg.tar.zst', 'product-provenance.json', 'strip-image.json'} | metadata_names(profile):
-        return True
-    return profile == 'upstream51' and re.fullmatch(
-        r'orca51-package-provenance/(?:orca|at-spi2-core)-[A-Za-z0-9.+_~:-]+-(?:x86_64|any)\.pkg\.tar\.zst\.(?:buildinfo|pkginfo)',
-        name) is not None
+def allowed_file(name):
+    return name in {'product-image.oci.tar', 'tuna.pkg.tar.zst', 'product-provenance.json',
+                    'strip-image.json'} | metadata_names()
 
 
 def member_bound(name):
     return MAX_IMAGE if name == 'product-image.oci.tar' else MAX_PACKAGE if name == 'tuna.pkg.tar.zst' else MAX_METADATA
 
 
-def extract_zip(archive, target, profile, pointer=False):
+def extract_zip(archive, target, pointer=False):
     """Validate ALL paths/types/bounds/aliases before creating a destination."""
     target = Path(target)
     require(not target.exists(), 'refusing existing artifact extraction destination')
@@ -198,10 +190,10 @@ def extract_zip(archive, target, profile, pointer=False):
                     'encrypted, symlink or nonregular ZIP member')
             require(not (mode & 0o111) or member.is_dir(), 'executable artifact member is forbidden')
             if member.is_dir():
-                require(not pointer and canonical in ('native-base', 'gdm51', 'orca51-package-provenance'),
+                require(not pointer and canonical in ('native-base', 'gdm51'),
                         'unexpected artifact directory')
                 continue
-            require(name == 'product-identity.json' if pointer else allowed_file(name, profile),
+            require(name == 'product-identity.json' if pointer else allowed_file(name),
                     'unexpected artifact member: ' + name)
             bound = MAX_POINTER if pointer else member_bound(name)
             require(0 < member.file_size <= bound, 'artifact member exceeds finite bound')
@@ -339,18 +331,14 @@ def validate_manifest(value, profile):
     require(positive(run.get('id')) and positive(run.get('attempt')), 'invalid qualification run/attempt')
     files = value.get('files')
     require(isinstance(files, dict) and
-            {'product-image.oci.tar', 'tuna.pkg.tar.zst', 'strip-image.json'} | metadata_names(profile) <= set(files),
+            {'product-image.oci.tar', 'tuna.pkg.tar.zst', 'strip-image.json'} | metadata_names() <= set(files),
             'capsule is missing fixed metadata/package/OCI members')
     for name, identity in files.items():
-        require(allowed_file(name, profile) and name != 'product-provenance.json'
+        require(allowed_file(name) and name != 'product-provenance.json'
                 and isinstance(identity, dict) and set(identity) == {'sha256', 'bytes'}
                 and hex_value(identity.get('sha256'), 64) and positive(identity.get('bytes'))
                 and identity['bytes'] <= member_bound(name), 'invalid capsule file identity')
     require(files['tuna.pkg.tar.zst']['sha256'] == package['sha256'], 'package and files hash differ')
-    if profile == 'upstream51':
-        require(any(n.startswith('orca51-package-provenance/orca-') and n.endswith('.buildinfo') for n in files)
-                and any(n.startswith('orca51-package-provenance/orca-') and n.endswith('.pkginfo') for n in files),
-                'missing actual upstream Orca package metadata')
     require(image_digest(value.get('base_index')) and image_digest(value.get('base_platform')),
             'capsule is missing authenticated immutable base index/platform')
 
@@ -409,12 +397,9 @@ def podman_image_id(root, reference):
 
 def restore_metadata(root, directory, files):
     for name in files:
-        if name.startswith('gdm51/'):
-            destination = Path(root) / 'vm-lane-artifacts' / name
-        elif name.startswith('orca51-package-provenance/'):
-            destination = Path(root) / name
-        else:
+        if not name.startswith('gdm51/'):
             continue
+        destination = Path(root) / 'vm-lane-artifacts' / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         require(not destination.is_symlink(), 'refusing restored metadata symlink')
         shutil.copyfile(Path(directory) / name, destination)
@@ -477,7 +462,7 @@ def select(root, profile, out, current_package, *, expected_base_index, expected
                 except ArtifactUnavailable:
                     reason = 'identity pointer unavailable/expired; ordinary fresh build required'
                     continue
-                extract_zip(scratch / 'pointer.zip', scratch / 'pointer', profile, pointer=True)
+                extract_zip(scratch / 'pointer.zip', scratch / 'pointer', pointer=True)
                 pointer = json_object((scratch / 'pointer/product-identity.json').read_bytes())
                 require(pointer.get('schema') == SCHEMA and pointer.get('profile') == profile,
                         'identity pointer schema/profile differs')
@@ -529,7 +514,7 @@ def select(root, profile, out, current_package, *, expected_base_index, expected
                     except ArtifactUnavailable:
                         reason = 'retained data artifact unavailable/expired; ordinary fresh build required'
                         continue
-                    extract_zip(stage / 'data.zip', stage / 'data', profile)
+                    extract_zip(stage / 'data.zip', stage / 'data')
                     directory = stage / 'data'
                     provenance_identity = file_identity(directory / 'product-provenance.json', MAX_METADATA)
                     require(pointer.get('provenance') == provenance_identity, 'product provenance hash/size differs from pointer')
@@ -643,9 +628,8 @@ def retain(root, profile, out, image_id, package, basename, product_commit):
         require(current_receipt.get('product_origin') == selected,
                 'current admission did not retain the selected product origin')
         validate_product_origin(selected, current_receipt, root)
-    for name in metadata_names(profile):
-        source = root / name if name.startswith('orca51-package-provenance/') else root / 'vm-lane-artifacts' / name
-        copy_regular(source, out / name, MAX_METADATA)
+    for name in metadata_names():
+        copy_regular(root / 'vm-lane-artifacts' / name, out / name, MAX_METADATA)
     if reuse_archive:
         original_receipt = selected.get('original_image_receipt', {})
         raw = base64.b64decode(original_receipt.get('raw_base64', ''), validate=True)
@@ -659,11 +643,6 @@ def retain(root, profile, out, image_id, package, basename, product_commit):
         (out / 'strip-image.json').chmod(0o600)
     else:
         copy_regular(current_receipt_path, out / 'strip-image.json', MAX_METADATA)
-    if profile == 'upstream51':
-        for source in (root / 'orca51-package-provenance').iterdir():
-            name = 'orca51-package-provenance/' + source.name
-            if allowed_file(name, profile) and name not in metadata_names(profile):
-                copy_regular(source, out / name, MAX_METADATA)
     if not reuse_archive:
         require(not (out / 'product-image.oci.tar').exists(), 'refusing untrusted preexisting OCI archive')
         subprocess.run(['sudo', 'podman', 'save', '--format', 'oci-archive', '--output',
@@ -678,7 +657,7 @@ def retain(root, profile, out, image_id, package, basename, product_commit):
             continue
         if name in ('selection.json', 'product-provenance.json', 'product-identity.json'):
             continue
-        require(allowed_file(name, profile), 'unexpected retained output file: ' + name)
+        require(allowed_file(name), 'unexpected retained output file: ' + name)
         files[name] = file_identity(path, member_bound(name))
     base = validate_base(out / 'native-base')
     if selected:

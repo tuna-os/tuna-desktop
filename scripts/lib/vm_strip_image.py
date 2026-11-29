@@ -80,7 +80,7 @@ def validate_product_origin(origin, image, root):
     require(isinstance(origin, dict) and
             origin.get("schema") == "tuna-native-product-selection-v1" and
             origin.get("mode") in ("fresh", "reused") and
-            origin.get("profile") in ("distribution", "upstream51"), "invalid explicit product origin")
+            origin.get("profile") == "distribution", "invalid explicit product origin")
     product = git_source(root, image.get("commit"))
     capture = git_source(root, image.get("capture_commit"))
     require(origin.get("product_source") == product and origin.get("current_capture_source") == capture and

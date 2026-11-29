@@ -839,9 +839,10 @@ struct Bridge {
 
 impl Bridge {
     /// Deliver what IBus has sent so far (GLib dispatches the signal
-    /// callbacks), then apply it.
+    /// callbacks), then apply it. The thread-default context is the global
+    /// default in the bridge's single thread; tests run each in their own.
     fn apply_incoming(&mut self) {
-        let main = glib::MainContext::default();
+        let main = glib::MainContext::ref_thread_default();
         while main.pending() {
             main.iteration(false);
         }

@@ -1,0 +1,69 @@
+name: pages
+
+# The GitHub Pages overview (docs/site.md): GNOME 51 and Tuna Desktop side by
+# side, built by scripts/tuna-site from the newest successful main runs'
+# artifacts (ci.yml, performance-baseline.yml) and the committed docs. A
+# missing artifact leaves its section saying so; it never fails the deploy.
+# A pull request that edits the generator runs its tests and a full build,
+# without deploying; ci.yml does not run them, so the site tooling selects
+# no proof lane (scripts/ci-select-lanes NO_LANE).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'scripts/tuna-site'
+      - 'scripts/lib/tuna-site-tests.py'
+      - 'site/**'
+  workflow_dispatch:
+
+permissions: {}
+
+# Deployments never overlap; a newer push to a pull request supersedes its
+# stale build.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.repository == 'tuna-os/tuna-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # Listing main's runs and downloading their artifacts.
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends python3-pil
+      - run: python3 scripts/lib/tuna-site-tests.py
+      - name: Fetch the newest evidence artifacts from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/tuna-site fetch --repo "$REPOSITORY" --out "$RUNNER_TEMP/site-data"
+      - run: python3 scripts/tuna-site build --data "$RUNNER_TEMP/site-data" --out _site
+      - uses: actions/upload-pages-artifact@v5.0.0
+        if: github.event_name != 'pull_request'
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # deploy-pages publishes the uploaded artifact through an OIDC token.
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1
