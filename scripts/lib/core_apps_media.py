@@ -289,7 +289,18 @@ def _audio_service_cycle(d, actor, source, label, search):
         restored = d.guest("media", "audio-service", mode="restore")
     replacement = d.restart(actor, search)
     d.open_file(replacement, source, cancel_first=True)
-    _wait_text(d, replacement, label + "-reopened", "Pause", timeout=30)
+    reopened = d.await_state(label + "-reopened", lambda: d.tree(replacement),
+                             lambda t: _contains(t, "Pause") or (
+                                 replacement["id"] == "org.gnome.Showtime" and _contains(t, "Resume")),
+                             timeout=30)
+    if not _contains(reopened, "Pause"):
+        # Showtime's first source in a window restores a position of a minute
+        # or more saved when the previous window quit, paused behind its
+        # Resume/Start Again choice, instead of playing (showtime 50.1.1
+        # widgets/window.py _setup_pipeline_source, main.py save_play_position).
+        # A user resumes.
+        _button(d, replacement, "Resume")
+        _wait_text(d, replacement, label + "-resumed", "Pause", timeout=30)
     consumer = _monitor(d, replacement, label + "-recovered", True)
     return replacement, {"baseline": before, "service_loss": stopped, "app_during_loss": failed,
                          "actual_disconnected_output": disconnected, "service_restore": restored,
