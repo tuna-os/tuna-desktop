@@ -197,8 +197,10 @@ def _deny_shortcut_inhibit(desktop, actor, name, reenter):
     shell = prompt["actor"]
     _require("Allow " + name + " to inhibit shortcuts?" in _strings(prompt),
              "shortcut inhibit consent belongs to a different app")
-    deny = _node(desktop, shell, "Deny", roles=("push button", "button"))
-    desktop.press(shell, deny["name"], deny["role"])
+    denies = [n for n in _visible(prompt) if n.get("name") == "Deny" and n.get("sensitive")
+              and n.get("role") in ("push button", "button")]
+    _require(len(denies) == 1, "expected one live native control 'Deny'; found " + str(len(denies)))
+    desktop.press_observed(shell, prompt, denies[0])
     answered = desktop.await_state("shortcut-inhibit-denied", desktop.state,
         lambda state: not any(row["namespace"] == "tuna-shortcut-consent" for row in state["layers"])
         and (state.get("native_keyboard_focus") or {}).get("client_pid") == actor["pid"])

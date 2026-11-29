@@ -474,6 +474,17 @@ class Desktop(NativeDesktop):
 
     def press(self, actor, name, role=None):
         tree, node = self._node(actor, name, role, actionable=True)
+        return self.press_observed(actor, tree, node)
+
+    def press_observed(self, actor, tree, node):
+        """Press `node` of an observation already taken, without a new read.
+
+        A read of the shell while its consent prompt is up can fail (runs
+        46173659269, 46196257385: the tree right after the observed prompt
+        exited 1), so the prompt's own observation supplies the control.
+        """
+        if node not in self._matches(tree, node['name'], node['role'], actionable=True):
+            raise RuntimeError('observed control is not a live actionable node of its observation')
         result = self.guest('desktop', 'press', actor=actor, path=node['path'])
         self.retain('native-action', {'actor': actor, 'before': tree, 'node': node,
                                       'result': result, 'action_not_replayed': True})

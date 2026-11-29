@@ -317,7 +317,7 @@ import core_apps_system  # noqa: E402
 class ShortcutConsentControls(unittest.TestCase):
     """The host answers the shell's inhibit prompt through its own Deny."""
 
-    def desktop(self, title, states, empty=1):
+    def desktop(self, title, states, empty=1, reread_fails=False):
         shell = {"id": "tuna-shell-gtk", "kind": "shell"}
         prompt = {"actor": shell, "nodes": [
             {"name": "Allow inhibiting shortcuts", "role": "frame", "path": [0], "showing": True},
@@ -334,10 +334,20 @@ class ShortcutConsentControls(unittest.TestCase):
                     return observed
             raise TimeoutError("actual readiness absolute deadline expired: " + label)
 
+        def tree(actor):
+            if len(trees) > 1:
+                return trees.pop(0)
+            if reread_fails and trees[0] is None:
+                raise RuntimeError("guest lifecycle core-apps failed (exit=1)")
+            observed = trees[0]
+            if reread_fails:
+                trees[0] = None
+            return observed
+
         desktop = SimpleNamespace(
             shell_actor=lambda: shell,
-            tree=lambda actor: trees.pop(0) if len(trees) > 1 else trees[0],
-            press=lambda actor, name, role=None: pressed.append((actor["id"], name, role)),
+            tree=tree,
+            press_observed=lambda actor, observed, node: pressed.append((actor["id"], node["name"], node["role"])),
             state=lambda: states.pop(0) if len(states) > 1 else states[0],
             await_state=await_state)
         return desktop, pressed
@@ -364,6 +374,14 @@ class ShortcutConsentControls(unittest.TestCase):
         desktop, _ = self.desktop("Allow Connections to inhibit shortcuts?", [self.state(True, 1)])
         with self.assertRaisesRegex(TimeoutError, "shortcut-inhibit-denied"):
             core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections", lambda: None)
+
+    def test_deny_needs_no_second_read_of_the_prompt(self):
+        # Run 46196257385: the shell read right after the observed prompt
+        # exited 1; the prompt's own observation supplies Deny.
+        desktop, pressed = self.desktop("Allow Connections to inhibit shortcuts?",
+                                        [self.state(True, 1), self.state(False, 42)], reread_fails=True)
+        core_apps_system._deny_shortcut_inhibit(desktop, {"pid": 42}, "Connections", lambda: None)
+        self.assertEqual(pressed, [("tuna-shell-gtk", "Deny", "push button")])
 
     def test_the_pointer_enters_again_only_while_no_prompt_shows(self):
         # Run 46182010858: the pointer was over the display before its
