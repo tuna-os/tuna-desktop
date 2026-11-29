@@ -1209,7 +1209,10 @@ class Desktop(NativeDesktop):
             self.scale = restored_scale['scale']
         self.select(actor)
         emission_before = self.guest('desktop', 'app-input', actor=actor, phase='unlocked-focused')
-        self.keys('tab')
+        # Shift, as after unlock below: Tab is typed into a text
+        # document (run 46210964336: Text Editor's saved buffer gained a
+        # tab, so its after-unlock content no longer matched).
+        self.keys('shift')
         positive = self.await_state('actual-original-app-positive-emission',
             lambda: self.guest('desktop', 'app-input', actor=actor, phase='unlocked-focused'),
             lambda value: self._emission_advanced(emission_before, value))
