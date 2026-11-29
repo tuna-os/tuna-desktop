@@ -1,0 +1,155 @@
+#!/usr/bin/python3
+"""D-COLOR-YUV and D-COLOR-YUV-CAPTURE on foreign system DMA-heap buffers.
+
+A system DMA-heap dma-buf belongs to no GPU, so it imports only where the EGL
+driver can reach its pages. On a host without a render node Mesa's
+surfaceless and X11 platforms run llvmpipe, which maps the dma-buf itself;
+the drm-smoke runner is such a host (vkms has no render node). virtio-gpu
+with virgl 3D is not: virtgpu_gem_prime_import imports a foreign dma-buf only
+when has_resource_blob && !has_virgl_3d, else virtgpu_gem_prime_import_sg_table
+returns -ENODEV, so the native DEV virgl colour profile proves its GL ES,
+protocol and capture claims with buffers that GPU allocates instead.
+
+Runs, each required:
+  unit   color_render::raw_tests::real_dmabuf_identity_component_import_qualification
+         with TUNA_COLOR_EGL_SURFACELESS=1: all eleven formats from the actual
+         system DMA heap as raw component views, identity full/limited pixels,
+         alpha/layout boundaries, NV12 sampling and unsupported-modifier controls
+  NV12/P010 x identity, BT.601/709/2020 full/limited and unset:
+         scripts/tuna-color-capture-proof --mode external-yuv, a real
+         tuna-color-yuv-client committing DMA-heap buffers to the production
+         compositor on Xvfb/EGL, read back by the live screenshot and
+         PipeWire monitor/window/area consumers
+
+Writes one receipt naming the source commit, executables, kernel, GL context
+and Mesa packages, and appends the two assertions (pass or fail) to
+--assertions. Needs sudo for the heap ACL. Exits nonzero on any failure.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+HEAP = Path('/dev/dma_heap/system')
+UNIT = 'color_render::raw_tests::real_dmabuf_identity_component_import_qualification'
+COEFFICIENTS = ('identity-full', 'identity-limited', 'bt601-full', 'bt601-limited',
+                'bt709-full', 'bt709-limited', 'bt2020-full', 'bt2020-limited', 'unset')
+CASES = tuple(f'{fmt}-{coeff}' for fmt in ('nv12', 'p010') for coeff in COEFFICIENTS)
+# The proof selects its own EGL context; inherited driver overrides would
+# change which driver imports the buffers.
+OVERRIDES = ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'LIBGL_ALWAYS_SOFTWARE',
+             'GALLIUM_DRIVER', 'MESA_LOADER_DRIVER_OVERRIDE', 'GBM_BACKEND', 'DRI_PRIME',
+             'TUNA_COLOR_DRM_RENDER_NODE', 'LD_PRELOAD')
+
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def build():
+    cargo = ['cargo', 'build', '--locked', '--quiet', '--manifest-path', str(ROOT / 'Cargo.toml'),
+             '-p', 'tuna-compositor']
+    subprocess.run(cargo + ['--bin', 'tuna-compositor'], check=True)
+    # `--example` alone builds only the examples, so it is a second build.
+    subprocess.run(cargo + ['--example', 'tuna-color-yuv-client', '--example', 'tuna-color-cast-client'],
+                   check=True)
+    listing = subprocess.run(['cargo', 'test', '--locked', '--quiet', '--manifest-path',
+                              str(ROOT / 'Cargo.toml'), '-p', 'tuna-compositor', '--lib', '--no-run',
+                              '--message-format=json'], check=True, capture_output=True, text=True).stdout
+    units = [item['executable'] for item in map(json.loads, listing.splitlines())
+             if item.get('reason') == 'compiler-artifact'
+             and item.get('target', {}).get('name') == 'tuna_compositor'
+             and item.get('profile', {}).get('test') and item.get('executable')]
+    if len(units) != 1:
+        raise RuntimeError(f'one compositor unit-test executable expected: {units}')
+    target = Path(json.loads(subprocess.run(
+        ['cargo', 'metadata', '--format-version=1', '--no-deps', '--manifest-path', str(ROOT / 'Cargo.toml')],
+        check=True, capture_output=True, text=True).stdout)['target_directory']) / 'debug'
+    return {'unit': Path(units[0]), 'compositor': target / 'tuna-compositor',
+            'yuv': target / 'examples/tuna-color-yuv-client',
+            'cast': target / 'examples/tuna-color-cast-client'}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--artifacts', type=Path, required=True)
+    parser.add_argument('--assertions', type=Path, required=True)
+    args = parser.parse_args()
+    args.artifacts.mkdir(parents=True, exist_ok=False)
+    receipt = {'scope': __doc__, 'heap': str(HEAP), 'cases': {}, 'passed': False}
+    outcome = {'D-COLOR-YUV': None, 'D-COLOR-YUV-CAPTURE': None}
+    try:
+        receipt['source_commit'] = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], check=True,
+                                                  capture_output=True, text=True).stdout.strip()
+        receipt['kernel'] = ' '.join(os.uname())
+        receipt['render_nodes'] = sorted(p.name for p in Path('/dev/dri').glob('renderD*'))
+        receipt['mesa_packages'] = subprocess.run(
+            ['dpkg-query', '-W', 'libegl-mesa0', 'libgl1-mesa-dri', 'libgbm1'],
+            capture_output=True, text=True).stdout.splitlines()
+        if not HEAP.is_char_device():
+            raise RuntimeError(f'the actual system DMA heap {HEAP} is required')
+        subprocess.run(['sudo', 'setfacl', '-m', f'u:{os.getuid()}:rw', str(HEAP)], check=True)
+        exe = build()
+        receipt['executables_sha256'] = {name: digest(path) for name, path in exe.items()}
+        env = {k: v for k, v in os.environ.items() if k not in OVERRIDES}
+        env.update(TUNA_REQUIRE_COLOR_GL='1', TUNA_COLOR_DMABUF_HEAP=str(HEAP))
+
+        log = args.artifacts / 'unit.log'
+        with log.open('xb') as out:
+            code = subprocess.run([str(exe['unit']), '--exact', UNIT, '--nocapture'], stdout=out, stderr=out,
+                                  env=dict(env, TUNA_COLOR_EGL_SURFACELESS='1'), timeout=600).returncode
+        text = log.read_text(errors='replace')
+        receipt['gl_identity'] = dict(re.findall(r'^YUV-QUAL GL (vendor|renderer|version)=(.+)$', text, re.MULTILINE))
+        if code or 'test result: ok. 1 passed; 0 failed; 0 ignored;' not in text:
+            outcome['D-COLOR-YUV'] = f'all-format DMA-heap import failed (exit={code}, unit.log)'
+        elif set(receipt['gl_identity']) != {'vendor', 'renderer', 'version'}:
+            outcome['D-COLOR-YUV'] = 'unit named no EGL context (unit.log)'
+        failed = []
+        for case in CASES:
+            fmt, coeff = case.split('-', 1)
+            target = args.artifacts / case
+            with (args.artifacts / f'{case}.log').open('xb') as out:
+                code = subprocess.run(
+                    [sys.executable, str(ROOT / 'scripts/tuna-color-capture-proof'),
+                     '--compositor', str(exe['compositor']), '--color-client', str(exe['yuv']),
+                     '--cast-consumer', str(exe['cast']), '--artifacts', str(target),
+                     '--mode', 'external-yuv', '--client-arg=--format', f'--client-arg={fmt}',
+                     '--client-arg=--coeff', f'--client-arg={coeff}'],
+                    stdout=out, stderr=out, env=env, timeout=300).returncode
+            try:
+                evidence = json.loads((target / 'receipt.json').read_text())
+                ok = (code == 0 and evidence['passed'] and set(evidence['cases']) == {'external-yuv'}
+                      and evidence['cleanup']['owned_processes_exited'] and evidence['cleanup']['runtime_removed'])
+            except (OSError, ValueError, KeyError, TypeError):
+                ok = False
+            receipt['cases'][case] = {'exit_code': code, 'passed': ok}
+            if not ok:
+                failed.append(case)
+        if failed:
+            outcome['D-COLOR-YUV-CAPTURE'] = 'live DMA-heap capture failed: ' + ' '.join(failed)
+    except Exception as error:
+        message = f'proof aborted: {type(error).__name__}: {error}'
+        outcome = {key: value or message for key, value in outcome.items()}
+    renderer = receipt.get('gl_identity', {}).get('renderer', 'unnamed EGL context')
+    lines = {
+        'D-COLOR-YUV': f'actual system DMA-heap dma-bufs on {renderer}: all-format raw component import, '
+                       'identity full/limited, alpha/layout pixel boundaries, NV12 sampling and negative controls',
+        'D-COLOR-YUV-CAPTURE': f'actual system DMA-heap NV12/P010 client buffers on {renderer}: identity, '
+                               'BT.601/709/2020 full/limited and unset live screenshot/PipeWire consumers',
+    }
+    receipt['passed'] = not any(outcome.values())
+    receipt['outcome'] = outcome
+    (args.artifacts / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    with args.assertions.open('a') as out:
+        for name, failure in outcome.items():
+            out.write(f'{name} fail {failure}\n' if failure else f'{name} pass {lines[name]}\n')
+    return 0 if receipt['passed'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

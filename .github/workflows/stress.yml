@@ -30,6 +30,7 @@ on:
       - 'scripts/lib/tuna-wayland-adversary.c'
       - 'scripts/lib/tuna-service-stubs.py'
       - 'scripts/lib/tuna_process_metrics.py'
+      - 'scripts/lib/tuna_display_state_watch.py'
       - '.github/workflows/stress.yml'
 
 permissions:
@@ -109,7 +110,8 @@ jobs:
       - name: PipeWire and the GNOME portal backend for H-CAST-REMOVED
         run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome
       - run: scripts/ci-install-gtk4-layer-shell
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 scripts/tests/test_display_state_watch.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-x11-frames
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, clients, input and growth

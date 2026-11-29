@@ -95,8 +95,9 @@ ROTATION = [
     "portal-security", "remote-security", "niri-parity", "marlin-vm",
 ]
 
-# Lanes that download other lanes' artifacts.
+# Qualification closure includes the required native replacement consumer.
 NEEDS = {
+    "drm-smoke": ["marlin-vm"],
     "portal-security": ["arch-package"],
     "remote-security": ["arch-package"],
     "niri-parity": ["arch-package"],
@@ -108,16 +109,18 @@ NEEDS = {
 }
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
-# `artifact`. A marlin-vm run always has the primary lifecycle leg and the
-# required native automatic-timezone leg. The primary lifecycle leg runs the
-# V-ORCA-* gates against the image's own Arch Orca 51, and the ledger reads
-# them from `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
+# `artifact`. A marlin-vm run always has the primary lifecycle leg, the
+# required native automatic-timezone leg and the required native DEV virgl
+# colour leg (P-DS-03). The primary lifecycle leg runs the V-ORCA-* gates
+# against the image's own Arch Orca 51, and the ledger reads them from
+# `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
 # `marlin-vm-autotz/assertions.txt`. The paired GNOME/Tuna references run
 # off pull requests only (each leg rebuilds the image and boots a VM for ~30
 # hosted minutes).
 VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
+    {"profile": "colour", "artifact": "native-colour"},
 ]
 VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
@@ -246,6 +249,7 @@ OWNED = [
     ("scripts/tests/test_colord_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
+    ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
@@ -278,6 +282,24 @@ OWNED = [
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
+    ("scripts/tuna-color-gnome-reference-ci", ["drm-smoke"]),
+    ("scripts/tuna-color-capture-proof", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    ("scripts/lib/tuna-color-capture-shell.py", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    ("scripts/tuna-color-yuv-proof", ["drm-smoke"]),
+    ("tests/color-hdr-vkms/*", ["drm-smoke"]),
+    ("tests/color-dmabuf/*", ["drm-smoke"]),
+    ("scripts/tuna-colour-build", ["marlin-vm"]),
+    ("scripts/lib/colour_vm.py", ["marlin-vm"]),
+    # colord devices, the CRTC colour state and casts also follow connector
+    # hotplug, proven only by the hotplug lane (CODE_OWNED).
+    ("crates/compositor/src/color_manager.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/color_manager/*", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/color_*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     # The two-output leg the drm-smoke job runs after tuna-drm-smoke.
     ("scripts/tuna-drm-dual", ["drm-smoke"]),
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
@@ -311,6 +333,7 @@ OWNED = [
     ("scripts/tuna-hotplug-stress", ["hotplug"]),
     # Also the churn lane's (scripts/tuna-stress, nested stress workflow).
     ("scripts/lib/tuna_process_metrics.py", ["hotplug"]),
+    ("scripts/lib/tuna_display_state_watch.py", ["hotplug"]),
     # Helpers only the remote desktop reference harness runs.
     ("scripts/lib/tuna-portal-remote-client.py", ["remote-security"]),
     ("scripts/lib/tuna-remote-*", ["remote-security"]),
@@ -365,6 +388,11 @@ NO_LANE = [
     # them (#1219).
     "scripts/tuna-doc-refs",
     "scripts/lib/tuna-doc-refs-allowlist.txt",
+    # The crate layering rules and their checker: the check job runs them
+    # on every pull request and merge group (#784). A crate manifest edit
+    # is code and still selects lanes; check enforces its layering.
+    ".crate-boundaries.toml",
+    "scripts/tuna-crate-boundaries",
     # Products and workflows of their own, never run by a ci.yml lane
     # (WorkflowSync.test_no_lane_scripts_are_not_run_by_a_lane keeps this
     # true): corral installed-image tooling, variant qualification, hero

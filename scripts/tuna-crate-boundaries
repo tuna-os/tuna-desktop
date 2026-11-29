@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""tuna-crate-boundaries: workspace crates stay inside their layer (#784).
+
+Usage:
+  scripts/tuna-crate-boundaries [--rules FILE] [--metadata FILE]
+
+Reads the rules (default: .crate-boundaries.toml at the repository root)
+and the dependency graph from `cargo metadata --all-features --locked
+--filter-platform <host>` (or a saved metadata JSON with --metadata).
+Nothing is built, so the check takes about a second.
+
+Each rule names workspace crates (`crates`), the dependencies they must
+not reach (`forbid`, package-name globs or `@family` references to the
+[families] table), optional `allow` globs carved out of `forbid`, the
+feature set the crate is resolved with (`features`: "all", the default,
+covers every opt-in adapter feature; "default" is the crate built as its
+dependents build it without asking for features) and a `reason`.
+
+A crate's graph is its normal and build dependencies, followed
+transitively with cargo's feature rules from that crate alone, so a
+feature another workspace crate turns on does not leak into it.
+Development dependencies are not followed: they build tests, not the
+crate. A forbidden package reached only through another forbidden one is
+not reported again.
+
+Every workspace member must be named by at least one rule, so a new crate
+has to be placed in a layer. A known violation that cannot be fixed in
+the change that finds it is an [[exception]] with the crate, the
+dependency, the date it was recorded, the tracking issue and a reason;
+an exception that no longer matches a violation fails the check, so it is
+deleted with the fix.
+
+Each failure prints the crate, the forbidden dependency, the dependency
+path that pulls it in and the rule's reason. Exit status: 0 clean, 1 on a
+violation or a stale exception, 2 for a usage, rules or metadata error.
+"""
+import argparse
+import datetime
+import fnmatch
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from collections import deque
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RULES = ROOT / ".crate-boundaries.toml"
+FEATURE_SETS = ("all", "default")
+RULE_KEYS = {"name", "crates", "forbid", "allow", "features", "reason"}
+EXCEPTION_KEYS = {"crate", "dependency", "recorded", "issue", "reason"}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def load_rules(path):
+    try:
+        with open(path, "rb") as handle:
+            data = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"{path}: {error}") from error
+    families = data.get("families", {})
+    if not isinstance(families, dict) or not all(
+            isinstance(v, list) and all(isinstance(p, str) for p in v) for v in families.values()):
+        raise ConfigError(f"{path}: [families] maps names to lists of package globs")
+    rules = data.get("rule", [])
+    if not rules:
+        raise ConfigError(f"{path}: no [[rule]] entries")
+    names = set()
+    for index, rule in enumerate(rules):
+        where = f"{path}: rule {rule.get('name', index + 1)!r}"
+        unknown = set(rule) - RULE_KEYS
+        if unknown:
+            raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
+        for key in ("name", "reason"):
+            if not isinstance(rule.get(key), str) or not rule[key].strip():
+                raise ConfigError(f"{where}: `{key}` must be a non-empty string")
+        if rule["name"] in names:
+            raise ConfigError(f"{where}: duplicate rule name")
+        names.add(rule["name"])
+        for key in ("crates", "forbid"):
+            if not isinstance(rule.get(key), list) or not rule[key]:
+                raise ConfigError(f"{where}: `{key}` must be a non-empty list")
+        rule.setdefault("allow", [])
+        rule.setdefault("features", "all")
+        if rule["features"] not in FEATURE_SETS:
+            raise ConfigError(f"{where}: `features` must be one of {FEATURE_SETS}")
+        for key in ("forbid", "allow"):
+            rule[key] = expand(rule[key], families, where)
+    exceptions = data.get("exception", [])
+    for index, exception in enumerate(exceptions):
+        where = f"{path}: exception {index + 1}"
+        if set(exception) != EXCEPTION_KEYS:
+            raise ConfigError(f"{where}: needs exactly the keys {sorted(EXCEPTION_KEYS)}")
+        if not isinstance(exception["recorded"], datetime.date):
+            raise ConfigError(f"{where}: `recorded` must be a TOML date (YYYY-MM-DD)")
+        if not str(exception["issue"]).startswith("https://github.com/"):
+            raise ConfigError(f"{where}: `issue` must link the tracking issue")
+    return rules, exceptions
+
+
+def expand(patterns, families, where):
+    out = []
+    for pattern in patterns:
+        if pattern.startswith("@"):
+            if pattern[1:] not in families:
+                raise ConfigError(f"{where}: unknown family {pattern}")
+            out.extend(families[pattern[1:]])
+        else:
+            out.append(pattern)
+    return out
+
+
+def matches(name, patterns):
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def host_platform():
+    """(target triple, {(cfg name, value or None)}) of the host rustc."""
+    def rustc(*argv):
+        return subprocess.run(["rustc", *argv], check=True, capture_output=True,
+                              text=True).stdout.splitlines()
+    triple = next(line.split(":", 1)[1].strip() for line in rustc("-vV")
+                  if line.startswith("host:"))
+    cfgs = set()
+    for line in rustc("--print", "cfg"):
+        name, _, value = line.partition("=")
+        cfgs.add((name, value.strip('"') if value else None))
+    return triple, cfgs
+
+
+def cargo_metadata(triple):
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked",
+                          "--all-features", "--filter-platform", triple,
+                          "--manifest-path", str(ROOT / "Cargo.toml")],
+                         check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+
+CFG_TOKEN = re.compile(r'\s*(?:([A-Za-z_][A-Za-z0-9_]*)|"([^"]*)"|([(),=]))')
+
+
+def target_applies(spec, platform):
+    """Whether a dependency's `target` (a triple or `cfg(...)`) holds on platform.
+
+    `cargo metadata --filter-platform` keeps a dependency when any of its
+    target entries holds and still lists them all, so each entry is
+    evaluated here."""
+    triple, cfgs = platform
+    if spec is None:
+        return True
+    if not spec.startswith("cfg("):
+        return spec == triple
+    tokens, pos, text = [], 0, spec[3:]
+    while pos < len(text):
+        match = CFG_TOKEN.match(text, pos)
+        if not match:
+            if text[pos:].strip():
+                raise ValueError(f"unparsable target {spec!r}")
+            break
+        ident, string, punct = match.groups()
+        tokens.append(("id", ident) if ident else ("str", string) if string is not None
+                      else (punct, punct))
+        pos = match.end()
+
+    def take(kind):
+        if not tokens or tokens[0][0] != kind:
+            raise ValueError(f"unparsable target {spec!r}")
+        return tokens.pop(0)[1]
+
+    def predicate():
+        name = take("id")
+        if name in ("all", "any", "not") and tokens and tokens[0][0] == "(":
+            take("(")
+            values = []
+            while tokens[0][0] != ")":
+                values.append(predicate())
+                if tokens[0][0] == ",":
+                    take(",")
+            take(")")
+            if name == "not":
+                return not values[0]
+            return all(values) if name == "all" else any(values)
+        if tokens and tokens[0][0] == "=":
+            take("=")
+            return (name, take("str")) in cfgs
+        return (name, None) in cfgs
+
+    take("(")
+    result = predicate()
+    take(")")
+    return result
+
+
+class Graph:
+    """The workspace-unified resolve, re-resolved from one root at a time."""
+
+    def __init__(self, metadata, platform):
+        self.packages = {p["id"]: p for p in metadata["packages"]}
+        self.nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+        self.members = list(metadata["workspace_members"])
+        self.platform = platform
+        self.by_name = {}
+        for pid in self.members:
+            self.by_name[self.packages[pid]["name"]] = pid
+        self._targets = {}
+
+    def name(self, pid):
+        return self.packages[pid]["name"]
+
+    def targets(self, pid):
+        """(dependency, resolved id) for each normal or build dependency."""
+        if pid not in self._targets:
+            resolved = self.nodes[pid]["deps"]
+            edges = []
+            for dep in self.packages[pid]["dependencies"]:
+                if dep["kind"] not in (None, "build") or not target_applies(dep.get("target"),
+                                                                             self.platform):
+                    continue
+                lib = (dep.get("rename") or dep["name"]).replace("-", "_")
+                for node_dep in resolved:
+                    if self.name(node_dep["pkg"]) != dep["name"]:
+                        continue
+                    if dep.get("rename") and node_dep["name"] != lib:
+                        continue
+                    if any(k["kind"] == dep["kind"] and k.get("target") == dep.get("target")
+                           for k in node_dep["dep_kinds"]):
+                        edges.append((dep, node_dep["pkg"]))
+                        break
+            self._targets[pid] = edges
+        return self._targets[pid]
+
+    def resolve(self, root, feature_set):
+        """Active edges {pid: {target: kind}} reached from root alone."""
+        features = {}
+        active = {}
+        weak = {}
+        queue = deque()
+
+        def enable(pid, feature):
+            if feature in features.setdefault(pid, set()):
+                return
+            features[pid].add(feature)
+            queue.append((pid, feature))
+
+        def reach(pid):
+            if pid not in active:
+                active[pid] = {}
+                queue.append((pid, None))
+
+        def activate(pid, dep, target):
+            if target not in active[pid]:
+                active[pid][target] = dep["kind"] or "normal"
+            reach(target)
+            if dep["uses_default_features"] and "default" in self.packages[target]["features"]:
+                enable(target, "default")
+            for feature in dep["features"]:
+                enable(target, feature)
+            for pending in weak.pop((pid, dep_name(dep)), ()):
+                enable(target, pending)
+
+        reach(root)
+        root_features = self.packages[root]["features"]
+        if feature_set == "all":
+            for feature in root_features:
+                enable(root, feature)
+        elif "default" in root_features:
+            enable(root, "default")
+        while queue:
+            pid, feature = queue.popleft()
+            if feature is None:
+                for dep, target in self.targets(pid):
+                    if not dep["optional"]:
+                        activate(pid, dep, target)
+                for pending in list(features.get(pid, ())):
+                    queue.append((pid, pending))
+                continue
+            if pid not in active:
+                continue
+            for item in self.packages[pid]["features"].get(feature, ()):
+                if item.startswith("dep:"):
+                    for dep, target in self.targets(pid):
+                        if dep_name(dep) == item[4:]:
+                            activate(pid, dep, target)
+                elif "/" in item:
+                    name, sub = item.split("/", 1)
+                    is_weak = name.endswith("?")
+                    name = name.rstrip("?")
+                    for dep, target in self.targets(pid):
+                        if dep_name(dep) != name:
+                            continue
+                        if not is_weak or target in active[pid]:
+                            activate(pid, dep, target)
+                            enable(target, sub)
+                        else:
+                            weak.setdefault((pid, name), []).append(sub)
+                    if not is_weak and name in self.packages[pid]["features"]:
+                        enable(pid, name)
+                else:
+                    enable(pid, item)
+        return active
+
+
+def dep_name(dep):
+    return dep.get("rename") or dep["name"]
+
+
+def first_forbidden(graph, root, edges, forbid, allow):
+    """Shortest path to each forbidden package not behind another forbidden one."""
+    parent = {root: None}
+    queue = deque([root])
+    found = []
+    while queue:
+        pid = queue.popleft()
+        for target in sorted(edges.get(pid, {}), key=graph.name):
+            if target in parent:
+                continue
+            parent[target] = pid
+            name = graph.name(target)
+            if matches(name, forbid) and not matches(name, allow):
+                found.append(target)
+                continue
+            queue.append(target)
+    paths = []
+    for target in found:
+        path = [target]
+        while parent[path[-1]] is not None:
+            path.append(parent[path[-1]])
+        paths.append(list(reversed(path)))
+    return paths
+
+
+def render(graph, edges, path):
+    out = graph.name(path[0])
+    for prev, pid in zip(path, path[1:]):
+        kind = edges[prev][pid]
+        arrow = " -> " if kind == "normal" else f" -[{kind}]-> "
+        out += arrow + f"{graph.name(pid)} {graph.packages[pid]['version']}"
+    return out
+
+
+def check(metadata, platform, rules, exceptions):
+    """Returns (violations, exception notices, config errors) as printable text."""
+    graph = Graph(metadata, platform)
+    errors = []
+    covered = set()
+    for rule in rules:
+        for crate in rule["crates"]:
+            if crate not in graph.by_name:
+                errors.append(f"rule {rule['name']!r} names {crate!r}, not a workspace member")
+            covered.add(crate)
+    for pid in graph.members:
+        if graph.name(pid) not in covered:
+            errors.append(f"workspace member {graph.name(pid)!r} is in no rule; "
+                          "place it in a layer in .crate-boundaries.toml")
+    if errors:
+        return [], [], errors
+    resolved = {}
+    violations = []
+    used = set()
+    for rule in rules:
+        for crate in rule["crates"]:
+            root = graph.by_name[crate]
+            key = (root, rule["features"])
+            if key not in resolved:
+                resolved[key] = graph.resolve(root, rule["features"])
+            edges = resolved[key]
+            for path in first_forbidden(graph, root, edges, rule["forbid"], rule["allow"]):
+                dependency = graph.name(path[-1])
+                excused = [i for i, e in enumerate(exceptions)
+                           if e["crate"] == crate and e["dependency"] == dependency]
+                if excused:
+                    used.update(excused)
+                    continue
+                violations.append(
+                    f"{crate} ({rule['features']} features) must not depend on {dependency} "
+                    f"[rule {rule['name']!r}]\n"
+                    f"  path:   {render(graph, edges, path)}\n"
+                    f"  reason: {' '.join(rule['reason'].split())}")
+    notices = []
+    for index, exception in enumerate(exceptions):
+        where = f"exception {exception['crate']} -> {exception['dependency']}"
+        if index in used:
+            notices.append(f"{where}: allowed since {exception['recorded']}, {exception['issue']}")
+        else:
+            violations.append(f"{where} ({exception['issue']}) matches no violation; "
+                              "delete it from .crate-boundaries.toml")
+    return violations, notices, []
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--rules", type=Path, default=RULES)
+    parser.add_argument("--metadata", type=Path, help="saved `cargo metadata` JSON")
+    args = parser.parse_args(argv)
+    try:
+        rules, exceptions = load_rules(args.rules)
+        platform = host_platform()
+        metadata = (json.loads(args.metadata.read_text()) if args.metadata
+                    else cargo_metadata(platform[0]))
+    except ConfigError as error:
+        print(f"tuna-crate-boundaries: {error}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        detail = getattr(error, "stderr", None) or error
+        print(f"tuna-crate-boundaries: cannot read cargo metadata: {detail}", file=sys.stderr)
+        return 2
+    try:
+        violations, notices, errors = check(metadata, platform, rules, exceptions)
+    except ValueError as error:
+        errors = [str(error)]
+    for error in errors:
+        print(f"tuna-crate-boundaries: {error}", file=sys.stderr)
+    if errors:
+        return 2
+    for notice in notices:
+        print(f"tuna-crate-boundaries: {notice}")
+    for violation in violations:
+        print(f"tuna-crate-boundaries: {violation}", file=sys.stderr)
+    crates = sum(len(rule["crates"]) for rule in rules)
+    print(f"tuna-crate-boundaries: {len(rules)} rule(s) over {crates} crate check(s), "
+          f"{len(violations)} violation(s)")
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

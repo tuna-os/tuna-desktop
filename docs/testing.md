@@ -38,7 +38,9 @@ the PR against its base, and picks the proof lanes the change can affect:
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
   `Cargo.lock`, `third-party/` or `scripts/tuna-nested`: every lane,
   `gtk-shell-smoke` included.
-- most documentation, other workflows, `fuzz/` and the script self-tests: no
+- most documentation, other workflows, `fuzz/`, the script self-tests and
+  the crate layering rules (`.crate-boundaries.toml`,
+  `scripts/tuna-crate-boundaries`, which `check` runs): no
   proof lanes. The selector-owned documentation exceptions are
   `docs/nested-session.md` (`arch-package`), `docs/walkthrough*`
   (`gtk-shell`) and `docs/parity-ledger.md` (`parity-ledger`), each plus the
@@ -570,6 +572,7 @@ Run the workspace checks locally before opening a PR (`just check`):
 
 ```sh
 cargo fmt --all -- --check
+scripts/tuna-crate-boundaries
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
@@ -579,6 +582,15 @@ the same open descriptor. A membership change rejects the receipt even when
 directory timestamps do not change. This is not an atomic filesystem snapshot.
 
 Clippy runs with `-D warnings`, so any warning fails CI.
+
+`scripts/tuna-crate-boundaries` checks the workspace crate layering in
+`.crate-boundaries.toml` ([crate layers](architecture.md#crate-layers)):
+for example, `tuna-output` must never reach Wayland, GTK, GLib or the
+shell-control wire schema, directly or transitively. It reads `cargo
+metadata` and builds nothing (under a second), so `check` runs it right
+after the Rust toolchain is installed. A failure prints the crate, the
+forbidden package, the dependency path that pulls it in and the rule's
+reason; `python3 scripts/tests/test_crate_boundaries.py` is its self-test.
 
 `cargo test --workspace` includes the 100-run shell fault harness
 (`hundred_fault_runs_keep_apps_alive_and_resync` in
@@ -1772,11 +1784,12 @@ which the parity-ledger job reads.
 ## Parity ledger check
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
-from `check` and the `assertions.txt` files from the proofs, including both
-marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
-lifecycle carries the V-ORCA-* gates on the image's own Arch Orca 51) and
-`marlin-vm-autotz` (V-AUTOTZ). A pull request that runs `parity-ledger`
-adds no VM leg (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
+from `check` and the `assertions.txt` files from the proofs, including all
+three marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
+lifecycle carries the V-ORCA-* gates on the image's own Arch Orca 51),
+`marlin-vm-autotz` (V-AUTOTZ) and `native-colour` (the P-DS-03 native colour
+capture gates). A pull request that runs `parity-ledger` adds no VM leg
+(`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the proofs above:
 
@@ -1877,7 +1890,13 @@ must arrive within 5 s, the PipeWire node and the compositor's capture
 stream must go, the log must show the stop and no frame attempted for B,
 and a new cast of A must stream. Monitor casts survive only a change that
 keeps their logical rect (Mutter's `update_monitor`); area casts stay
-open and get no frames while no output lies under them.
+open and get no frames while no output lies under them. The backend
+fetches DisplayConfig's state asynchronously after it starts and on every
+`MonitorsChanged` (`displaystatetracker.c`), and a `Start` it handles
+before that reply finds no monitor for the restore data and opens the
+picker instead. Owning its bus name is not enough, so each cast first waits,
+through a session-bus monitor (`scripts/lib/tuna_display_state_watch.py`),
+for the backend to have received DisplayConfig's current serial.
 
 `H-GROWTH` bounds the compositor and shell as the churn lane does: final
 PSS within round-0 PSS × 1.25 + 64 MiB and fds within round-0 + 32. Each

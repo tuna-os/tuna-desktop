@@ -440,6 +440,7 @@ def run(args):
                  lambda: any("Tuna hotplug mouse" in json.dumps(d) for d in state().get("input_devices", [])), 15)
 
         from gi.repository import Gio, GLib
+        from tuna_display_state_watch import DisplayStateWatch
         dbus = Gio.DBusConnection.new_for_address_sync(
             env["DBUS_SESSION_BUS_ADDRESS"],
             Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
@@ -684,11 +685,19 @@ def run(args):
         dump_module = importlib.util.module_from_spec(dump_spec)
         dump_spec.loader.exec_module(dump_module)
 
+        def name_owner(name):
+            try:
+                return dbus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                      "GetNameOwner", GLib.Variant("(s)", (name,)),
+                                      None, Gio.DBusCallFlags.NO_AUTO_START, 1000, None).unpack()[0]
+            except GLib.Error:
+                return None
+
         def portal_owned():
             try:
-                owner = dbus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                                       "GetNameOwner", GLib.Variant("(s)", ("org.freedesktop.impl.portal.desktop.gnome",)),
-                                       None, Gio.DBusCallFlags.NO_AUTO_START, 1000, None).unpack()[0]
+                owner = name_owner("org.freedesktop.impl.portal.desktop.gnome")
+                if owner is None:
+                    return False
                 pid = dbus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                                      "GetConnectionUnixProcessID", GLib.Variant("(s)", (owner,)),
                                      None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
@@ -705,10 +714,22 @@ def run(args):
                             if os.access(p, os.X_OK)), None)
                 if exe is None:
                     raise RuntimeError("xdg-desktop-portal-gnome is not installed")
+                # The backend reads DisplayConfig asynchronously once it
+                # runs; watch what it receives from before its start.
+                portal["states"] = DisplayStateWatch(env["DBUS_SESSION_BUS_ADDRESS"],
+                                                     name_owner("org.gnome.Mutter.DisplayConfig"))
                 portal["backend"] = launch([exe, "--replace"], "portal-gnome", env | {
                     "XDG_CURRENT_DESKTOP": "GNOME", "WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
                     "XDG_SESSION_TYPE": "wayland"})
                 wait_for("xdg-desktop-portal-gnome on the session bus", portal_owned, 30)
+            # Restore data names a monitor of the backend's own display
+            # state (displaystatetracker.c, fetched at its start and on
+            # every MonitorsChanged); a Start before that state arrived
+            # finds no monitor and opens the picker instead.
+            backend = name_owner("org.freedesktop.impl.portal.desktop.gnome")
+            wait_for("xdg-desktop-portal-gnome holds the current DisplayConfig state",
+                     lambda: portal["states"].serial_of(backend)
+                     == display_call("GetCurrentState").get_child_value(0).get_uint32(), 10)
             _, monitors, _, _ = display_call("GetCurrentState", None,
                                              "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})").unpack()
             spec = next(s for s, _, _ in monitors if s[0] == connector)

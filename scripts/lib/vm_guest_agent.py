@@ -161,7 +161,11 @@ def valid_inventory_error(value):
     if "returncode" in value and (value["exception_type"] != "CalledProcessError"
                                   or type(value["returncode"]) is not int or not -255 <= value["returncode"] <= 255):
         return False
-    frames = value["frames"]
+    return valid_probe_frames(value["frames"])
+
+
+def valid_probe_frames(frames):
+    """A guest helper's own bounded (function, line) frames."""
     return type(frames) is list and len(frames) <= 16 and all(
         type(frame) is list and len(frame) == 2 and type(frame[0]) is str
         and INVENTORY_FRAME_NAME.fullmatch(frame[0]) is not None
@@ -197,6 +201,31 @@ def valid_tour_public_ui_error(value):
     if type(value) is not dict or value.get("stage") != "unstaged":
         return False
     return valid_inventory_error(value)
+
+
+COLOUR_OS_ERRORS = {"OSError", "FileNotFoundError", "FileExistsError", "PermissionError",
+                    "ProcessLookupError", "NotADirectoryError", "IsADirectoryError",
+                    "BlockingIOError", "TimeoutError", "InterruptedError"}
+
+
+def valid_colour_error(value):
+    """tuna-vm-colour's failure record: fixed operation and exception type,
+    bounded errno and the helper's own (function, line) frames; never
+    exception text, arguments or paths."""
+    types = COLOUR_OS_ERRORS | {"RuntimeError", "ValueError", "TypeError", "KeyError", "IndexError",
+                                "AttributeError", "StopIteration", "JSONDecodeError",
+                                "UnicodeDecodeError", "CalledProcessError", "TimeoutExpired", "OtherError"}
+    operations = {"init", "start", "state", "ack", "finish", "cleanup", "file", "unknown"}
+    base = {"operation", "exception_type", "frames"}
+    if type(value) is not dict or not base <= set(value) or not set(value) <= base | {"errno"}:
+        return False
+    if (type(value["operation"]) is not str or value["operation"] not in operations
+            or type(value["exception_type"]) is not str or value["exception_type"] not in types):
+        return False
+    if "errno" in value and (value["exception_type"] not in COLOUR_OS_ERRORS or type(value["errno"]) is not int
+                             or not 0 <= value["errno"] <= 4095):
+        return False
+    return valid_probe_frames(value["frames"])
 
 
 # Lifecycle actions whose failure prints one bounded, validated record on
@@ -238,10 +267,11 @@ FAILURE_RECORDS = {"orca-read": ("orca_read_error", valid_orca_read_error),
                    "inventory": ("inventory_error", valid_inventory_error),
                    "core-apps": ("core_apps_error", valid_core_apps_error),
                    "autotz": ("autotz_error", valid_autotz_error),
-                   "tour-public-ui": ("tour_public_ui_error", valid_tour_public_ui_error)}
+                   "tour-public-ui": ("tour_public_ui_error", valid_tour_public_ui_error),
+                   "colour": ("colour_error", valid_colour_error)}
 # Records that must be the whole output and are logged before raising, so a
 # caller's cleanup failure cannot hide them.
-LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz"}
+LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz", "colour"}
 def speech_failure_diagnostic(encoded):
     if not isinstance(encoded, str) or len(encoded) > 5464:
         return None
@@ -319,6 +349,8 @@ class GuestAgent:
     # operation's own budget or verdict (#1013).
     RETIREMENT_GRACE = 10
 
+    # The consumer's absolute deadline covers acquisition and all nested QGA
+    # operations; reconnecting cannot reset its finite action budget.
     def __init__(self, path, *, deadline=None):
         if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
             raise ValueError("finite absolute guest-agent acquisition/command deadline required")

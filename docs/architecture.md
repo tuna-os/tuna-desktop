@@ -21,6 +21,36 @@ The parity target is a named, pinned GNOME release and configuration on the same
 
 Use Smithay/calloop's event model initially. Pointer/input/frame paths must not synchronously wait for shell, extensions, search, disk, or network work. The shell toolkit choice is GTK4/libadwaita ([ADR 0006](adr/0006-gtk4-libadwaita-shell.md)); accessibility and visual parity remain acceptance criteria.
 
+## Crate layers
+
+The process boundaries above are also crate boundaries. `scripts/tuna-crate-boundaries` checks them in CI's `check` job against the rules in `.crate-boundaries.toml`, after [#784](https://github.com/tuna-os/tuna-desktop/issues/784) found the backlight reader and DRM discovery depending on the wire-schema crate to name an output. The checker follows each crate's normal and build dependencies transitively, resolving features from that crate alone (a feature another crate turns on does not count against it); development dependencies are not followed. A failure names the crate, the forbidden package, the dependency path that pulls it in and the rule's reason.
+
+| Layer | Crates | May use | Must not reach |
+| --- | --- | --- | --- |
+| Domain record | `tuna-output` | serde | any other workspace crate, Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS/input libraries, X11 |
+| Shared settings model | `tuna-magnifier` | serde_json, rustix; GIO only through its `gio` feature | the same, GLib/GIO excepted with all features |
+| Wire protocol | `tuna-shell-control` | postcard, `tuna-output`; GIO only through its `gio` feature | Wayland, GTK, GdkPixbuf/Pango/Cairo, D-Bus (zbus), PipeWire, KMS, X11, other workspace crates |
+| Protocol state machine | `tuna-auth-prompt` | `tuna-shell-control`; GTK only through its `gtk` feature | Wayland, D-Bus, PipeWire, KMS, X11, other workspace crates |
+| Hardware reader | `tuna-backlight` | libc, `tuna-output` | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, X11, other workspace crates |
+| Service client | `tuna-gdm` | GIO's D-Bus | Wayland, GTK, GdkPixbuf/Pango/Cairo, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
+| In-process decoder | `tuna-wallpaper` | pure-Rust image decoders | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
+| Isolated decoder process | `tuna-wallpaper-svg` | GdkPixbuf, librsvg through GLib | Wayland, GTK, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
+| Compositor | `tuna-compositor` | Smithay, the Wayland server, zbus, GIO, PipeWire, KMS | GTK, GdkPixbuf/Pango/Cairo, `tuna-shell-host`, `tuna-auth-prompt`, `tuna-osk` and every other process crate |
+| Shell clients | `tuna-shell-host`, `tuna-shell-gtk`, `tuna-greeter` | Wayland client, GTK, GIO, zbus, the wire protocol | Smithay, `wayland-server`, every process crate |
+| Toolkit widget | `tuna-osk` | GTK | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
+| X11 frames client | `tuna-x11-frames` | GTK, X11 | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
+
+No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
+
+Known violations are dated `[[exception]]` entries with a tracking issue. The only one is `tuna-wallpaper -> tuna-shell-control` ([#1366](https://github.com/tuna-os/tuna-desktop/issues/1366)): the wallpaper drop's background metadata lives in the wire-schema crate, the same shape as #784.
+
+To change the layering:
+
+- A new workspace crate fails the check until a rule names it: add it to the layer it belongs to, or a new `[[rule]]` with a `reason`.
+- A new forbidden family goes in `[families]` as package-name globs. Use `features = "default"` for a rule that only holds without the crate's opt-in adapter features.
+- Loosening a rule is an architecture change: say why in the pull request and update the table above. A violation that cannot be fixed in the change that finds it becomes an `[[exception]]` with `crate`, `dependency` (the first forbidden package the checker reports), `recorded` date, `issue` link and `reason`. An exception that no longer matches fails the check, so the fix deletes it.
+- Run `scripts/tuna-crate-boundaries` (or `just crate-boundaries`); its self-test is `scripts/tests/test_crate_boundaries.py`.
+
 ## Delivery tiers
 
 1. **Nested developer preview:** nested compositor, floating windows, focus/workspaces, one shell host, overview trigger/window list, restart and resynchronization, GLES-over-EGL rendering, lock prototype, lifecycle harness. The pinned nested backend has no software-rendering fallback, so this tier requires a working EGL implementation ([ADR 0001](adr/0001-nested-backend-smithay-pin.md)); Mesa llvmpipe satisfies it in VMs and CI. Not a secure daily-driver session.

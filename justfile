@@ -57,7 +57,7 @@ default:
     @just --list --unsorted
 
 # Format, lint and test the workspace like CI's `check` job.
-check: fmt-check clippy test
+check: fmt-check crate-boundaries clippy test
 
 # Fail if any file needs `cargo fmt`.
 fmt-check:
@@ -70,6 +70,10 @@ fmt:
 # Check relative links and repo paths in the Markdown changed since `base`, as CI's `check` job does.
 doc-refs base="origin/main":
     scripts/tuna-doc-refs --base {{quote(base)}}
+
+# Check workspace crate layering (.crate-boundaries.toml), as CI's `check` job does.
+crate-boundaries:
+    scripts/tuna-crate-boundaries
 
 # Clippy over every target with warnings as errors, as CI runs it.
 clippy: _disk _sccache

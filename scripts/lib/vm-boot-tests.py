@@ -2391,6 +2391,15 @@ class BootApi(unittest.TestCase):
         self.assertEqual(wire, {"execute": "trace-event-set-state", "arguments": {
             "name": "virtio_gpu_cmd_set_scanout", "enable": True}})
 
+    def test_qmp_raises_connect_error_when_qemu_never_creates_its_socket(self):
+        # Run 44851956404: QEMU aborted before -qmp existed and the old loop
+        # fell through to a read on an unconnected socket (Errno 22 EINVAL).
+        with tempfile.TemporaryDirectory() as scratch, \
+                patch.object(lane.baseline.time, "sleep") as sleep:
+            with self.assertRaises(FileNotFoundError):
+                lane.baseline.Qmp(os.path.join(scratch, "qmp.sock"))
+        self.assertEqual(sleep.call_count, 99)
+
     def test_existing_four_value_performance_call_keeps_original_devices(self):
         with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=True), patch.object(lane.subprocess, "Popen") as spawn:
             process, qmp, serial, kvm = lane.boot("disk.raw", "/out", "/scratch", 30)
@@ -4355,15 +4364,21 @@ class FixtureLoginSession(unittest.TestCase):
         # the bounded soak runs only on the published image; the native-session
         # modules (#1003) serve only the current build's `autotz` profile; the
         # app-integration helper serves only the current build's
-        # --app-integration boot (the lane refuses it with --published). The
-        # Core app modules serve only the native-core-apps row, whose separate
-        # layer (Containerfile.core-apps, #1004) installs them over the
-        # ordinary fixture.
+        # --app-integration boot (the lane refuses it with --published); the
+        # colour consumer serves only the `colour` profile, whose
+        # Containerfile.colour layer installs it from the native colour overlay.
+        # The Core app modules serve only the native-core-apps row, whose
+        # separate layer (Containerfile.core-apps, #1004) installs them over
+        # the ordinary fixture.
+        colour = "/usr/libexec/tuna-vm-colour"
+        self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
+        overlay = (Path(__file__).resolve().parents[2] / "scripts/tuna-colour-build").read_text()
+        self.assertIn("out / 'usr/libexec/tuna-vm-colour'", overlay)
         core = {"/usr/libexec/tuna-core-apps"}
-        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak"} | core,
+        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour} | core,
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
-                                              "/usr/libexec/tuna-vm-app-integration"} | core}
+                                              "/usr/libexec/tuna-vm-app-integration", colour} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
         generator = "/usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token"
@@ -5375,6 +5390,106 @@ class InventoryProcessRaces(unittest.TestCase):
                 self.assertEqual(self.transport(output, action="tour-public-ui")[0], generic)
 
 
+COLOUR_HELPER = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-colour"
+
+
+class ColourHelper(unittest.TestCase):
+    """tuna-vm-colour's host-socket discovery and its bounded failure record."""
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_colour", str(COLOUR_HELPER))
+        self.helper = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.helper)
+
+    def listen(self, path):
+        import socket
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(path))
+        listener.listen()
+        return listener
+
+    def test_host_socket_is_the_compositors_own_not_pipewires(self):
+        # Run 46168714592: PipeWire locks pipewire-0 and pipewire-0-manager
+        # with `.lock` siblings too, so `.lock` alone found three sockets.
+        runtime = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, runtime)
+        self.listen(runtime / "tuna-nested-1775")
+        (runtime / "tuna-nested-1775.lock").touch()
+        self.listen(runtime / "bus")  # Listening, but not a Wayland socket.
+        pipewire = subprocess.Popen(
+            [sys.executable, "-c", "import pathlib, socket, sys\n"
+             "runtime = pathlib.Path(sys.argv[1])\n"
+             "listeners = []\n"
+             "for name in ('pipewire-0', 'pipewire-0-manager'):\n"
+             "    listener = socket.socket(socket.AF_UNIX)\n"
+             "    listener.bind(str(runtime / name))\n"
+             "    listener.listen()\n"
+             "    (runtime / (name + '.lock')).touch()\n"
+             "    listeners.append(listener)\n"
+             "print('ready', flush=True)\n"
+             "sys.stdin.read()\n", str(runtime)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(pipewire.wait, 5)
+        self.addCleanup(pipewire.stdin.close)
+        self.assertEqual(pipewire.stdout.readline(), "ready\n")
+        pipewire.stdout.close()
+        self.assertEqual(self.helper.host_sockets(os.getpid(), runtime), [runtime / "tuna-nested-1775"])
+        self.assertEqual(sorted(self.helper.host_sockets(pipewire.pid, runtime)),
+                         [runtime / "pipewire-0", runtime / "pipewire-0-manager"])
+
+    def transport(self, output):
+        import contextlib
+        actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        failure = {"exited": True, "exitcode": 1, "out-data": base64.b64encode(output.encode()).decode()}
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), patch.object(actor, "command", side_effect=[{"pid": 10}, failure]):
+            with self.assertRaises(RuntimeError) as caught:
+                actor.run("colour", "init", "{}")
+        return str(caught.exception), log.getvalue()
+
+    def test_failure_record_names_the_failing_check_and_the_host_logs_it(self):
+        try:
+            self.helper.parse("init", json.dumps({"nonce": "private"}))
+        except ValueError as error:
+            record = self.helper.failure_record("init", error)
+        self.assertEqual(set(record), {"operation", "exception_type", "frames"})
+        self.assertEqual((record["operation"], record["exception_type"]), ("init", "ValueError"))
+        self.assertEqual([name for name, _ in record["frames"]], ["parse"])
+        lines = COLOUR_HELPER.read_text().splitlines()
+        self.assertIn("exact action schema required", lines[record["frames"][0][1] - 1])
+        self.assertNotIn("private", json.dumps(record))
+        self.assertTrue(lane.guest_agent.valid_colour_error(record))
+        message, log = self.transport(json.dumps({"colour_error": record}))
+        self.assertEqual(message, "guest lifecycle colour failed (exit=1): " + json.dumps(record))
+        self.assertEqual(log, "tuna-vm-lane: colour failure " + json.dumps(record) + "\n")
+
+    def test_failed_helper_prints_only_its_record(self):
+        result = subprocess.run([sys.executable, str(COLOUR_HELPER), "init"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        record = json.loads(result.stdout)["colour_error"]
+        self.assertEqual((record["operation"], record["exception_type"]), ("init", "RuntimeError"))
+        self.assertEqual([name for name, _ in record["frames"]], ["main"])
+        self.assertEqual(json.loads(result.stdout), {"colour_error": record})
+
+    def test_host_rejects_unknown_textual_or_unbounded_records(self):
+        record = {"operation": "init", "exception_type": "FileNotFoundError", "errno": 2,
+                  "frames": [["main", 480], ["initialize", 160]]}
+        self.assertTrue(lane.guest_agent.valid_colour_error(record))
+        generic = "guest lifecycle colour failed (exit=1)"
+        invalid = [None, [], {}, {**record, "message": "private"}, {**record, "operation": "private"},
+                   {**record, "exception_type": "private"}, {**record, "errno": -1}, {**record, "errno": True},
+                   {**{k: v for k, v in record.items() if k != "errno"}, "exception_type": "RuntimeError", "errno": 2},
+                   {k: v for k, v in record.items() if k != "frames"}, {**record, "frames": "private"},
+                   {**record, "frames": [["private text", 1]]}, {**record, "frames": [["main", 0]]},
+                   {**record, "frames": [["main", 1]] * 17}]
+        for value in invalid:
+            with self.subTest(value=value):
+                self.assertEqual(self.transport(json.dumps({"colour_error": value}))[0], generic)
+        self.assertEqual(self.transport(json.dumps({"colour_error": record, "extra": "private"}))[0], generic)
+
+
 class OrcaLogoutRetirement(unittest.TestCase):
     """#836: the compositor's session-end receipt for its own Orca group."""
     RECEIPT = ("tuna-compositor: screen reader retired pid=21699 terminated=true "
@@ -6006,6 +6121,68 @@ class ShellMenuEndSession(unittest.TestCase):
                      "Wrong Person will be logged out automatically in 60 seconds",
                      valid["label"] + ". diary.txt"):
             self.assertFalse(lane.countdown_showing([title, countdown(text)], case, 60))
+
+
+class VirglScanoutCapture(unittest.TestCase):
+    """The colour profile's screendump reads the X screen QEMU presented on."""
+
+    def grab(self, size, fmt):
+        def ffmpeg(command, **_):
+            output = command[-1]
+            if "x11grab" in command:
+                self.assertEqual(command[command.index("-i") + 1], ":7")
+                self.assertEqual(command[command.index("-draw_mouse") + 1], "0")
+                Path(output).write_bytes(b"P6\n%d %d\n255\n" % size + bytes(size[0] * size[1] * 3))
+            else:
+                self.assertEqual(command[command.index("-i") + 1], output.replace(".x11.png", ".x11.ppm"))
+                Path(output).write_bytes(b"\x89PNG")
+            return subprocess.CompletedProcess(command, 0)
+        directory = tempfile.mkdtemp()
+        path = os.path.join(directory, "frame." + fmt)
+        with patch.dict(os.environ, {"DISPLAY": ":7"}), patch.object(lane.subprocess, "run", ffmpeg):
+            lane.X11ScanoutQmp.cmd(object.__new__(lane.X11ScanoutQmp), "screendump", filename=path, format=fmt)
+        return path, sorted(os.listdir(directory))
+
+    def test_screendump_writes_the_requested_format_without_staging_leftovers(self):
+        path, files = self.grab((lane.WIDTH, lane.HEIGHT), "ppm")
+        self.assertEqual(lane.read_ppm(path)[:2], (lane.WIDTH, lane.HEIGHT))
+        self.assertEqual(files, ["frame.ppm"])
+        path, files = self.grab((lane.WIDTH, lane.HEIGHT), "png")
+        self.assertEqual(Path(path).read_bytes(), b"\x89PNG")
+        self.assertEqual(files, ["frame.png"])
+
+    def test_a_screen_other_than_the_scanout_mode_is_refused_not_resampled(self):
+        with self.assertRaisesRegex(RuntimeError, "stretched"):
+            self.grab((lane.WIDTH * 2, lane.HEIGHT), "png")
+
+    def test_other_commands_still_go_to_qmp(self):
+        sent = []
+        with patch.object(lane.baseline.Qmp, "cmd", lambda self, command, **args: sent.append(command)):
+            lane.X11ScanoutQmp.cmd(object.__new__(lane.X11ScanoutQmp), "send-key", keys=[])
+        self.assertEqual(sent, ["send-key"])
+
+    def test_only_the_virgl_profile_reads_the_x_screen(self):
+        source = (Path(__file__).resolve().parents[1] / "tuna-vm-lane").read_text()
+        self.assertIn('display = "gtk,gl=on,full-screen=on"', source)
+        self.assertIn('(X11ScanoutQmp if a.profile == "colour" else baseline.Qmp)(qmp_path)', source)
+        self.assertIn('if profile == "colour":\n        fill_x11_screen(vm)', source)
+
+    def test_the_qemu_window_is_sized_to_the_screen_or_the_vm_is_retired(self):
+        calls, killed = [], []
+        vm = SimpleNamespace(kill=lambda: killed.append(True))
+        with patch.object(lane.subprocess, "run", lambda command, **_: calls.append(command)):
+            lane.fill_x11_screen(vm)
+        self.assertEqual(calls, [["xdotool", "search", "--sync", "--onlyvisible", "--name", "^QEMU",
+                                  "windowmove", "%@", "0", "0",
+                                  "windowsize", "%@", str(lane.WIDTH), str(lane.HEIGHT)]])
+        self.assertEqual(killed, [])
+
+        def never_mapped(command, **_):
+            raise subprocess.TimeoutExpired(command, 30)
+        with patch.object(lane.subprocess, "run", never_mapped), \
+                self.assertRaisesRegex(RuntimeError, "never filled the X screen"):
+            lane.fill_x11_screen(vm)
+        self.assertEqual(killed, [True])
 
 
 class LockFaillock(unittest.TestCase):
