@@ -124,9 +124,9 @@ def _isolate_preedit_ink(crop):
         def hue_bin(red, green, blue):
             return int(colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)[0] * 36) % 36
 
-        def dark(x, y):
+        def dark(x, y, margin=80):
             red, green, blue = color[x, y]
-            if ink[x, y] >= background - 80:
+            if ink[x, y] >= background - margin:
                 return False
             if tone is None:
                 return max(red, green, blue) - min(red, green, blue) < 64
@@ -227,9 +227,13 @@ def _isolate_preedit_ink(crop):
             1 for x in range(left, right + 1) if dark(x, y)) >= 0.9 * (right - left + 1)}
         cover = [y for y in inner if y not in line_like]
         if cover:
+            # A caret between pixel columns is antialiased into a faint
+            # column, lighter than glyph ink: Fonts' caret after 好 stayed
+            # in the region and its stroke closed 子 into 彐, OCR'd as 你妇
+            # (run 46268981841). Caret columns are found by any ink.
             caret = [x for x in range(left, right + 1)
-                     if sum(1 for y in cover if dark(x, y)) >= 0.85 * len(cover)
-                     and all(dark(x, y) for y in (cover[0], cover[-1]))]
+                     if sum(1 for y in cover if dark(x, y, 30)) >= 0.85 * len(cover)
+                     and all(dark(x, y, 30) for y in (cover[0], cover[-1]))]
             groups = []
             for x in caret:
                 if groups and x == groups[-1][1] + 1:

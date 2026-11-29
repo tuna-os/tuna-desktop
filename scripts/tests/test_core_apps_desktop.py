@@ -894,6 +894,17 @@ class PreeditInkIsolation(unittest.TestCase):
         plain = core_apps._isolate_preedit_ink(self.entry(60, 80))
         self.assertEqual(list(blink.getdata()), list(plain.getdata()))
 
+    def test_faint_antialiased_caret_over_the_underline_end_is_excluded(self):
+        # Fonts' caret after 好 (run 46268981841) was a faint column, dark
+        # only where it crossed the underline, and stayed in the region.
+        from PIL import ImageDraw
+        image = self.entry(60, 81)
+        ImageDraw.Draw(image).line([(141, 8), (141, 29)], fill=(180, 180, 180), width=1)
+        faint = core_apps._isolate_preedit_ink(image)
+        plain = core_apps._isolate_preedit_ink(self.entry(60, 80))
+        self.assertEqual(faint.size, plain.size)
+        self.assertEqual(list(faint.getdata()), list(plain.getdata()))
+
     def test_plain_capture_falls_back_to_whole_crop(self):
         self.assertIsNone(core_apps._isolate_preedit_ink(self.entry(60, 80, underline=False)))
 
