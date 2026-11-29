@@ -495,16 +495,31 @@ impl State {
     }
 
     /// Where `surface`'s buffer origin lands globally: a mapped
-    /// toplevel's (its window rect less the client's shadow margin) or
-    /// a layer surface's.
+    /// toplevel's (its window rect less the client's shadow margin), a
+    /// layer surface's, or an xdg popup's placed under the toplevel or
+    /// layer surface its chain hangs off. GTK 4 draws a GtkPopover's
+    /// fields in such a popup and reports their caret in its coordinates
+    /// (gtkimcontextwayland.c after_layout_cb).
     fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
         if let Some(window) = self.window_origins.get(surface) {
             return Some(*window - crate::popup::window_geometry_loc(surface));
         }
-        crate::layer::layer_layout(self)
-            .into_iter()
-            .find(|(s, _, _)| s == surface)
-            .map(|(_, (x, y), _)| (x, y).into())
+        let layers = crate::layer::layer_layout(self);
+        if let Some((_, (x, y), _)) = layers.iter().find(|(s, _, _)| s == surface) {
+            return Some((*x, *y).into());
+        }
+        self.popups.find_popup(surface)?;
+        self.window_origins
+            .iter()
+            .flat_map(|(root, window)| {
+                let origin = *window - crate::popup::window_geometry_loc(root);
+                crate::popup::placed_popups(root, origin, true)
+            })
+            .chain(layers.iter().flat_map(|(root, (x, y), _)| {
+                crate::popup::placed_popups(root, (*x, *y).into(), false)
+            }))
+            .find(|placed| &placed.surface == surface)
+            .map(|placed| placed.origin)
     }
 
     /// Times the system bell rang.

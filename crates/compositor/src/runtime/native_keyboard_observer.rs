@@ -83,6 +83,16 @@ pub(super) fn publish(manager: &WindowManager, state: &State, doc: &mut serde_js
         }
         None => serde_json::json!({"evaluable": false, "error": "no-keyboard-focus"}),
     };
+    // A window's own popup holding the keyboard (the grabbed GtkPopover
+    // of Weather's city search, run 46309595052) is that window's focus:
+    // the root its popup chain hangs off.
+    let focus_root = focus.as_ref().map(|surface| {
+        state
+            .popups
+            .find_popup(surface)
+            .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
+            .unwrap_or_else(|| surface.clone())
+    });
     let mut windows = Vec::new();
     for window in manager.model().windows() {
         let Some(surface) = manager.surface_of(window.id) else {
@@ -136,7 +146,7 @@ pub(super) fn publish(manager: &WindowManager, state: &State, doc: &mut serde_js
                 format!("observer-connection-{}", delivery.connection_generation)),
             "connection_generation": delivery.as_ref().ok().map(|delivery| delivery.connection_generation),
             "resources": resources,
-            "actual_keyboard_focus": focus.as_ref() == Some(&surface),
+            "actual_keyboard_focus": focus_root.as_ref() == Some(&surface),
             "evaluable": error.is_none(),
             "error": error,
         }));
