@@ -1067,6 +1067,20 @@ class Desktop(NativeDesktop):
             if len(tabs) > 1:
                 raise RuntimeError('Console restart requires the original sole owned terminal tab')
             self.keys('ctrl', 'shift', 'w')
+        elif actor['id'] == 'org.gnome.Connections':
+            # A connected display holds keyboard focus, and gtk-vnc's
+            # display takes every key for the server before the window's
+            # Ctrl+Q handler, which runs after it (window.ui key-press-event
+            # after="yes" → window.vala on_key_pressed): in run 46227664534
+            # Connections outlived Ctrl+Q by 30 s with its display focused. A
+            # user goes back to the collection first (topbar.vala
+            # back_button_clicked → show_collection_view).
+            if any(node['showing'] and node['name'] == 'Go Back' for node in self.tree(actor)['nodes']):
+                self.click(actor, 'Go Back')
+                self.await_state('connections-collection-shown', lambda: self.tree(actor),
+                                 lambda value: not any(node['showing'] and node['role'] == 'drawing area'
+                                                       for node in value['nodes']))
+            self.keys('ctrl', 'q')
         else:
             self.keys('ctrl', 'q')
         # A D-Bus-activated GApplication outlives its last window by its

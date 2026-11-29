@@ -1569,5 +1569,44 @@ class EditableBufferIdentity(unittest.TestCase):
             self.assertNotEqual(core_apps.Desktop._editable_buffers({'nodes': nodes}), before)
 
 
+class ConnectionsRestart(unittest.TestCase):
+    """Run 46227664534: Ctrl+Q typed into Connections' focused display went
+    to gtk-vnc, not the window's after-handler, and the app stayed up."""
+
+    def desktop(self, display_shown):
+        calls = []
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        shown = [display_shown]
+        def tree(actor):
+            nodes = [{'path': [0], 'name': 'Go Back', 'role': 'push button', 'showing': shown[0]}]
+            if shown[0]:
+                nodes.append({'path': [1], 'name': '', 'role': 'drawing area', 'showing': True})
+            return {'nodes': nodes}
+        def click(actor, name, role=None):
+            calls.append(('click', name))
+            shown[0] = False
+        desktop.tree = tree
+        desktop.click = click
+        desktop.select = lambda actor: None
+        desktop.keys = lambda *keys: calls.append(('keys',) + keys)
+        desktop.await_state = lambda label, read, predicate, timeout=10: (
+            read() if predicate(read()) else (_ for _ in ()).throw(TimeoutError(label)))
+        desktop.guest = lambda *a, **k: {'original_process_departed': True}
+        actor = {'id': 'org.gnome.Connections', 'pid': 1, 'start_ticks': 1, 'exe': 'e',
+                 'exe_sha256': 'h', 'package': 'p', 'version': 'v', 'desktop_sha256': 'd'}
+        desktop.start = lambda app_id, search: dict(actor, pid=2)
+        return desktop, calls, actor
+
+    def test_goes_back_from_the_display_before_quitting(self):
+        desktop, calls, actor = self.desktop(display_shown=True)
+        desktop.restart(actor, 'Connections')
+        self.assertEqual(calls, [('click', 'Go Back'), ('keys', 'ctrl', 'q')])
+
+    def test_collection_view_quits_directly(self):
+        desktop, calls, actor = self.desktop(display_shown=False)
+        desktop.restart(actor, 'Connections')
+        self.assertEqual(calls, [('keys', 'ctrl', 'q')])
+
+
 if __name__ == '__main__':
     unittest.main()
