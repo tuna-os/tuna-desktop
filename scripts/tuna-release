@@ -114,6 +114,10 @@ install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal \
     "$STAGE/usr/share/xdg-desktop-portal/portals/tuna.portal"
 install -Dm0644 packaging/marlin/tuna-portals.conf \
     "$STAGE/usr/share/xdg-desktop-portal/tuna-portals.conf"
+# Tuna's own shell settings (org.tuna.shell.blur); libglib2.0-0's dpkg
+# trigger on /usr/share/glib-2.0/schemas compiles them.
+install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
+    "$STAGE/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
 # Image construction adds Tuna to the pristine vendor GeoClue agent list
 # (dpkg backend); never changes live administrator policy or app consent.
 install -m0755 packaging/marlin/tuna-geoclue-agent-policy \

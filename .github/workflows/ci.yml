@@ -1888,7 +1888,7 @@ jobs:
           name: tuna-arch
           path: blur-package
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
-      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh
+      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/no-shell.sh
       - run: |
           mkdir -p blur-candidate
           tar --zstd -xf blur-package/tuna-desktop-*.pkg.tar.zst -C blur-candidate

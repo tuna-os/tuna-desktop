@@ -737,6 +737,15 @@ impl<'a> Session<'a> {
             .write_frame(&Message::SeatTouchMode { touch_mode })
     }
 
+    /// Send whether a window reaches the GTK shell's top bar. Peers older
+    /// than 0.63 cannot decode it and receive nothing.
+    pub fn send_window_near_panel(&mut self, near: bool) -> Result<(), ControlError> {
+        if self.peer_minor < 63 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::WindowNearPanel { near })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -1501,6 +1510,7 @@ impl<'a> Session<'a> {
             | Message::DwellClickType { .. }
             | Message::OnScreenKeyboard { .. }
             | Message::HideInputPanel
+            | Message::WindowNearPanel { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1572,6 +1582,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
         Message::HideInputPanel => "HideInputPanel",
+        Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2041,6 +2052,10 @@ pub struct ControlHub {
     /// value every live session holds (#502).
     touch_mode: bool,
     touch_mode_sent: Option<bool>,
+    /// Whether a window reaches the GTK top bar, as last set by the
+    /// runtime, and the value every live session holds.
+    panel_near: bool,
+    panel_near_sent: Option<bool>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2148,6 +2163,10 @@ impl ControlHub {
             // No touch-mode is what a shell assumes before any message.
             touch_mode: false,
             touch_mode_sent: Some(false),
+            // No window near the bar is what a shell assumes before any
+            // message.
+            panel_near: false,
+            panel_near_sent: Some(false),
             lock_shown: false,
             lock_shown_sent: Some(false),
             remote_access: std::rc::Rc::default(),
@@ -2327,6 +2346,7 @@ impl ControlHub {
             || !self.switcher_queue.is_empty()
             || self.osk_sent != Some(self.osk)
             || self.touch_mode_sent != Some(self.touch_mode)
+            || self.panel_near_sent != Some(self.panel_near)
             || self.lock_shown_sent != Some(self.lock_shown)
             || self.remote_access != self.remote_access_sent
             || !self.accelerator_queue.is_empty()
@@ -2400,6 +2420,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_seat_touch_mode(&mut self, touch_mode: bool) {
         self.touch_mode = touch_mode;
+    }
+
+    /// Refresh whether a window reaches the GTK top bar; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_window_near_panel(&mut self, near: bool) {
+        self.panel_near = near;
     }
 
     /// Refresh whether the lock screen is shown (the curtain landed on a
@@ -2947,6 +2973,17 @@ impl ControlHub {
                 self.touch_mode_sent = Some(self.touch_mode);
             }
         }
+        if self.panel_near_sent != Some(self.panel_near) {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_window_near_panel(self.panel_near).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.panel_near_sent = Some(self.panel_near);
+            }
+        }
         if self.lock_shown_sent != Some(self.lock_shown) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3081,6 +3118,9 @@ impl ControlHub {
                 }
                 if self.touch_mode {
                     let _ = session.send_seat_touch_mode(true);
+                }
+                if self.panel_near {
+                    let _ = session.send_window_near_panel(true);
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);

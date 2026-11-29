@@ -104,6 +104,7 @@ mod app_menu;
 mod audio_selection;
 mod audio_state;
 mod background_settings;
+mod blur;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
@@ -276,6 +277,9 @@ struct Drained {
     tablet: Vec<TabletUi>,
     /// Mutter's seat touch-mode, when the compositor changed it.
     touch_mode: Option<bool>,
+    /// Whether a window reaches the bar, when the compositor changed it
+    /// (wire 0.63; the opt-in shell blur follows it).
+    window_near_panel: Option<bool>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -437,6 +441,7 @@ fn drain(
             }
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
+            Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
             // Read back through `lock_screen_shown`; a frame was handled,
             // so the screen saver syncs after this drain.
             Handled::LockScreenShown(_) => {}
@@ -3054,6 +3059,8 @@ fn build(app: &adw::Application) {
         switcheroo::Switcheroo::new(),
         Rc::new(ShellActions(shell.clone())),
     );
+    // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
+    let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());
     // Keep both switcher policies live, including while a popup is open.
     {
@@ -4119,6 +4126,7 @@ fn build(app: &adw::Application) {
         let overview_ui = overview_ui.clone();
         let switcher_ui = switcher_ui.clone();
         let panel_window = window.clone();
+        let shell_blur = shell_blur.clone();
         let panel_focus_window = window.clone();
         let panel_focus_held = panel_held.clone();
         let last_open = Cell::new(false);
@@ -4193,6 +4201,7 @@ fn build(app: &adw::Application) {
                     tablet,
                     osk: osk_updates,
                     touch_mode,
+                    window_near_panel,
                     osk_gestures,
                     remote_access: remote_access_update,
                 } = drained;
@@ -4401,6 +4410,10 @@ fn build(app: &adw::Application) {
                 } else {
                     panel_window.remove_css_class("overview");
                     activities_button.remove_css_class("checked");
+                }
+                shell_blur.set_overview(open);
+                if let Some(near) = window_near_panel {
+                    shell_blur.set_window_near_panel(near);
                 }
                 activities_button.update_state(&[gtk::accessible::State::Pressed(if open {
                     gtk::AccessibleTristate::True

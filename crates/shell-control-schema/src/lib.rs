@@ -56,6 +56,12 @@ pub use layer_namespaces::{
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
 
+/// How close, in logical pixels, a window's top edge may come to the
+/// bottom of the top bar before [`Message::WindowNearPanel`] holds: Blur
+/// my Shell's `5 * scale_factor` margin (`window_proximity.js`), in
+/// logical pixels.
+pub const PANEL_PROXIMITY_MARGIN: i32 = 5;
+
 /// Opaque window identifier minted by the compositor.
 ///
 /// Never reused during a compositor session (spec 001); the shell must treat
@@ -262,9 +268,13 @@ impl ProtocolVersion {
     /// compositor-to-shell `HideInputPanel`, sent after the
     /// `OnScreenKeyboard` update it belongs to. Positional postcard peers
     /// must ship together.
+    /// `0.63` appends compositor-to-shell `WindowNearPanel`: whether a
+    /// window reaches the GTK shell's top bar, which the opt-in shell
+    /// blur makes opaque again (Blur my Shell's window proximity).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 62,
+        minor: 63,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1347,6 +1357,15 @@ pub enum Message {
     /// once (`_onKeyboardStateChanged`). Sent only to peers advertising
     /// minor >= 62.
     HideInputPanel,
+    /// Since 0.63: whether a normal window or dialog shown on the active
+    /// workspace reaches the GTK shell's top bar: its frame's top edge
+    /// comes within [`PANEL_PROXIMITY_MARGIN`] logical pixels of the
+    /// bar's bottom edge on the bar's output (a maximized window always
+    /// does). Blur my Shell's `window_proximity.js` rule; the shell's
+    /// opt-in blur turns the bar opaque while it holds. Sent on change
+    /// and in each handshake while set, only to peers advertising
+    /// minor >= 63.
+    WindowNearPanel { near: bool },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2552,6 +2571,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         | Message::PointerTimeout { .. }
         | Message::OnScreenKeyboard { .. }
         | Message::HideInputPanel
+        | Message::WindowNearPanel { .. }
         | Message::ShortcutConsent { .. }
         | Message::Command { .. }
         | Message::CommandResult { .. }
@@ -2977,11 +2997,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_62() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 62));
-        // A 0.61 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 61).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 63).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_63() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 63));
+        // A 0.62 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 62).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4809,5 +4829,17 @@ mod input_panel_wire_tests {
             touch_auto: true,
         };
         assert_eq!(decode_frame(&encode_frame(&update)).unwrap(), update);
+    }
+
+    #[test]
+    fn window_near_panel_follows_the_0_62_hide_input_panel_and_round_trips() {
+        let hide = encode_frame(&Message::HideInputPanel)[4];
+        for near in [false, true] {
+            let message = Message::WindowNearPanel { near };
+            let frame = encode_frame(&message);
+            // The variant tag, then the flag: nothing else rides.
+            assert_eq!(&frame[4..], &[hide + 1, u8::from(near)]);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
     }
 }

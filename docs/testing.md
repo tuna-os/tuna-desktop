@@ -1912,10 +1912,37 @@ when it and a neighbour show the stripes:
   stripes' grey, in the cast and the screenshot alike); the report records
   it and the gate compares only the pixels.
 
-Each gate has `-125` and `-15` variants for the fractional scales. Run it
-locally on a build with `mkdir -p cand/usr/bin && cp
-target/debug/tuna-compositor cand/usr/bin/ && scripts/tuna-blur-parity
---candidate cand`.
+Each gate has `-125` and `-15` variants for the fractional scales.
+
+The same lane then proves Tuna's opt-in shell blur
+(`org.tuna.shell.blur`, [settings map](settings-map.md#tuna-desktop-shell-settings)):
+`tests/blur-reference/run-shell.sh` runs the candidate compositor with
+its own GTK shell (the frost runs above start none, `no-shell.sh`) at
+1920×1200, scale 1, over a wallpaper of one-pixel black and white
+columns, changes the key live through dconf, and
+`scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
+(`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
+overview, near, on-again and off-again):
+
+- G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
+  surface commits a blur region with the overview open or closed, the
+  shell's `WAYLAND_DEBUG` requests hold no `set_blur_region`, and the bar
+  is opaque black.
+- G-SHELL-BLUR-PANEL: enabled live, the bar commits its whole box as its
+  region and the stripes behind its glyph-free columns are blurred (mean
+  neighbour step under 16, against 255 in the wallpaper) and tinted.
+- G-SHELL-BLUR-DASH: in the overview the bar commits nothing (GNOME's
+  see-through bar) and the dash commits its rounded background box.
+- G-SHELL-BLUR-NEAR: a maximized window turns the bar opaque (no region),
+  and the blur returns once the window is gone (`WindowNearPanel`).
+- G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
+
+Run it all locally on a build with `mkdir -p
+cand/usr/bin cand/usr/share/glib-2.0/schemas && cp
+target/debug/tuna-compositor target/debug/tuna-shell-gtk cand/usr/bin/ &&
+cp share/glib-2.0/schemas/org.tuna.shell.gschema.xml
+cand/usr/share/glib-2.0/schemas/ && scripts/tuna-blur-parity --candidate
+cand`.
 
 ## Output hotplug storm
 

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tuna Desktop's own shell settings: features GNOME Shell 51 does not
+     have, so none of them may change the GNOME 51 default. -->
+<schemalist gettext-domain="tuna-desktop">
+  <schema id="org.tuna.shell.blur" path="/org/tuna/shell/blur/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Blur behind the shell</summary>
+      <description>
+        Make the top bar, the dash and the quick settings menu translucent
+        and have the compositor blur what lies behind them, like the Blur
+        my Shell extension. Off by default: GNOME Shell 51 draws them
+        opaque. High contrast always turns the blur off, and so does a
+        compositor that offers no background blur.
+      </description>
+    </key>
+    <key name="panel" type="b">
+      <default>true</default>
+      <summary>Blur behind the top bar</summary>
+      <description>
+        While blur is enabled, blur behind the top bar outside the overview.
+      </description>
+    </key>
+    <key name="panel-opaque-near-windows" type="b">
+      <default>true</default>
+      <summary>Opaque top bar next to windows</summary>
+      <description>
+        Turn the blurred top bar opaque again while a window touches it or
+        comes within a few pixels of it, as a maximized window does (Blur
+        my Shell's "Disable when a window is near").
+      </description>
+    </key>
+    <key name="dash" type="b">
+      <default>true</default>
+      <summary>Blur behind the dash</summary>
+      <description>
+        While blur is enabled, blur behind the overview's dash.
+      </description>
+    </key>
+    <key name="quick-settings" type="b">
+      <default>true</default>
+      <summary>Blur behind quick settings</summary>
+      <description>
+        While blur is enabled, blur behind the quick settings menu.
+      </description>
+    </key>
+  </schema>
+</schemalist>

@@ -150,6 +150,9 @@ CODE_OWNED = [
     # GTK 4.14 sends no ext-background-effect region).
     ("crates/compositor/src/background_blur.rs", ["blur-parity"]),
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
+    # Tuna's opt-in shell blur is proven there too (run-shell.sh).
+    ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
+    ("share/glib-2.0/schemas/*", ["blur-parity"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -349,6 +352,7 @@ OWNED = [
     ("tests/niri-reference/*", ["niri-parity"]),
     ("scripts/tuna-blur-parity", ["blur-parity"]),
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
+    ("scripts/lib/tuna-shell-blur.py", ["blur-parity"]),
     ("tests/blur-reference/*", ["blur-parity"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     ("docs/nested-session.md", ["arch-package"]),

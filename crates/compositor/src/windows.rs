@@ -1877,6 +1877,16 @@ impl WindowManager {
         })
     }
 
+    /// Whether a normal window or dialog shown on the active workspace
+    /// reaches the top bar placed at `panel` (Blur my Shell's
+    /// `has_window_near_panel`, `window_proximity.js`): see
+    /// [`reaches_panel`]. Minimized and hidden windows never do.
+    pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
+        self.visible_entries().iter().any(|(id, _, frame)| {
+            self.lifecycle_kind(*id).is_some() && reaches_panel(panel, *frame)
+        })
+    }
+
     /// Wayland surfaces of mapped X11 windows, managed and unmanaged,
     /// for frame production. The state's toplevel list only covers
     /// native windows, and Xwayland paces its content commits on frame
@@ -10566,9 +10576,40 @@ pub fn translate_input<B: InputBackend>(
     }
 }
 
+/// Whether a window whose frame is `frame` reaches the top bar at `panel`:
+/// on the bar's output (here: across its width, within its output's
+/// height) with its top edge less than
+/// [`tuna_shell_control::PANEL_PROXIMITY_MARGIN`] below the bar's
+/// bottom, as Blur my Shell's `frame.y < panel_bottom + margin`.
+fn reaches_panel(panel: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>) -> bool {
+    let bottom = panel.loc.y + panel.size.h;
+    frame.loc.x < panel.loc.x + panel.size.w
+        && frame.loc.x + frame.size.w > panel.loc.x
+        && frame.loc.y + frame.size.h > panel.loc.y
+        && frame.loc.y < bottom + tuna_shell_control::PANEL_PROXIMITY_MARGIN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_reaches_the_panel_within_blur_my_shells_margin() {
+        let panel = Rectangle::new((0, 0).into(), (1280, 32).into());
+        let at = |x, y, w, h| reaches_panel(panel, Rectangle::new((x, y).into(), (w, h).into()));
+        // Maximized, fullscreen, and up to 4 px below the bar.
+        assert!(at(0, 32, 1280, 768));
+        assert!(at(0, 0, 1280, 800));
+        assert!(at(300, 36, 400, 300));
+        // 5 px below is clear (`frame.y < panel_bottom + margin`).
+        assert!(!at(300, 37, 400, 300));
+        // Another output: beside the bar, or above or below its output.
+        assert!(!at(1280, 32, 800, 600));
+        assert!(!at(-800, 32, 800, 600));
+        assert!(!at(0, -600, 1280, 600));
+        // Partly on the bar's output counts, as Mutter's monitor would.
+        assert!(at(1200, 32, 400, 300));
+    }
 
     #[test]
     fn evdev_switcher_wire_mapping_uses_shared_keys_and_refuses_unmapped_input() {

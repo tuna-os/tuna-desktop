@@ -1,0 +1,591 @@
+//! Tuna's opt-in shell blur, after the Blur my Shell extension
+//! (github.com/aunetx/blur-my-shell): the top bar, the overview's dash and
+//! the quick settings menu turn translucent over a CSS `backdrop-filter`,
+//! which GTK 4.24 sends as the surface's ext-background-effect-v1 blur
+//! region (`gdk_wayland_surface_update_content`, gsk/gskblurutils.c); the
+//! compositor blurs behind it as Mutter 51 does (background_blur.rs).
+//!
+//! Off by default (`org.tuna.shell.blur enabled`): GNOME Shell 51 blurs
+//! nothing but the lock screen, so the default stays its opaque shell and
+//! no surface asks for a blur region. Every key applies live. As in Blur
+//! my Shell, each part has its own key; the bar is not blurred in the
+//! overview, where GNOME draws it see-through (`unblur-in-overview`,
+//! components/panel/panel_style.js), and turns opaque again while a
+//! window reaches it (`override-background-dynamically`,
+//! components/panel/window_proximity.js; the compositor reports it as
+//! `WindowNearPanel`). High contrast turns the blur off, and so does a
+//! GTK too old to send regions or a compositor that does not offer blur:
+//! the parts then keep GNOME's opaque colours rather than going
+//! translucent with nothing blurred behind them.
+//!
+//! The translucent colours keep the bar's white text at WCAG AA (4.5:1)
+//! over the worst backdrop, a white wallpaper (blurring and Mutter's 1.25
+//! saturation leave white white), on every button highlight; the dash's
+//! running dots keep 3:1 ([`tests`]).
+
+use crate::gtk;
+use gtk::prelude::*;
+use std::cell::{Cell, OnceCell};
+use std::rc::{Rc, Weak};
+
+/// Tuna's shell blur settings.
+pub const SCHEMA: &str = "org.tuna.shell.blur";
+/// GNOME's high contrast key lives here.
+const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
+/// The class a blurred part carries.
+pub const BLURRED: &str = "tuna-blur";
+/// The `backdrop-filter` radius GTK is asked for. GTK sends a box as a
+/// blur region only from 20 px (`BACKGROUND_BLUR_THRESHOLD`,
+/// gsk/gskblurutils.c); the compositor blurs with Mutter's own radius.
+const RADIUS_PX: u32 = 24;
+
+/// An sRGB colour, 0-255 channels, with its alpha.
+#[derive(Clone, Copy, Debug)]
+struct Tint {
+    rgb: [u8; 3],
+    alpha: f64,
+}
+
+impl Tint {
+    fn css(self) -> String {
+        let [r, g, b] = self.rgb;
+        format!("rgba({r}, {g}, {b}, {})", self.alpha)
+    }
+}
+
+/// The bar's colour over the blur: GNOME's black (#panel), at 72%.
+const PANEL_TINT: Tint = Tint {
+    rgb: [0, 0, 0],
+    alpha: 0.72,
+};
+/// The bar buttons' white highlights over the blur: hover or keyboard
+/// focus, open, open and hovered. GNOME's 17%, 28% and 32% over its black
+/// bar would leave white text under 4.5:1 over a bright backdrop.
+const PANEL_HIGHLIGHTS: [f64; 3] = [0.12, 0.18, 0.22];
+/// The dash's #38383b (#dash .dash-background) at 60%.
+const DASH_TINT: Tint = Tint {
+    rgb: [0x38, 0x38, 0x3b],
+    alpha: 0.6,
+};
+/// Quick settings' #36363a at 80%, and its 60%-brightness #202023 under an
+/// open toggle menu (quickSettings.js `_setDimmed`).
+const QUICK_SETTINGS_TINT: Tint = Tint {
+    rgb: [0x36, 0x36, 0x3a],
+    alpha: 0.8,
+};
+const QUICK_SETTINGS_DIMMED_TINT: Tint = Tint {
+    rgb: [0x20, 0x20, 0x23],
+    alpha: 0.8,
+};
+
+/// The rules for blurred parts, keyed on [`BLURRED`]. Loaded only once a
+/// part is blurred: a GTK without `backdrop-filter` would warn about it.
+/// The bar's child is a GtkCenterBox, whose CSS node is `box`
+/// (gtkcenterbox.c).
+fn css() -> String {
+    let blur = format!("backdrop-filter: blur({RADIUS_PX}px);");
+    let [hover, open, open_hover] = PANEL_HIGHLIGHTS;
+    let bar = "window.tuna-panel.tuna-blur";
+    format!(
+        "{bar} {{ background-color: transparent; }}
+window.tuna-panel > box {{
+  transition: background-color 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}}
+{bar} > box {{ background-color: {panel}; {blur} }}
+{bar} button.panel-button:hover,
+{bar} menubutton.panel-button > button:hover,
+{bar} button.panel-button:focus:focus-visible:not(:checked):not(.checked):not(:active),
+{bar} menubutton.panel-button > button:focus:focus-visible:not(:checked):not(:active) {{
+  background-color: alpha(#ffffff, {hover});
+}}
+{bar} button.panel-button:active,
+{bar} button.panel-button:checked,
+{bar} button.panel-button.checked,
+{bar} menubutton.panel-button > button:active,
+{bar} menubutton.panel-button > button:checked {{
+  background-color: alpha(#ffffff, {open});
+}}
+{bar} button.panel-button:checked:hover,
+{bar} menubutton.panel-button > button:checked:hover {{
+  background-color: alpha(#ffffff, {open_hover});
+}}
+.overview-dash.tuna-blur {{ background-color: {dash}; {blur} }}
+popover.tuna-qs.tuna-blur > contents {{ background-color: {qs}; {blur} }}
+popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed}; }}
+",
+        panel = PANEL_TINT.css(),
+        dash = DASH_TINT.css(),
+        qs = QUICK_SETTINGS_TINT.css(),
+        qs_dimmed = QUICK_SETTINGS_DIMMED_TINT.css(),
+    )
+}
+
+/// The [`SCHEMA`] keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub enabled: bool,
+    pub panel: bool,
+    pub panel_opaque_near_windows: bool,
+    pub dash: bool,
+    pub quick_settings: bool,
+}
+
+impl Default for Prefs {
+    /// The schema's defaults: off, every part on once enabled.
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            panel: true,
+            panel_opaque_near_windows: true,
+            dash: true,
+            quick_settings: true,
+        }
+    }
+}
+
+impl Prefs {
+    /// The keys in `settings`; a missing schema or key reads as its
+    /// default, so the shell stays GNOME's without the schema.
+    pub fn read(settings: Option<&gio::Settings>) -> Self {
+        let defaults = Self::default();
+        let Some(settings) = settings else {
+            return defaults;
+        };
+        let schema = settings.settings_schema();
+        let key = |name: &str, default: bool| {
+            if schema.as_ref().is_some_and(|s| s.has_key(name)) {
+                settings.boolean(name)
+            } else {
+                default
+            }
+        };
+        Self {
+            enabled: key("enabled", defaults.enabled),
+            panel: key("panel", defaults.panel),
+            panel_opaque_near_windows: key(
+                "panel-opaque-near-windows",
+                defaults.panel_opaque_near_windows,
+            ),
+            dash: key("dash", defaults.dash),
+            quick_settings: key("quick-settings", defaults.quick_settings),
+        }
+    }
+}
+
+/// What, besides the keys, decides the blur.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Conditions {
+    /// GTK sends `backdrop-filter` boxes and the compositor offers blur.
+    pub supported: bool,
+    /// GNOME's high contrast is on.
+    pub high_contrast: bool,
+    /// The overview is open.
+    pub overview: bool,
+    /// A window reaches the bar (`WindowNearPanel`).
+    pub window_near_panel: bool,
+}
+
+/// Which parts are blurred.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Blurred {
+    pub panel: bool,
+    pub dash: bool,
+    pub quick_settings: bool,
+}
+
+/// The parts `prefs` blurs under `now`.
+pub fn blurred(prefs: Prefs, now: Conditions) -> Blurred {
+    let on = prefs.enabled && now.supported && !now.high_contrast;
+    Blurred {
+        panel: on
+            && prefs.panel
+            && !now.overview
+            && !(prefs.panel_opaque_near_windows && now.window_near_panel),
+        dash: on && prefs.dash,
+        quick_settings: on && prefs.quick_settings,
+    }
+}
+
+/// Whether this GTK sends `backdrop-filter` boxes as blur regions: 4.24
+/// does (GTK !10145); Ubuntu 24.04's 4.14 has neither the property nor
+/// the protocol.
+fn gtk_sends_blur_regions() -> bool {
+    gtk::check_version(4, 24, 0).is_none()
+}
+
+/// Whether the compositor offers ext-background-effect-v1 with the blur
+/// capability, asked once on a connection of its own (GDK binds the
+/// global but keeps its capabilities to itself).
+fn compositor_offers_blur() -> bool {
+    use wayland_client::globals::{registry_queue_init, GlobalListContents};
+    use wayland_client::protocol::wl_registry::WlRegistry;
+    use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+    use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{
+        Capability, Event, ExtBackgroundEffectManagerV1,
+    };
+
+    #[derive(Default)]
+    struct Probe {
+        blur: bool,
+    }
+    impl Dispatch<WlRegistry, GlobalListContents> for Probe {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: <WlRegistry as wayland_client::Proxy>::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Probe {
+        fn event(
+            probe: &mut Self,
+            _: &ExtBackgroundEffectManagerV1,
+            event: Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let Event::Capabilities {
+                flags: WEnum::Value(flags),
+            } = event
+            {
+                probe.blur = flags.contains(Capability::Blur);
+            }
+        }
+    }
+
+    let Ok(connection) = Connection::connect_to_env() else {
+        return false;
+    };
+    let Ok((globals, mut queue)) = registry_queue_init::<Probe>(&connection) else {
+        return false;
+    };
+    let Ok(manager) =
+        globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&queue.handle(), 1..=1, ())
+    else {
+        return false;
+    };
+    let mut probe = Probe::default();
+    let answered = queue.roundtrip(&mut probe).is_ok();
+    manager.destroy();
+    answered && probe.blur
+}
+
+/// The shell's blurred parts, kept to the settings, the overview and the
+/// compositor's window proximity.
+pub struct ShellBlur {
+    panel: gtk::Widget,
+    dash: gtk::Widget,
+    quick_settings: gtk::Widget,
+    settings: Option<gio::Settings>,
+    a11y: Option<gio::Settings>,
+    now: Cell<Conditions>,
+    shown: Cell<Blurred>,
+    /// Asked the first time blur is enabled, then kept.
+    supported: OnceCell<bool>,
+    /// The [`css`] rules, once a part was blurred.
+    style: OnceCell<gtk::CssProvider>,
+}
+
+impl ShellBlur {
+    /// Follow the settings for the bar `panel` (the window holding the
+    /// bar's center box), the dash's background box `dash` and the quick
+    /// settings popover.
+    pub fn new(
+        panel: &impl IsA<gtk::Widget>,
+        dash: &impl IsA<gtk::Widget>,
+        quick_settings: &impl IsA<gtk::Widget>,
+    ) -> Rc<Self> {
+        let blur = Rc::new(Self {
+            panel: panel.clone().upcast(),
+            dash: dash.clone().upcast(),
+            quick_settings: quick_settings.clone().upcast(),
+            settings: crate::settings(SCHEMA),
+            a11y: crate::settings(A11Y_SCHEMA),
+            now: Cell::default(),
+            shown: Cell::default(),
+            supported: OnceCell::new(),
+            style: OnceCell::new(),
+        });
+        let weak: Weak<Self> = Rc::downgrade(&blur);
+        if let Some(settings) = &blur.settings {
+            let weak = weak.clone();
+            settings.connect_changed(None, move |_, _| {
+                if let Some(blur) = weak.upgrade() {
+                    blur.apply();
+                }
+            });
+        }
+        if let Some(a11y) = &blur.a11y {
+            a11y.connect_changed(Some("high-contrast"), move |_, _| {
+                if let Some(blur) = weak.upgrade() {
+                    blur.apply();
+                }
+            });
+        }
+        blur.apply();
+        blur
+    }
+
+    /// The overview opened or closed.
+    pub fn set_overview(&self, open: bool) {
+        self.update(|now| now.overview = open);
+    }
+
+    /// The compositor's `WindowNearPanel`.
+    pub fn set_window_near_panel(&self, near: bool) {
+        self.update(|now| now.window_near_panel = near);
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Conditions)) {
+        let mut now = self.now.get();
+        change(&mut now);
+        if now != self.now.get() {
+            self.now.set(now);
+            self.apply();
+        }
+    }
+
+    fn apply(&self) {
+        let prefs = Prefs::read(self.settings.as_ref());
+        let mut now = self.now.get();
+        now.high_contrast = self.a11y.as_ref().is_some_and(|a11y| {
+            a11y.settings_schema()
+                .is_some_and(|s| s.has_key("high-contrast"))
+                && a11y.boolean("high-contrast")
+        });
+        // Nothing is asked of GTK or the compositor while blur is off.
+        now.supported = prefs.enabled
+            && *self.supported.get_or_init(|| {
+                let gtk = gtk_sends_blur_regions();
+                let compositor = gtk && compositor_offers_blur();
+                if !(gtk && compositor) {
+                    eprintln!(
+                        "tuna-shell-gtk: shell blur unavailable (GTK sends blur regions: {gtk}, compositor offers blur: {compositor}); the shell stays opaque"
+                    );
+                }
+                gtk && compositor
+            });
+        let blurred = blurred(prefs, now);
+        if blurred == self.shown.replace(blurred) {
+            return;
+        }
+        if blurred != Blurred::default() {
+            self.style.get_or_init(|| {
+                let provider = gtk::CssProvider::new();
+                provider.load_from_string(&css());
+                if let Some(display) = gtk::gdk::Display::default() {
+                    gtk::style_context_add_provider_for_display(
+                        &display,
+                        &provider,
+                        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                    );
+                }
+                provider
+            });
+        }
+        for (widget, on) in [
+            (&self.panel, blurred.panel),
+            (&self.dash, blurred.dash),
+            (&self.quick_settings, blurred.quick_settings),
+        ] {
+            if on {
+                widget.add_css_class(BLURRED);
+            } else {
+                widget.remove_css_class(BLURRED);
+            }
+        }
+        eprintln!(
+            "tuna-shell-gtk: shell blur: panel {} dash {} quick settings {}",
+            blurred.panel, blurred.dash, blurred.quick_settings
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_settings::{dispatch_until, SettingsFixture};
+
+    const ON: Prefs = Prefs {
+        enabled: true,
+        panel: true,
+        panel_opaque_near_windows: true,
+        dash: true,
+        quick_settings: true,
+    };
+    const SUPPORTED: Conditions = Conditions {
+        supported: true,
+        high_contrast: false,
+        overview: false,
+        window_near_panel: false,
+    };
+    const ALL: Blurred = Blurred {
+        panel: true,
+        dash: true,
+        quick_settings: true,
+    };
+
+    #[test]
+    fn the_default_blurs_nothing_like_gnome_51() {
+        assert!(!Prefs::default().enabled);
+        assert_eq!(blurred(Prefs::default(), SUPPORTED), Blurred::default());
+        assert_eq!(Prefs::read(None), Prefs::default());
+    }
+
+    #[test]
+    fn enabled_blurs_each_part_its_key_names() {
+        assert_eq!(blurred(ON, SUPPORTED), ALL);
+        let only_dash = Prefs {
+            panel: false,
+            quick_settings: false,
+            ..ON
+        };
+        assert_eq!(
+            blurred(only_dash, SUPPORTED),
+            Blurred {
+                dash: true,
+                ..Blurred::default()
+            }
+        );
+    }
+
+    #[test]
+    fn high_contrast_or_no_support_keeps_the_shell_opaque() {
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..SUPPORTED
+        };
+        assert_eq!(blurred(ON, high_contrast), Blurred::default());
+        assert_eq!(blurred(ON, Conditions::default()), Blurred::default());
+    }
+
+    #[test]
+    fn a_window_near_the_bar_or_the_overview_makes_the_bar_opaque() {
+        let near = Conditions {
+            window_near_panel: true,
+            ..SUPPORTED
+        };
+        assert_eq!(
+            blurred(ON, near),
+            Blurred {
+                panel: false,
+                ..ALL
+            }
+        );
+        // Without the proximity key the bar stays blurred next to windows.
+        let always = Prefs {
+            panel_opaque_near_windows: false,
+            ..ON
+        };
+        assert_eq!(blurred(always, near), ALL);
+        // The overview draws the bar see-through, never blurred.
+        let overview = Conditions {
+            overview: true,
+            ..SUPPORTED
+        };
+        assert_eq!(
+            blurred(always, overview),
+            Blurred {
+                panel: false,
+                ..ALL
+            }
+        );
+    }
+
+    #[test]
+    fn the_installed_schema_reads_live_with_the_defaults() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let settings = fixture.settings(SCHEMA);
+        assert_eq!(Prefs::read(Some(&settings)), Prefs::default());
+        let changed = Rc::new(Cell::new(false));
+        let seen = changed.clone();
+        settings.connect_changed(None, move |_, _| seen.set(true));
+        settings.set_boolean("enabled", true).unwrap();
+        settings.set_boolean("quick-settings", false).unwrap();
+        dispatch_until(&glib::MainContext::default(), || changed.get());
+        assert_eq!(
+            Prefs::read(Some(&settings)),
+            Prefs {
+                enabled: true,
+                quick_settings: false,
+                ..Prefs::default()
+            }
+        );
+    }
+
+    /// The rules ask GTK for a region-sized blur on exactly the classes
+    /// [`ShellBlur`] sets.
+    #[test]
+    fn the_rules_send_regions_for_the_blurred_classes() {
+        const { assert!(RADIUS_PX >= 20) };
+        let css = css();
+        assert_eq!(css.matches("backdrop-filter: blur(24px);").count(), 3);
+        for selector in [
+            "window.tuna-panel.tuna-blur > box {",
+            ".overview-dash.tuna-blur {",
+            "popover.tuna-qs.tuna-blur > contents {",
+        ] {
+            assert!(css.contains(selector), "{selector}");
+        }
+        assert!(css.contains("background-color: rgba(0, 0, 0, 0.72);"));
+    }
+
+    fn linear(channel: f64) -> f64 {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// WCAG relative luminance of an sRGB colour (0-1 channels).
+    fn luminance(rgb: [f64; 3]) -> f64 {
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// `rgb` at `alpha` over `under`, blended in sRGB as GTK and the
+    /// compositor blend 8-bit surfaces.
+    fn over(rgb: [f64; 3], alpha: f64, under: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|i| rgb[i] * alpha + under[i] * (1.0 - alpha))
+    }
+
+    fn tinted(tint: Tint, under: [f64; 3]) -> [f64; 3] {
+        over(tint.rgb.map(|c| f64::from(c) / 255.0), tint.alpha, under)
+    }
+
+    /// The worst backdrop for white text: a white wallpaper, which the
+    /// blur and Mutter's saturation leave white.
+    const WHITE: [f64; 3] = [1.0; 3];
+
+    #[test]
+    fn white_text_keeps_wcag_aa_over_a_white_backdrop() {
+        let bar = tinted(PANEL_TINT, WHITE);
+        assert!(contrast(WHITE, bar) >= 4.5, "{}", contrast(WHITE, bar));
+        for highlight in PANEL_HIGHLIGHTS {
+            let button = over(WHITE, highlight, bar);
+            let ratio = contrast(WHITE, button);
+            assert!(ratio >= 4.5, "highlight {highlight}: {ratio}");
+        }
+        for tint in [QUICK_SETTINGS_TINT, QUICK_SETTINGS_DIMMED_TINT] {
+            let ratio = contrast(WHITE, tinted(tint, WHITE));
+            assert!(ratio >= 4.5, "{tint:?}: {ratio}");
+        }
+        // The dash holds icons, no text: its running dots (#fafafb) keep
+        // WCAG's 3:1 for graphics.
+        let dot = [0xfa, 0xfa, 0xfb].map(|c: u8| f64::from(c) / 255.0);
+        let ratio = contrast(dot, tinted(DASH_TINT, WHITE));
+        assert!(ratio >= 3.0, "dash dot: {ratio}");
+    }
+}

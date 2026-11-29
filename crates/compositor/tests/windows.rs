@@ -2265,6 +2265,27 @@ fn maximize_fills_work_area_and_restores() {
     assert!(!f.manager.set_maximized(&mut f.comp.state, 999, true));
 }
 
+/// The opt-in shell blur's window proximity (`WindowNearPanel`): a
+/// maximized window reaches the top bar; restored, it does only as far as
+/// its frame does; minimized windows never do.
+#[test]
+fn a_maximized_window_reaches_the_panel_until_restored_or_minimized() {
+    let mut f = layout_windows();
+    let panel = smithay::utils::Rectangle::new((0, 0).into(), (1280, 32).into());
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    assert!(f.manager.window_near_panel(panel));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+    let restored = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!(
+        f.manager.window_near_panel(panel),
+        restored.loc.y < 32 + tuna_shell_control::PANEL_PROXIMITY_MARGIN
+    );
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    assert!(!f.manager.window_near_panel(panel));
+}
+
 #[test]
 fn tile_halves_toggle_and_fullscreen_cover() {
     let mut f = layout_windows();

@@ -9,7 +9,8 @@ RUN dnf -y --enablerepo=updates-testing install gnome-shell mesa-dri-drivers \
       python3-pillow pipewire wireplumber pipewire-gstreamer gstreamer1 gstreamer1-plugins-base \
       gstreamer1-plugins-good xorg-x11-server-Xvfb xdotool scrot jq \
     && dnf clean all
-# The candidate compositor's own libraries and winit's X11/EGL ones.
+# The candidate compositor's own libraries and winit's X11/EGL ones, and
+# its GTK shell's layer-shell library (run-shell.sh).
 RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom libxkbcommon-x11 libXcursor libXi \
-      libX11-xcb libglvnd-egl libglvnd-gles \
+      libX11-xcb libglvnd-egl libglvnd-gles gtk4-layer-shell \
     && dnf clean all

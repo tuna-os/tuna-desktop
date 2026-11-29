@@ -23,6 +23,27 @@ shell-control wire 0.56. The shell and compositor must ship together because
   shell, so nothing in Tuna Desktop has to.
 - **Ignored**: the key has no effect yet. The reason and owner are given.
 
+## Tuna Desktop shell settings
+
+Tuna's own schema (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`,
+installed by every package) holds features GNOME Shell 51 does not have;
+each default keeps GNOME 51's behaviour. GSettings rather than the legacy
+shell's `prefs.json`: the GTK shell reads every other setting live from
+GSettings, `gsettings`/dconf-editor can change it without a settings UI,
+and images can set vendor defaults with a dconf profile or schema override.
+
+| Key | Status | Notes |
+|---|---|---|
+| org.tuna.shell.blur enabled | Honored | Off by default (GNOME 51 blurs only the lock screen). On: the top bar, the dash and quick settings turn translucent over a CSS `backdrop-filter` that GTK 4.24 sends as an ext-background-effect-v1 region, blurred by the compositor as Mutter 51 does; live, as Blur my Shell. Off under `org.gnome.desktop.a11y.interface high-contrast`, with GTK older than 4.24, or when the compositor offers no blur. Tints keep white text at 4.5:1 over a white wallpaper. Proofs G-SHELL-BLUR-OFF, G-SHELL-BLUR-PANEL, G-SHELL-BLUR-LIVE |
+| org.tuna.shell.blur panel, dash, quick-settings | Honored | Per-part switches (default on). The bar is never blurred in the overview (GNOME's see-through bar). Proof G-SHELL-BLUR-DASH |
+| org.tuna.shell.blur panel-opaque-near-windows | Honored | Default on: the bar turns opaque while a normal window or dialog comes within 5 px of it (Blur my Shell's window proximity; the compositor's `WindowNearPanel`, control protocol 0.63). Proof G-SHELL-BLUR-NEAR |
+
+Not offered: blur behind the overview's background. The overview backdrop
+is the compositor's flat #222226 under the window previews, and shell
+surfaces stack above the previews, so a shell blur there would blur the
+previews or a flat fill. Notification banners stay opaque: GNOME 51's own
+banner header (#b2b2b4 on #54545a) is already 3.5:1.
+
 ## org.gnome.desktop.interface
 
 | Key | Status | Notes |

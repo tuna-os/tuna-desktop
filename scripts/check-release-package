@@ -42,6 +42,7 @@ for path in \
     usr/lib/systemd/user/tuna-session.target \
     usr/lib/systemd/user/tuna-greeter.service \
     usr/share/tuna-desktop/greeter/gnome-login.session.conf \
+    usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     usr/libexec/tuna-geoclue-agent-policy \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do
@@ -63,6 +64,7 @@ python3 "$ROOT/scripts/tuna-cursor-assets-check" "$DIR/usr/share/tuna-desktop/ic
     || fail "bundled cursor assets rejected"
 for path in usr/share/wayland-sessions/tuna.desktop usr/lib/systemd/user/tuna-session.target \
     usr/lib/systemd/user/tuna-greeter.service usr/share/tuna-desktop/greeter/gnome-login.session.conf \
+    usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     etc/pam.d/tuna-lock etc/pam.d/tuna-lock-fingerprint; do
     [ -f "$DIR/$path" ] && [ ! -L "$DIR/$path" ] || fail "invalid required file $path"
 done

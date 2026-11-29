@@ -107,6 +107,10 @@ RUN set -eux; \
     && test "$(pacman -Qqo /usr/share/xdg-desktop-portal/tuna-portals.conf)" = tuna-desktop \
     && test "$(pacman -Qqo /usr/share/xdg-desktop-portal/portals/tuna.portal)" = tuna-desktop \
     && grep -qx 'org.freedesktop.impl.portal.Lockdown=tuna;' /usr/share/xdg-desktop-portal/tuna-portals.conf \
+    && if pacman -Qlq tuna-desktop | grep -qx /usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml; then \
+        test "$(GSETTINGS_BACKEND=memory gsettings get org.tuna.shell.blur enabled)" = false \
+        || { echo 'org.tuna.shell.blur is not compiled (glib2 glib-compile-schemas hook)' >&2; exit 1; }; \
+      else printf 'tuna-desktop predates org.tuna.shell.blur (perf compare builds main'\''s package)\n'; fi \
     && if test "$PERF_PINNED_BASELINE" = true; then \
         pacman -Q > /tmp/tuna-preview-packages-unsorted.txt; \
         LC_ALL=C sort /tmp/tuna-preview-packages-unsorted.txt > /tmp/tuna-preview-packages.txt; \

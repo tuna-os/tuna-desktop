@@ -4329,6 +4329,8 @@ dependencies = [
  "tuna-shell-control",
  "tuna-shell-host",
  "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols",
  "xkbcommon 0.9.0",
 ]
 

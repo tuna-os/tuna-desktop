@@ -42,8 +42,10 @@ for scale in $BLUR_SCALES; do
     mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
     export TUNA_COMPOSITOR_STATE="$OUT/$name-state.json"
     rm -f "$TUNA_COMPOSITOR_STATE"
+    # No shell, as this gate measures: the frost window alone over the
+    # stripes (run-shell.sh runs the candidate's GTK shell).
     "$COMPOSITOR" --backend winit --width 1920 --height 1200 --scale "$scale" \
-        --socket tuna-blur >"$OUT/$name-compositor.log" 2>&1 &
+        --shell-bin "$BREF/no-shell.sh" --socket tuna-blur >"$OUT/$name-compositor.log" 2>&1 &
     pids="$xvfb $!"
     wid=""
     for _ in $(seq 1 60); do

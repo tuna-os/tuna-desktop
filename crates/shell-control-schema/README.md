@@ -92,6 +92,11 @@ before decoding.
 - Input-panel OFF (0.62): `Message::HideInputPanel` (peers >=62 only)
   follows the `OnScreenKeyboard` update of a text-input-v3 version 2
   client's `hide_input_panel`, so the shell's keyboard closes at once.
+- Window near the top bar (0.63): `Message::WindowNearPanel { near }`
+  (peers >=63 only) says whether a normal window or dialog on the active
+  workspace reaches within `PANEL_PROXIMITY_MARGIN` (5) logical pixels of
+  the GTK top bar's bottom edge, Blur my Shell's window proximity rule;
+  the shell's opt-in blur turns the bar opaque while it holds.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

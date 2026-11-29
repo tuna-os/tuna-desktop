@@ -1245,6 +1245,12 @@ impl OverviewUi {
         }
     }
 
+    /// The dash's background box (GNOME's `.dash-background`), which the
+    /// opt-in shell blur makes translucent.
+    pub fn dash_background(&self) -> gtk::Widget {
+        self.dash_row.clone().upcast()
+    }
+
     /// Hand the window picker's keyboard navigation the preview chrome;
     /// it returns here (to search, with any typed text) when it lets go.
     pub fn set_previews(ui: &Rc<RefCell<Self>>, chrome: Rc<crate::preview_chrome::PreviewChrome>) {

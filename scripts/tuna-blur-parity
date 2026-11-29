@@ -72,4 +72,14 @@ run /bref/run-tuna.sh >"$OUT/tuna.log" 2>&1 || {
     exit 1
 }
 rm -rf "$OUT/tuna-home" "$OUT/tuna-runtime"
-run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}"
+# Tuna's opt-in shell blur, on the candidate's own GTK shell.
+run /bref/run-shell.sh >"$OUT/shell.log" 2>&1 || {
+    tail -n 40 "$OUT/shell.log" >&2
+    echo 'tuna-blur-parity: the shell blur capture failed' >&2
+    exit 1
+}
+rm -rf "$OUT/shell-home" "$OUT/shell-runtime"
+status=0
+run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}" || status=1
+run python3 /proof-lib/tuna-shell-blur.py /out || status=1
+exit "$status"

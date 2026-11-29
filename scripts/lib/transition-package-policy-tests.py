@@ -32,6 +32,7 @@ BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host',
         'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
 GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
+SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -130,6 +131,7 @@ int main(int argc, char **argv) {
                            ('usr/lib/systemd/user/tuna-session.target', '[Unit]\nDescription=Fixture session\n'),
                            (GREETER_UNIT, (ROOT / 'share/systemd/user/tuna-greeter.service').read_text()),
                            (GREETER_DROP_IN, (ROOT / 'share/greeter/gnome-login.session.conf').read_text()),
+                           (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64
@@ -259,7 +261,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         # The login screen ships inactive (#1164): the unit and the drop-in
         # as checked in, nothing under GDM's gnome-login drop-in directory.
         for name, source in ((GREETER_UNIT, 'share/systemd/user/tuna-greeter.service'),
-                             (GREETER_DROP_IN, 'share/greeter/gnome-login.session.conf')):
+                             (GREETER_DROP_IN, 'share/greeter/gnome-login.session.conf'),
+                             (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml')):
             item, body = data[name]
             self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
             self.assertEqual(body, (ROOT / source).read_bytes())

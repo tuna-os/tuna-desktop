@@ -28,6 +28,10 @@ jiff.workspace = true
 libc = "0.2"
 unicode-segmentation = "=1.13.3"
 serde_json.workspace = true
+# The opt-in shell blur asks the compositor whether it offers
+# ext-background-effect-v1 blur (blur.rs); GDK keeps that to itself.
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
 pipewire = { version = "0.10", features = ["v0_3_33"] }
 roxmltree = "0.21"
 # The pad OSD's libwacom layout diagram (pad_osd.rs).

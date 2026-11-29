@@ -177,6 +177,9 @@ pub enum Handled {
     /// mutter's input-panel OFF); follows the `OnScreenKeyboard` update it
     /// belongs to.
     HideInputPanel,
+    /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
+    /// blur turns the bar opaque while it holds.
+    WindowNearPanel(bool),
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
         kind: tuna_shell_control::PointerTimeoutKind,
@@ -1373,6 +1376,7 @@ impl ControlClient {
                 touch_auto,
             }),
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
+            Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::PointerTimeout {
                 kind,
                 duration_ms,
@@ -1682,6 +1686,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::DwellClickType { .. } => "DwellClickType",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
         Message::HideInputPanel => "HideInputPanel",
+        Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -2271,6 +2276,21 @@ mod tests {
             }
         );
         assert_eq!(client.poll().expect("hide"), Handled::HideInputPanel);
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn window_near_panel_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        server_write(&mut peer, &Message::WindowNearPanel { near: true });
+        server_write(&mut peer, &Message::WindowNearPanel { near: false });
+        assert_eq!(client.poll().expect("near"), Handled::WindowNearPanel(true));
+        assert_eq!(
+            client.poll().expect("clear"),
+            Handled::WindowNearPanel(false)
+        );
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 
