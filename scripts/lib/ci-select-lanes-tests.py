@@ -331,6 +331,15 @@ class Selection(unittest.TestCase):
         self.assertIn("marlin-vm", pr("crates/compositor/src/gdm_reauth.rs",
                                       "crates/compositor/src/lib.rs", run=0))
 
+    def test_the_login_screen_saver_always_runs_the_greeter_lanes_and_the_vm_lifecycle(self):
+        # Its 25 s stall only showed in marlin-vm's real GDM session
+        # (V-LOGOUT); the greeter proof checks its answers.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertEqual(pr("crates/compositor/src/login_screen_saver.rs", run=run, size=0),
+                                 ["journey", "desktop-proofs", "gtk-shell", "orca-speech",
+                                  "arch-package", "marlin-vm"])
+
 
     def test_colour_inputs_require_native_and_capture_consumers_without_rotation(self):
         for path in ("crates/compositor/src/color_management.rs",

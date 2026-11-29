@@ -219,6 +219,12 @@ OWNED = [
     # replaces the code rule, so code keeps CORE.
     ("crates/greeter/*", [*CORE, "orca-speech"]),
     ("crates/compositor/src/login_services.rs", [*CORE, "orca-speech"]),
+    # The login screen's org.gnome.ScreenSaver (G-GREETER-SERVICES in the
+    # greeter proof, gtk-shell and journey): only marlin-vm's real GDM
+    # session shows what it is for, the greeter back seconds after logout
+    # (V-LOGOUT) instead of after gsd-power's and the portal's 25 s waits.
+    ("crates/compositor/src/login_screen_saver.rs",
+     [*CORE, "journey", "orca-speech", "marlin-vm"]),
     # Every AT-SPI proof's tree dump: the gtk-shell proofs (journey runs
     # tuna-gtk-shell-proof installed), the grid-cancel proof's tests and
     # G-GREETER-ORCA.

@@ -1,11 +1,12 @@
 //! `org.gnome.ScreenSaver` at the login screen (`--greeter`).
 //!
-//! GNOME 51's login screen answers it: gnome-shell owns `org.gnome.Shell`
-//! in the `gdm` mode, so its activatable `org.gnome.ScreenSaver` service
-//! (`js/dbusServices/screensaver`) stays up and forwards to the shell's
-//! `org.gnome.Shell.ScreenShield` (`shellDBus.js` `ScreenSaverDBus`).
-//! Nothing owns `org.gnome.Shell` in Tuna's login session, so that service
-//! bails out (`dbusService.js`, "Bail out when not running under
+//! GNOME 51's login screen answers it: gnome-shell creates its screen
+//! shield in the `gdm` mode too (`main.js` `if (LoginManager.canLock())`,
+//! true under GDM), whose `ScreenSaverDBus` (`shellDBus.js`) owns
+//! `org.gnome.Shell.ScreenShield`, and the activatable
+//! `org.gnome.ScreenSaver` service (`js/dbusServices/screensaver`) forwards
+//! to it. Nothing owns `org.gnome.Shell` in Tuna's login session, so that
+//! service bails out (`dbusService.js`, "Bail out when not running under
 //! gnome-shell") and exits 0. When it exits before its name request lands,
 //! dbus-broker keeps the activation pending, as it retires one only when
 //! the unit fails (bus1/dbus-broker#209), and does not start the service
@@ -16,12 +17,25 @@
 //! first portal call, so the login screen appeared 25 s late (marlin-vm
 //! runs 46285973263 and 46295257436, after boot and after logout).
 //!
-//! The compositor answers instead, as Tuna's login screen is: its shield
-//! is never active and it has no lock (`G-GREETER-NO-SHELL`). It replaces
-//! an instance that is still bailing out (gnome-shell's service allows
-//! replacement), and its owning the name completes an activation already
-//! pending. A user session's shell serves the name itself
-//! (`shell-gtk/src/screensaver.rs`).
+//! The compositor answers instead, exactly as GNOME's login screen does
+//! while it is not idle (`screenShield.js`): `GetActive` false,
+//! `GetActiveTime` 0 (no activation time), and `SetActive(false)` succeeds
+//! and emits `WakeUpScreen` (`deactivate` → `_continueDeactivate` emits
+//! `wake-up-screen` in the greeter too). Two deliberate differences:
+//! - `Lock` fails at once. GDM's dconf sets `org.gnome.desktop.lockdown
+//!   disable-lock-screen` (`00-upstream-settings`), so the shield's `lock()`
+//!   returns without showing a lock screen and gnome-shell's `LockAsync`,
+//!   which answers on `lock-screen-shown`, never replies: gsd-power's
+//!   synchronous `Lock` (`lock_screensaver`) would wait out its timeout,
+//!   the very stall this module removes.
+//! - `SetActive(true)` is refused. GNOME's shield fades the login screen to
+//!   black and goes active (and on presence idle), which Tuna's login
+//!   screen has no shield for yet (docs/greeter.md).
+//!
+//! It replaces an instance that is still bailing out (gnome-shell's
+//! service allows replacement), and its owning the name completes an
+//! activation already pending. A user session's shell serves the name
+//! itself (`shell-gtk/src/screensaver.rs`).
 
 use zbus::interface;
 use zbus::object_server::SignalEmitter;
@@ -30,6 +44,7 @@ pub const NAME: &str = "org.gnome.ScreenSaver";
 pub const PATH: &str = "/org/gnome/ScreenSaver";
 
 const NO_LOCK: &str = "the login screen has no lock screen";
+const NO_SHIELD: &str = "the login screen has no screen shield";
 
 struct LoginScreenSaver;
 
@@ -43,12 +58,17 @@ impl LoginScreenSaver {
         false
     }
 
-    /// Deactivating the inactive shield is a no-op; there is none to
-    /// activate.
-    fn set_active(&self, active: bool) -> zbus::fdo::Result<()> {
+    /// Deactivating wakes the screen, as GNOME's greeter shield does even
+    /// when it was not active.
+    async fn set_active(
+        &self,
+        active: bool,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
         if active {
-            return Err(zbus::fdo::Error::NotSupported(NO_LOCK.into()));
+            return Err(zbus::fdo::Error::NotSupported(NO_SHIELD.into()));
         }
+        Self::wake_up_screen(&emitter).await?;
         Ok(())
     }
 
@@ -171,17 +191,38 @@ mod tests {
             .deserialize()
             .unwrap();
         assert_eq!(time, 0);
+        // GNOME's greeter shield wakes the screen on any deactivation.
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface(NAME)
+            .member("WakeUpScreen")
+            .build()
+            .unwrap();
+        let mut wakes =
+            zbus::block_on(zbus::MessageStream::for_match_rule(rule, &caller, None)).unwrap();
         call(&caller, "SetActive", &(false,)).unwrap();
-        for (method, refused) in [
-            ("Lock", call(&caller, "Lock", &())),
-            ("SetActive(true)", call(&caller, "SetActive", &(true,))),
+        let wake = zbus::block_on(futures_lite::StreamExt::next(&mut wakes))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            wake.header().sender().map(|s| s.as_str()),
+            Some(served.unique_name().unwrap().as_str()),
+            "the compositor woke the screen"
+        );
+        for (method, refused, message) in [
+            ("Lock", call(&caller, "Lock", &()), NO_LOCK),
+            (
+                "SetActive(true)",
+                call(&caller, "SetActive", &(true,)),
+                NO_SHIELD,
+            ),
         ] {
             // zbus decodes the org.freedesktop.DBus.Error.NotSupported reply.
             match refused {
                 Err(zbus::Error::FDO(error)) => {
                     assert_eq!(
                         *error,
-                        zbus::fdo::Error::NotSupported(NO_LOCK.into()),
+                        zbus::fdo::Error::NotSupported(message.into()),
                         "{method}"
                     );
                 }
