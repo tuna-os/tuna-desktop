@@ -292,7 +292,29 @@ def _connections(desktop):
         return areas[0]
 
     def remote_focus(current):
-        desktop.click_path(current, enter_display(current)["path"])
+        """Give the connected display keyboard focus, as a keyboard user does.
+
+        gtk-vnc 1.6.0 takes button presses only in a capture-phase gesture
+        (vncdisplay.c, ad32410 "Add support for extended mouse buttons"),
+        while Connections lays an above-child GtkEventBox over the display
+        and re-emits its events with gtk_widget_event() (display-view.ui,
+        display-view.vala on_event_box_event), which runs only target- and
+        bubble-phase controllers (GTK 3 gtkwidget.c
+        _gtk_widget_run_controllers). A click never reaches the display, so
+        it never takes focus (send_buttons → gtk_widget_grab_focus) and the
+        typed keys stayed with the window (run 46216224335: 486 key events
+        delivered to Connections, none reached the remote xterm). Tab walks
+        the window's focus chain into the display; pointer motion still
+        reaches it (motion_notify_event), so the remote pointer rests where
+        the display was entered, over the remote xterm.
+        """
+        enter_display(current)
+        for _ in range(20):
+            tree = desktop.tree(current)
+            if any(n.get("role") == "drawing area" and n.get("focused") for n in _visible(tree)):
+                return tree
+            desktop.keys("tab")
+        raise RuntimeError("Tab never moved keyboard focus into the connected display")
 
     password(actor, "NotThePassword")
     evidence["wrong_auth"] = desktop.await_state("connections-wrong-password", lambda: desktop.tree(actor),
@@ -308,14 +330,20 @@ def _connections(desktop):
     enter_display(actor)
     evidence["shortcut_consent"] = _deny_shortcut_inhibit(desktop, actor, "Connections",
                                                           reenter=lambda: enter_display(actor))
-    # With the prompt answered, a click focuses the display (the stored
-    # verdict answers its next grab).
-    remote_focus(actor)
+    # With the prompt answered, the display takes keyboard focus (the
+    # stored verdict answers its next grab).
+    evidence["display_focus"] = remote_focus(actor)
     command = "printf '%s\\n' " + shlex.quote(endpoint["token"]) + " > " + shlex.quote(endpoint["output"]) + "; cat " + shlex.quote(endpoint["output"])
     desktop.type_ascii(command)
     desktop.keys("ret")
-    typed = desktop.await_state("connections-remote-command", lambda: desktop.guest("system", "remote-read"),
-                                 lambda state: state["result"] == endpoint["token"] + "\n")
+    try:
+        typed = desktop.await_state("connections-remote-command", lambda: desktop.guest("system", "remote-read"),
+                                     lambda state: state["result"] == endpoint["token"] + "\n")
+    except TimeoutError:
+        # What the display showed is the remote session's own account of
+        # where the typed command went.
+        desktop.observe("connections-remote-command-timeout", actor)
+        raise
     evidence["typed_command"] = {"command": command, "readback": typed, "frame": desktop.observe("connections-remote-output", actor)}
     copy_command = "printf %s " + shlex.quote(endpoint["token"]) + " | xclip -selection clipboard"
     desktop.type_ascii(copy_command)
