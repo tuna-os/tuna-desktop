@@ -1,0 +1,15 @@
+# The rounded-blur parity gate (scripts/tuna-blur-parity): GNOME Shell 51
+# headless and the candidate Tuna Desktop compositor nested on Xvfb, the
+# same GTK 4.24 clients on both. Fedora 45 ships GNOME 51 and GTK 4.24.
+FROM quay.io/fedora/fedora:45
+# Weak dependencies too: GNOME Shell's headless startup waits on some of
+# them (as tests/gnome-reference installs it).
+RUN dnf -y --enablerepo=updates-testing install gnome-shell mesa-dri-drivers \
+      dbus-daemon dbus-tools adwaita-fonts-all adwaita-icon-theme glib2 gtk4 python3-gobject python3-cairo \
+      python3-pillow pipewire wireplumber pipewire-gstreamer gstreamer1 gstreamer1-plugins-base \
+      gstreamer1-plugins-good xorg-x11-server-Xvfb xdotool scrot jq \
+    && dnf clean all
+# The candidate compositor's own libraries and winit's X11/EGL ones.
+RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom libxkbcommon-x11 libXcursor libXi \
+      libX11-xcb libglvnd-egl libglvnd-gles \
+    && dnf clean all

@@ -156,18 +156,49 @@ pub(crate) fn verify_owned_credential(
     }
 }
 
-/// The session's user name, for unlocking.
+/// The session's user name, for unlocking: the login name of the process's
+/// real uid, read with the reentrant `getpwuid_r`. `getpwuid` hands every
+/// caller one static record, which another thread's lookup rewrites while
+/// it is read; the lock's password and fingerprint owner threads and the
+/// runtime look the name up concurrently (run 46218930536: an owner thread
+/// read a name other than the attempt's and left GDM for the private
+/// helper).
 pub fn session_user() -> Option<String> {
-    // SAFETY: getpwuid returns a pointer into static storage, read at once.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() {
-            return None;
+    let mut stack = [0u8; 4096];
+    match account_name(&mut stack) {
+        Err(libc::ERANGE) => {
+            let mut heap = vec![0u8; 1 << 16];
+            account_name(&mut heap).ok().flatten()
         }
-        std::ffi::CStr::from_ptr((*pw).pw_name)
+        result => result.ok().flatten(),
+    }
+}
+
+/// `getpwuid_r` for the real uid into `buffer`: the name, `None` without
+/// a record, or the error (`ERANGE` when `buffer` is too small).
+fn account_name(buffer: &mut [u8]) -> Result<Option<String>, libc::c_int> {
+    // SAFETY: getpwuid_r writes only `record`, `buffer` (its length passed)
+    // and `found`; `pw_name` points into `buffer`, read before it is reused.
+    unsafe {
+        let mut record: libc::passwd = std::mem::zeroed();
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let code = libc::getpwuid_r(
+            libc::getuid(),
+            &mut record,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut found,
+        );
+        if code != 0 {
+            return Err(code);
+        }
+        if found.is_null() {
+            return Ok(None);
+        }
+        Ok(std::ffi::CStr::from_ptr(record.pw_name)
             .to_str()
             .ok()
-            .map(str::to_owned)
+            .map(str::to_owned))
     }
 }
 
@@ -175,6 +206,45 @@ pub fn session_user() -> Option<String> {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Run 46218930536: the lock's owner thread read another thread's
+    /// `getpwuid` record as the session user. Read reentrantly, the session
+    /// user stays its own while another thread looks up another account
+    /// (`getpwuid` itself returned the other name up to 12 times in 20 000
+    /// reads here).
+    #[test]
+    fn the_session_user_survives_concurrent_passwd_lookups() {
+        let own = session_user().expect("kernel session account");
+        // SAFETY: getuid has no preconditions.
+        let other = if unsafe { libc::getuid() } == 0 {
+            65534
+        } else {
+            0
+        };
+        let stop = AtomicBool::new(false);
+        let wrong: usize = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    // SAFETY: the returned record is never read.
+                    unsafe { libc::getpwuid(other) };
+                }
+            });
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..25_000)
+                            .filter(|_| session_user().as_deref() != Some(own.as_str()))
+                            .count()
+                    })
+                })
+                .collect();
+            let wrong = readers.into_iter().map(|r| r.join().unwrap()).sum();
+            stop.store(true, Ordering::Relaxed);
+            wrong
+        });
+        assert_eq!(wrong, 0);
+    }
 
     fn secret_prompt(text: &str) -> AuthReply {
         AuthReply::Prompt {

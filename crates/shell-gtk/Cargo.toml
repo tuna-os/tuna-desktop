@@ -38,6 +38,7 @@ tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0", feat
 tuna-auth-prompt = { path = "../auth-prompt", version = "0.1.0", features = ["gtk"] }
 tuna-osk = { path = "../osk", version = "0.1.0" }
 tuna-output = { path = "../output", version = "0.1.0" }
+tuna-background = { path = "../background", version = "0.1.0" }
 tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] }
 tuna-backlight = { path = "../backlight", version = "0.1.0" }
 

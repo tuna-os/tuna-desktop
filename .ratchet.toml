@@ -22,7 +22,7 @@ exclude-rust-tests = true
 description = "unsafe blocks, fns and impls in non-test Rust"
 pattern = '\bunsafe\s*(\{|fn|impl)'
 include = ["**/*.rs"]
-budget = 198
+budget = 195
 
 [metrics.unwrap]
 description = ".unwrap() in non-test Rust"

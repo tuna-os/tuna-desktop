@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# tuna-blur-parity — GNOME 51's rounded background blur, against Tuna Desktop.
+#
+# Usage: scripts/tuna-blur-parity --candidate DIR [--out DIR]
+#
+# DIR holds usr/bin/tuna-compositor (an extracted package). In one Fedora
+# 45 container (tests/blur-reference), GNOME Shell 51 headless and the
+# candidate compositor nested on Xvfb each show the same GTK 4.24 clients
+# at scales 1, 1.25 and 1.5: one-device-pixel stripes, and over them a
+# clear window whose CSS backdrop-filter box with border-radius makes GTK
+# send a rounded ext-background-effect blur region. Then
+# scripts/lib/tuna-blur-parity.py writes OUT/assertions.txt:
+#   G-BACKGROUND-BLUR-ROUNDED-REGION  GTK's region (cairo's one-bit fill of
+#       the rounded box, corner rows inset) is what Tuna Desktop commits
+#   G-BACKGROUND-BLUR-ROUNDED  exactly the device pixels whose centres lie
+#       in the region are blurred (Mutter's quads), corner cut-outs not
+#   G-BACKGROUND-BLUR-ROUNDED-GNOME  GNOME 51 blurs the same pixels, and at
+#       scale 1 to the same grey and grain
+# each with -125 and -15 for the fractional scales, plus OUT/report.json
+# and every frame. PODMAN overrides the podman command.
+set -eu
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+OUT="$ROOT/target/blur-parity"
+CANDIDATE=""
+SCALES="1 1.25 1.5"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --candidate) CANDIDATE="$2"; shift 2 ;;
+        --out) OUT="$2"; shift 2 ;;
+        --help|-h) sed -n '2,21p' "$0"; exit 0 ;;
+        *) echo "tuna-blur-parity: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$CANDIDATE" ] || { echo 'tuna-blur-parity: --candidate is required' >&2; exit 2; }
+CANDIDATE="$(cd "$CANDIDATE" && pwd)"
+[ -x "$CANDIDATE/usr/bin/tuna-compositor" ] || { echo "tuna-blur-parity: no usr/bin/tuna-compositor in $CANDIDATE" >&2; exit 2; }
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+[ ! -e "$OUT/assertions.txt" ] || { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
+PODMAN="${PODMAN:-podman}"
+# PODMAN may carry a wrapper such as sudo: split it into words once (as
+# tuna-gnome-reference).
+read -ra podman <<<"$PODMAN"
+read -ra scales <<<"$SCALES"
+IMAGE=localhost/tuna-blur-reference
+"${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/blur-reference" >/dev/null
+# GNOME 51 decodes images through glycin's bwrap sandbox, which needs the
+# user namespaces the default profile denies (as tuna-gnome-reference).
+run() {
+    "${podman[@]}" run --rm --pull=never --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+        --security-opt label=disable --cap-add SYS_ADMIN \
+        -e GREF_BLUR_SCALES="$SCALES" -e BLUR_SCALES="$SCALES" \
+        -v "$ROOT/tests/blur-reference:/bref:ro" -v "$ROOT/scripts/lib:/proof-lib:ro" \
+        -v "$CANDIDATE:/candidate:ro" -v "$OUT:/out" "$IMAGE" "$@"
+}
+# A headless gnome-shell occasionally stalls at startup; one retry (as
+# tuna-gnome-reference).
+run /bref/run-gnome.sh >"$OUT/gnome-shell.log" 2>&1 && grep -q 'GREF blur done' "$OUT/gnome-shell.log" ||
+    run /bref/run-gnome.sh >"$OUT/gnome-shell.log" 2>&1 || {
+    tail -n 40 "$OUT/gnome-shell.log" >&2
+    echo 'tuna-blur-parity: the GNOME 51 capture failed' >&2
+    exit 1
+}
+grep -q 'GREF blur done' "$OUT/gnome-shell.log" || {
+    tail -n 40 "$OUT/gnome-shell.log" >&2
+    echo 'tuna-blur-parity: the GNOME 51 capture is incomplete' >&2
+    exit 1
+}
+run /bref/run-tuna.sh >"$OUT/tuna.log" 2>&1 || {
+    tail -n 40 "$OUT/tuna.log" >&2
+    echo 'tuna-blur-parity: the Tuna Desktop capture failed' >&2
+    exit 1
+}
+rm -rf "$OUT/tuna-home" "$OUT/tuna-runtime"
+run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}"

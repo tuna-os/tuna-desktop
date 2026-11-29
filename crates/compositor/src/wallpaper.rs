@@ -16,7 +16,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
-use tuna_shell_control::background::{BackgroundMetadata, PictureSettings};
+use tuna_background::{BackgroundMetadata, PictureSettings};
 use tuna_wallpaper::background::Geometry;
 
 use smithay::backend::allocator::Fourcc;
@@ -690,11 +690,7 @@ impl WatchWaiter {
 
 type ImageCache = std::sync::Mutex<Vec<(FileIdentity, std::sync::Arc<image::RgbaImage>)>>;
 
-type PlacedKey = (
-    FileIdentity,
-    tuna_shell_control::background::Placement,
-    Geometry,
-);
+type PlacedKey = (FileIdentity, tuna_background::Placement, Geometry);
 type PlacementCache = std::sync::Mutex<
     Vec<(
         PlacedKey,
@@ -1399,8 +1395,7 @@ impl Wallpaper {
             uri = lock_uri.to_owned();
         }
         self.current_uris = vec![uri.clone()];
-        let (identity, epoch, animation) = if settings.placement
-            == tuna_shell_control::background::Placement::None
+        let (identity, epoch, animation) = if settings.placement == tuna_background::Placement::None
         {
             // GNOME NONE has no source file. In particular, an ignored lock
             // URI must not schedule a network/FUSE identity task or delay its
@@ -1421,7 +1416,7 @@ impl Wallpaper {
                 )
             });
             let animation = if observation.xml
-                && settings.placement != tuna_shell_control::background::Placement::None
+                && settings.placement != tuna_background::Placement::None
             {
                 let timeline = observation.timeline.as_ref()?;
                 let now = std::time::SystemTime::now()
@@ -2072,7 +2067,7 @@ fn load_static_wallpaper(
     if !geometry.valid() {
         return None;
     }
-    if settings.placement == tuna_shell_control::background::Placement::None {
+    if settings.placement == tuna_background::Placement::None {
         // This request is a pure color/gradient, including for the lock screen.
         // Do not observe or decode its unused source, or consult an image cache.
         return tuna_wallpaper::background::render(None, settings, geometry);
@@ -3349,8 +3344,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let _runtime = RuntimeDirGuard::point_at(dir.path());
         let picture = PictureSettings {
-            placement: tuna_shell_control::background::Placement::None,
-            shading: tuna_shell_control::background::Shading::Horizontal,
+            placement: tuna_background::Placement::None,
+            shading: tuna_background::Shading::Horizontal,
             primary: [240, 0, 0],
             secondary: [0, 0, 240],
         };
@@ -3395,8 +3390,8 @@ mod tests {
         let _runtime = RuntimeDirGuard::point_at(dir.path());
         let publish = |primary: [u8; 3]| {
             let picture = PictureSettings {
-                placement: tuna_shell_control::background::Placement::None,
-                shading: tuna_shell_control::background::Shading::Horizontal,
+                placement: tuna_background::Placement::None,
+                shading: tuna_background::Shading::Horizontal,
                 primary,
                 secondary: [0, 0, 240],
             };
@@ -3459,8 +3454,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let _runtime = RuntimeDirGuard::point_at(dir.path());
         let mut picture = PictureSettings {
-            placement: tuna_shell_control::background::Placement::None,
-            shading: tuna_shell_control::background::Shading::Horizontal,
+            placement: tuna_background::Placement::None,
+            shading: tuna_background::Shading::Horizontal,
             primary: [240, 0, 0],
             secondary: [0, 0, 240],
         };
@@ -3506,7 +3501,7 @@ mod tests {
         let (horizontal_key, horizontal) = render(&mut wallpaper, test_geometry());
         assert_eq!(&horizontal[..4], &[0, 0, 240, 255]);
         assert_eq!(&horizontal[7 * 4..8 * 4], &[240, 0, 0, 255]);
-        picture.shading = tuna_shell_control::background::Shading::Vertical;
+        picture.shading = tuna_background::Shading::Vertical;
         publish(picture);
         let (vertical_key, vertical) = render(&mut wallpaper, test_geometry());
         assert_ne!(horizontal_key, vertical_key);
@@ -3556,7 +3551,7 @@ mod tests {
             version: 1,
             desktop: PictureSettings::default(),
             lock: PictureSettings {
-                placement: tuna_shell_control::background::Placement::Centered,
+                placement: tuna_background::Placement::Centered,
                 ..PictureSettings::default()
             },
         };
@@ -3595,7 +3590,7 @@ mod tests {
             initial, locked,
             "independent lock placement must not reuse desktop pixels"
         );
-        m.desktop.shading = tuna_shell_control::background::Shading::Horizontal;
+        m.desktop.shading = tuna_background::Shading::Horizontal;
         publish(&m);
         let changed = wallpaper.refresh((8, 8).into(), test_geometry()).unwrap();
         assert_ne!(
@@ -4041,8 +4036,8 @@ mod tests {
     fn missing_unreadable_and_undecodable_pictures_fall_back_to_the_color() {
         use std::os::unix::fs::PermissionsExt;
         let settings = PictureSettings {
-            placement: tuna_shell_control::background::Placement::Zoom,
-            shading: tuna_shell_control::background::Shading::Vertical,
+            placement: tuna_background::Placement::Zoom,
+            shading: tuna_background::Shading::Vertical,
             primary: [240, 0, 0],
             secondary: [0, 0, 240],
         };

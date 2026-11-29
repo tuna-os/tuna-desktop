@@ -148,25 +148,9 @@ pub fn pick_identity(identities: &[u32], own_uid: u32) -> Option<u32> {
 
 /// (login name, display name) for `uid`.
 fn user_names(uid: u32) -> Option<(String, String)> {
-    // SAFETY: getpwuid returns static storage, read at once.
-    unsafe {
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() {
-            return None;
-        }
-        let login = std::ffi::CStr::from_ptr((*pw).pw_name)
-            .to_string_lossy()
-            .into_owned();
-        let gecos = if (*pw).pw_gecos.is_null() {
-            String::new()
-        } else {
-            std::ffi::CStr::from_ptr((*pw).pw_gecos)
-                .to_string_lossy()
-                .into_owned()
-        };
-        let display = crate::logic::display_name(&gecos, &login);
-        Some((login, display))
-    }
+    let (login, gecos) = crate::logic::account(uid)?;
+    let display = crate::logic::display_name(&gecos, &login);
+    Some((login, display))
 }
 
 /// polkit's helper socket (polkit-agent-helper.socket).

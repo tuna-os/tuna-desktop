@@ -48,6 +48,15 @@ backlight reader (#784); it stays serde-only so none of them carries Wayland, GT
 framing to name an output."""
 
 [[rule]]
+name = "domain-record-background"
+crates = ["tuna-background"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """GNOME's background placement, shading and colors travel from the shell to the
+compositor in the wallpaper drop's JSON, not the control protocol, and the in-process decoder
+composes them (#1366); the record stays serde-only so the decoder carries no toolkit, IPC or
+framing."""
+
+[[rule]]
 name = "shared-settings-model"
 crates = ["tuna-magnifier"]
 forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
@@ -120,8 +129,10 @@ the lock screen; it knows nothing of the display server, the toolkit or the cont
 name = "in-process-decoder"
 crates = ["tuna-wallpaper"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+allow = ["tuna-background"]
 reason = """Wallpaper decoding runs inside the compositor: pure-Rust decoders only. GLib loaders
-stay in the isolated tuna-wallpaper-svg process, and the decoder needs no wire protocol."""
+stay in the isolated tuna-wallpaper-svg process, and the decoder needs no wire protocol: it reads
+placement and shading from tuna-background (#1366)."""
 
 [[rule]]
 name = "isolated-decoder"
@@ -169,10 +180,10 @@ control channel to the compositor."""
 
 [[rule]]
 name = "processes-are-leaves"
-crates = ["tuna-output", "tuna-magnifier", "tuna-shell-control", "tuna-auth-prompt",
-          "tuna-backlight", "tuna-gdm", "tuna-wallpaper", "tuna-wallpaper-svg",
-          "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk", "tuna-greeter",
-          "tuna-osk", "tuna-x11-frames"]
+crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
+          "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-wallpaper",
+          "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
+          "tuna-greeter", "tuna-osk", "tuna-x11-frames"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""
@@ -181,11 +192,3 @@ their own processes (ADR 0003, ADR 0006); no crate links another's binary crate.
 # Each needs the crate, the first forbidden dependency the checker reports,
 # the date it was recorded, the tracking issue and a reason. The checker
 # fails when an exception no longer matches, so the fix deletes it.
-
-[[exception]]
-crate = "tuna-wallpaper"
-dependency = "tuna-shell-control"
-recorded = 2026-11-29
-issue = "https://github.com/tuna-os/tuna-desktop/issues/1366"
-reason = """The background placement/shading metadata lives in tuna-shell-control::background,
-although it is not a control message (same shape as #784)."""

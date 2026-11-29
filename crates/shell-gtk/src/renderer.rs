@@ -35,6 +35,11 @@ pub fn prefer_cairo_on_software_gl(display: &gtk::gdk::Display) {
     };
     if gl::is_software_renderer(&renderer) {
         eprintln!("tuna-shell-gtk: OpenGL is {renderer}; drawing with cairo");
+        // After gtk::init, GLib's and Mesa's threads may be running.
+        // glibc 2.41+ never frees an environ array that setenv replaced, so
+        // their getenv calls never read freed memory, and GSK reads this
+        // variable on this thread when it creates the first renderer.
+        // Debian trixie ships 2.41, Ubuntu 26.04 2.43, Arch newer.
         std::env::set_var(gl::GSK_RENDERER_ENV, gl::GSK_RENDERER_CAIRO);
     }
 }

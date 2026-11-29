@@ -1867,6 +1867,42 @@ jobs:
           path: niri-parity-artifacts/
           retention-days: 90
 
+  # GNOME 51's rounded background blur (P-SY-09): GNOME Shell 51 headless
+  # and the packaged compositor nested on Xvfb, in one Fedora 45 container,
+  # each blur behind the same GTK 4.24 client's CSS backdrop-filter box
+  # with border-radius at 100%, 125% and 150%: the rounded region GTK
+  # sends, exactly the pixels Mutter's quads cover, and GNOME's own pixels
+  # (G-BACKGROUND-BLUR-ROUNDED*). The gtk-shell lane's GTK 4.14 sends no
+  # ext-background-effect region.
+  blur-parity:
+    runs-on: *runner-26
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: blur-package
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh
+      - run: |
+          mkdir -p blur-candidate
+          tar --zstd -xf blur-package/tuna-desktop-*.pkg.tar.zst -C blur-candidate
+          scripts/tuna-blur-parity --candidate blur-candidate --out blur-parity-artifacts
+          printf '%s\n' "$GITHUB_SHA" >blur-parity-artifacts/candidate-revision.txt
+      - if: always()
+        run: scripts/ci-prepare-artifacts blur-parity-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: blur-parity
+          path: blur-parity-artifacts/
+          retention-days: 90
+
   arch-package:
     # TunaOS Marlin is Arch-based: build, check, and install the Arch
     # package in a clean archlinux container (#69).
@@ -2891,7 +2927,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; hosted so it never waits for a self-hosted slot.
     runs-on: ubuntu-24.04
-    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, native-core-apps]
+    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -2903,6 +2939,7 @@ jobs:
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
       && needs.marlin-vm.result == 'success' && needs.remote-security.result == 'success'
+      && needs.blur-parity.result == 'success'
       && needs.native-core-apps.result == (needs.select-lanes.outputs.core_apps == 'true' && 'success' || 'skipped')
       && contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger') }}
     steps:
@@ -2964,6 +3001,10 @@ jobs:
         with:
           name: native-core-apps
           path: ledger-in/native-core-apps
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: blur-parity
+          path: ledger-in/blur-parity
       - env:
           CORE_APPS: ${{ needs.select-lanes.outputs.core_apps }}
         run: |
@@ -3007,6 +3048,7 @@ jobs:
             --assertions ledger-in/marlin-vm/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
+            --assertions ledger-in/blur-parity/assertions.txt \
             "${core[@]}"
 
   docs-shots:
@@ -3055,7 +3097,7 @@ jobs:
     # waited 80 min on average for a slot, which held the required check (and
     # the merge queue) open.
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps]
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps]
     runs-on: ubuntu-24.04
     steps:
       - env:

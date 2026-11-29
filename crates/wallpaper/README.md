@@ -17,6 +17,9 @@ seconds to decode, which would stall nested sessions and proofs.
 - `blur_dim_argb`, `LOCK_BLUR_SIGMA`, `LOCK_BRIGHTNESS`: the lock-screen
   background treatment.
 - `card`, `Card`, `Shadow`: rounded, shadowed card rendering.
+- `background`: GNOME static placement (`place`) and color shading
+  (`render`, `render_blend`, `render_placed_blend`) for an output
+  `Geometry`, from `tuna-background`'s `PictureSettings`.
 
 ## Dependents
 

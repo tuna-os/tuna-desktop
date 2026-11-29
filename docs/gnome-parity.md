@@ -164,6 +164,11 @@ GTK and St differ in a few ways that matter when matching numbers:
   them to sRGB, so Tuna Desktop does too.
 - GNOME's lock screen blurs the wallpaper with a Gaussian of about
   sigma 20 and dims it to 65%; fitted against GNOME's capture.
+- GNOME 51 blurs exactly the device pixels whose centres a GTK 4.24
+  rounded blur region holds; at 125% and 150%, GNOME 51.1 fills them from
+  the wrong part of the frame. The `blur-parity` lane compares the pixels
+  at every scale and the blur itself at scale 1
+  ([testing](testing.md#rounded-background-blur-parity)).
 
 ## Accessibility baseline
 

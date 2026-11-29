@@ -14,7 +14,6 @@
 //! [`ProtocolVersion`]; the rules for changing it are in
 //! `docs/api-stability.md` in the repository.
 
-pub mod background;
 pub mod framing;
 pub mod gl;
 #[cfg(feature = "gio")]

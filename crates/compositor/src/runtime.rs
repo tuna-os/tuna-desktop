@@ -3316,6 +3316,13 @@ impl Runtime {
                             .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
                             .collect::<Vec<_>>()
                     }).unwrap_or_default(),
+                    // The committed ext-background-effect blur region,
+                    // surface-local, as the client sent it (null: none).
+                    "blur_region": self.manager.surface_of(w.id)
+                        .and_then(|s| crate::background_effect::blur_region(&s))
+                        .map(|rects| rects.iter()
+                            .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                            .collect::<Vec<_>>()),
                 })
             }).collect::<Vec<_>>(),
             "previews": previews,
@@ -8844,18 +8851,7 @@ impl Scene {
             let geometry = element.geometry(scale.into());
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
-            let rects: Vec<_> = surface
-                .rects
-                .iter()
-                .filter_map(|r| {
-                    let x0 = geometry.loc.x + (f64::from(r.loc.x) * sx).round() as i32;
-                    let y0 = geometry.loc.y + (f64::from(r.loc.y) * sy).round() as i32;
-                    let x1 = geometry.loc.x + (f64::from(r.loc.x + r.size.w) * sx).round() as i32;
-                    let y1 = geometry.loc.y + (f64::from(r.loc.y + r.size.h) * sy).round() as i32;
-                    Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
-                        .intersection(geometry)
-                })
-                .collect();
+            let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
             let behind = crate::background_blur::Behind {
                 index,
                 rects,

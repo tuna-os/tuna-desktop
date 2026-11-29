@@ -9,4 +9,4 @@ description = "Wallpaper decoding for Tuna Desktop: any image format plus JPEG X
 image.workspace = true
 libc = "0.2"
 jxl-oxide.workspace = true
-tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
+tuna-background = { path = "../background", version = "0.1.0" }

@@ -27,13 +27,13 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 
 | Layer | Crates | May use | Must not reach |
 | --- | --- | --- | --- |
-| Domain record | `tuna-output` | serde | any other workspace crate, Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS/input libraries, X11 |
+| Domain record | `tuna-output`, `tuna-background` | serde | any other workspace crate, Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS/input libraries, X11 |
 | Shared settings model | `tuna-magnifier` | serde_json, rustix; GIO only through its `gio` feature | the same, GLib/GIO excepted with all features |
 | Wire protocol | `tuna-shell-control` | postcard, `tuna-output`; GIO only through its `gio` feature | Wayland, GTK, GdkPixbuf/Pango/Cairo, D-Bus (zbus), PipeWire, KMS, X11, other workspace crates |
 | Protocol state machine | `tuna-auth-prompt` | `tuna-shell-control`; GTK only through its `gtk` feature | Wayland, D-Bus, PipeWire, KMS, X11, other workspace crates |
 | Hardware reader | `tuna-backlight` | libc, `tuna-output` | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, X11, other workspace crates |
 | Service client | `tuna-gdm` | GIO's D-Bus | Wayland, GTK, GdkPixbuf/Pango/Cairo, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
-| In-process decoder | `tuna-wallpaper` | pure-Rust image decoders | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
+| In-process decoder | `tuna-wallpaper` | pure-Rust image decoders, `tuna-background` | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, other workspace crates |
 | Isolated decoder process | `tuna-wallpaper-svg` | GdkPixbuf, librsvg through GLib | Wayland, GTK, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
 | Compositor | `tuna-compositor` | Smithay, the Wayland server, zbus, GIO, PipeWire, KMS | GTK, GdkPixbuf/Pango/Cairo, `tuna-shell-host`, `tuna-auth-prompt`, `tuna-osk` and every other process crate |
 | Shell clients | `tuna-shell-host`, `tuna-shell-gtk`, `tuna-greeter` | Wayland client, GTK, GIO, zbus, the wire protocol | Smithay, `wayland-server`, every process crate |
@@ -42,7 +42,7 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 
 No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
 
-Known violations are dated `[[exception]]` entries with a tracking issue. The only one is `tuna-wallpaper -> tuna-shell-control` ([#1366](https://github.com/tuna-os/tuna-desktop/issues/1366)): the wallpaper drop's background metadata lives in the wire-schema crate, the same shape as #784.
+Known violations are dated `[[exception]]` entries with a tracking issue; none is recorded.
 
 To change the layering:
 

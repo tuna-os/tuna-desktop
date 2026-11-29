@@ -291,7 +291,10 @@ carries on. G-BACKGROUND-BLUR: `ext_background_effect_manager_v1` offers
 blur, and a clear window whose surface is a blur region smooths the
 one-pixel stripes of a maximized window behind it (mean step between
 neighbouring pixels below 16) while beside it they stay sharp (above 128),
-from `background-blur.png`. G-SYNCOBJ: the nested session's software
+from `background-blur.png` (the rounded regions GTK 4.24 sends, at
+fractional scales and against GNOME 51 itself, are the `blur-parity`
+lane's: [Rounded background blur parity](#rounded-background-blur-parity)).
+G-SYNCOBJ: the nested session's software
 renderer has no timeline syncobjs, so the compositor logs Mutter's reason
 (`explicit sync disabled: …`, one of `meta-wayland-linux-drm-syncobj.c`'s
 messages) and no client finds `wp_linux_drm_syncobj_manager_v1`.
@@ -1830,6 +1833,50 @@ captures.
 `scripts/tuna-gnome-reference` captures GNOME 51 in, for comparison with
 `scripts/lib/tuna-parity-compare.py`. CI does not run it. The workflow and
 the states are in [pixel parity with GNOME 51](gnome-parity.md).
+
+## Rounded background blur parity
+
+The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`
+on the `arch-package` build: one Fedora 45 container
+([`tests/blur-reference`](../tests/blur-reference/Containerfile)) runs GNOME
+Shell 51 headless and the candidate compositor nested on Xvfb, each at
+1920×1200 and at scales 1, 1.25 and 1.5, with the same GTK 4.24 clients
+(`blur-client.py`): a maximized window of one-device-pixel black and white
+columns, and over it a clear 480×320 window whose box, 16 px inside it,
+has `border-radius: 32px` and `backdrop-filter: blur(24px)`. GTK sends
+that box as its `ext_background_effect_surface_v1` region: cairo's
+one-bit fill of the rounded rectangle, a rectangle per corner row. The
+gtk-shell lane cannot run this: Ubuntu 24.04's GTK 4.14 sends no region.
+
+GNOME's frames come from a screen cast of its monitor
+(`cast-shot.py`, Mutter's `RecordMonitor` through PipeWire), which reads
+the monitor's own framebuffer; `Shell.Screenshot` paints the stage again
+offscreen and is kept beside them as `gnome-<scale>-screenshot.png`.
+Tuna Desktop's are the Xvfb frame; its pointer sprite stays at the
+output's centre (no input reaches the nested window), so both captures
+skip a 40-logical-pixel box there. `scripts/lib/tuna-blur-parity.py`
+then writes `assertions.txt` and `report.json`, a pixel being unblurred
+when it and a neighbour show the stripes:
+
+- G-BACKGROUND-BLUR-ROUNDED-REGION: the region GTK sent (the frost
+  client's `WAYLAND_DEBUG` log) is the rounded box rebuilt with cairo, and
+  the compositor committed exactly it (the state file's `blur_region`).
+- G-BACKGROUND-BLUR-ROUNDED: every device pixel whose centre lies in the
+  region is blurred and none outside it, corner cut-outs included. Mutter
+  paints each region rectangle as a quad at its exact fractional position,
+  so a half-pixel edge (every odd logical pixel at 150%) starts at the
+  pixel whose centre it touches.
+- G-BACKGROUND-BLUR-ROUNDED-GNOME: GNOME 51 blurs the same pixels for the
+  same client, and at scale 1 to the same grey and grain (mean and
+  standard deviation within 1). At 125% and 150% GNOME 51.1 fills those
+  pixels from the wrong part of the frame (a gradient instead of the
+  stripes' grey, in the cast and the screenshot alike); the report records
+  it and the gate compares only the pixels.
+
+Each gate has `-125` and `-15` variants for the fractional scales. Run it
+locally on a build with `mkdir -p cand/usr/bin && cp
+target/debug/tuna-compositor cand/usr/bin/ && scripts/tuna-blur-parity
+--candidate cand`.
 
 ## Output hotplug storm
 

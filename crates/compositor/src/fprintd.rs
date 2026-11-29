@@ -94,21 +94,6 @@ pub fn effective_claim_name<'a>(user: &'a str, process_user: Option<&str>) -> &'
     }
 }
 
-/// Login name of the process owner, for [`effective_claim_name`].
-fn process_user() -> Option<String> {
-    // SAFETY: getpwuid returns a pointer into static storage, read at once.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() {
-            return None;
-        }
-        std::ffi::CStr::from_ptr((*pw).pw_name)
-            .to_str()
-            .ok()
-            .map(str::to_owned)
-    }
-}
-
 /// A unix bus endpoint: a filesystem socket path or a Linux abstract
 /// name (raw bytes — abstract names need not be UTF-8).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,7 +418,7 @@ impl Fprintd {
         let Some(device) = self.device_proxy(&path) else {
             return Capability::unavailable();
         };
-        let name = effective_claim_name(user, process_user().as_deref());
+        let name = effective_claim_name(user, crate::unlock::session_user().as_deref());
         let enrolled =
             zbus::block_on(device.call::<_, _, Vec<String>>("ListEnrolledFingers", &(name,)))
                 .unwrap_or_default();

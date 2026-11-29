@@ -1045,11 +1045,9 @@ fn run_helper() -> io::Result<bool> {
         return Err(invalid());
     };
     let uid = unsafe { libc::getuid() };
-    let account = unsafe { libc::getpwuid(uid) };
-    if account.is_null()
+    if crate::unlock::session_user().as_deref() != Some(user.as_str())
         || uid != unsafe { libc::geteuid() }
         || identity.uid != uid
-        || user.as_bytes() != unsafe { CStr::from_ptr((*account).pw_name) }.to_bytes()
         || !(1..=crate::pam_conversation::MAX_TOTAL.as_millis() as u64).contains(&budget_ms)
         || service.is_empty()
         || service.len() > 128

@@ -11,8 +11,8 @@ pub(super) fn picture_settings(
     shading: &str,
     primary: &str,
     secondary: &str,
-) -> Option<tuna_shell_control::background::PictureSettings> {
-    use tuna_shell_control::background::{PictureSettings, Placement, Shading};
+) -> Option<tuna_background::PictureSettings> {
+    use tuna_background::{PictureSettings, Placement, Shading};
     let color = |text: &str| {
         gtk4::gdk::RGBA::parse(text)
             .map(|rgb| {
@@ -34,13 +34,13 @@ pub(super) fn picture_settings(
 pub(super) fn append_metadata(
     mut text: String,
     lock_uri: &str,
-    desktop: tuna_shell_control::background::PictureSettings,
-    lock: tuna_shell_control::background::PictureSettings,
+    desktop: tuna_background::PictureSettings,
+    lock: tuna_background::PictureSettings,
 ) -> Result<String, serde_json::Error> {
     text.push_str(lock_uri);
     text.push('\n');
     text.push_str(&serde_json::to_string(
-        &tuna_shell_control::background::BackgroundMetadata {
+        &tuna_background::BackgroundMetadata {
             version: 1,
             desktop,
             lock,
@@ -122,7 +122,7 @@ pub(super) fn publish_drop(dir: &std::path::Path, text: &str) -> std::io::Result
 mod background_metadata_tests {
     use super::{append_metadata, picture_settings};
     use crate::logic::wallpaper_drop;
-    use tuna_shell_control::background::BackgroundMetadata;
+    use tuna_background::BackgroundMetadata;
 
     #[test]
     fn invalid_primary_or_secondary_never_suppresses_desktop_dark_or_lock_uri() {
@@ -187,7 +187,7 @@ mod wallpaper_settings_tests {
     use gio::prelude::*;
     use std::cell::Cell;
     use std::rc::Rc;
-    use tuna_shell_control::background::{BackgroundMetadata, Placement, Shading};
+    use tuna_background::{BackgroundMetadata, Placement, Shading};
 
     const BACKGROUND_KEYS: &str = r#"
     <key name="picture-options" enum="org.gnome.desktop.GDesktopBackgroundStyle"><default>'zoom'</default></key>

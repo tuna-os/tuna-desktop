@@ -216,13 +216,19 @@ class Session:
         self.gtk_alive = False
         self.pointer = (0, 0)
         self.keys_sent = []
+        # The main fixture's first listing: drawn at once, or first at the
+        # compositor's provisional 800x600 with no buffer, then placed at
+        # its own size ("late buffer", run 46216730804), or never drawn.
+        self.start = "drawn"
 
     # compositor model
     def scene(self):
         previews = [{"id": w["id"], "rect": [100 + 200 * n, 300, 180, 120]}
                     for n, w in enumerate(self.windows)] if self.overview else []
         layers = [BAR] + ([{"namespace": wm.MENU_NAMESPACE, "rect": LAYER}] if self.menu else [])
-        return {"windows": [dict(w) for w in self.windows], "focused": self.focused,
+        windows = [{**{k: v for k, v in w.items() if k != "unbuffered"},
+                    "buffer_rect": None if w.get("unbuffered") else w["rect"]} for w in self.windows]
+        return {"windows": windows, "focused": self.focused,
                 "minimized": sorted(self.minimized), "above": sorted(self.above), "outputs": [PRIMARY],
                 "layers": layers, "overview_open": self.overview, "overview_progress": 1 if self.overview else 0,
                 "previews": previews, "x11_ready": self.ready, "x11_display": ":0", "locked": False}
@@ -354,9 +360,15 @@ class Agent:
         s = self.s
         if action == "gates-start":
             s.gtk_alive = True
-            s.map(10, app_id=f"org.tuna.VmGates.n{args[1]}.main", rect=[300, 200, 560, 360])
-            return {"fixture": {"app_id": f"org.tuna.VmGates.n{args[1]}.main"}, "window": dict(s.window(10)),
-                    "scene": s.scene()}
+            app_id = f"org.tuna.VmGates.n{args[1]}.main"
+            if s.start == "drawn":
+                s.map(10, app_id=app_id, rect=[300, 200, 560, 360])
+            else:
+                s.map(10, app_id=app_id, rect=[240, 116, 800, 600], unbuffered=True)
+            started = {"fixture": {"app_id": app_id}, "window": wm.window_of(s.scene(), 10), "scene": s.scene()}
+            if s.start == "late buffer":
+                s.window(10).update(rect=[360, 236, 560, 360], unbuffered=False)
+            return started
         if action == "gates-state":
             return {"fixtures": {"main": {"alive": s.gtk_alive}}, "scene": s.scene()}
         if action in ("gates-stop", "wm-stop"):
@@ -481,6 +493,25 @@ class Run(unittest.TestCase):
                 records, _, _ = self.run_gates(old)
                 self.assertEqual(set(records), set(wm.GATES))
                 self.assertEqual({name for name, (ok, _) in records.items() if not ok}, failing, records)
+
+    def run_with_start(self, start):
+        session = Session()
+        session.start = start
+        records = {}
+        with tempfile.TemporaryDirectory() as out, simulated_time():
+            wm.run(Qmp(session), Agent(session), out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=None)
+        return records
+
+    def test_the_window_menu_baseline_is_the_drawn_window(self):
+        """Run 46216730804: gates-start listed the fixture at the compositor's
+        provisional [240, 116, 800, 600] before its first buffer; it was
+        drawn only at its own size, where Restore then put it back."""
+        records = self.run_with_start("late buffer")
+        self.assertTrue(records["V-WINDOW-MENU"][0], records["V-WINDOW-MENU"])
+        self.assertIn("[360, 236, 560, 360]", records["V-WINDOW-MENU"][1])
+        never = self.run_with_start("never drawn")
+        self.assertFalse(never["V-WINDOW-MENU"][0])
+        self.assertIn("first buffer", never["V-WINDOW-MENU"][1])
 
     def test_a_standing_critical_banner_leaves_the_window_menu_gate_alone(self):
         """Run 46218930518: a critical banner that never times out shows its

@@ -183,6 +183,17 @@ def window_of(scene, ident):
     return rows[0] if len(rows) == 1 else None
 
 
+def drawn(scene, ident):
+    """The window as drawn: in the model with its first buffer. The
+    compositor lists a toplevel from its creation at a provisional 800x600,
+    before any buffer, and places it at the client's own size on its first
+    buffered commit, as Mutter does; only that placed rectangle was ever
+    on screen (marlin-vm run 46216730804: [240, 116, 800, 600] with no
+    buffer, then [360, 236, 560, 360])."""
+    window = window_of(scene, ident)
+    return window if window is not None and window.get("buffer_rect") else None
+
+
 def cleanup_problems(during, after):
     """G-X11-CLEANUP on the installed session: while it ran, the session
     user owned an X socket and its display lock (the compositor reserves
@@ -299,8 +310,10 @@ class WmGates(Gates):
     # ---- V-WINDOW-MENU --------------------------------------------------
     def window_menu(self):
         started = self.guest("gates-start", "main", self.key)
-        ident, original = started["window"]["id"], started["window"]["rect"]
-        value = self.wait(lambda v: v["scene"]["focused"] == ident, 10, "the GTK window never took focus")
+        ident = started["window"]["id"]
+        value = self.wait(lambda v: v["scene"]["focused"] == ident and drawn(v["scene"], ident) is not None, 10,
+                          "the GTK window never took focus with its first buffer drawn")
+        original = drawn(value["scene"], ident)["rect"]
         area = work_area(value["scene"])
 
         def right_click():

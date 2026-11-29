@@ -80,6 +80,7 @@ existing crate `README.md` files describe their purpose and dependencies.
 ```
 tuna-desktop/
 ├── crates/
+│   ├── background/           # tuna-background: GNOME background placement/shading settings
 │   ├── backlight/            # tuna-backlight: bounded backlight/owned-connector reads
 │   ├── compositor/           # tuna-compositor and tuna-session binaries (Smithay)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity

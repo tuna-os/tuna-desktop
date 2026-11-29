@@ -67,7 +67,7 @@ import sys
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
-    "portal-security", "remote-security", "niri-parity", "arch-package",
+    "portal-security", "remote-security", "niri-parity", "blur-parity", "arch-package",
     "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
@@ -101,10 +101,11 @@ NEEDS = {
     "portal-security": ["arch-package"],
     "remote-security": ["arch-package"],
     "niri-parity": ["arch-package"],
+    "blur-parity": ["arch-package"],
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security"],
+                      "remote-security", "blur-parity"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -144,6 +145,11 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
+    # The background blur's GTK 4.24 rounded regions and fractional scales
+    # run only in blur-parity's Fedora container (the gtk-shell lane's
+    # GTK 4.14 sends no ext-background-effect region).
+    ("crates/compositor/src/background_blur.rs", ["blur-parity"]),
+    ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -341,6 +347,9 @@ OWNED = [
     ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security"]),
     ("scripts/tuna-niri-*", ["niri-parity"]),
     ("tests/niri-reference/*", ["niri-parity"]),
+    ("scripts/tuna-blur-parity", ["blur-parity"]),
+    ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
+    ("tests/blur-reference/*", ["blur-parity"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),

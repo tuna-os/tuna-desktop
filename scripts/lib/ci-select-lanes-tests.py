@@ -88,6 +88,11 @@ class Selection(unittest.TestCase):
         # lanes still run; the workspace manifest still runs every lane.
         self.assertIn("gtk-shell", pr(".crate-boundaries.toml", "crates/output/Cargo.toml"))
         self.assertEqual(pr(".crate-boundaries.toml", "Cargo.toml"), m.LANES)
+        # #1366: the wallpaper drop's background record is shell and
+        # compositor runtime code, so it runs the core lanes like any crate.
+        for path in ("crates/background/Cargo.toml", "crates/background/src/lib.rs"):
+            lanes = pr(path)
+            self.assertTrue(set(m.CORE) <= set(lanes), (path, lanes))
 
     def test_code_runs_gtk_shell_and_a_rotating_slice_with_producers(self):
         seen = set()
@@ -156,7 +161,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("docs/parity-ledger.md"),
                          ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech",
-                          "remote-security", "arch-package", "marlin-vm", "parity-ledger"])
+                          "remote-security", "blur-parity", "arch-package", "marlin-vm",
+                          "parity-ledger"])
+        # The rounded-blur parity harness and the blur code it alone covers.
+        for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
+                     "tests/blur-reference/blur.js"):
+            self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
+        self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
+        self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.
@@ -711,7 +723,7 @@ jobs:
             return m.workflow_lanes(base, base[:steps] + "\n    env:\n      X: '1'" + base[steps:])
         self.assertEqual(lanes("arch-package"),
                          {"arch-package", "portal-security", "remote-security", "niri-parity",
-                          "marlin-image", "marlin-vm", "parity-ledger"})
+                          "blur-parity", "marlin-image", "marlin-vm", "parity-ledger"})
         self.assertEqual(lanes("check"), {"parity-ledger"})
         self.assertEqual(lanes("ci-gate"), set())
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.

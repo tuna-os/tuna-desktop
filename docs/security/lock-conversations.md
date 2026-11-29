@@ -54,6 +54,18 @@ GDM 51 fixture (relay and completion, selection, cancellation and its reset,
 the shared channel, and a real `pam_faillock` stack); VM gate
 `V-LOCK-FAILLOCK` against GDM itself.
 
+GDM verifies only the session's own user: an attempt for any other name
+takes the private helper. The session user is the real uid's login name,
+read with the reentrant `getpwuid_r` (`unlock::session_user`), since the
+password and fingerprint owner threads and the runtime look it up at once.
+`getpwuid` shares one static record per process, so a lookup on another
+thread could rewrite it while it was being read. In coverage run 46218930536
+an owner thread read a name other than the attempt's this way, sent the
+attempt to the private helper, and failed
+`dismissing_the_lock_dialog_cancels_gdm_verification` with `no challenge:
+Disconnected` 11 ms in. That is too early for the fixture's `Reset`, which
+comes 500 ms after the cancel.
+
 ### Consecutive refusals (run 46198922339)
 
 `V-LOCK-FAILLOCK` once recorded `[True, False, True]` for its three wrong

@@ -28,7 +28,7 @@
 use std::sync::{Arc, Mutex};
 
 use smithay::backend::renderer::gles::{ffi, Capability, GlesError, GlesFrame};
-use smithay::utils::{Physical, Rectangle};
+use smithay::utils::{Logical, Physical, Rectangle};
 
 pub(crate) type PhysicalRect = Rectangle<i32, Physical>;
 
@@ -76,6 +76,38 @@ fn sample_area(rects: &[PhysicalRect], radius: f32) -> Option<PhysicalRect> {
 /// `calculate_blur_sample_padding`: how far past the region the blur reads.
 pub(crate) fn sample_padding(radius: f32) -> i32 {
     (radius * 2.0).ceil() as i32
+}
+
+/// A blur region edge at frame position `v`, in whole pixels. Mutter
+/// paints each region rectangle as a quad at its exact, possibly
+/// fractional, framebuffer position (`add_blur_rectangle`), and GL fills
+/// the pixels whose centres lie inside it: a centre on the leading edge
+/// is in, one on the trailing edge out. Rounding instead would move every
+/// edge that falls on a half pixel (every other logical pixel at 150%,
+/// every fourth at 125%) one pixel on.
+fn pixel_edge(v: f64) -> i32 {
+    (v - 0.5).ceil() as i32
+}
+
+/// The surface-local blur region `rects` in frame pixels, for a surface
+/// drawn at `geometry` with `sx` × `sy` frame pixels per logical pixel,
+/// clipped to it: the pixels Mutter's quads cover ([`pixel_edge`]).
+pub(crate) fn frame_rects(
+    rects: &[Rectangle<i32, Logical>],
+    geometry: PhysicalRect,
+    sx: f64,
+    sy: f64,
+) -> Vec<PhysicalRect> {
+    let x = |v: i32| pixel_edge(f64::from(geometry.loc.x) + f64::from(v) * sx);
+    let y = |v: i32| pixel_edge(f64::from(geometry.loc.y) + f64::from(v) * sy);
+    rects
+        .iter()
+        .filter_map(|r| {
+            let (x0, y0) = (x(r.loc.x), y(r.loc.y));
+            let (x1, y1) = (x(r.loc.x + r.size.w), y(r.loc.y + r.size.h));
+            Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(geometry)
+        })
+        .collect()
 }
 
 /// `clutter_blur_calculate_downscale_factor`, Firefox's rule.
@@ -828,6 +860,45 @@ mod tests {
         let blur = behind(vec![rect(100, 100, 50, 20), rect(100, 200, 10, 10)], 24.0);
         assert_eq!(blur.sample(), Some(rect(52, 52, 146, 206)));
         assert_eq!(behind(Vec::new(), 24.0).sample(), None);
+    }
+
+    #[test]
+    fn region_edges_cover_the_pixels_whose_centres_mutters_quads_hold() {
+        let logical = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+        // GTK 4.24's rounded region is a rectangle per corner row. At
+        // 125% row 42 starts at 52.5, on the centre of pixel 52, so the
+        // pixel is row 42's (rounding gave it to the narrower row 41),
+        // and x 38 at 47.5 starts at pixel 47.
+        let window = rect(0, 0, 600, 400);
+        assert_eq!(
+            frame_rects(
+                &[logical(43, 41, 394, 1), logical(38, 42, 404, 1)],
+                window,
+                1.25,
+                1.25
+            ),
+            vec![rect(54, 51, 492, 1), rect(47, 52, 505, 2)],
+        );
+        // At 150% every odd edge is a half pixel.
+        assert_eq!(
+            frame_rects(
+                &[logical(43, 16, 394, 1)],
+                rect(600, 384, 720, 480),
+                1.5,
+                1.5
+            ),
+            vec![rect(664, 408, 591, 1)],
+        );
+        // Integer scales are unchanged, and the window clips.
+        assert_eq!(
+            frame_rects(
+                &[logical(-10, 16, 500, 288)],
+                rect(720, 456, 480, 320),
+                1.0,
+                1.0
+            ),
+            vec![rect(720, 472, 480, 288)],
+        );
     }
 
     #[test]

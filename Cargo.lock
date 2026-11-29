@@ -4162,6 +4162,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-background"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tuna-backlight"
 version = "0.1.0"
 dependencies = [
@@ -4197,6 +4206,7 @@ dependencies = [
  "signal-hook",
  "smithay",
  "tempfile",
+ "tuna-background",
  "tuna-gdm",
  "tuna-magnifier",
  "tuna-output",
@@ -4311,6 +4321,7 @@ dependencies = [
  "svgtypes",
  "tempfile",
  "tuna-auth-prompt",
+ "tuna-background",
  "tuna-backlight",
  "tuna-magnifier",
  "tuna-osk",
@@ -4354,7 +4365,7 @@ dependencies = [
  "image",
  "jxl-oxide",
  "libc",
- "tuna-shell-control",
+ "tuna-background",
 ]
 
 [[package]]
