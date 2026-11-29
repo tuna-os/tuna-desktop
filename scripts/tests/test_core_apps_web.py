@@ -315,6 +315,33 @@ class RowsHolding(unittest.TestCase):
         self.assertEqual([n['path'] for n in _rows_holding(tree, 'Tokyo', 'Japan')], [[0, 1, 0]])
 
 
+class ShareSummary(unittest.TestCase):
+    """Maps titles a place filled from OSM tags by the session language's
+    name, so the share summary may read "Tour Eiffel"; it is bound by its
+    coordinates and the place view's own title, not an English string."""
+
+    SUMMARY = 'Tour Eiffel\n5, Avenue Anatole France, 75007, Paris\n48.85826, 2.29450'
+
+    def tree(self, view_title, summary=SUMMARY):
+        return {'nodes': [node('Maps', 'frame', [0]), node(view_title, 'label', [0, 1, 0]),
+                          node('Open Location', 'dialog', [0, 2]), node(summary, 'label', [0, 2, 0, 0]),
+                          node('https://openstreetmap.org/way/5013364', 'label', [0, 2, 0, 1])]}
+
+    def test_native_name_summary_of_the_shown_place(self):
+        from core_apps_web import _share_summary
+        self.assertEqual(_share_summary(self.tree('Tour Eiffel'))['path'], [0, 2, 0, 0])
+
+    def test_summary_naming_another_place_fails(self):
+        from core_apps_web import _share_summary
+        with self.assertRaises(RuntimeError):
+            _share_summary(self.tree('Eiffel Tower'))
+
+    def test_summary_elsewhere_fails(self):
+        from core_apps_web import _share_summary
+        with self.assertRaises(RuntimeError):
+            _share_summary(self.tree('Tour Eiffel', 'Tour Eiffel\nParis\n40.68931, -74.04454'))
+
+
 class AlarmMinuteCommit(unittest.TestCase):
     """Clocks saves the Minutes spin button's adjustment value, which typed
     text reaches only when focus leaves the field."""

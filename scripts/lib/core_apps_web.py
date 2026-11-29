@@ -551,6 +551,36 @@ def _place_view(desktop, actor, label):
                         for n in nodes(row)) and "Eiffel Tower" in words(row), timeout=180)
 
 
+def _share_summary(share):
+    """Maps' share summary for the place its view shows.
+
+    The summary is the place's title, details and coordinates
+    (sendToDialog.js _getSummary: formatter.title, details,
+    coordinatesDescription). The title is the place's name, which once
+    Overpass has filled the OSM tags is chosen from them for the session
+    language (place.js name → osmNames.getNameForLanguageAndCountry), so
+    it is the native "Tour Eiffel" without an English locale, not the
+    geocoder's "Eiffel Tower" (run 46258341658). It is bound by its
+    coordinates and by the same title in the place view behind the dialog.
+    """
+    def text(node):
+        return node.get("text") or node.get("name") or ""
+
+    def located(node):
+        lines = text(node).split("\n")
+        found = re.fullmatch(r"(-?\d+\.\d+), (-?\d+\.\d+)", lines[-1])
+        return (node.get("role") == "label" and len(lines) >= 2 and found is not None
+                and abs(float(found[1]) - 48.85837) < .01 and abs(float(found[2]) - 2.29448) < .01)
+
+    summary = unique(share, located, "rendered geographic share summary")
+    title = text(summary).split("\n")[0]
+    dialogs = [n for n in nodes(share) if n.get("role") == "dialog" and summary["path"][:len(n["path"])] == n["path"]]
+    require(len(dialogs) == 1, "Maps share summary is not inside one share dialog")
+    require(any(n.get("role") == "label" and text(n) == title and n["path"][:len(dialogs[0]["path"])] != dialogs[0]["path"]
+                for n in nodes(share)), "Maps share summary names a place other than the shown place view")
+    return summary
+
+
 def _maps(desktop, settings, endpoint):
     actor = desktop.start("org.gnome.Maps", "Maps")
     evidence = {"named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
@@ -569,8 +599,7 @@ def _maps(desktop, settings, endpoint):
     old_clipboard = desktop.clipboard()
     press(desktop, actor, ("Share Location", "Share location"))
     share = desktop.observe("maps-real-share-content", actor)
-    summary = unique(share, lambda n: n.get("role") == "label" and "Eiffel Tower" in (n.get("text") or n.get("name", ""))
-                     and "\n" in (n.get("text") or n.get("name", "")), "rendered geographic share summary")
+    summary = _share_summary(share)
     # GTK 4.24 also exposes the markup anchor as a link child of this label;
     # the label's own text is the rendered URI.
     link = unique(share, lambda n: n.get("role") == "label" and
