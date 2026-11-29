@@ -733,7 +733,12 @@ def _weather(desktop, settings):
     replace_field(desktop, maps, "Eiffel Tower")
     places = desktop.await_state("weather-handoff-real-map-place", lambda: desktop.tree(maps),
                                  lambda row: bool(_eiffel_tower_rows(row)), timeout=30)
-    place = unique(places, lambda n: n in _eiffel_tower_rows(places), "actual geographic handoff place")
+    # Maps lists the stored places matching the query before the
+    # geocoder's (placeEntry.js updateResults), and the Maps journey
+    # stored the Paris Eiffel Tower it viewed (placeStore.addPlace): the
+    # geocoder lists it again below, with other Paris "Eiffel Tower"s
+    # (run 46295257436: three rows). The first is the stored place.
+    place = _eiffel_tower_rows(places)[0]
     desktop.click_path(maps, place["path"])
     _place_view(desktop, maps, "weather-handoff-place-view")
     press(desktop, maps, ("Share Location", "Share location"))

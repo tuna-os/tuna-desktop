@@ -872,7 +872,11 @@ cstate '.layers | any(.namespace == "tuna-greeter")' 120 || fail G-GREETER-READY
 await_greeter "" 10 || fail G-GREETER-READY "no tuna-greeter child of the compositor"
 for _ in $(seq 1 50); do grep -q ' READY=1$' "$NOTIFY_LOG" && break; sleep 0.1; done
 grep -q ' READY=1$' "$NOTIFY_LOG" || fail G-GREETER-READY "no READY=1 on NOTIFY_SOCKET after the greeter mapped"
-grep -qFx "tuna-compositor: greeter mapped; READY=1" "$LOG" ||
+# Not a whole-line match: Rust's stderr is unbuffered, so the greeter's
+# formatted lines reach the shared log in several writes, and the
+# compositor's line can land inside one ("tuna-greeter: tuna-compositor:
+# greeter mapped; READY=1", orca-speech run 46295257436).
+grep -qE "tuna-compositor: greeter mapped; READY=1$" "$LOG" ||
     fail G-GREETER-READY "READY=1 was not sent for the mapped greeter"
 gwait 0 "$(call OpenSession)" 20 || fail G-GREETER-READY "the greeter never asked GDM for its channel"
 gwait 0 '.kind == "connect"' 20 || fail G-GREETER-READY "the greeter never connected to GDM's session server"

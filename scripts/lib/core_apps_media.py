@@ -614,9 +614,18 @@ def _camera(d):
     before_service_loss = _camera_inventory(d)
     stopped = d.guest("media", "camera-service", mode="stop")
     try:
-        no_stream = d.await_state("camera-real-pipewire-loss", lambda: d.tree(actor),
-            lambda t: not any(n["name"] == "Take Picture" and n["sensitive"] for n in _nodes(t)),
-            timeout=30)
+        # Snapshot 51 keeps its camera page, shutter included, when the
+        # stream fails: aperture's viewfinder goes to Error and camera.rs
+        # update_state toasts "Could not play camera stream" (an AdwToast,
+        # five seconds). A press then reaches aperture's take_picture,
+        # which refuses outside Ready (viewfinder.rs CaptureError::NotReady):
+        # window.rs toasts "Could not take picture", and the shutter it
+        # disabled before the attempt stays disabled, as it is re-enabled
+        # only once a picture is stored (camera.rs take_picture).
+        no_stream = _wait_text(d, actor, "camera-real-pipewire-loss", "Could not play camera stream", timeout=30)
+        _button(d, actor, "Take Picture")
+        refused = d.await_state("camera-pipewire-loss-shutter-refused", lambda: d.tree(actor),
+            lambda t: not any(n["name"] == "Take Picture" and n["sensitive"] for n in _nodes(t)), timeout=30)
         no_output = _camera_inventory(d)
         _require(no_output == before_service_loss, "unavailable PipeWire produced unexpected camera output")
     finally:
@@ -624,7 +633,7 @@ def _camera(d):
     actor = d.restart(actor, "Camera")
     _wait_text(d, actor, "camera-pipewire-restored", "Take Picture", timeout=30)
     evidence["service_loss"] = {"baseline": service_baseline, "stop": stopped,
-        "native_no_stream": no_stream, "output_inventory": no_output,
+        "native_no_stream": no_stream, "shutter_refused": refused, "output_inventory": no_output,
         "restore": service_restore, "native_consumer": _camera_shot(d, actor, "pipewire-restored")}
     evidence["ime"] = _no_editable_interface(
         d, actor, "Snapshot camera interface has picture/video/QR mode, shutter, camera choice "

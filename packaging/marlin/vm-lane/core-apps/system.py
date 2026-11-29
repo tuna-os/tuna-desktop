@@ -340,14 +340,21 @@ def _disk_policy(context, arguments):
     disk = _block(context)
     action = "org.freedesktop.udisks2.modify-device"
     policy = context.user(["pkaction", "--action-id", action, "--verbose"]).stdout
+    # Exit codes and messages: polkit's pkcheck.c (0 authorized; 1 "Not
+    # authorized."; 2 for an auth_admin challenge without -u). No
+    # --detail: polkitd refuses details from callers other than uid 0 or
+    # the action's owner ("Only trusted callers ... can use
+    # CheckAuthorization() and pass details",
+    # polkitbackendinteractiveauthority.c), and pkcheck exits 127.
+    denials = {1: "Not authorized.", 2: "Authorization requires authentication and -u wasn't passed."}
     def check(subject, run, caller_uid):
         observed_uid = run(["id", "--user"]).stdout.strip()
         _require(observed_uid == str(caller_uid) == str(subject["uid"]),
                  "Polkit checker must run as the actual unprivileged subject UID")
         process = str(subject["pid"]) + "," + str(subject["start_ticks"]) + "," + str(subject["uid"])
-        result = run(["pkcheck", "--action-id", action, "--process", process, "--detail", "device", disk["device"]], check=False)
-        _require(result.returncode in (0, 1)
-                 and result.stderr.strip() in ("", "Not authorized."),
+        result = run(["pkcheck", "--action-id", action, "--process", process], check=False)
+        _require((result.returncode == 0 and result.stderr.strip() == "")
+                 or denials.get(result.returncode) == result.stderr.strip(),
                  "Polkit backend/query error is not an operation denial")
         return {"subject": subject, "caller_uid": int(observed_uid), "returncode": result.returncode,
                 "stdout": result.stdout, "stderr": result.stderr}
@@ -366,7 +373,10 @@ def _disk_policy(context, arguments):
         def negative_run(argv, **options):
             return context.command(["runuser", "-u", negative_owner.pw_name, "--"] + argv, **options)
         negative = check(negative_subject, negative_run, 65534)
-        _require(negative["returncode"] == 1, "real inactive-session process unexpectedly authorized for removable-device modification")
+        # udisks2's modify-device is auth_admin for any and inactive
+        # subjects: a denial, or a challenge only an administrator answers.
+        _require(negative["returncode"] in denials,
+                 "real inactive-session process unexpectedly authorized for removable-device modification")
     finally:
         context.command(["systemctl", "stop", _unit(context, "disk-policy")])
     receipt = {"action": action, "policy": policy, "positive": positive, "inactive_subject_denied": negative, "app_package": package,

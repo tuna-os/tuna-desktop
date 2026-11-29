@@ -682,9 +682,12 @@ class Desktop(NativeDesktop):
             x, y, width, height = window['rect']
             if width <= 0 or height <= 0:
                 raise RuntimeError('original app is not visibly selectable')
-            # Actual Alt+Tab cycles, bounded by the current real mapped set.
-            for _ in range(len(state['windows'])):
-                self.keys('alt', 'tab')
+            # A tapped Alt+Tab only alternates between the two most recent
+            # apps (altTab.js: releasing Alt selects the entry Tab reached),
+            # so run 46295257436 never reached Settings behind Weather and
+            # Maps. Each attempt holds Alt and steps one entry further.
+            for steps in range(1, len(state['windows']) + 1):
+                self._switch(steps)
                 state = self.state()
                 if state['focused'] == actor['window_id']:
                     break
@@ -697,6 +700,21 @@ class Desktop(NativeDesktop):
         self.await_state('selected-app-observable', lambda: {'nodes': len(self.tree(actor)['nodes'])},
                          lambda value: value['nodes'] > 0)
         return state
+
+    def _switch(self, steps):
+        """Hold Alt, press Tab `steps` times, release Alt."""
+        self.state()
+        def key(name, down):
+            self.qmp.cmd('input-send-event', events=[{'type': 'key', 'data': {
+                'down': down, 'key': {'type': 'qcode', 'data': name}}}])
+            time.sleep(0.05)
+        key('alt', True)
+        try:
+            for _ in range(steps):
+                key('tab', True)
+                key('tab', False)
+        finally:
+            key('alt', False)
 
     def clipboard(self, mime='text/plain;charset=utf-8'):
         return self.guest('desktop', 'clipboard', mime=mime)
@@ -1048,7 +1066,12 @@ class Desktop(NativeDesktop):
         self._pointer_to(x + width / 2, y + height + 24)
         time.sleep(0.1)
         held = self._pointer_to(x + width / 2, y + height / 2)
-        body = '\u201c' + self._window(actor, refused)['title'] + '\u201d is ready'
+        # The compositor state carries no titles; GTK names the window's
+        # accessible frame with its title (gtk_window_set_title).
+        frames = [node for node in self.tree(actor)['nodes'] if node['object_path'] == actor.get('a11y_scope')]
+        if len(frames) != 1 or not frames[0]['name']:
+            raise RuntimeError(app_name + ' window title unavailable from its accessible frame')
+        body = '\u201c' + frames[0]['name'] + '\u201d is ready'
         shell = self.shell_actor()
         def banner(tree):
             shown = [node for node in tree['nodes'] if node['showing'] and any(

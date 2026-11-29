@@ -155,9 +155,10 @@ class WindowAttention(unittest.TestCase):
         return desktop, moves
 
     def state(self, focused, flagged, banner=True):
+        # As the compositor writes them: no titles.
         return {'focused': focused, 'windows': [
-            {'id': 1, 'title': 'Calendar', 'demands_attention': flagged},
-            {'id': 2, 'title': 'Files', 'demands_attention': False}],
+            {'id': 1, 'demands_attention': flagged},
+            {'id': 2, 'demands_attention': False}],
             'layers': [{'namespace': 'tuna-shell-banners', 'rect': [440, 40, 400, 100]}] if banner else []}
 
     def banner(self):
@@ -170,9 +171,10 @@ class WindowAttention(unittest.TestCase):
     def test_the_refused_window_is_activated_from_its_banner(self):
         desktop, moves = self.desktop(
             [self.state(2, True), self.state(2, True), self.state(1, False, banner=False)],
-            [self.banner(), {'nodes': []}])
+            [{'nodes': [{'object_path': '/calendar', 'name': 'Calendar'}]}, self.banner(), {'nodes': []}])
         with mock.patch.object(core_apps.time, 'sleep'):
-            result = desktop.attention({'window_id': 1}, 'Calendar', {'window_id': 2, 'search_name': 'Files'})
+            result = desktop.attention({'window_id': 1, 'a11y_scope': '/calendar'}, 'Calendar',
+                                       {'window_id': 2, 'search_name': 'Files'})
         self.assertEqual(result['body'], self.BODY)
         self.assertEqual(result['focused']['focused'], 1)
         points = [(events[0]['data']['value'], events[1]['data']['value'])
