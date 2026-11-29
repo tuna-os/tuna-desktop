@@ -92,7 +92,7 @@ def _isolate_preedit_ink(crop):
     composition, while a border underlines whitespace. Caret columns
     hugging the composition edge are excluded so a caret merged with
     the last glyph cannot corrupt the OCR read, and the region is
-    doubled to tesseract's operating envelope for small CJK. Caret-only
+    tripled into tesseract's operating envelope for small CJK. Caret-only
     rows (at most two adjacent dark pixels top or bottom) are trimmed
     so blink frames isolate identically, and a white quiet zone is added
     for the line finder. Returns None when no composition underline is
@@ -238,7 +238,9 @@ def _isolate_preedit_ink(crop):
         # line finder expects: smooth upscalers smear the composition
         # underline into neighboring glyph bottoms at this size and
         # tesseract misreads the merge (round-1004 Fonts ev20: 你妇).
-        region = region.resize((region.width * 2, region.height * 2), Image.NEAREST)
+        # Doubling still left Papers' 13 px 好 reading as 妇 (run
+        # 46216224335); tripled, every retained capture reads exactly.
+        region = region.resize((region.width * 3, region.height * 3), Image.NEAREST)
         region = region.filter(ImageFilter.GaussianBlur(1))
         return ImageOps.expand(region.convert('L'), border=10, fill='white')
     except Exception:

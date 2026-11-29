@@ -881,8 +881,8 @@ class PreeditInkIsolation(unittest.TestCase):
         # The 60..140 underline span locates the text; the icon at the
         # left edge and the empty right side stay out of the ink, with
         # a white quiet zone added for the line finder. The region is
-        # doubled for tesseract's small-CJK operating envelope.
-        self.assertEqual(isolated.size, (182, 60))
+        # tripled for tesseract's small-CJK operating envelope.
+        self.assertEqual(isolated.size, (263, 80))
 
     def test_blink_caret_frame_isolates_compatibly(self):
         blink = core_apps._isolate_preedit_ink(self.entry(60, 80, caret=True))
@@ -890,7 +890,7 @@ class PreeditInkIsolation(unittest.TestCase):
         # The edge caret is not composition ink: the blink frame isolates
         # byte-identically to the caretless one, so the OCR read cannot
         # depend on the blink phase. Origin and scale stay put throughout.
-        self.assertEqual(blink.size, (182, 60))
+        self.assertEqual(blink.size, (263, 80))
         plain = core_apps._isolate_preedit_ink(self.entry(60, 80))
         self.assertEqual(list(blink.getdata()), list(plain.getdata()))
 
@@ -911,7 +911,7 @@ class PreeditInkIsolation(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((2, 2, 197, 33), outline=(93, 157, 233), width=2)
         ringed = core_apps._isolate_preedit_ink(image)
         self.assertIsNotNone(ringed)
-        self.assertEqual(ringed.size, (182, 60))
+        self.assertEqual(ringed.size, (263, 80))
         self.assertEqual(list(ringed.getdata()), list(core_apps._isolate_preedit_ink(self.entry(60, 80)).getdata()))
 
     def test_dark_theme_field_isolates_like_light(self):
