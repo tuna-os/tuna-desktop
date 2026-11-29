@@ -424,6 +424,8 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
+    # Runs when drm-smoke is selected (its `if`).
+    "colour-native": "drm-smoke",
 }
 # Jobs that run on every pull request regardless of selection.
 WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate"}
