@@ -124,6 +124,33 @@ class DiscoverBinding(unittest.TestCase):
         actor = guest.desktop('discover', {'app_id': APP_ID, 'window_id': WINDOW_ID}, context)
         self.assertEqual(actor['a11y_scope'], '/org/app/confirm')
 
+    def test_unfocused_window_scopes_its_frame_over_an_in_window_dialog(self):
+        # Calendar's import consent is an AdwDialog inside its window: with
+        # the window unfocused nothing is active and both read as showing.
+        pid = self.peer()
+        state = live_state(pid)
+        state['focused'] = None
+        context = FakeContext({'pid': pid, 'uid': os.getuid(), 'session_bus': ':1.9'}, state)
+        context.nodes = [{'role': 'frame', 'showing': True, 'active': False, 'path': [0],
+                          'object_path': '/org/app/window'},
+                         {'role': 'dialog', 'showing': True, 'active': False, 'path': [0, 0, 2],
+                          'object_path': '/org/app/import'}]
+        actor = guest.desktop('discover', {'app_id': APP_ID, 'window_id': WINDOW_ID}, context)
+        self.assertEqual(actor['a11y_scope'], '/org/app/window')
+        self.assertFalse(actor['initially_focused'])
+
+    def test_unfocused_separate_toplevels_stay_ambiguous(self):
+        pid = self.peer()
+        state = live_state(pid)
+        state['focused'] = None
+        context = FakeContext({'pid': pid, 'uid': os.getuid(), 'session_bus': ':1.9'}, state)
+        context.nodes = [{'role': 'frame', 'showing': True, 'active': False, 'path': [0],
+                          'object_path': '/org/app/window'},
+                         {'role': 'dialog', 'showing': True, 'active': False, 'path': [1],
+                          'object_path': '/org/app/other'}]
+        with self.assertRaises(RuntimeError):
+            guest.desktop('discover', {'app_id': APP_ID, 'window_id': WINDOW_ID}, context)
+
 
 if __name__ == '__main__':
     unittest.main()

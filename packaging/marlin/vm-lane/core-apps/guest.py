@@ -200,8 +200,16 @@ def desktop(operation, arguments, context):
         frames = [node for node in tree['nodes'] if node['role'] in roles
                   and node['showing'] and node['active']]
         if not frames:
-            frames = [node for node in tree['nodes'] if node['role'] in roles
-                      and node['showing']]
+            # Without focus no frame is active, and an in-window dialog
+            # reads as showing within its window's frame: libadwaita's
+            # AdwDialog (role dialog, adw-dialog.c class_init) is a child
+            # widget of its window, never a GtkWindow, so never active.
+            # Calendar shows its import consent as one
+            # (gcal-window.c gcal_window_import_files → adw_dialog_present).
+            # The window's own frame scopes it.
+            shown = [node for node in tree['nodes'] if node['role'] in roles and node['showing']]
+            frames = [node for node in shown if not any(
+                other is not node and node['path'][:len(other['path'])] == other['path'] for other in shown)]
         if len(frames) != 1:
             raise RuntimeError('actual selected app accessibility frame not unique')
         actor['a11y_scope'] = frames[0]['object_path']
