@@ -2299,7 +2299,11 @@ impl WindowManager {
     /// opened, drawing 1280x1280 while its rect stayed the 600x600 it was
     /// configured). Only a change of the committed size counts, once the
     /// client has acked the size it was last told; an interactive resize
-    /// owns its window's size until it ends.
+    /// owns its window's size until it ends. "Last told" is the configure
+    /// sent, not the adopted geometry: comparing against the geometry
+    /// froze a window at the first size it adopted, and Papers' window
+    /// stayed a 1280x1280 rect after its client drew 600x600 again (run
+    /// 46196257385).
     fn adopt_client_sizes(&mut self) {
         let resizing = match self.grab {
             Some(PointerGrab::Resize { id, .. }) => Some(id),
@@ -2318,7 +2322,8 @@ impl WindowManager {
                 || window.layout != WindowLayout::Floating
                 || resizing == Some(*id)
                 || committed == window.geometry.size
-                || toplevel.current_state().size != Some(window.geometry.size)
+                || toplevel.current_state().size
+                    != toplevel.with_pending_state(|pending| pending.size)
             {
                 continue;
             }

@@ -8359,4 +8359,22 @@ mod client_resize {
         f.manager.reconcile(&mut f.comp.state);
         assert_eq!(size(&f, f.id_a), (500, 400));
     }
+
+    #[test]
+    fn a_client_that_resizes_itself_again_keeps_getting_what_it_drew() {
+        // Run 46196257385: Papers grew to 1280x1280 for a document, then
+        // drew 600x600 again; its rect stayed the first adopted size.
+        let mut f = two_windows();
+        for drawn in [(800, 600), (1000, 700), (800, 600), (900, 650)] {
+            draw(
+                &mut f.comp,
+                &f.conn_a,
+                &mut f.queue_a,
+                &mut f.client_a,
+                drawn,
+            );
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(size(&f, f.id_a), drawn);
+        }
+    }
 }
