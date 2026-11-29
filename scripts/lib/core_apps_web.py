@@ -530,6 +530,20 @@ def _eiffel_tower_rows(observation):
     return _rows_holding(observation, "Eiffel Tower", "Paris")
 
 
+def _place_view(desktop, actor, label):
+    """Wait for Maps' place view of the chosen result to finish loading.
+
+    The view shows a spinner instead of its title and buttons until
+    Overpass answers for the OSM object (placeView.js: loading until
+    populatePlace → _onOverpass → _populate), so Share Location exists
+    only then (run 46216224335: pressed while the spinner showed, and the
+    search entry's own "Eiffel Tower" passed for the place content).
+    """
+    return desktop.await_state(label, lambda: desktop.observe(label, actor),
+        lambda row: any(n.get("name") in ("Share Location", "Share location") and n.get("sensitive")
+                        for n in nodes(row)) and "Eiffel Tower" in words(row), timeout=30)
+
+
 def _maps(desktop, settings, endpoint):
     actor = desktop.start("org.gnome.Maps", "Maps")
     evidence = {"named_location_source": "official-geoclue-static-NewYork-not-physical-GPS"}
@@ -544,7 +558,7 @@ def _maps(desktop, settings, endpoint):
                                   lambda row: bool(_eiffel_tower_rows(row)), timeout=30)
     result = unique(results, lambda n: n in _eiffel_tower_rows(results), "network geocoded Eiffel Tower result")
     desktop.click_path(actor, result["path"])
-    evidence["search"] = content(desktop, actor, "maps-real-geographic-content", "Eiffel Tower", timeout=30)
+    evidence["search"] = _place_view(desktop, actor, "maps-real-geographic-content")
     old_clipboard = desktop.clipboard()
     press(desktop, actor, ("Share Location", "Share location"))
     share = desktop.observe("maps-real-share-content", actor)
@@ -653,6 +667,7 @@ def _weather(desktop, settings):
                                  lambda row: bool(_eiffel_tower_rows(row)), timeout=30)
     place = unique(places, lambda n: n in _eiffel_tower_rows(places), "actual geographic handoff place")
     desktop.click_path(maps, place["path"])
+    _place_view(desktop, maps, "weather-handoff-place-view")
     press(desktop, maps, ("Share Location", "Share location"))
     # Maps' share dialog row is a nameless ListBoxRow drawing this label
     # (send-to-dialog.blp weatherRow).
