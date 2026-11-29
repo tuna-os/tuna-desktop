@@ -444,8 +444,17 @@ def _software(desktop):
     absent = desktop.guest("system", "flatpak-read", **args)
     _require(not absent["installed"], "cancelled detail browsing installed the app")
     _click(desktop, actor, "Install", roles=("push button", "button"))
+    # The details page swaps Install for its Cancel progress button while the
+    # transaction runs (gs-details-page.c gs_details_page_refresh_progress:
+    # INSTALLING/DOWNLOADING or a pending install job). Its completion is the
+    # deployed exact commit; the user install of gitg pulls the GNOME 50
+    # runtime, its locale and the GL/codecs extensions from Flathub (421 MB),
+    # which took 31 s in run 46258341658.
+    evidence["install_progress"] = desktop.await_state("software-native-ui-install-progress", lambda: desktop.tree(actor),
+        lambda tree: any(n.get("name") == "Cancel" and n.get("role") in ("push button", "button") for n in _visible(tree)),
+        timeout=30)
     installed = desktop.await_state("software-native-ui-install", lambda: desktop.guest("system", "flatpak-read", **args),
-        lambda state: state["installed"] and state["commit"] == fixture["current_commit"], timeout=30)
+        lambda state: state["installed"] and state["commit"] == fixture["current_commit"], timeout=180)
     _require(installed["verified_signatures"] and installed["runtime_commit"], "native install lacks trusted exact app/runtime identities")
     evidence["installed"] = installed
     # Native remove confirmation is exercised negatively before actual update.
