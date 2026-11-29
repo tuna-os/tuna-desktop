@@ -387,6 +387,14 @@ class RenderedPayloadControls(unittest.TestCase):
                 with self.subTest(kwargs=kwargs), self.assertRaises(RuntimeError):
                     video_pixels(first)
 
+    def test_square_under_showtime_shade_is_found(self):
+        # Showtime's .shade gradient dims the frame by alpha(black, 0.1-0.15)
+        # while its controls show (run 46216224335: the square read 219-229).
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shaded.png"
+            self.video(square_x=100).point(lambda value: round(value * 0.86)).save(path)
+            self.assertAlmostEqual(video_pixels(path)["square_center"][0], 224, delta=3)
+
     def test_camera_white_control_and_ordered_colorbars_are_distinct(self):
         palette = ((255,255,255), (255,255,0), (0,255,255), (0,255,0),
                    (255,0,255), (255,0,0), (0,0,255), (0,0,0))

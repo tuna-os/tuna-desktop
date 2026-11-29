@@ -179,9 +179,14 @@ def video_pixels(frame_path, bounds=None):
     same = [c for c in candidates if abs(c[0]-left) < 5 and abs(c[2]-right) < 5]
     top, bottom = min(c[1] for c in same), max(c[1] for c in same)
     _require(bottom - top > 80, "rendered color payload has insufficient actual area")
+    # Showtime draws its .shade gradient (style.css: alpha(black, 0.1)
+    # through 0.15 over the middle band) across the video while its
+    # transport controls show, so the encoded white square renders as
+    # neutral grey 216-229 (run 46216224335: 219-229), not near 255.
     white = {(x, y) for y in range(top + 3, bottom - 2, 3)
              for x in range(left + 3, right - 3, 3)
-             if min(image.getpixel((x, y))) > 235}
+             if min(image.getpixel((x, y))) > 200
+             and max(image.getpixel((x, y))) - min(image.getpixel((x, y))) < 16}
     expected_size = (right-left) * 48 / 648
     squares = []
     while white:
