@@ -1085,6 +1085,14 @@ class Desktop(NativeDesktop):
             self.keys('ctrl', 'q')
         else:
             self.keys('ctrl', 'q')
+        if actor['id'] == 'org.gnome.Calendar':
+            # D-Bus activation runs Calendar as a service that stays 3
+            # minutes after Quit destroys its window (gcal-application.c:
+            # inactivity timeout 3 * 60 * 1000, gcal_application_quit), so
+            # its own --quit ends that instance (native.py quit-service).
+            self.await_state('calendar-window-closed', self.state,
+                             lambda value: not any(row['id'] == actor['window_id'] for row in value['windows']))
+            self.retain('calendar-service-quit', self.guest('desktop', 'quit-service', actor=actor))
         # A D-Bus-activated GApplication outlives its last window by its
         # inactivity timeout: Nautilus' is 12 s (nautilus-application.c),
         # and run 46102176916 polled it for only 10 s after the unmap.

@@ -1441,6 +1441,17 @@ a public service. Maps stores the place once populated
 (`placeStore.addPlace`), so the Weather handoff's later view of it does not
 query Overpass again.
 
+Calendar's restart ends its process with Calendar's own `--quit`. D-Bus
+activation starts it as `gnome-calendar --gapplication-service`, and as a
+service it stays 3 minutes after its last window
+(`gcal-application.c`: inactivity timeout `3 * 60 * 1000`); Ctrl+Q only
+destroys the window (`gcal_application_quit`). Run 46251591807 saw the
+process outlive the 30-second departure wait, so a relaunch would have
+reused it. After Ctrl+Q has closed the window, the data leg runs
+`gnome-calendar --quit`, which the running instance handles by quitting
+(`gcal_application_command_line`), and the new process must differ from the
+original.
+
 
 ## Marlin VM lane
 

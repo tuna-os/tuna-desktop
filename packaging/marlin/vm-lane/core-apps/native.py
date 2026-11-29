@@ -610,6 +610,24 @@ def dispatch(operation, arguments, context):
             return {'original_process_departed': True, 'pid_reused': False}
         return {'original_process_departed': fields[0] == 'Z' or int(fields[19]) != actor['start_ticks'],
                 'pid_reused': int(fields[19]) != actor['start_ticks']}
+    if operation == 'quit-service':
+        # Calendar's D-Bus activation runs it as a service
+        # (org.gnome.Calendar.service: gnome-calendar --gapplication-service),
+        # which lives 3 minutes past its last window (gcal-application.c
+        # gcal_application_startup: inactivity timeout 3 * 60 * 1000) since
+        # its Quit action only destroys the window (gcal_application_quit).
+        # Its own --quit option quits that running instance
+        # (gcal_application_command_line → g_application_quit).
+        commands = {'org.gnome.Calendar': ['/usr/bin/gnome-calendar', '--quit']}
+        actor = arguments['actor']
+        if actor['id'] not in commands:
+            raise ValueError('application has no supported service quit')
+        current = process(actor['pid'], context.uid)
+        if current != {key: actor[key] for key in current}:
+            raise RuntimeError('original service instance changed before its quit')
+        result = context.user(commands[actor['id']])
+        return {'argv': commands[actor['id']], 'returncode': result.returncode,
+                'stdout': result.stdout, 'stderr': result.stderr}
     if operation in ('picker', 'portal'):
         actor = arguments['actor']
         current = process(actor['pid'], context.uid)

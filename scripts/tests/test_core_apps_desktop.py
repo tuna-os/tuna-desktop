@@ -1608,5 +1608,34 @@ class ConnectionsRestart(unittest.TestCase):
         self.assertEqual(calls, [('keys', 'ctrl', 'q')])
 
 
+class CalendarRestart(unittest.TestCase):
+    """Run 46251591807: Calendar's service instance outlived Ctrl+Q by its
+    3-minute inactivity timeout, past the 30 s departure wait."""
+
+    def test_window_close_then_own_quit_before_departure(self):
+        calls = []
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        actor = {'id': 'org.gnome.Calendar', 'window_id': 7, 'pid': 1, 'start_ticks': 1, 'exe': 'e',
+                 'exe_sha256': 'h', 'package': 'p', 'version': 'v', 'desktop_sha256': 'd'}
+        windows = [{'id': 7}]
+        def keys(*keys):
+            calls.append(('keys',) + keys)
+            windows.clear()
+        def guest(domain, operation, **arguments):
+            calls.append((domain, operation))
+            return {'original_process_departed': ('desktop', 'quit-service') in calls}
+        desktop.select = lambda current: None
+        desktop.keys = keys
+        desktop.state = lambda: {'windows': list(windows)}
+        desktop.guest = guest
+        desktop.retain = lambda label, value: calls.append(('retain', label))
+        desktop.await_state = lambda label, read, predicate, timeout=10: (
+            read() if predicate(read()) else (_ for _ in ()).throw(TimeoutError(label)))
+        desktop.start = lambda app_id, search: dict(actor, pid=2)
+        self.assertEqual(desktop.restart(actor, 'Calendar')['pid'], 2)
+        self.assertEqual(calls[:3], [('keys', 'ctrl', 'q'), ('desktop', 'quit-service'),
+                                     ('retain', 'calendar-service-quit')])
+
+
 if __name__ == '__main__':
     unittest.main()
