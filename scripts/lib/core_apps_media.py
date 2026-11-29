@@ -532,7 +532,7 @@ def _camera_inventory(d):
 def _camera_shot(d, actor, phase, pattern="bars"):
     before = _camera_inventory(d)
     _button(d, actor, "Take Picture")
-    d.await_state("camera-new-file-" + phase, _camera_inventory,
+    d.await_state("camera-new-file-" + phase, lambda: _camera_inventory(d),
                   lambda files: len(set(files) - set(before)) == 1, timeout=30)
     d.await_state("camera-shutter-completed-" + phase, lambda: d.tree(actor),
                   lambda t: any(n["name"] == "Take Picture" and n["sensitive"] for n in _nodes(t)),
