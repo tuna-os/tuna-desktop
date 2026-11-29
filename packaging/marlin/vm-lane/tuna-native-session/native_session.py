@@ -264,6 +264,16 @@ class NativeSession:
 
 
 def user_observe(operation, arguments):
+    # The walk reads every property live (clear_cache below), so libatspi's
+    # cache is never consulted; without ATSPI_NO_CACHE each fresh observer
+    # sends every application a Cache.GetItems (at-spi2-core atspi-misc.c
+    # call_get_items). GTK 4.24.2 serializes a raw snapshot of its cached
+    # contexts there, and a context unrealized while another is serialized
+    # aborts the app (gtkatspicache.c collect_object ->
+    # gtk_at_spi_root_to_ref(NULL); fixed upstream by 5c7a870, not on
+    # gtk-4-24). Run 46244760650: Maps aborted on the walk after its share
+    # dialog closed. libatspi reads the variable in atspi_init.
+    os.environ['ATSPI_NO_CACHE'] = '1'
     import gi
     gi.require_version('Atspi', '2.0')
     from gi.repository import Atspi, Gio, GLib
