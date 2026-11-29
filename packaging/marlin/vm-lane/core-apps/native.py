@@ -322,6 +322,40 @@ def _cmdline(pid, proc_root=Path('/proc')):
     return text[:500] if text else None
 
 
+def _journal_message(entry):
+    message = entry.get('MESSAGE') or ''
+    if isinstance(message, list):
+        message = bytes(message).decode('utf-8', errors='replace')
+    return message
+
+
+def crash_journal(context, pid):
+    """systemd-coredump's record of one departed process, from this boot's journal.
+
+    Diagnostic evidence only: the process's own last messages (stderr reaches
+    the journal, so a g_assert's message is among them) and coredump's
+    message, whose text carries each thread's backtrace. None until coredump
+    has finished with the process.
+    """
+    if type(pid) is not int or pid <= 1:
+        raise ValueError('departed process id required')
+    def entries(match):
+        listed = context.command(['journalctl', '--boot', '--no-pager', '-o', 'json', match], check=False)
+        if listed.returncode:
+            raise RuntimeError('journal of this boot unreadable: ' + listed.stderr.strip()[:500])
+        return [json.loads(line) for line in listed.stdout.splitlines() if line.strip()]
+    dumped = [entry for entry in entries(f'COREDUMP_PID={pid}')
+              if entry.get('COREDUMP_UID') == str(context.uid)]
+    if not dumped:
+        return None
+    record = dumped[-1]
+    own = entries(f'_PID={pid}')[-40:]
+    return {'pid': pid, 'exe': record.get('COREDUMP_EXE'), 'signal': int(record.get('COREDUMP_SIGNAL', 0)),
+            'coredump_message': _journal_message(record)[:65536],
+            'app_messages': [_journal_message(entry)[:2000] for entry in own
+                             if entry.get('_UID') == str(context.uid)]}
+
+
 def _ibus_app_wiring(pid, uid, proc_root=Path('/proc')):
     """App-side IBus join: which bus and IM module the composing client sees.
 
@@ -610,6 +644,14 @@ def dispatch(operation, arguments, context):
             return {'original_process_departed': True, 'pid_reused': False}
         return {'original_process_departed': fields[0] == 'Z' or int(fields[19]) != actor['start_ticks'],
                 'pid_reused': int(fields[19]) != actor['start_ticks']}
+    if operation == 'abort-record':
+        # A departed app's systemd-coredump record; the caller decides what
+        # the abort means. A live original process has no record to read.
+        actor = arguments['actor']
+        if not dispatch('departed', {'actor': actor}, context)['original_process_departed']:
+            raise RuntimeError('original application process is still running')
+        record = crash_journal(context, actor['pid'])
+        return {'ready': record is not None, 'record': record}
     if operation == 'quit-service':
         # D-Bus activation (DBusActivatable=true) runs Calendar and Software
         # as services (--gapplication-service), and neither Quit ends one.

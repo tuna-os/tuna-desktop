@@ -484,5 +484,133 @@ class RenderedPayloadControls(unittest.TestCase):
             self.assertFalse(vivid_gallery_pixels(path)["matches"])
 
 
+# Run 46309595052's Snapshot core: two rasterizer threads faulted in JIT code
+# reading the Cr plane of a 1920x1080 YU12 buffer whose mapping had ended
+# right below 0x7f418aa00000.
+SNAPSHOT_CORE = {
+    "signal": {"signo": 11, "code": 1, "addr": "0x7f418a980d3f",
+               "mapping": {"unmapped": True, "below_end": "0x5593e099c000", "above_start": "0x7f418aa00000"}},
+    "faulting_thread": 47232,
+    "registers": {"rip": {"value": "0x7f419c002530", "mapping": {
+        "anonymous": "0x7f419c001000", "size": 12288, "perm": "rx", "dumped": True, "at": "0x1530"}}},
+}
+SNAPSHOT_COREDUMP = """Process 47210 (snapshot) of user 1000 dumped core.
+
+Stack trace of thread 47232:
+#0  0x00007f419c002530 n/a (n/a + 0x0)
+#1  0x00007f41ad25a99d n/a (libgallium-26.3.1-arch1.3.so + 0x98f99d)
+
+Stack trace of thread 47210:
+#0  0x00007f41cf8908f2 n/a (libc.so.6 + 0xa08f2)
+#3  0x00007f41aceffdce n/a (libgallium-26.3.1-arch1.3.so + 0x634dce)
+#22 0x00007f41d0d86125 gdk_texture_downloader_download_into (libgtk-4.so.1 + 0x587125)
+"""
+VIVID_FORMAT = """Format Video Capture:
+\tWidth/Height      : 1920/1080
+\tPixel Format      : 'YU12' (Planar YUV 4:2:0)
+\tField             : None
+\tBytes per Line    : 1920
+\tSize Image        : 3110400
+"""
+
+
+class SnapshotLlvmpipeCrash(unittest.TestCase):
+    """The one Mesa llvmpipe dma-buf use-after-unmap a camera leg records."""
+
+    def guest_record(self, core=SNAPSHOT_CORE):
+        class Context:
+            uid = 1000
+            owner = mock.Mock(pw_uid=1000)
+            def command(self, argv, check=True, **kwargs):
+                if argv[:2] == ["v4l2-ctl", "--device"]:
+                    return mock.Mock(stdout=VIVID_FORMAT, returncode=0)
+                if "list" in argv:
+                    return mock.Mock(stdout=json.dumps([{"pid": 47210, "uid": 1000, "corefile": "present"}]))
+                Path(argv[-1].split("=", 1)[1]).write_bytes(b"core")
+                return mock.Mock(stdout="", returncode=0)
+        native = mock.Mock(crash_journal=lambda c, pid: {
+            "pid": pid, "exe": "/usr/bin/snapshot", "signal": 11,
+            "coredump_message": SNAPSHOT_COREDUMP, "app_messages": []})
+        with tempfile.TemporaryDirectory() as root:
+            def scoped(path):
+                return Path(root) / (Path(path).name if str(path).startswith("/var/tmp/") else "absent")
+            with mock.patch.dict(sys.modules, {"native": native}), \
+                    mock.patch.object(guest, "_core_report", return_value=core), \
+                    mock.patch.object(guest, "Path", side_effect=scoped):
+                return guest._camera_crash(Context(), {"pid": 47210, "start_ticks": 152917})
+
+    def test_the_fault_lies_in_the_unmapped_buffers_cr_plane(self):
+        self.assertEqual(self.guest_record()["unmapped_buffer_plane"],
+                         {"plane": "Cr", "buffer_offset": 0x278D3F, "plane_offset": 0x278D00})
+
+    def test_a_fault_outside_any_camera_buffer_has_no_plane(self):
+        core = json.loads(json.dumps(SNAPSHOT_CORE))
+        core["signal"]["addr"] = "0x7f418a600000"
+        self.assertIsNone(self.guest_record(core)["unmapped_buffer_plane"])
+
+    def desktop(self, record, outcomes):
+        """A desktop whose Snapshot runs end per `outcomes`; a crashed run departs."""
+        calls = []
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == "departed":
+                    return {"original_process_departed": arguments["actor"]["crashed"]}
+                return record
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def start(self, app_id, search_name):
+                calls.append("start")
+                return {"pid": 2, "start_ticks": 3, "crashed": False}
+        def run(actor, relaunched):
+            outcome = outcomes.pop(0)
+            if outcome:
+                actor["crashed"] = outcome == "crash"
+                raise TimeoutError("tree reads failed")
+            return {"relaunched": relaunched}
+        return Desktop(), run, calls
+
+    def matching(self):
+        return {"ready": True, "journal": {"exe": "/usr/bin/snapshot", "signal": 11,
+                                            "coredump_message": SNAPSHOT_COREDUMP},
+                "core": SNAPSHOT_CORE, "faulting_rip_mapping": SNAPSHOT_CORE["registers"]["rip"]["mapping"],
+                "unmapped_buffer_plane": {"plane": "Cr", "buffer_offset": 0x278D3F, "plane_offset": 0x278D00}}
+
+    def snapshot(self):
+        return [{"pid": 47210, "start_ticks": 1, "crashed": False}]
+
+    def test_one_matching_crash_relaunches_once(self):
+        d, run, calls = self.desktop(self.matching(), ["crash", None])
+        guard, live = {"crash": None}, self.snapshot()
+        self.assertEqual(core_apps_media._streaming(d, guard, live, run), {"relaunched": True})
+        self.assertEqual(calls, ["departed", "camera-crash", "start"])
+        self.assertEqual(live[0]["pid"], 2)
+        self.assertIsNotNone(guard["crash"])
+
+    def test_a_second_crash_fails(self):
+        d, run, _ = self.desktop(self.matching(), ["crash"])
+        with self.assertRaisesRegex(RuntimeError, "again"):
+            core_apps_media._streaming(d, {"crash": {"earlier": True}}, self.snapshot(), run)
+
+    def test_a_failure_without_a_crash_is_not_relaunched(self):
+        d, run, calls = self.desktop(self.matching(), ["fail"])
+        with self.assertRaises(TimeoutError):
+            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+        self.assertNotIn("start", calls)
+
+    def test_a_different_crash_fails(self):
+        for change in ({"unmapped_buffer_plane": None},
+                       {"faulting_rip_mapping": {"path": "/usr/lib/libgtk-4.so.1", "offset": "0x10"}},
+                       {"journal": {"exe": "/usr/bin/snapshot", "signal": 6, "coredump_message": SNAPSHOT_COREDUMP}},
+                       {"journal": {"exe": "/usr/bin/snapshot", "signal": 11,
+                                    "coredump_message": SNAPSHOT_COREDUMP.replace("gdk_texture_downloader", "gsk")}}):
+            d, run, _ = self.desktop(dict(self.matching(), **change), ["crash"])
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "not the recorded"):
+                core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -590,6 +590,7 @@ def _calendar_delete(desktop, actor):
     confirmation. AdwToastWidget pauses that timeout while the pointer is
     over the toast, which shows at the bottom of the window where the row
     was clicked, so the pointer then rests on the window's middle.
+    Calendar then aborts (_calendar_after_delete).
     """
     desktop.click_revealed(actor, "Delete Event", "button")
     tree = desktop.await_state("calendar-editor-closed-by-delete", lambda: desktop.tree(actor),
@@ -597,6 +598,38 @@ def _calendar_delete(desktop, actor):
     frame = min((n for n in visible(tree) if n["role"] == "frame" and n["bounds"]), key=lambda n: len(n["path"]))
     desktop.rest_pointer(actor, tree, frame)
     return tree
+
+
+# gcal-month-view-row.c:1459, as Calendar 51's journal states it.
+CALENDAR_DELETE_ABORT = ("gcal_month_view_row_focus_underlying_cell: assertion failed: "
+                         "(GCAL_IS_MONTH_VIEW_ROW (self))")
+
+
+def _calendar_after_delete(desktop, actor, label):
+    """Calendar 51's abort after a Delete, then a fresh Calendar.
+
+    When the editor closes, AdwDialogHost gives focus back to the event
+    widget the window has just hidden (adw-dialog-host.c last_focus;
+    gtk_widget_grab_focus checks no visibility). Once the toast's dismissal
+    removes the event, its widget is unparented while focused, GTK moves
+    focus on the next after-paint (gtkwindow.c
+    maybe_unset_focus_and_default: child_focus TAB_FORWARD), and
+    gcal_month_view_focus asks for the event widget's month row, which it
+    no longer has (gcal-month-view.c), so the g_assert aborts Calendar
+    (run 46309595052; docs/upstream-reports/gnome-calendar-delete-focus-abort.md).
+    The deletion is verified durable before this. Any other departure, or
+    none, fails.
+    """
+    desktop.await_state(label + "-delete-abort", lambda: desktop.guest("desktop", "departed", actor=actor),
+                        lambda value: value["original_process_departed"], timeout=30)
+    record = desktop.await_state(label + "-delete-abort-record",
+                                 lambda: desktop.guest("desktop", "abort-record", actor=actor),
+                                 lambda value: value["ready"], timeout=30)["record"]
+    require(record["exe"] == "/usr/bin/gnome-calendar" and record["signal"] == 6
+            and any(CALENDAR_DELETE_ABORT in line for line in record["app_messages"])
+            and "gcal_month_view_row_focus_underlying_cell" in record["coredump_message"],
+            "Calendar's departure after Delete is not its upstream focus abort")
+    return desktop.start("org.gnome.Calendar", "Calendar"), record
 
 
 def _calendar_new(desktop, actor, title, source, cancel=False, use_ime=False):
@@ -789,13 +822,16 @@ def _remote_journey(desktop, actor, kind, local_source):
         _contact_select(desktop, actor, edited)
         press(desktop, actor, "Contact Menu")
         press(desktop, actor, "Delete Contact")
-    confirmations = [n for n in visible(desktop.tree(actor)) if n["name"] in
-                     ("Delete", "Delete Event", "Delete Contact") and n["role"] in ("button", "push button")]
-    if confirmations:
-        require(len(confirmations) == 1, "production DAV record delete confirmation is ambiguous")
-        desktop.press(actor, confirmations[0]["name"], confirmations[0]["role"])
+        confirmations = [n for n in visible(desktop.tree(actor)) if n["name"] in
+                         ("Delete", "Delete Contact") and n["role"] in ("button", "push button")]
+        if confirmations:
+            require(len(confirmations) == 1, "production DAV record delete confirmation is ambiguous")
+            desktop.press(actor, confirmations[0]["name"], confirmations[0]["role"])
     evidence["deleted_on_production_provider"] = remote(edited, False)
-    actor = desktop.restart(actor, "Calendar" if kind == "calendar" else "Contacts")
+    if kind == "calendar":
+        actor, evidence["delete_abort"] = _calendar_after_delete(desktop, actor, "calendar-production-DAV")
+    else:
+        actor = desktop.restart(actor, "Contacts")
     evidence["deletion_persisted"] = {
         "frontend": desktop.observe(kind + "-production-DAV-delete-restart", actor),
         "EDS": _eds_read(desktop, kind, kind + "-production-DAV-deleted-after-restart",
@@ -919,7 +955,7 @@ def _calendar(desktop):
     evidence["deleted"] = _eds_read(desktop, kind, "calendar-real-delete-EDS", lambda row: not _records(row, edited), source_uid)
     require(evidence["deleted"]["unrelated_sha256"] == baseline["unrelated_sha256"], "Calendar Delete changed unrelated events")
     evidence["deleted_ICS"] = _disk(desktop, kind, edited, present=False)
-    actor = desktop.restart(actor, "Calendar")
+    actor, evidence["delete_abort"] = _calendar_after_delete(desktop, actor, "calendar-local")
     evidence["deleted_after_restart"] = {
         "frontend": desktop.observe("calendar-post-delete-original-code-restart", actor),
         "EDS": _eds_read(desktop, kind, "calendar-delete-persisted-across-restart",

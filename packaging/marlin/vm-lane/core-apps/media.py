@@ -1063,6 +1063,72 @@ def _crash_reports(c):
     return {"cores": reports}
 
 
+def _camera_planes(fmt):
+    """Byte ranges of each plane in one V4L2 capture buffer (single-buffer layouts)."""
+    height, line, size = fmt["height"], fmt["bytesperline"], fmt["sizeimage"]
+    luma = line * height
+    if fmt["fourcc"] in ("YU12", "YV12"):
+        chroma = (line // 2) * (height // 2)
+        return [("Y", 0, luma), ("Cb" if fmt["fourcc"] == "YU12" else "Cr", luma, chroma),
+                ("Cr" if fmt["fourcc"] == "YU12" else "Cb", luma + chroma, chroma)]
+    if fmt["fourcc"] in ("NV12", "NV21"):
+        return [("Y", 0, luma), ("CbCr", luma, line * (height // 2))]
+    return [("packed", 0, size)]
+
+
+def _camera_crash(c, a):
+    """A departed Snapshot's fault, set against the Vivid buffer it was sampling.
+
+    Diagnostic evidence for the one Mesa llvmpipe use-after-unmap Snapshot
+    hits on software GL (docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md):
+    PipeWire exports Vivid's buffers O_RDONLY, llvmpipe's own import maps
+    dma-bufs read-write and fails, and the fallback display target is
+    munmapped on the next sampler bind while a queued scene still reads it.
+    The fault then lies in the hole one camera buffer left right below the
+    next mapping. The caller decides; nothing here accepts the crash.
+    """
+    from native import crash_journal
+    _require(type(a["pid"]) is int and type(a["start_ticks"]) is int, "invalid camera consumer")
+    try:
+        fields = Path(f"/proc/{a['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        _require(fields[0] == "Z" or int(fields[19]) != a["start_ticks"], "camera consumer is still running")
+    except FileNotFoundError:
+        pass
+    journal = crash_journal(c, a["pid"])
+    if journal is None:
+        return {"ready": False}
+    rows = [row for row in json.loads(c.command(["coredumpctl", "--no-pager", "--json=short", "list",
+                                                  str(a["pid"])]).stdout)
+            if row.get("uid") == c.owner.pw_uid and row.get("corefile") == "present"]
+    _require(len(rows) == 1, "camera consumer has no unique stored core")
+    core = Path("/var/tmp/tuna-core-apps-crash.core")
+    try:
+        c.command(["coredumpctl", "--no-pager", "dump", str(a["pid"]), "--output=" + str(core)])
+        with core.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            report = _core_report(data)
+    finally:
+        core.unlink(missing_ok=True)
+    text = c.command(["v4l2-ctl", "--device", CAMERA, "--get-fmt-video"]).stdout
+    def field(pattern):
+        found = re.search(pattern, text)
+        _require(found is not None, "Vivid capture format unreadable: " + text)
+        return found
+    size = field(r"Width/Height\s*:\s*(\d+)/(\d+)")
+    fmt = {"width": int(size[1]), "height": int(size[2]),
+           "fourcc": field(r"Pixel Format\s*:\s*'(\w{4})'")[1],
+           "bytesperline": int(field(r"Bytes per Line\s*:\s*(\d+)")[1]),
+           "sizeimage": int(field(r"Size Image\s*:\s*(\d+)")[1])}
+    fault = report["signal"]
+    plane = None
+    if fault["mapping"].get("unmapped") and fault["mapping"]["above_start"] is not None:
+        span = -(-fmt["sizeimage"] // mmap.PAGESIZE) * mmap.PAGESIZE
+        offset = int(fault["addr"], 16) - (int(fault["mapping"]["above_start"], 16) - span)
+        plane = next(({"plane": name, "buffer_offset": offset, "plane_offset": start}
+                      for name, start, length in _camera_planes(fmt) if start <= offset < start + length), None)
+    return {"ready": True, "journal": journal, "core": report, "camera_format": fmt,
+            "faulting_rip_mapping": report["registers"]["rip"]["mapping"], "unmapped_buffer_plane": plane}
+
+
 def dispatch(operation, arguments, context):
     """Finite typed operations only; no caller-supplied commands, buses, devices or code."""
     c, a = context, arguments
@@ -1112,6 +1178,8 @@ def dispatch(operation, arguments, context):
         return _permission(c, a["action"], a.get("value"))
     if operation == "crash-reports":
         return _crash_reports(c)
+    if operation == "camera-crash":
+        return _camera_crash(c, a)
     if operation == "cleanup":
         return _cleanup(c)
     raise ValueError("unknown media operation: " + operation)

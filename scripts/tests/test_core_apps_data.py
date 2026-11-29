@@ -113,5 +113,59 @@ class DialogTabFocus(unittest.TestCase):
         self.assertEqual(state['keys'], [])
 
 
+class CalendarDeleteAbort(unittest.TestCase):
+    """Run 46309595052: Calendar 51 aborted 5 s after Delete, on its focus g_assert."""
+
+    MESSAGE = ('GcalMonthViewRow:ERROR:../gnome-calendar/src/gui/views/gcal-month-view-row.c:1459:'
+               + core_apps_data.CALENDAR_DELETE_ABORT)
+
+    def run_after_delete(self, record):
+        calls = []
+        class Fake:
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == 'departed':
+                    return {'original_process_departed': True}
+                return {'ready': True, 'record': record}
+            def start(self, app_id, search_name):
+                calls.append(('start', app_id))
+                return {'id': app_id, 'pid': 2}
+        actor, evidence = core_apps_data._calendar_after_delete(Fake(), {'pid': 1}, 'calendar-local')
+        return actor, evidence, calls
+
+    def record(self, **changes):
+        value = {'exe': '/usr/bin/gnome-calendar', 'signal': 6, 'app_messages': ['**', self.MESSAGE],
+                 'coredump_message': '#5 0x55 gcal_month_view_row_focus_underlying_cell (gnome-calendar + 0x5a2d2)'}
+        value.update(changes)
+        return value
+
+    def test_the_focus_abort_starts_a_fresh_calendar(self):
+        actor, evidence, calls = self.run_after_delete(self.record())
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(calls, ['departed', 'abort-record', ('start', 'org.gnome.Calendar')])
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_any_other_departure_fails(self):
+        for changes in ({'signal': 11}, {'app_messages': ['Bail out! something else']},
+                        {'exe': '/usr/bin/gnome-contacts'}, {'coredump_message': ''}):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                self.run_after_delete(self.record(**changes))
+
+    def test_a_calendar_that_stays_fails(self):
+        class Alive:
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+            def guest(self, domain, operation, **arguments):
+                return {'original_process_departed': False}
+        with self.assertRaises(TimeoutError):
+            core_apps_data._calendar_after_delete(Alive(), {'pid': 1}, 'calendar-local')
+
+
 if __name__ == '__main__':
     unittest.main()

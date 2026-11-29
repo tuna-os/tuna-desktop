@@ -585,6 +585,63 @@ def _camera_denied(d, actor, label):
     return {"frame": d.observe(label, actor), "photos": _camera_inventory(d)}
 
 
+def _llvmpipe_crash(d, guard, actor):
+    """The one Mesa llvmpipe crash a leg's Snapshot may take, or None.
+
+    On software GL GTK draws Snapshot's camera dma-bufs through its EGL
+    downloader. PipeWire exports Vivid's buffers read-only, so llvmpipe
+    imports them through dri_sw's per-map mmap, and it munmaps a texture
+    on the next sampler bind while a queued scene still samples it
+    (docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md). That crash is
+    recorded once, by its exact signature: SIGSEGV in runtime-generated
+    llvmpipe shader code, the fault inside a camera buffer plane in the
+    hole its munmap left, the main thread in gdk_texture_downloader inside
+    libgallium. Anything else, or a second crash, fails the leg.
+    """
+    if not d.guest("desktop", "departed", actor=actor)["original_process_departed"]:
+        return None
+    record = d.await_state("snapshot-crash-record",
+                           lambda: d.guest("media", "camera-crash", pid=actor["pid"],
+                                           start_ticks=actor["start_ticks"]),
+                           lambda value: value["ready"], timeout=30)
+    stacks = {}
+    for block in record["journal"]["coredump_message"].split("Stack trace of thread ")[1:]:
+        thread, _, frames = block.partition(":")
+        stacks[thread.strip()] = frames
+    faulting = stacks.get(str(record["core"]["faulting_thread"]), "").strip().splitlines()
+    main = stacks.get(str(actor["pid"]), "")
+    rip = record["faulting_rip_mapping"]
+    _require(record["journal"]["exe"] == "/usr/bin/snapshot" and record["journal"]["signal"] == 11
+             and record["core"]["signal"]["signo"] == 11
+             and rip.get("anonymous") is not None and rip.get("perm") == "rx"
+             and record["unmapped_buffer_plane"] is not None
+             and len(faulting) > 1 and "(n/a + 0x0)" in faulting[0] and "libgallium" in faulting[1]
+             and "gdk_texture_downloader_download_into" in main and "libgallium" in main,
+             "Snapshot crash is not the recorded llvmpipe dma-buf use-after-unmap")
+    _require(guard["crash"] is None, "Snapshot crashed again after its one llvmpipe relaunch")
+    guard["crash"] = record
+    return record
+
+
+def _streaming(d, guard, live, run):
+    """run(actor, relaunched) on a streaming Snapshot; one llvmpipe crash relaunches it."""
+    try:
+        return run(live[0], False)
+    except Exception:
+        if _llvmpipe_crash(d, guard, live[0]) is None:
+            raise
+    live[0] = d.start("org.gnome.Snapshot", "Camera")
+    return run(live[0], True)
+
+
+def _grant(d, actor, relaunched):
+    """Answer the camera prompt, or, relaunched after a crash, read the grant it stored."""
+    if not relaunched:
+        return d.portal(actor, interface="Camera", response="grant")
+    return {"relaunched_after_llvmpipe_crash": True,
+            "permission_store": d.guest("desktop", "camera-permission", actor=actor)}
+
+
 def _camera(d):
     device = d.guest("media", "camera-device", mode="prepare")
     d.guest("media", "camera-pattern", mode="bars")
@@ -595,28 +652,37 @@ def _camera(d):
     denied = _camera_denied(d, actor, "camera-portal-denied")
     _require(_camera_inventory(d) == initial_files, "denied camera request produced a photo")
     d.guest("media", "camera-permission", action="delete")
-    actor = d.restart(actor, "Camera")
-    granted_reply = d.portal(actor, interface="Camera", response="grant")
-    _wait_text(d, actor, "camera-granted-shutter", "Take Picture", timeout=30)
+    guard = {"crash": None}
+    live = [d.restart(actor, "Camera")]
+    def granted(actor, relaunched):
+        reply = _grant(d, actor, relaunched)
+        _wait_text(d, actor, "camera-granted-shutter", "Take Picture", timeout=30)
+        if relaunched:
+            d.guest("media", "camera-pattern", mode="bars")
+        principal = _camera_shot(d, actor, "principal")
+        d.guest("media", "camera-pattern", mode="white")
+        control = _camera_shot(d, actor, "white-control", pattern="white")
+        d.guest("media", "camera-pattern", mode="bars")
+        return {"portal_grant": reply, "principal": principal, "independent_pattern_control": control}
     evidence = {"device": device, "portal_deny": {"reply": denied_reply, "native": denied},
-                "portal_grant": granted_reply, "principal": _camera_shot(d, actor, "principal")}
-    d.guest("media", "camera-pattern", mode="white")
-    evidence["independent_pattern_control"] = _camera_shot(d, actor, "white-control", pattern="white")
-    d.guest("media", "camera-pattern", mode="bars")
+                **_streaming(d, guard, live, granted)}
     revoked = d.guest("media", "camera-permission", action="set", value="no")
-    actor = d.restart(actor, "Camera")
+    actor = d.restart(live[0], "Camera")
     before = _camera_inventory(d)
     native_revoked = _camera_denied(d, actor, "camera-revoked")
     _require(_camera_inventory(d) == before, "revoked camera permission produced a photo")
     evidence["revoke"] = {"permission_store": revoked, "native": native_revoked}
     d.guest("media", "camera-permission", action="delete")
-    actor = d.restart(actor, "Camera")
-    evidence["regrant"] = d.portal(actor, interface="Camera", response="grant")
-    _wait_text(d, actor, "camera-regrant-shutter", "Take Picture", timeout=30)
-    evidence["regrant_consumer"] = _camera_shot(d, actor, "regrant")
-    # Release the live app's PipeWire fd before owned module removal; the next
-    # real frontend observes absence.  No pre-existing/physical module is touched.
-    d.close(actor)
+    live[0] = d.restart(actor, "Camera")
+    def regranted(actor, relaunched):
+        reply = _grant(d, actor, relaunched)
+        _wait_text(d, actor, "camera-regrant-shutter", "Take Picture", timeout=30)
+        shot = _camera_shot(d, actor, "regrant")
+        # Release the live app's PipeWire fd before owned module removal; the next
+        # real frontend observes absence.  No pre-existing/physical module is touched.
+        d.close(actor)
+        return {"regrant": reply, "regrant_consumer": shot}
+    evidence.update(_streaming(d, guard, live, regranted))
     before_device_loss = _camera_inventory(d)
     missing = d.guest("media", "camera-device", mode="remove")
     try:
@@ -628,11 +694,16 @@ def _camera(d):
     finally:
         restored = d.guest("media", "camera-device", mode="restore")
         d.guest("media", "camera-pattern", mode="bars")
-    actor = d.start("org.gnome.Snapshot", "Camera")
-    _wait_text(d, actor, "camera-device-recovered", "Take Picture", timeout=30)
+    live[0] = d.start("org.gnome.Snapshot", "Camera")
+    def recovered(actor, relaunched):
+        _wait_text(d, actor, "camera-device-recovered", "Take Picture", timeout=30)
+        return {"consumer": _camera_shot(d, actor, "device-recovered"),
+                "baseline": _camera_shot(d, actor, "pipewire-baseline")}
+    recovery = _streaming(d, guard, live, recovered)
     evidence["device_loss"] = {"removed": missing, "native": ui, "restored": restored,
-                               "consumer": _camera_shot(d, actor, "device-recovered")}
-    service_baseline = _camera_shot(d, actor, "pipewire-baseline")
+                               "consumer": recovery["consumer"]}
+    service_baseline = recovery["baseline"]
+    actor = live[0]
     before_service_loss = _camera_inventory(d)
     stopped = d.guest("media", "camera-service", mode="stop")
     try:
@@ -652,19 +723,23 @@ def _camera(d):
         _require(no_output == before_service_loss, "unavailable PipeWire produced unexpected camera output")
     finally:
         service_restore = d.guest("media", "camera-service", mode="restore")
-    actor = d.restart(actor, "Camera")
-    _wait_text(d, actor, "camera-pipewire-restored", "Take Picture", timeout=30)
+    live[0] = d.restart(actor, "Camera")
+    def restored_service(actor, relaunched):
+        _wait_text(d, actor, "camera-pipewire-restored", "Take Picture", timeout=30)
+        consumer = _camera_shot(d, actor, "pipewire-restored")
+        ime = _no_editable_interface(
+            d, actor, "Snapshot camera interface has picture/video/QR mode, shutter, camera choice "
+            "and gallery; no user-editable caption/name/search exists in the verified live camera tree.")
+        return {"consumer": consumer, "ime": ime}
+    restoration = _streaming(d, guard, live, restored_service)
     evidence["service_loss"] = {"baseline": service_baseline, "stop": stopped,
         "native_no_stream": no_stream, "shutter_refused": refused, "output_inventory": no_output,
-        "restore": service_restore, "native_consumer": _camera_shot(d, actor, "pipewire-restored")}
-    evidence["ime"] = _no_editable_interface(
-        d, actor, "Snapshot camera interface has picture/video/QR mode, shutter, camera choice "
-        "and gallery; no user-editable caption/name/search exists in the verified live camera tree.")
-    latest = [actor]
+        "restore": service_restore, "native_consumer": restoration["consumer"]}
+    evidence["ime"] = restoration["ime"]
     def probe(current, phase):
         return _camera_shot(d, current, phase)
     def restarted(current, phase):
-        latest[0] = current
+        live[0] = current
         _wait_text(d, current, "camera-restart-shutter", "Take Picture", timeout=30)
         # Gallery is the native persisted-image consumer, not a generated source.
         # Its button is swapped in and enabled only once the gallery has
@@ -681,8 +756,13 @@ def _camera(d):
         _wait_text(d, current, "camera-back-from-gallery", "Take Picture")
         return {"gallery": gallery, "actual_persisted_pixels": persisted_pixels,
                 "new_native_capture": probe(current, phase)}
-    evidence["crosscut"] = d.crosscut(actor, probe, restart_probe=restarted)
-    return d.result(latest[0], "native-portal-vivid-capture-pattern-controls", evidence,
+    def crosscut(actor, relaunched):
+        if relaunched:
+            _wait_text(d, actor, "camera-crosscut-relaunch-shutter", "Take Picture", timeout=30)
+        return d.crosscut(actor, probe, restart_probe=restarted)
+    evidence["crosscut"] = _streaming(d, guard, live, crosscut)
+    evidence["llvmpipe_dmabuf_unmap_crash"] = guard["crash"]
+    return d.result(live[0], "native-portal-vivid-capture-pattern-controls", evidence,
                     ime_applicability=evidence["ime"], physical_camera_qualified=False,
                     installed_signed_release_qualified=False)
 

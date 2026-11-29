@@ -254,7 +254,7 @@ def desktop(operation, arguments, context):
         return {'mime': mime, 'offered_types': offered, 'bytes': len(raw),
                 'base64': base64.b64encode(raw).decode(), 'sha256': hashlib.sha256(raw).hexdigest()}
     if operation in ('display-scale', 'default-handler', 'camera-permission', 'camera-response',
-                     'ime-engine', 'departed', 'quit-service', 'picker', 'portal', 'shell-origin',
+                     'ime-engine', 'departed', 'abort-record', 'quit-service', 'picker', 'portal', 'shell-origin',
                      'ime-monitor-start', 'ime-monitor-stop', 'ime-state',
                      'app-input', 'lock-ui', 'retire-frontends', 'finish'):
         import native
