@@ -589,13 +589,19 @@ def _calendar_new(desktop, actor, title, source, cancel=False, use_ime=False):
     row = control(desktop, actor, "Calendar", roles=("combo box", "list item", "row", "push button", "button"))
     desktop.click_path(actor, row["path"])
     # The popover lists each calendar as a nameless GcalCalendarRow drawing
-    # its title, inside the list view's item (gcal-calendar-combo-row.c);
-    # the combo row's face draws the selected one too, outside any item.
+    # its title, inside the list view's item (gcal-calendar-combo-row.c).
+    # AdwComboRow's face is a list view of its own holding the selected item,
+    # while the popover's list sits in a scrolled window (libadwaita
+    # adw-combo-row.ui: GtkListView "current" vs GtkPopover > GtkScrolledWindow
+    # > GtkListView "list"); only rows under a scroll pane inside the combo
+    # box are offered (run 46227664534 matched the face's "Personal" too).
     def offered(tree):
         labels = [n for n in visible(tree) if n["role"] == "label" and n["name"] == source["name"]]
+        def in_popover(node):
+            roles = [a["role"] for a in node["ancestors"]]
+            return "combo box" in roles and "scroll pane" in roles[len(roles) - roles[::-1].index("combo box"):]
         rows = [n for n in visible(tree) if n["role"] in ("list item", "row") and n["sensitive"]
-                and any(a["role"] in ("list item", "row") for a in n["ancestors"])
-                and any(label["path"][:len(n["path"])] == n["path"] for label in labels)]
+                and in_popover(n) and any(label["path"][:len(n["path"])] == n["path"] for label in labels)]
         return [n for n in rows if not any(o is not n and o["path"][:len(n["path"])] == n["path"] for o in rows)]
     tree = desktop.await_state("calendar-source-offered", lambda: desktop.tree(actor), lambda t: len(offered(t)) == 1)
     desktop.click_path(actor, offered(tree)[0]["path"])
