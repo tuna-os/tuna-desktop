@@ -4489,8 +4489,9 @@ def native_gpu_devices(profile="lifecycle", outputs=1):
         return ["-device", "pcie-root-port,id=tuna-gpu-port,chassis=1,slot=1",
                 "-device", "virtio-vga-gl,bus=tuna-gpu-port,x-pcie-pm-no-soft-reset=on,"
                            f"xres={WIDTH},yres={HEIGHT}"]
-    # The native automatic-timezone consumer keeps the ordinary GPU topology.
-    if profile not in ("lifecycle", "autotz"):
+    # The native automatic-timezone and Core consumers keep the ordinary GPU
+    # topology.
+    if profile not in ("lifecycle", "autotz", "core-apps"):
         raise ValueError("unknown native VM profile")
     return baseline.gpu_devices(outputs=outputs)
 
