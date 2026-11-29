@@ -301,11 +301,15 @@ def _connections(desktop):
     _require(denied["result"] is None, "wrong-auth control unexpectedly executed remote command")
     evidence["wrong_auth_backend"] = denied
     reopen(actor)
-    remote_focus(actor)
+    # Entering the display asks for the grab; no click yet, since the
+    # prompt may already cover the display (run 46210964336: it mapped as
+    # the credential dialog closed over the pointer) and a press there
+    # would land on the shell's prompt, not on the remote desktop.
+    enter_display(actor)
     evidence["shortcut_consent"] = _deny_shortcut_inhibit(desktop, actor, "Connections",
                                                           reenter=lambda: enter_display(actor))
-    # The prompt may have held the keyboard before the click reached the
-    # display; focus it again (the stored verdict answers its next grab).
+    # With the prompt answered, a click focuses the display (the stored
+    # verdict answers its next grab).
     remote_focus(actor)
     command = "printf '%s\\n' " + shlex.quote(endpoint["token"]) + " > " + shlex.quote(endpoint["output"]) + "; cat " + shlex.quote(endpoint["output"])
     desktop.type_ascii(command)
