@@ -6094,6 +6094,22 @@ class LockFaillock(unittest.TestCase):
         self.assertIsNone(lane.password_refused(["tuna-compositor: lock conversation {"], 4))
         self.assertIsNone(lane.password_refused(["tuna-compositor: lock conversation [4]"], 4))
 
+    def test_a_core_apps_wrong_password_counts_once_its_answer_is_refused(self):
+        begin = lambda request: self.event(event="begin", request=request)
+        answer = lambda request: self.event(event="answer", request=request, sequence=1)
+        retired = lambda request, **fields: self.event(event="retired", request=request, retired=True,
+                                                       **{"authenticated": False, "canceled": False, **fields})
+        denied = "tuna-shell-gtk: lock auth result service=password request={} applied=false"
+        self.assertIs(lane.answered_password_refused(
+            [begin(37), answer(37), retired(37), denied.format(37)]), True)
+        # A conversation retired before any answer, or not yet denied, is
+        # not the typed password's refusal.
+        self.assertIs(lane.answered_password_refused([begin(37), retired(37), denied.format(37)]), False)
+        self.assertIs(lane.answered_password_refused([begin(37), answer(37), retired(37)]), False)
+        self.assertIs(lane.answered_password_refused(
+            [answer(37), retired(37, canceled=True), denied.format(37)]), False)
+        self.assertIsNone(lane.answered_password_refused(["tuna-compositor: lock conversation {"]))
+
     def test_a_password_is_typed_only_into_an_unanswered_question(self):
         begin = lambda request: self.event(event="begin", request=request)
         query = lambda request, service="password": self.event(event="query", request=request,

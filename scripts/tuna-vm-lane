@@ -460,6 +460,18 @@ def password_refused(records, request):
     return refused and request in shell_denied_requests('\n'.join(records))
 
 
+def answered_password_refused(records):
+    """Some password the shell answered within `records` was refused by
+    PAM and the shell told (`password_refused`): the core-apps lock probe's
+    wrong password. None for a malformed record."""
+    events = lock_conversation_events(records)
+    if events is None:
+        return None
+    answered = {event['request'] for event in events if event.get('service') == 'password'
+                and event.get('event') == 'answer' and auth_uint(event.get('request'))}
+    return any(password_refused(records, request) for request in answered)
+
+
 # A password check that failed: pam_unix's own record, or its unix_chkpwd
 # helper's for an unprivileged caller (Linux-PAM modules/pam_unix).
 PASSWORD_CHECK_FAILED_RE = re.compile(
@@ -5011,7 +5023,7 @@ def main():
                     core_desktop = Desktop(qmp, factory, os.path.join(out, "core-apps"), strip_image,
                                            select_corner_mouse, nonce=core_nonce,
                                            auth_records=lambda: session_records(read_text(serial_path)),
-                                           auth_refusal=pam_refusal_observed, leg=a.core_leg)
+                                           auth_refusal=answered_password_refused, leg=a.core_leg)
                     core_desktop.run()
                     record(core_apps_legs.LEG_ASSERTION, True,
                            f"native Core leg {a.core_leg}: its installed applications completed; "
