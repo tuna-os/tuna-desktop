@@ -458,7 +458,16 @@ def _software(desktop):
     _require(installed["verified_signatures"] and installed["runtime_commit"], "native install lacks trusted exact app/runtime identities")
     evidence["installed"] = installed
     # Native remove confirmation is exercised negatively before actual update.
+    # The details page re-renders once the install lands (run 46268981841
+    # read it empty right then) and shows Uninstall for an installed app
+    # (gs-details-page.c gs_details_page_refresh_buttons: button_remove).
+    def control(*names):
+        return lambda tree: any(n.get("name") in names and n.get("role") in ("push button", "button")
+                                and n.get("sensitive", True) for n in _visible(tree))
+    desktop.await_state("software-installed-uninstall-control", lambda: desktop.tree(actor),
+                        control("Uninstall", "Remove"), timeout=30)
     _click(desktop, actor, "Uninstall", "Remove", roles=("push button", "button"))
+    desktop.await_state("software-remove-confirmation", lambda: desktop.tree(actor), control("Cancel"))
     _click(desktop, actor, "Cancel", roles=("push button", "button"))
     cancelled = desktop.guest("system", "flatpak-read", **args)
     _require(cancelled["installed"] and cancelled["commit"] == installed["commit"], "cancelled Software removal changed installed state")
