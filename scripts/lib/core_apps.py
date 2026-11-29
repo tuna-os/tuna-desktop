@@ -1145,29 +1145,6 @@ class Desktop(NativeDesktop):
         self.select(replacement)
         return replacement
 
-    def opened_window(self, actor, before, label):
-        """Bind the window `actor`'s own process mapped since the `before` state.
-
-        GNOME Weather answers its show-location action with a new
-        MainWindow in the running instance (application.ts onShowLocation),
-        outside the original window's accessibility frame.
-        """
-        known = {row['id'] for row in before['windows']}
-        def opened(value):
-            return [row for row in value['windows'] if row['app_id'] == actor['id'] and row['id'] not in known]
-        window = opened(self.await_state(label, self.state, lambda value: len(opened(value)) == 1))[0]
-        # discover binds the active accessibility frame, so the new window
-        # takes focus first.
-        self.select(dict(actor, window_id=window['id']))
-        bound = self.await_state('native-owner-' + label,
-                                 lambda: self.guest('desktop', 'discover', app_id=actor['id'], window_id=window['id']),
-                                 lambda value: value.get('pid') is not None)
-        if (bound['pid'], bound['start_ticks']) != (actor['pid'], actor['start_ticks']):
-            raise RuntimeError('newly opened window is not owned by the original app process')
-        bound['search_name'] = actor.get('search_name')
-        self._actors[actor['id']] = bound
-        return bound
-
     def transient(self, actor, label):
         """Bind the original app's own window parented to `actor`'s window.
 

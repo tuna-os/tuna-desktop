@@ -747,11 +747,18 @@ def _weather(desktop, settings):
     desktop.await_state("weather-real-geographic-handoff-control", lambda: desktop.tree(maps),
                         lambda row: bool(_rows_holding(row, "Add Paris to Weather")))
     target = labelled_row(desktop, maps, "Add Paris to Weather")
-    before = desktop.state()
     desktop.click_path(maps, target["path"])
-    # Weather's show-location action opens a new window in the running
-    # instance (application.ts onShowLocation); its city view is the consumer.
-    actor = desktop.opened_window(actor, before, "weather-show-location-window")
+    # Weather shows the location in its running instance's window. The
+    # shipped Arch gnome-weather 50.0-2 applies
+    # 0003-Raise-existing-window-instead-of-opening-new-one-on-.patch
+    # (GNOME MR 194): application.js onShowLocation takes
+    # `this.mainWindow ?? this.createWindow()` and presents it. Maps hands
+    # its launch token over (sendToDialog.js _activateRow -> utils.js
+    # activateAction desktop-startup-id), so the original window activates
+    # and stays Weather's only one (run 46302219572: window 52 focused).
+    evidence["show_location_window"] = desktop.await_state("weather-show-location-activated", desktop.state,
+        lambda value: value["focused"] == actor["window_id"]
+        and [row["id"] for row in value["windows"] if row["app_id"] == actor["id"]] == [actor["window_id"]])
     evidence["geographic_handler"] = desktop.await_state("weather-actual-location-action-consumer",
         lambda: desktop.observe("weather-actual-location-action-consumer", actor),
         lambda row: "Paris" in words(row) and bool(_weather_values(row)), timeout=30)
