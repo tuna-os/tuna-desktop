@@ -192,10 +192,15 @@ def desktop(operation, arguments, context):
         if tree.get('ready') is False:
             return tree
         actor['a11y_bus'] = tree['a11y_bus']
-        frames = [node for node in tree['nodes'] if node['role'] in ('frame', 'dialog')
+        # A GTK 3 GtkMessageDialog's accessible role is alert
+        # (gtkmessagedialog.c class_init: ATK_ROLE_ALERT): Disks asks its
+        # format confirmation through one (gduutils.c
+        # gdu_utils_show_confirmation: gtk_message_dialog_new_with_markup).
+        roles = ('frame', 'dialog', 'alert')
+        frames = [node for node in tree['nodes'] if node['role'] in roles
                   and node['showing'] and node['active']]
         if not frames:
-            frames = [node for node in tree['nodes'] if node['role'] in ('frame', 'dialog')
+            frames = [node for node in tree['nodes'] if node['role'] in roles
                       and node['showing']]
         if len(frames) != 1:
             raise RuntimeError('actual selected app accessibility frame not unique')

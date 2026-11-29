@@ -35,6 +35,8 @@ class FakeContext:
                                        'desktop_sha256': '0' * 64}}}
         self.controls = {'inventory': inventory}
 
+    nodes = [{'role': 'frame', 'showing': True, 'active': True, 'object_path': '/org/app/frame'}]
+
     def actor(self, arguments, operation='tree'):
         self.actor_calls.append((dict(arguments), operation))
         if operation == 'discover':
@@ -42,9 +44,7 @@ class FakeContext:
         actor = arguments['actor']
         assert actor['pid'] == self._state['native_keyboard_windows'][0]['client_pid'], \
             'tree must bind the attested peer PID'
-        return {'a11y_bus': ':1.7',
-                'nodes': [{'role': 'frame', 'showing': True, 'active': True,
-                           'object_path': '/org/app/frame'}]}
+        return {'a11y_bus': ':1.7', 'nodes': copy.deepcopy(self.nodes)}
 
     def state(self):
         return copy.deepcopy(self._state)
@@ -113,6 +113,16 @@ class DiscoverBinding(unittest.TestCase):
         value = guest.desktop('discover', {'app_id': APP_ID}, context)
         self.assertFalse(value.get('ready'))
         self.assertNotIn('surface', value)
+
+    def test_focused_gtk3_message_dialog_scopes_its_alert(self):
+        # Disks' format confirmation is a GtkMessageDialog (role alert) over
+        # its main window, which loses the active state to it.
+        pid = self.peer()
+        context = FakeContext({'pid': pid, 'uid': os.getuid(), 'session_bus': ':1.9'}, live_state(pid))
+        context.nodes = [{'role': 'frame', 'showing': True, 'active': False, 'object_path': '/org/app/window'},
+                         {'role': 'alert', 'showing': True, 'active': True, 'object_path': '/org/app/confirm'}]
+        actor = guest.desktop('discover', {'app_id': APP_ID, 'window_id': WINDOW_ID}, context)
+        self.assertEqual(actor['a11y_scope'], '/org/app/confirm')
 
 
 if __name__ == '__main__':
