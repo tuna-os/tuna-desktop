@@ -95,6 +95,35 @@ class OpenDefaultCellSpellings(unittest.TestCase):
         self.assertEqual(pressed[0], ('home',))
         self.assertEqual(calls['click'], ['row', 0])
 
+    def test_a_cell_realized_below_the_viewport_is_paged_into_it(self):
+        # Run 46210964336: moving-control.webm's cell was realized at
+        # y 520-670 under a scroll pane ending at y 550; its centre lay
+        # off screen and the click there selected nothing.
+        pane = {'showing': True, 'name': '', 'role': 'scroll pane', 'path': ['pane'],
+                'bounds': [180, 46, 710, 504]}
+        cell = {'showing': True, 'name': 'moving-control.webm. File', 'role': 'table cell',
+                'path': ['pane', 15], 'bounds': [700, 520, 144, 150], 'selected': False}
+        nodes = [pane, cell]
+        desktop, calls = self.desktop(nodes)
+        pressed = []
+
+        def keys(*chord):
+            pressed.append(chord)
+            if chord == ('pgdn',):
+                cell['bounds'] = [700, 346, 144, 150]
+        desktop.keys = keys
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(3):
+                value = read()
+                if predicate(value):
+                    return value
+            raise TimeoutError('not ready: ' + label)
+        desktop.await_state = await_state
+        desktop.open_default('/fixture/media/moving-control.webm')
+        self.assertEqual(pressed[:2], [('home',), ('pgdn',)])
+        self.assertEqual(calls['click'], ['pane', 15])
+
 
 class FakeEngine:
     def __init__(self, name):

@@ -896,7 +896,8 @@ class Desktop(NativeDesktop):
         # spellings as the data-profile Files cell lookup.
         spellings = (basename, basename + '. File', basename + '. Folder')
         def shown(value):
-            return any(node['showing'] and node['name'] in spellings for node in value['nodes'])
+            return any(node['showing'] and node['name'] in spellings and self._in_viewport(value, node)
+                       for node in value['nodes'])
         # The grid exposes only the cells it has realized, and Files keeps
         # a folder scrolled to its last selection: tone.ogg's rows showed
         # while moving-control.webm sorted above them (run 46196257385). As a
@@ -914,7 +915,7 @@ class Desktop(NativeDesktop):
             return value
         tree = self.await_state('default-file-visible', read, shown, timeout=30)
         cells = [node for node in tree['nodes'] if node['showing'] and node['name'] in spellings
-                 and node['role'] in ('table cell', 'list item', 'icon')]
+                 and node['role'] in ('table cell', 'list item', 'icon') and self._in_viewport(tree, node)]
         if len(cells) != 1:
             raise RuntimeError('actual Files default-handler selected cell not unique')
         self.click_path(files, cells[0]['path'])
@@ -929,6 +930,24 @@ class Desktop(NativeDesktop):
         target['search_name'] = self._actors.get(target_id, {}).get('search_name')
         self._actors[target_id] = target
         return default | {'actor': target, 'navigation': self.observe('files-default-open', target)}
+
+    @staticmethod
+    def _in_viewport(tree, node):
+        """Whether `node`'s centre lies inside its nearest scroll pane.
+
+        A list or grid realizes cells past its viewport, and they read as
+        showing (run 46210964336: moving-control.webm's cell spanned y
+        520-670 under a pane ending at 550; the click at its centre missed
+        it and the selection stayed where it was).
+        """
+        path, bounds = node['path'], node.get('bounds')
+        panes = [other for other in tree['nodes'] if other.get('role') == 'scroll pane' and other.get('bounds')
+                 and len(other['path']) < len(path) and path[:len(other['path'])] == other['path']]
+        if not panes or not bounds:
+            return True
+        x, y, width, height = max(panes, key=lambda pane: len(pane['path']))['bounds']
+        centre_x, centre_y = bounds[0] + bounds[2] / 2, bounds[1] + bounds[3] / 2
+        return x <= centre_x < x + width and y <= centre_y < y + height
 
     def close(self, actor):
         self.select(actor)
