@@ -67,6 +67,34 @@ class OpenDefaultCellSpellings(unittest.TestCase):
         desktop.open_default('/fixture/web')
         self.assertEqual(calls['click'], ['row', 2])
 
+    def test_a_file_scrolled_out_of_the_grid_is_paged_to(self):
+        # Run 46196257385: Files kept the folder scrolled to tone.ogg, and
+        # moving-control.webm, sorted above, had no realized cell.
+        later = [{'showing': True, 'name': 'tone.ogg. File', 'role': 'table cell',
+                  'path': ['row', 9], 'selected': True}]
+        first = {'showing': True, 'name': 'moving-control.webm. File', 'role': 'table cell',
+                 'path': ['row', 0], 'selected': False}
+        nodes = list(later)
+        desktop, calls = self.desktop(nodes)
+        pressed = []
+
+        def keys(*chord):
+            pressed.append(chord)
+            if chord == ('home',):
+                nodes.insert(0, first)
+        desktop.keys = keys
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(3):
+                value = read()
+                if predicate(value):
+                    return value
+            raise TimeoutError('not ready: ' + label)
+        desktop.await_state = await_state
+        desktop.open_default('/fixture/media/moving-control.webm')
+        self.assertEqual(pressed[0], ('home',))
+        self.assertEqual(calls['click'], ['row', 0])
+
 
 class FakeEngine:
     def __init__(self, name):

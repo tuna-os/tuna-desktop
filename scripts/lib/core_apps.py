@@ -895,9 +895,24 @@ class Desktop(NativeDesktop):
         # "<name>. Folder"); the bare name alone never matches. Same
         # spellings as the data-profile Files cell lookup.
         spellings = (basename, basename + '. File', basename + '. Folder')
-        tree = self.await_state('default-file-visible', lambda: self.tree(files),
-                                lambda value: any(node['showing'] and node['name'] in spellings
-                                                  for node in value['nodes']))
+        def shown(value):
+            return any(node['showing'] and node['name'] in spellings for node in value['nodes'])
+        # The grid exposes only the cells it has realized, and Files keeps
+        # a folder scrolled to its last selection: tone.ogg's rows showed
+        # while moving-control.webm sorted above them (run 46196257385). As a
+        # keyboard user does, Home goes to the first file and Page Down pages
+        # on, one page per read that still lacks it.
+        paging = iter([('home',)] + [('pgdn',)] * 24)
+        def read():
+            value = self.tree(files)
+            loaded = any(node['showing'] and node['role'] in ('table cell', 'list item', 'icon')
+                         and node['name'].endswith(('. File', '. Folder')) for node in value['nodes'])
+            if loaded and not shown(value):
+                step = next(paging, None)
+                if step is not None:
+                    self.keys(*step)
+            return value
+        tree = self.await_state('default-file-visible', read, shown, timeout=30)
         cells = [node for node in tree['nodes'] if node['showing'] and node['name'] in spellings
                  and node['role'] in ('table cell', 'list item', 'icon')]
         if len(cells) != 1:
