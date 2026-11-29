@@ -70,8 +70,13 @@ pub struct WorkspaceCard {
 pub struct Preview {
     /// Window id.
     pub id: u64,
-    /// The preview's on-screen rectangle (scaled window).
+    /// The preview's on-screen rectangle (scaled window), in whole
+    /// pixels: what input hits.
     pub rect: Rectangle<i32, Logical>,
+    /// Where the scaled window is drawn, unrounded: GNOME places a
+    /// window's clone at fractional positions and sizes. `rect` is this
+    /// snapped to pixels.
+    pub exact: Rectangle<f64, Logical>,
     /// Surface scale (preview size over window size).
     pub scale: f64,
     /// Whether it sits on the active card (clickable to focus).
@@ -179,6 +184,18 @@ pub fn grow_preview(layout: &mut OverviewLayout, id: u64, amount: f64) {
         (p.rect.loc.x - g, p.rect.loc.y - g).into(),
         (p.rect.size.w + 2 * g, p.rect.size.h + 2 * g).into(),
     );
+    // The drawn window scales about its centre (`window_container`'s
+    // pivot), keeping its aspect.
+    let k = (w + 2.0 * growth) / w;
+    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    p.exact = Rectangle::new(
+        (
+            p.exact.loc.x - (ew - p.exact.size.w) / 2.0,
+            p.exact.loc.y - (eh - p.exact.size.h) / 2.0,
+        )
+            .into(),
+        (ew, eh).into(),
+    );
 }
 
 /// GNOME's window drag in the overview (windowPreview.js): the
@@ -234,6 +251,8 @@ pub fn drag_preview_shrinking(
             .into(),
         (nw as i32, nh as i32).into(),
     );
+    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    p.exact = Rectangle::new((pos.x - fx * ew, pos.y - fy * eh).into(), (ew, eh).into());
     p.scale *= k;
     p.alpha = DRAGGING_WINDOW_OPACITY;
     // Not a click target while it rides the pointer.
@@ -306,6 +325,7 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
                 .find(|(rect, _)| rect.contains(preview.rect.loc))
             {
                 preview.rect.loc.x += offset;
+                preview.exact.loc.x += f64::from(*offset);
             }
         }
     }
@@ -504,6 +524,19 @@ fn scale_about_center(rect: Rectangle<i32, Logical>, k: f64) -> Rectangle<i32, L
     )
 }
 
+/// [`scale_about_center`], unrounded.
+fn scale_exact_about_center(rect: Rectangle<f64, Logical>, k: f64) -> Rectangle<f64, Logical> {
+    let (w, h) = (rect.size.w * k, rect.size.h * k);
+    Rectangle::new(
+        (
+            rect.loc.x + (rect.size.w - w) / 2.0,
+            rect.loc.y + (rect.size.h - h) / 2.0,
+        )
+            .into(),
+        (w, h).into(),
+    )
+}
+
 /// A thumbnail `fraction` collapsed: narrowed about its center
 /// (workspaceThumbnail.js `collapse-fraction`).
 fn collapse(rect: Rectangle<i32, Logical>, fraction: f64) -> Rectangle<i32, Logical> {
@@ -607,12 +640,14 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
         out.previews.push(match old {
             Some(o) => Preview {
                 rect: lerp_rect(o.rect, t.rect, p),
+                exact: lerp_exact(o.exact, t.exact, p),
                 scale: o.scale + (t.scale - o.scale) * p,
                 alpha: mix(o.alpha, t.alpha),
                 ..*t
             },
             None if t.active => Preview {
                 rect: scale_about_center(t.rect, p),
+                exact: scale_exact_about_center(t.exact, p),
                 scale: t.scale * p,
                 alpha: if p > 0.0 { t.alpha } else { 0.0 },
                 ..*t
@@ -1503,6 +1538,19 @@ fn lerp_rect(
     )
 }
 
+/// [`lerp_rect`], unrounded.
+fn lerp_exact(
+    a: Rectangle<f64, Logical>,
+    b: Rectangle<f64, Logical>,
+    p: f64,
+) -> Rectangle<f64, Logical> {
+    let l = |x: f64, y: f64| x + (y - x) * p;
+    Rectangle::new(
+        (l(a.loc.x, b.loc.x), l(a.loc.y, b.loc.y)).into(),
+        (l(a.size.w, b.size.w), l(a.size.h, b.size.h)).into(),
+    )
+}
+
 /// The overview part-way open (GNOME's transition): at drawn progress
 /// `p` (0 the desktop, 1 the overview) the active workspace card grows
 /// out of the work area (`output` below `work_top`) and each window on
@@ -1592,17 +1640,13 @@ pub fn transition(
                     .filter(|c| !c.active)
                     .find(|c| c.rect.contains(center))
             });
-            let rect = owner
-                .map(|c| {
-                    let translated = slide(c, thumbnail.is_some());
-                    Rectangle::new(
-                        preview.rect.loc + (translated.loc - c.rect.loc),
-                        preview.rect.size,
-                    )
-                })
-                .unwrap_or(preview.rect);
+            let shift = owner.map_or((0, 0).into(), |c| {
+                let translated = slide(c, thumbnail.is_some());
+                translated.loc - c.rect.loc
+            });
             out.previews.push(Preview {
-                rect,
+                rect: Rectangle::new(preview.rect.loc + shift, preview.rect.size),
+                exact: Rectangle::new(preview.exact.loc + shift.to_f64(), preview.exact.size),
                 alpha: preview.alpha * p as f32,
                 ..*preview
             });
@@ -1615,6 +1659,7 @@ pub fn transition(
         let scale = f64::from(rect.size.w) / f64::from(window.geometry.size.w.max(1));
         out.previews.push(Preview {
             rect,
+            exact: lerp_exact(window.geometry.to_f64(), preview.exact, p),
             scale,
             ..*preview
         });
@@ -2047,6 +2092,7 @@ pub fn layout_directed(
             out.previews.push(Preview {
                 id: w.id,
                 rect: Rectangle::new((x, y).into(), size.into()),
+                exact: in_card(rect, w.geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2085,15 +2131,41 @@ pub fn layout_directed(
     // GNOME sorts by stable sequence: creation order (Tuna Desktop ids rise).
     mine.sort_by_key(|(id, _)| *id);
     for (id, rect, scale) in window_slots(workarea, output.size.h, picker, &mine) {
+        // GNOME floors the clone's position, not its size.
+        let size = mine
+            .iter()
+            .find(|(w, _)| *w == id)
+            .map_or(rect.size.to_f64(), |(_, g)| g.size.to_f64().upscale(scale));
         out.previews.push(Preview {
             id,
             rect,
+            exact: Rectangle::new(rect.loc.to_f64(), size),
             scale,
             active: true,
             alpha: 1.0,
         });
     }
     out
+}
+
+/// Where a window at `window` (global) lands in a workspace miniature at
+/// `card` showing `output`'s work area below `work_top`, scaled by
+/// `(sx, sy)`, unrounded (the clone's fractional placement).
+fn in_card(
+    card: Rectangle<i32, Logical>,
+    window: Rectangle<i32, Logical>,
+    output: Rectangle<i32, Logical>,
+    work_top: i32,
+    (sx, sy): (f64, f64),
+) -> Rectangle<f64, Logical> {
+    Rectangle::new(
+        (
+            f64::from(card.loc.x) + f64::from(window.loc.x - output.loc.x) * sx,
+            f64::from(card.loc.y) + f64::from(window.loc.y - output.loc.y - work_top) * sy,
+        )
+            .into(),
+        (f64::from(window.size.w) * sx, f64::from(window.size.h) * sy).into(),
+    )
 }
 
 /// GNOME's thumbnails strip (workspaceThumbnail.js `ThumbnailsBox`):
@@ -2117,6 +2189,9 @@ fn thumbnails(
     let top =
         output.loc.y + (f64::from(output.size.h) * THUMBNAILS_TOP).round() as i32 + THUMBNAILS_PAD;
     let scale = f64::from(w) / f64::from(output.size.w.max(1));
+    // Each thumbnail scales its work area by its own size on each axis
+    // (ThumbnailsBox `roundedHScale`, `roundedVScale`).
+    let scale_xy = (scale, f64::from(h) / f64::from(work_h));
     for (i, &workspace) in workspaces.iter().enumerate() {
         let slot = if rtl { workspaces.len() - 1 - i } else { i } as i32;
         let rect = Rectangle::new(
@@ -2145,6 +2220,7 @@ fn thumbnails(
                     )
                         .into(),
                 ),
+                exact: in_card(rect, win.geometry, output, work_top, scale_xy),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2153,50 +2229,121 @@ fn thumbnails(
     }
 }
 
-/// Rows of a rounded rectangle as `(y, x0, x1)` spans (x1 exclusive):
-/// solid fills built from rectangles, as the renderer draws decor.
-pub fn rounded_rows(rect: Rectangle<i32, Logical>, radius: i32) -> Vec<(i32, i32, i32)> {
-    let r = radius.min(rect.size.w / 2).min(rect.size.h / 2).max(0);
-    (0..rect.size.h)
-        .map(|row| {
-            let from_edge = row.min(rect.size.h - 1 - row);
-            let inset = if from_edge < r {
-                let d = f64::from(r) - f64::from(from_edge) - 0.5;
-                (f64::from(r) - (f64::from(r * r) - d * d).max(0.0).sqrt()).round() as i32
-            } else {
-                0
-            };
-            (
-                rect.loc.y + row,
-                rect.loc.x + inset,
-                rect.loc.x + rect.size.w - inset,
-            )
-        })
-        .collect()
-}
-
 /// One solid color (RGBA, 0..1) over a set of rectangles.
 pub type DecorFill = ([f32; 4], Vec<Rectangle<i32, Logical>>);
 
-/// The strip as solid fills, bottom to top: each thumbnail's background
-/// (rounded), then the active indicator's ring. RGBA, 0..1.
+/// Coverage of St's corner texture for a box with `radius` and `border`
+/// (`crate::st_corner`); `hollow` for a border without background.
+/// Cached: the strip draws the same two every frame.
+fn corner_coverage(radius: i32, border: i32, hollow: bool) -> std::rc::Rc<Vec<f32>> {
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+    type Cache = HashMap<(i32, i32, bool), Rc<Vec<f32>>>;
+    thread_local! { static CACHE: RefCell<Cache> = RefCell::new(HashMap::new()); }
+    CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry((radius, border, hollow))
+            .or_insert_with(|| {
+                const WHITE: [f32; 4] = [1.0; 4];
+                let background = if hollow { [0.0; 4] } else { WHITE };
+                let corner = crate::st_corner::corner(
+                    radius.unsigned_abs(),
+                    border.unsigned_abs(),
+                    WHITE,
+                    background,
+                );
+                Rc::new(corner.texels.iter().map(|t| t[3]).collect())
+            })
+            .clone()
+    })
+}
+
+/// Corner-square pixels with their coverage, 0..1.
+type CornerCoverage = Vec<((i32, i32), f32)>;
+
+/// A rounded box as St paints it (`st_theme_node_paint_borders`): the
+/// spans it covers fully, and each pixel of its four r×r corner squares
+/// with the coverage of the matching quarter of the corner texture. A
+/// `hollow` box is only its `border` (no background).
+fn st_box(
+    rect: Rectangle<i32, Logical>,
+    radius: i32,
+    border: i32,
+    hollow: bool,
+) -> (Vec<Rectangle<i32, Logical>>, CornerCoverage) {
+    let Rectangle { loc, size } = rect;
+    // st_theme_node_reduce_border_radius: corners never overlap.
+    let r = radius.min(size.w / 2).min(size.h / 2).max(0);
+    let border = border.min(r);
+    let span = |x0: i32, x1: i32, y: i32| Rectangle::new((x0, y).into(), (x1 - x0, 1).into());
+    let mut spans = Vec::new();
+    for row in 0..size.h {
+        let y = loc.y + row;
+        let in_corner_band = row < r || row >= size.h - r;
+        let in_border_band = row < border || row >= size.h - border;
+        if in_corner_band {
+            if !hollow || in_border_band {
+                spans.push(span(loc.x + r, loc.x + size.w - r, y));
+            }
+        } else if hollow {
+            spans.push(span(loc.x, loc.x + border, y));
+            spans.push(span(loc.x + size.w - border, loc.x + size.w, y));
+        } else {
+            spans.push(span(loc.x, loc.x + size.w, y));
+        }
+    }
+    spans.retain(|s| s.size.w > 0);
+    let mut corners = Vec::new();
+    if r > 0 {
+        let coverage = corner_coverage(r, border, hollow);
+        let n = (2 * r) as usize;
+        // Each corner square shows the texture's quarter on that side.
+        for (qx, qy, x, y) in [
+            (0, 0, loc.x, loc.y),
+            (r, 0, loc.x + size.w - r, loc.y),
+            (0, r, loc.x, loc.y + size.h - r),
+            (r, r, loc.x + size.w - r, loc.y + size.h - r),
+        ] {
+            for dy in 0..r {
+                for dx in 0..r {
+                    let texel = ((qy + dy) as usize) * n + (qx + dx) as usize;
+                    corners.push(((x + dx, y + dy), coverage[texel]));
+                }
+            }
+        }
+    }
+    (spans, corners)
+}
+
+/// The strip as solid fills, bottom to top: each thumbnail's background,
+/// then the active indicator's ring, then the antialiased pixels of their
+/// rounded corners (St's cairo corner textures, composited over what
+/// lies beneath). RGBA, 0..1.
 pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFill> {
     // `.workspace-thumbnail` background on the dark overview (#46464e);
     // the indicator in GNOME's accent.
     const FILL: [f32; 4] = [70.0 / 255.0, 70.0 / 255.0, 78.0 / 255.0, 1.0];
+    const BACKDROP: [f32; 3] = [34.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0];
     let [ar, ag, ab] = accent;
     let accent = [ar, ag, ab, 1.0];
     if layout.thumbnails.is_empty() {
         return Vec::new();
     }
-    let span = |(y, x0, x1): (i32, i32, i32)| Rectangle::new((x0, y).into(), (x1 - x0, 1).into());
-    let fills = layout
-        .thumbnails
-        .iter()
-        .flat_map(|t| rounded_rows(t.rect, THUMBNAIL_RADIUS))
-        .filter(|(_, x0, x1)| x1 > x0)
-        .map(span)
-        .collect();
+    let over = |under: [f32; 3], color: [f32; 4], coverage: f32| {
+        [0, 1, 2].map(|i| under[i] + (color[i] - under[i]) * coverage)
+    };
+    // Corner pixels by position: their colour, and whether it differs
+    // from the backdrop already there.
+    let mut edges = std::collections::BTreeMap::new();
+    let mut fills = Vec::new();
+    for t in &layout.thumbnails {
+        // `border: 1px solid transparent` draws in the background colour.
+        let (spans, corners) = st_box(t.rect, THUMBNAIL_RADIUS, 1, false);
+        fills.extend(spans);
+        for (at, coverage) in corners {
+            edges.insert(at, (over(BACKDROP, FILL, coverage), coverage > 0.0));
+        }
+    }
     let mut ring = Vec::new();
     if let Some(t) = layout.thumbnails.iter().find(|t| t.active) {
         let b = THUMBNAIL_INDICATOR_BORDER;
@@ -2204,31 +2351,47 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
             (t.rect.loc.x - b, t.rect.loc.y - b).into(),
             (t.rect.size.w + 2 * b, t.rect.size.h + 2 * b).into(),
         );
-        let inner = rounded_rows(t.rect, (THUMBNAIL_INDICATOR_RADIUS - b).max(0));
-        for (y, x0, x1) in rounded_rows(outer, THUMBNAIL_INDICATOR_RADIUS) {
-            match inner.iter().find(|(iy, _, _)| *iy == y) {
-                Some(&(_, i0, i1)) => {
-                    ring.push(span((y, x0, i0)));
-                    ring.push(span((y, i1, x1)));
-                }
-                None => ring.push(span((y, x0, x1))),
+        let (spans, corners) = st_box(outer, THUMBNAIL_INDICATOR_RADIUS, b, true);
+        ring = spans;
+        for ((x, y), coverage) in corners {
+            if coverage <= 0.0 {
+                continue;
             }
+            let under = match edges.get(&(x, y)) {
+                Some(&(color, _)) => color,
+                None if t.rect.contains((x, y)) => [FILL[0], FILL[1], FILL[2]],
+                None => BACKDROP,
+            };
+            edges.insert((x, y), (over(under, accent, coverage), true));
         }
-        ring.retain(|r| r.size.w > 0);
     }
     // Decor is painted with GLES clear, so blend into the overview backdrop
     // explicitly (clear does not alpha-blend like surface render elements).
     let alpha = layout.thumbnails[0].alpha;
     let fade = |color: [f32; 4]| {
-        let background = [34.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0];
         [
-            background[0] + (color[0] - background[0]) * alpha,
-            background[1] + (color[1] - background[1]) * alpha,
-            background[2] + (color[2] - background[2]) * alpha,
+            BACKDROP[0] + (color[0] - BACKDROP[0]) * alpha,
+            BACKDROP[1] + (color[1] - BACKDROP[1]) * alpha,
+            BACKDROP[2] + (color[2] - BACKDROP[2]) * alpha,
             1.0,
         ]
     };
     let mut decor = vec![(fade(FILL), fills), (fade(accent), ring)];
+    // One fill per distinct edge colour, at the 8-bit level it lands on:
+    // corners repeat the same few.
+    let mut by_color: Vec<DecorFill> = Vec::new();
+    for ((x, y), ([r, g, b], drawn)) in edges {
+        if !drawn {
+            continue;
+        }
+        let color = fade([r, g, b, 1.0]).map(|c| (c * 255.0).round() / 255.0);
+        let pixel = Rectangle::new((x, y).into(), (1, 1).into());
+        match by_color.iter_mut().find(|(c, _)| *c == color) {
+            Some((_, rects)) => rects.push(pixel),
+            None => by_color.push((color, vec![pixel])),
+        }
+    }
+    decor.extend(by_color);
     if let Some((_, rect)) = layout.placeholder {
         // GNOME's workspace-placeholder.svg: a fading vertical line,
         // a radial halo and a small solid white center. CSS reserves 18px.
@@ -2368,6 +2531,7 @@ pub fn app_grid_layout_directed(
                     )
                         .into(),
                 ),
+                exact: in_card(rect, win.geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2774,7 +2938,6 @@ mod tests {
     fn thumbnail_decor_rounds_and_rings() {
         let l = layout(output(), 32, &[0, 1], 0, &[win(2, 1, 0, 32, 640, 400)]);
         let decor = thumbnail_decor(&l, BLUE);
-        assert_eq!(decor.len(), 2);
         let (_, fills) = &decor[0];
         // Rounded: the top row of the first thumbnail is inset.
         let top = fills
@@ -2791,6 +2954,42 @@ mod tests {
         assert!(!ring
             .iter()
             .any(|r| r.loc.y == 115 && r.loc.x < 600 && r.loc.x + r.size.w > 580));
+    }
+
+    #[test]
+    fn thumbnail_corners_antialias_as_gnome_51() {
+        // GNOME Shell 51's frame (16b-workspace-insertion-placeholder),
+        // blue channel around the active thumbnail's top-left corner
+        // (570,102) under the #3584e4 indicator, and an inactive
+        // thumbnail's corner (619,102): St's cairo corner textures.
+        let l = layout(output(), 32, &[0, 1], 0, &[win(2, 1, 0, 32, 640, 400)]);
+        assert_eq!(l.thumbnails[1].rect.loc, (619, 102).into());
+        let accent = [53.0 / 255.0, 132.0 / 255.0, 228.0 / 255.0];
+        let decor = thumbnail_decor(&l, accent);
+        let blue = |x: i32, y: i32| {
+            let painted = decor
+                .iter()
+                .rev()
+                .find(|(_, rects)| rects.iter().any(|r| r.contains((x, y))));
+            painted.map_or(38, |(c, _)| (c[2] * 255.0).round() as i32)
+        };
+        let gnome: [(i32, i32, &[i32]); 6] = [
+            (99, 567, &[38, 38, 38, 38, 71, 146, 196, 220, 228]),
+            (100, 567, &[38, 38, 43, 150, 226, 228, 228, 228]),
+            (102, 567, &[38, 150, 228, 228, 228, 177, 112, 85, 78]),
+            (103, 567, &[71, 226, 228, 228, 147, 78, 78, 78]),
+            (102, 619, &[38, 45, 66, 75, 78]),
+            (103, 619, &[47, 77, 78, 78, 78]),
+        ];
+        for (y, x0, row) in gnome {
+            let ours: Vec<i32> = (0..row.len() as i32).map(|i| blue(x0 + i, y)).collect();
+            for (o, g) in ours.iter().zip(row) {
+                assert!(
+                    (o - g).abs() <= 2,
+                    "row {y} from {x0}: {ours:?} vs GNOME {row:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2883,6 +3082,7 @@ mod tests {
         l.previews.push(Preview {
             id: 99,
             rect: Rectangle::new(original, (1, 1).into()),
+            exact: Rectangle::new(original.to_f64(), (1.0, 1.0).into()),
             scale: 1.0,
             active: false,
             alpha: 1.0,

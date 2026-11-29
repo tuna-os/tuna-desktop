@@ -1021,15 +1021,16 @@ window.tuna-banners {
   font-weight: bold;
 }
 
-/* Alt-Tab, GNOME 51's AppSwitcher (.switcher-list): #2e2e33, 28px
-   corners, 12px padding; 12px between tiles; the selected tile at 20%
-   white, 16px corners. */
+/* Alt-Tab, GNOME 51's AppSwitcher (.switcher-list, %osd_panel): #2e2e33
+   inside a 1px 2% white border, 28px corners, 12px padding; 12px between
+   tiles; the selected tile at 20% white, 16px corners. */
 window.tuna-switcher {
   background: none;
 }
 
 .tuna-switcher .switcher-list {
   padding: 12px 12px 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.02);
   border-radius: 28px;
   background-color: #2e2e33;
   box-shadow: 0 8px 8px 0 rgba(0, 0, 0, 0.2);
@@ -1037,6 +1038,29 @@ window.tuna-switcher {
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
   margin: 16px;
+}
+
+/* GNOME 51's WindowSwitcher (altTab.js): square items around a 128px
+   preview and one title under them, the list's bottom padding between,
+   then the padding again. */
+.tuna-switcher .switcher-list.window-switcher {
+  padding: 12px;
+}
+
+.tuna-switcher .window-switcher-title {
+  margin-top: 12px;
+}
+
+/* The same list on the surface over the window images, holding only
+   the app icons: nothing else of it is painted. */
+.tuna-switcher .switcher-list.switcher-icons {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+.tuna-switcher .switcher-icons .window-switcher-title {
+  color: transparent;
 }
 
 .tuna-switcher .item-box {
@@ -1077,9 +1101,10 @@ window.tuna-switcher {
   border-radius: 8px;
 }
 
+/* GNOME's arrow under an app with several windows: an 8x4 triangle 4px
+   under the tile, in the bottom padding (AppSwitcher vfunc_allocate). */
 .tuna-switcher .switcher-arrow {
-  margin: 4px 0 0 0;
-  min-height: 8px;
+  margin: 4px 0;
 }
 
 /* End-session dialog, GNOME 51's ModalDialog: the screen dimmed with

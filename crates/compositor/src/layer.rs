@@ -609,6 +609,17 @@ impl State {
                 && record.namespace == tuna_shell_control::GTK_PANEL_NAMESPACE
         })
     }
+
+    /// Whether `surface` holds the GTK window switcher's app icons, drawn
+    /// over the switcher's window images rather than in its layer
+    /// (altTab.js `WindowIcon`). Like [`Self::is_gtk_panel`], this only
+    /// chooses where an already-visible shell surface is drawn.
+    pub fn is_switcher_icons(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface
+                && record.namespace == tuna_shell_control::SWITCHER_ICONS_NAMESPACE
+        })
+    }
 }
 
 #[cfg(test)]

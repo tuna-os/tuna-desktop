@@ -37,6 +37,7 @@ impl GlesTexture {
             y_inverted: false,
             size,
             egl_images: None,
+            mipmapped: Default::default(),
             destruction_callback_sender: renderer.destruction_callback_sender.clone(),
         }))
     }
@@ -234,6 +235,9 @@ pub(super) struct GlesTextureInternal {
     pub(super) y_inverted: bool,
     pub(super) size: Size<i32, BufferCoord>,
     pub(super) egl_images: Option<Vec<EGLImage>>,
+    /// Whether levels above 0 were generated ([`GlesRenderer::generate_mipmaps`]): shrunk
+    /// linear draws then sample with `GL_LINEAR_MIPMAP_NEAREST`.
+    pub(super) mipmapped: std::sync::atomic::AtomicBool,
     pub(super) destruction_callback_sender: Sender<CleanupResource>,
 }
 unsafe impl Send for GlesTextureInternal {}

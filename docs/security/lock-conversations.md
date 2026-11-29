@@ -54,6 +54,46 @@ GDM 51 fixture (relay and completion, selection, cancellation and its reset,
 the shared channel, and a real `pam_faillock` stack); VM gate
 `V-LOCK-FAILLOCK` against GDM itself.
 
+### Consecutive refusals (run 46198922339)
+
+`V-LOCK-FAILLOCK` once recorded `[True, False, True]` for its three wrong
+passwords. The second was refused, not accepted and not lost: GDM's worker
+logged its `pam_unix` failure, the compositor retired that request
+unauthenticated and uncancelled and sent its `Problem`, the shell logged
+its denied result, `faillock --user` listed all three failures (the third
+logging the lockout) and the session stayed locked throughout. The image
+carried #1300's per-channel gate (merge base `610c94e1`), and
+`consecutive_wrong_passwords_are_each_refused_as_their_own` drives three
+wrong passwords back to back beside fingerprint cancels at seeded random
+points without a lost, misattributed or hung result. The gate misread its
+own evidence: it polled the serial journal while the console was still
+writing the retirement receipt and parsed the truncated JSON as malformed,
+failing the attempt closed. It also attributed refusals by count, not by
+conversation: Escape already lifts the curtain (unlockDialog.js), so its
+following Return answered the first question with the empty entry, and
+text typed while a refusal showed became the next question's answer
+(authPrompt.js preemptive input). The gate now reads complete lines only,
+types each password into a question nothing answered yet, and counts it
+refused only when that same request was answered, retired unauthenticated
+and uncancelled, and denied to the shell, with four distinct requests.
+
+### A refusal is not a refused password (run 46213539801)
+
+`V-AUTH-FAIL-CLOSED` swapped the unlock services to `auth required
+pam_deny.so` and passed on any refused conversation. `pam_deny` asks no
+question, so each conversation (requests 252 to 260) was refused at its
+begin. Escape cancelled the conversation the earlier "probe" keys had
+begun, the Return reached the prompt on its way off, Control lifted the
+curtain again, and the typed `tuna` sat in the entry as an answer no
+question ever took: no password reached PAM. The claim that the correct
+password is refused was unproven. The deny stack now runs `pam_unix`
+before `pam_deny`, so the correct password is asked for, checked and
+accepted, then refused by policy. The gate types it only into an
+unanswered question of a conversation begun after the swap (one begun
+before runs the real stack) and needs that request answered, retired
+unauthenticated and uncancelled, and denied to the shell, with no
+password-check failure logged.
+
 ## Wire (shell protocol 0.44)
 
 `BeginVerification { service }` starts one conversation for the session's
@@ -197,7 +237,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open
   conversation is cancelled and physically retired by real S3 without
-  unlocking, and a real `pam_deny` stack refuses a conversation.
+  unlocking, and a real `pam_unix` then `pam_deny` stack refuses the
+  correct password that answered its question.
 
 Not covered: real readers and the installed `pam_fprintd`, smartcards and
 PIN pads (`pam_pkcs11` or `pam_sss` smartcard), web login (GDM's `eidp`

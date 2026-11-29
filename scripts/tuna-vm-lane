@@ -17,6 +17,9 @@ then asserts from outside the guest:
              width at y=5, over a non-uniform desktop (not a blank or
              splash screen)
   V-NOPANIC  no "panicked" anywhere in the serial log
+  V-NO-UPDATER  the test layer's masked updaters never started, only vetted
+             timers armed or fired, and the serial journal shows no updater
+             or update notification (no gate depends on the time of day)
 
 Writes to --out: serial.log, tuna-lines.log (every tuna-* line),
 boot-NNN.png frames, V-OVERVIEW.png (the login overview),
@@ -397,41 +400,11 @@ def shell_denied_requests(text):
     return {int(match.group(1) or match.group(2)) for match in SHELL_DENIAL_RE.finditer(text)}
 
 
-def pam_refusal_observed(records):
-    """A fresh PAM refusal reached the shell as a denial.
-
-    Single-password `Unlock`: the shell submitted and the command was
-    refused. Lock conversation: the compositor retired a password
-    conversation unauthenticated and uncancelled (PAM itself refused) and
-    the shell received that same request's denied result.
-    """
-    if (any("tuna-shell-gtk: lock password submitted" in line for line in records)
-            and any("tuna-shell-gtk: lock command result applied=false" in line for line in records)):
-        return True
+def lock_conversation_events(records):
+    """The compositor's lock conversation receipts in serial order. None
+    when one is malformed: callers fail closed."""
     prefix = 'tuna-compositor: lock conversation '
-    refused = set()
-    for line in records:
-        if prefix not in line:
-            continue
-        try:
-            event = json.loads(line.split(prefix, 1)[1])
-        except (ValueError, TypeError):
-            return False
-        if (type(event) is dict and event.get('event') == 'retired' and event.get('service') == 'password'
-                and event.get('retired') is True and event.get('authenticated') is False
-                and event.get('canceled') is False and auth_uint(event.get('request'))):
-            refused.add(event['request'])
-    return bool(refused & shell_denied_requests('\n'.join(records)))
-
-
-def password_refusals(records):
-    """Fresh PAM refusals the shell was told of: each refused password
-    conversation request (retired unauthenticated and uncancelled, with the
-    shell's denied result) plus each single-password `Unlock` denial.
-    None for a malformed conversation record."""
-    single = sum("tuna-shell-gtk: lock command result applied=false" in line for line in records)
-    prefix = 'tuna-compositor: lock conversation '
-    refused = set()
+    events = []
     for line in records:
         if prefix not in line:
             continue
@@ -439,28 +412,70 @@ def password_refusals(records):
             event = json.loads(line.split(prefix, 1)[1])
         except (ValueError, TypeError):
             return None
-        if (type(event) is dict and event.get('event') == 'retired' and event.get('service') == 'password'
-                and event.get('retired') is True and event.get('authenticated') is False
-                and event.get('canceled') is False and auth_uint(event.get('request'))):
-            refused.add(event['request'])
-    return single + len(refused & shell_denied_requests('\n'.join(records)))
-
-
-def password_queries(records):
-    """Password questions the compositor put to the shell. None for a
-    malformed conversation record."""
-    prefix = 'tuna-compositor: lock conversation '
-    queries = 0
-    for line in records:
-        if prefix not in line:
-            continue
-        try:
-            event = json.loads(line.split(prefix, 1)[1])
-        except (ValueError, TypeError):
+        if type(event) is not dict:
             return None
-        if type(event) is dict and event.get('event') == 'query' and event.get('service') == 'password':
-            queries += 1
-    return queries
+        events.append(event)
+    return events
+
+
+def open_password_question(records):
+    """The request whose password question the shell holds unanswered: a
+    compositor password `query` that no `answer` or retirement of the same
+    request follows, of a conversation begun within `records` (a
+    conversation begun before the caller's mark may run another PAM stack).
+    0 when there is none; None for a malformed record."""
+    events = lock_conversation_events(records)
+    if events is None:
+        return None
+    begun, request = set(), 0
+    for event in events:
+        if event.get('service') != 'password' or not auth_uint(event.get('request')):
+            continue
+        if event.get('event') == 'begin':
+            begun.add(event['request'])
+        elif event.get('event') == 'query' and event['request'] in begun:
+            request = event['request']
+        elif event.get('event') in ('answer', 'retired') and event['request'] == request:
+            request = 0
+    return request
+
+
+def password_refused(records, request):
+    """PAM refused the password the shell answered to `request`'s question:
+    the compositor relayed that answer, then retired `request`
+    unauthenticated and uncancelled, and the shell received that request's
+    denied result. None for a malformed record."""
+    events = lock_conversation_events(records)
+    if events is None:
+        return None
+    answered = refused = False
+    for event in events:
+        if event.get('service') != 'password' or event.get('request') != request:
+            continue
+        if event.get('event') == 'answer':
+            answered = True
+        elif event.get('event') == 'retired':
+            refused = (answered and event.get('retired') is True and event.get('authenticated') is False
+                       and event.get('canceled') is False)
+    return refused and request in shell_denied_requests('\n'.join(records))
+
+
+# A password check that failed: pam_unix's own record, or its unix_chkpwd
+# helper's for an unprivileged caller (Linux-PAM modules/pam_unix).
+PASSWORD_CHECK_FAILED_RE = re.compile(
+    r"pam_unix\([^)]*:auth\): authentication failure|unix_chkpwd\[[0-9]+\]: password check failed")
+
+
+def correct_password_denied(serial, request):
+    """V-AUTH-FAIL-CLOSED: the correct password answered `request`, PAM
+    refused that conversation and the shell was told (`password_refused`),
+    and no password check failed in `serial`: pam_unix accepted the
+    password and the stack's pam_deny refused the unlock. None for a
+    malformed record."""
+    refused = password_refused(session_records(serial), request)
+    if refused is None:
+        return None
+    return refused and PASSWORD_CHECK_FAILED_RE.search(serial) is None
 
 
 FAILLOCK_DENY = 3
@@ -478,6 +493,10 @@ def lock_faillock_ok(observed):
             problems.append(f"faillock not enabled from an empty tally: {enable}")
         if observed["wrong_refusals"] != [True] * FAILLOCK_DENY:
             problems.append(f"wrong passwords not each refused: {observed['wrong_refusals']}")
+        requests = observed["requests"]
+        if (len(requests) != FAILLOCK_DENY + 1 or not all(auth_uint(r) for r in requests)
+                or len(set(requests)) != len(requests)):
+            problems.append(f"passwords did not each answer a lock conversation of their own: {requests}")
         if observed["right_refused"] is not True or observed["locked_after_right"] is not True:
             problems.append("the right password unlocked after deny=3 failures")
         if status["count"] != FAILLOCK_DENY:
@@ -749,6 +768,21 @@ def read_text(path):
         return ""
 
 
+def complete_serial(path):
+    """The serial journal through its last complete line, for live polls.
+
+    The console writes one record over tens of milliseconds; a poll that
+    parsed the line still being written would read a truncated receipt as
+    malformed (run 46198922339: V-LOCK-FAILLOCK's poll caught the refused
+    second password's `lock conversation {"authenticated":false,...`
+    mid-line and failed closed). That line is read whole on the next poll.
+    Offsets taken here fall on line boundaries, so a later window never
+    starts inside a record either.
+    """
+    text = read_text(path)
+    return text[:text.rfind("\n") + 1]
+
+
 def excerpt(serial, n=60):
     lines = serial.splitlines()
     interesting = [ln for ln in lines if re.search(
@@ -915,6 +949,108 @@ def record_datetime_gates(result, published, record):
     if not result["assertions"] or failed:
         raise RuntimeError(f"Date & Time gates failed: {', '.join(failed) or 'no assertions'}")
 
+
+# V-NO-UPDATER. The lane proves Tuna Desktop on the installed image, not the
+# image's updater, and no gate may depend on the time of day. Marlin's
+# uupd.timer (OnCalendar=*-*-* 04:00:00, RandomizedDelaySec=15m) started uupd
+# in the guest of marlin-vm run 46218930518 at about 04:09 UTC. The update
+# failed without registry access, and uupd.service's OnFailure= companion,
+# tunaos-uupd-notify@, posted a critical "Updates failed" banner that never
+# times out, 8 s before V-WINDOW-MENU, then again on each of uupd's restarts.
+# The CI test layers (packaging/marlin/vm-lane/Containerfile and
+# Containerfile.published) mask the image's updaters, never the shipped image.
+UPDATER_UNITS = ("uupd.timer", "uupd.service", "bootc-fetch-apply-updates.timer",
+                 "bootc-fetch-apply-updates.service", "podman-auto-update.timer", "podman-auto-update.service")
+USER_UPDATER_UNITS = ("podman-auto-update.timer", "podman-auto-update.service")
+# uupd.service's OnFailure= notifier (uupd.service.d/20-tunaos.conf).
+UPDATE_NOTIFIER_UNITS = ("tunaos-uupd-notify@uupd.service.service",)
+# Timers that may arm and fire during the lane: none updates anything or
+# posts a notification. Any other armed or fired timer fails V-NO-UPDATER
+# until it is masked in the test layers or vetted here.
+VETTED_TIMERS = (
+    "archlinux-keyring-wkd-sync.timer",  # refreshes the keyring's PGP keys
+    "man-db.timer",
+    "shadow.timer",
+    "systemd-tmpfiles-clean.timer",  # OnBootSec=15min: fires during the lifecycle
+    "tunaos-countme.timer",  # anonymous adoption estimate; no notification
+    "tuna-vm-suspend.timer",  # the lifecycle's own transient V-SUSPEND trigger
+)
+VETTED_USER_TIMERS = ()
+# What the updater and its notifier write to the serial journal: uupd's own
+# log, systemd's lines for the notifier unit, and notify-send started as a
+# PAM session by a system service (machinectl shell). The lane's own
+# notifications come from runuser, and QGA's log of the lane's `updaters`
+# call names the notifier unit only as an argument.
+UPDATER_JOURNAL_RE = re.compile(r"\buupd\[\d+\]:|\bsystemd\[\d+\]: .*tunaos-uupd-notify|\(notify-send\)\[\d+\]:")
+
+
+def unit_ran(row):
+    """Whether systemd started the unit this boot (monotonic stamps are zero
+    until it does)."""
+    return any((row.get(key) or "0") != "0" for key in
+               ("ActiveEnterTimestampMonotonic", "InactiveExitTimestampMonotonic", "NRestarts"))
+
+
+def updater_problems(observed, serial):
+    """V-NO-UPDATER: the guest's `updaters` evidence and the serial journal
+    show every updater masked and idle, only vetted timers armed or fired,
+    and no updater or update notification in the journal."""
+    problems = []
+    units = {row.get("Id"): row for row in observed.get("units") or []}
+    for unit in UPDATER_UNITS + UPDATE_NOTIFIER_UNITS:
+        row = units.get(unit)
+        if row is None:
+            problems.append(f"{unit} was not read")
+            continue
+        if unit in UPDATER_UNITS and row.get("LoadState") != "masked":
+            problems.append(f"{unit} is {row.get('LoadState')}, not masked")
+        if unit_ran(row):
+            problems.append(f"{unit} ran ({row.get('ActiveState')})")
+    user = observed.get("user_units") or {}
+    for unit in USER_UPDATER_UNITS:
+        if user.get(unit) != "masked":
+            problems.append(f"user {unit} is {user.get(unit)}, not masked")
+    for timer in observed.get("user_timers") or []:
+        if timer not in VETTED_USER_TIMERS and user.get(timer) != "masked":
+            problems.append(f"unvetted user timer {timer} is {user.get(timer)}")
+    timers = observed.get("timers") or []
+    if not timers:
+        problems.append("no system timers were read")
+    for row in timers:
+        fired = (row.get("LastTriggerUSecMonotonic") or "0") != "0"
+        if row.get("Id") not in VETTED_TIMERS and (fired or row.get("ActiveState") == "active"):
+            problems.append(f"unvetted timer {row.get('Id')} (starts {row.get('Unit')}) "
+                            f"{'fired' if fired else 'is armed'}")
+    journal = [line.strip() for line in serial.splitlines() if UPDATER_JOURNAL_RE.search(line)]
+    if journal:
+        problems.append(f"{len(journal)} updater journal line(s), first: {journal[0][:240]}")
+    return problems
+
+
+def observe_updaters(agent_path):
+    """The guest's `updaters` evidence, or the error that kept it unread."""
+    agent = None
+    try:
+        agent = guest_agent.GuestAgent(agent_path)
+        return agent.run("updaters", *UPDATER_UNITS, *UPDATE_NOTIFIER_UNITS, "--user", *USER_UPDATER_UNITS)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        return {"error": f"{type(error).__name__}: {error}"}
+    finally:
+        if agent is not None:
+            agent.close()
+
+
+def record_updaters(observed, serial, out, record):
+    with open(os.path.join(out, "updaters.json"), "w") as stream:
+        json.dump(observed, stream, indent=2)
+    if "error" in observed:
+        record("V-NO-UPDATER", False, f"the guest's updater state was not read: {observed['error']}"[:900])
+        return
+    problems = updater_problems(observed, serial)
+    record("V-NO-UPDATER", not problems,
+           "; ".join(problems)[:900] if problems else
+           f"{', '.join(UPDATER_UNITS)} masked and never started, nor {', '.join(UPDATE_NOTIFIER_UNITS)}; "
+           "only vetted timers armed or fired; no updater or update notification in the journal (updaters.json)")
 
 
 def media_volume_ok(text):
@@ -1579,58 +1715,74 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # The lock screen verifies through GDM's reauthentication channel in this
     # GDM session, as GNOME 51's does, so the login service's pam_faillock
     # counts and enforces lock-screen failures exactly as at GDM's login.
-    # Only the first password raises the curtain: after a refusal the prompt
-    # reopens and holds typed text for the next question (authPrompt.js
-    # preemptive input), and Escape would cancel a conversation in flight.
-    faillock = {"wrong_refusals": []}
+    # Each password is typed only into a question no answer has gone to yet,
+    # and counts as refused only when that very conversation was: on the
+    # clock any key but Shift lifts the curtain and begins verification
+    # (unlockDialog.js), so a Return after the Escape that lifted it
+    # submitted the empty entry, and text typed while a refusal shows is
+    # held as the next question's answer (authPrompt.js preemptive input),
+    # leaving typed passwords a conversation late (run 46198922339 and its
+    # rerun: request 78 answered "", each later one the text typed for the
+    # attempt before, and one typed password hit an insensitive entry).
+    faillock = {"wrong_refusals": [], "requests": []}
 
-    def lock_password(text, raise_curtain=False):
-        """Submit one lock-screen password; True once PAM's refusal reached the shell."""
-        offset = len(read_text(serial_path))
+    def lock_password(text, raise_curtain=False, mark=None):
+        """Submit one lock-screen password to an open question of a
+        conversation begun after `mark` (default: now). Returns (request,
+        refused): the request it answered, None when no question came, and
+        whether PAM refused that conversation and the shell was told."""
+        if mark is None:
+            mark = len(complete_serial(serial_path))
         if raise_curtain:
+            # Escape lifts the curtain without typing; once the prompt is
+            # up it would cancel the conversation, so only the first
+            # password raises it.
             qmp.keys("esc")
-            qmp.keys("ret")
-            time.sleep(1)
-        else:
-            # After a refusal the shell shows "Sorry, that didn't work" for
-            # 3 s and only then begins the next conversation (authPrompt.js
-            # _onVerificationFailed); text typed before that conversation's
-            # question is never submitted (run 46132922179: typed at 358.56,
-            # asked at 360.10).
-            await_password_query(offset)
+        # After a refusal the shell shows "Sorry, that didn't work" for 3 s
+        # and only then begins the next conversation (authPrompt.js
+        # _onVerificationFailed).
+        request = await_password_question(mark)
+        if request is None:
+            return None, False
         qmp.keys("ctrl", "a")
         qmp.type_text(text)
         qmp.keys("ret")
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            refusals = password_refusals(session_records(read_text(serial_path)[offset:]))
-            if refusals is None or not agent.run("inventory")["state"]["locked"]:
-                return False
-            if refusals >= 1:
-                return True
+            refused = password_refused(session_records(complete_serial(serial_path)[mark:]), request)
+            if refused is None or not agent.run("inventory")["state"]["locked"]:
+                return request, False
+            if refused:
+                return request, True
             time.sleep(0.3)
-        return False
+        return request, False
 
-    def await_password_query(offset):
-        """True once the compositor asked the shell for a password after `offset`."""
-        deadline = time.monotonic() + 15
+    def await_password_question(mark, timeout=15):
+        """The request whose password question the shell holds unanswered,
+        of a conversation begun after `mark`; None when none came."""
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            queries = password_queries(session_records(read_text(serial_path)[offset:]))
-            if queries is None:
-                return False
-            if queries >= 1:
-                return True
+            request = open_password_question(session_records(complete_serial(serial_path)[mark:]))
+            if request is None:
+                return None
+            if request:
+                return request
             time.sleep(0.3)
-        return False
+        return None
+
+    def faillock_password(text, raise_curtain=False):
+        request, refused = lock_password(text, raise_curtain)
+        faillock["requests"].append(request)
+        return refused
 
     try:
         faillock["enable"] = agent.run("faillock-enable")
         qmp.keys("meta_l", "l")
         await_state(lambda value: value["state"]["locked"])
         for attempt in range(FAILLOCK_DENY):
-            faillock["wrong_refusals"].append(lock_password("wrongpass", raise_curtain=attempt == 0))
-        faillock["right_refused"] = lock_password("tuna")
-        retry_offset = len(read_text(serial_path))
+            faillock["wrong_refusals"].append(faillock_password("wrongpass", raise_curtain=attempt == 0))
+        faillock["right_refused"] = faillock_password("tuna")
+        retry_mark = len(complete_serial(serial_path))
         time.sleep(2)
         faillock["locked_after_right"] = inventory("faillock-locked")["state"]["locked"]
         faillock["status"] = agent.run("faillock-status")
@@ -1646,12 +1798,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         # so the right password was refused once more. Escape cancels the
         # retry (authPrompt.js `cancel`: the clock comes back) and Return
         # lifts the curtain on a conversation begun after the reset.
-        await_password_query(retry_offset)
+        await_password_question(retry_mark)
         qmp.keys("esc")
         time.sleep(1)
-        offset = len(read_text(serial_path))
+        mark = len(complete_serial(serial_path))
         qmp.keys("ret")
-        await_password_query(offset)
+        await_password_question(mark)
     qmp.keys("ctrl", "a")
     qmp.type_text("tuna")
     qmp.keys("ret")
@@ -2888,21 +3040,28 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            and varied_mask(frame("locked-vt")),
            "VT away/back while locked repaints the mask and preserves app/process identities")
 
+    # The deny stack checks the password with pam_unix and then refuses
+    # with pam_deny, so the correct password reaches PAM and is refused
+    # by policy. It goes only to a question of a conversation begun after
+    # the swap: one begun before runs the real stack. Escape lifts the
+    # curtain on a fresh conversation, or cancels the one the "probe" keys
+    # above began, bringing the clock back for a second Escape to lift.
+    # (`pam_deny` alone asks nothing: run 46213539801 refused requests
+    # 252..260 without a question, and the typed password never reached PAM.)
     agent.run("deny-unlock")
     try:
+        mark = len(complete_serial(serial_path))
         qmp.keys("esc")
-        qmp.keys("ret")
-        time.sleep(1)
-        qmp.keys("ctrl", "a")
-        qmp.type_text("tuna")
-        auth_offset = len(read_text(serial_path))
-        qmp.keys("ret")
-        time.sleep(12)
+        if not await_password_question(mark, timeout=3):
+            mark = len(complete_serial(serial_path))
+            qmp.keys("esc")
+        request, refused = lock_password("tuna", mark=mark)
         denied = inventory("pam-denied")
-        auth_records = session_records(read_text(serial_path)[auth_offset:])
-        attempted = pam_refusal_observed(auth_records)
-        record("V-AUTH-FAIL-CLOSED", attempted and denied["state"]["locked"] and same_apps(before, denied),
-               "fresh submitted/refused milestones: real pam_deny service rejects the correct fixture password; apps remain inaccessible")
+        correct = correct_password_denied(complete_serial(serial_path)[mark:], request) if request else False
+        record("V-AUTH-FAIL-CLOSED", refused and correct is True and denied["state"]["locked"]
+               and same_apps(before, denied),
+               f"the correct fixture password answered request {request}'s question; pam_unix accepted it "
+               f"and the real pam_deny stack refused that conversation; still locked, apps inaccessible")
     finally:
         agent.run("restore-unlock")
     agent.run("stop-portal")
@@ -4754,6 +4913,7 @@ def main():
     panel_desc = "never checked"
     tour_serial_end = None
     manager_ready = False
+    updaters = {"error": "the lane stopped before reading it"}
     try:
         qmp = baseline.Qmp(qmp_path)
         try:
@@ -4914,6 +5074,8 @@ def main():
             if all(f"tuna-vm-health: {name} ready" in text for name in PORTAL_PROBES):
                 break
             time.sleep(2)
+        # V-NO-UPDATER's evidence, from the guest that ran every gate.
+        updaters = observe_updaters(agent_path)
         qmp.cmd("quit")
     finally:
         try:
@@ -4976,6 +5138,7 @@ def main():
                f"Super+L and PAM unlock transitions: {transitions}")
     panics = [ln for ln in text.splitlines() if "panicked" in ln]
     record("V-NOPANIC", not panics, panics[0] if panics else "no panicked in serial log")
+    record_updaters(updaters, text, out, record)
     if a.published:
         record("V-STRICT-PUBLISHED", is_strict_published(mode),
                "published acquisition; no legacy or current-build substituted capability waivers permitted")

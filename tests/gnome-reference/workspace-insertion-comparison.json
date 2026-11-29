@@ -1,11 +1,8 @@
 {
   "reference": "GNOME Shell51.0; gsettings-desktop-schemas51.0-1.fc45; native handleDragOver",
   "tuna": {
-    "run": 37175952333,
-    "job": 111359239198,
-    "checkout": "49a70b0",
-    "head": "ad875177b5bdddcf76f4ae4830a1e069ebe3959b",
-    "base": "bd18c76f5c1b9cfd6e1330afd3876110eb81052a"
+    "checkout": "fix/thumbnail-aa (origin/main f62a09e2 + this branch)",
+    "capture": "scripts/tuna-parity-capture, local Xvfb, llvmpipe (Mesa 25.2.8)"
   },
   "state": "16b-workspace-insertion-placeholder",
   "placeholder": [
@@ -26,8 +23,12 @@
         220,
         30
       ],
-      "mean": 2.41,
-      "off_percent": 3.6
+      "mean": 0.95,
+      "off_percent": 0.8,
+      "before": {
+        "mean": 2.41,
+        "off_percent": 3.6
+      }
     },
     {
       "crop": [
@@ -36,9 +37,43 @@
         18,
         24
       ],
-      "mean": 0.69,
+      "mean": 0.65,
       "off_percent": 0.0,
+      "before": {
+        "mean": 0.69,
+        "off_percent": 0.0
+      },
       "exclusion": "bottom two pixels overlap the Tuna Desktop drag ghost; native synthetic handler has no ghost"
+    },
+    {
+      "crop": [
+        567,
+        99,
+        49,
+        32
+      ],
+      "what": "active thumbnail and indicator ring",
+      "mean": 2.51,
+      "off_percent": 3.5,
+      "before": {
+        "mean": 7.11,
+        "off_percent": 10.7
+      }
+    },
+    {
+      "crop": [
+        643,
+        102,
+        43,
+        26
+      ],
+      "what": "inactive thumbnail with a window",
+      "mean": 6.02,
+      "off_percent": 7.8,
+      "before": {
+        "mean": 9.72,
+        "off_percent": 14.8
+      }
     }
   ]
 }

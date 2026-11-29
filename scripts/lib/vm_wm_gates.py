@@ -45,6 +45,11 @@ from vm_strip_acceptance import exposed_point
 GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
+# The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
+# GNOME's window menu is its own BoxPointer actor (windowMenu.js). Only rows
+# inside it count: in marlin-vm run 46218930518 an updater's critical banner
+# showed its own Close, and a whole-tree count saw two separate Close rows.
+MENU_FRAME = "Window Menu"
 # GNOME 51 windowMenu.js, top to bottom, for a window that is not on every
 # workspace (the Move to Workspace rows depend on the workspace layout).
 MENU_ORDER = ("Take Screenshot", "Hide", "Maximize", "Move", "Resize", "Always on Top",
@@ -67,13 +72,15 @@ def menu_layer(scene):
 
 
 def menu_rows(observed):
-    """Showing rows by label. GTK exposes a row as its button and the label
-    inside it under one name; those nest and count as one row, its extents
-    and sensitivity the outermost's (GTK marks only the button itself
-    disabled). Two showing rows of one label that don't nest are refused."""
+    """Showing rows by label, inside the menu's own toplevel only. GTK
+    exposes a row as its button and the label inside it under one name;
+    those nest and count as one row, its extents and sensitivity the
+    outermost's (GTK marks only the button itself disabled). Two showing
+    rows of one label that don't nest are refused."""
+    menu = [n for n in observed.get("nodes") or [] if n.get("toplevel") == MENU_FRAME]
     rows = {}
-    for name in {n.get("name") for n in observed.get("nodes") or []}:
-        nodes = [n for n in observed["nodes"] if n.get("name") == name and n.get("showing")
+    for name in {n.get("name") for n in menu}:
+        nodes = [n for n in menu if n.get("name") == name and n.get("showing")
                  and len(n.get("extents") or ()) == 4 and n["extents"][2] > 0 and n["extents"][3] > 0]
         if not nodes:
             continue

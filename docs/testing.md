@@ -350,7 +350,9 @@ the no-post-start-motion wire tests establish the precise protocol ordering.
 
 `scripts/tuna-gtk-shell-proof --x11-frames-only --artifacts DIR` runs the X11
 frame gates of the full GTK proof alone (`G-X11-FRAME`,
-`G-X11-FRAME-ACTIONS`, `G-X11-FRAME-CSD`, `G-X11-FRAME-RECOVERY`; P-WM-10):
+`G-X11-FRAME-ACTIONS`, `G-X11-FRAME-CSD`, `G-X11-FRAME-RECOVERY`; P-WM-10)
+and `G-SCROLL-X11` (P-WM-07: the framed window as a scroll-mode column,
+tiled on every edge, its frame without shadow over the focus ring):
 real X11 clients on the session's own Xwayland, the frames client
 `tuna-x11-frames` beside the compositor, and the real pointer on the title
 bar. After them it runs `G-X11-MENU` and `G-X11-TOOLTIP` (P-SY-04: a GTK3
@@ -1432,6 +1434,7 @@ connected output and preserved PCI checks remain unchanged.
 | `V-SHELL` | `tuna-shell-gtk: keybindings:` appears and shell supervision never logs `BudgetExhausted` |
 | `V-PANEL` | The session opens on the overview, where the panel is transparent. After Escape, a screendump shows a pure black strip at y=5 across at least 90 percent of the width (the top panel) over a desktop that is not one flat color |
 | `V-NOPANIC` | No `panicked` anywhere in the serial log |
+| `V-NO-UPDATER` | The test layer's masked updaters (uupd and its timer, bootc's and podman's auto-updaters) never started, uupd's failure notifier never ran, only vetted timers armed or fired, and the serial journal shows no updater or update notification, so no gate depends on the time of day ([vm-lifecycle.md](vm-lifecycle.md#no-updater-during-the-lane)) |
 
 The lane retains plymouth and makes five pristine snapshot boots. Tuna Desktop
 explicitly registers its ready session and display with GDM instead of

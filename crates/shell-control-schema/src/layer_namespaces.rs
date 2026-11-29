@@ -26,6 +26,10 @@ pub const GTK_PANEL_NAMESPACE: &str = "tuna-panel";
 pub const GTK_BANNERS_NAMESPACE: &str = "tuna-shell-banners";
 /// GTK switcher thumbnail surface.
 pub const SWITCHER_THUMBNAILS_NAMESPACE: &str = "tuna-shell-switcher-thumbnails";
+/// GTK window switcher's app icons. The compositor draws this surface
+/// over the switcher's window images (altTab.js `WindowIcon` stacks the
+/// app icon on the window's clone), not in its layer.
+pub const SWITCHER_ICONS_NAMESPACE: &str = "tuna-shell-switcher-icons";
 /// GTK folder-name dialog surface.
 pub const FOLDER_DIALOG_NAMESPACE: &str = "tuna-folder-dialog";
 /// GTK IBus candidate surface.

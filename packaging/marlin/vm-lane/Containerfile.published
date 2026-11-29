@@ -54,6 +54,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-health.service /usr/lib/systemd/system/tun
 # Fixture packages resolve against the image's own package databases
 # (tuna-vm-published-pacman, bind-mounted so it stays out of the fixture);
 # the closing assertion proves no shipped package changed version.
+# The image's updaters are masked, as in the current-build Containerfile: the
+# lane tests Tuna Desktop, not the updater (V-NO-UPDATER, docs/vm-lifecycle.md).
 RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,target=/run/tuna-vm-published-pacman \
     mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
@@ -85,6 +87,8 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
          "$(id -u tuna-test)" > /usr/share/tuna-vm/environment.conf \
     && systemctl enable tuna-vm-health.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
+    && systemctl mask uupd.timer uupd.service bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service podman-auto-update.timer podman-auto-update.service \
+    && systemctl --global mask podman-auto-update.timer podman-auto-update.service \
     && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt \
     && python3 -c 'from pathlib import Path; p=Path("/usr/share/tuna-vm"); before=set((p/"shipped-packages.txt").read_text().splitlines()); after=set((p/"fixture-packages.txt").read_text().splitlines()); assert before <= after, "fixture installation changed shipped package versions"'

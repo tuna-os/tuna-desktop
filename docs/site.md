@@ -1,9 +1,12 @@
 # Project site
 
-The GitHub Pages site shows Tuna Desktop beside GNOME 51: paired screens
-with their pixel difference, window-motion curves, the paired benchmark and
-the parity ledger. Every figure on it links to the CI run or the committed
-document it came from.
+The GitHub Pages site shows Tuna Desktop beside GNOME 51. It opens with
+what GNOME cannot copy: a recorded shell crash the apps survive, the
+process architecture as a diagram, and scrollable tiling. Then come paired
+screens with their pixel difference, window-motion curves, the paired
+benchmark with the October baseline it improved on, a stack comparison, the
+parity ledger and the sources. Every figure on it links to the CI run, the
+committed document or the recording record it came from.
 
 ## How it is built
 
@@ -40,9 +43,33 @@ Without the `overview-demo` artifact, the clip falls back to the committed
 [`docs/walkthrough/overview-demo.mp4`](walkthrough/overview-demo.mp4).
 
 The page needs no JavaScript to read. The script adds the before/after
-slider, plays the hero frames on both sides in step, and replays measured
-window geometry. When the reader asks for reduced motion, nothing starts
-on its own: the hero, the replays and the clip wait for a press of Play.
+slider, plays the hero frames on both sides in step, replays measured
+window geometry, and plays each muted clip while it is on screen. When the
+reader asks for reduced motion, nothing starts on its own: the hero, the
+replays and the clips wait for a press of Play.
+
+## Committed media
+
+Two clips are committed under [`site/media`](../site/media), each with a
+JSON record that the page reads for its caption:
+
+- `shell-crash.{webm,mp4,jpg,json}`: `kill -9` of `tuna-shell-gtk` in a
+  nested session (`tuna-compositor --shell-bin tuna-shell-gtk` on Xvfb,
+  1280×800) with Disks, System Monitor and Files open over Wayland. The
+  record holds the source commit, binary hashes, the compositor, shell and
+  app PIDs before and after, the compositor's `shell supervision` log lines
+  and the introspection assertions. The second around the kill is slowed
+  5× and captioned. To re-record, run the same session, start
+  `ffmpeg -f x11grab` on the Xvfb display, `kill -9` the compositor's
+  `tuna-shell-gtk` child, wait for a new one, open and close the overview,
+  and update the record from the run.
+- `scroll-tiling.{webm,jpg,json}`: the scroll-mode segment of a `ci.yml`
+  run's `tuna-tour` artifact (the Marlin VM tour driven by QMP keys), cut
+  without re-timing. The record names the run, commit and source hash.
+
+The 2026-10-04 figures in the benchmark section's "Then and now" come from
+the committed [`docs/perf/2026-10-04-marlin-gnome51-fresh`](perf/2026-10-04-marlin-gnome51-fresh)
+report; the current figures come from the performance artifact.
 
 ## Deployment
 

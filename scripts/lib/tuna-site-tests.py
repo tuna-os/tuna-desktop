@@ -236,6 +236,27 @@ class Parsing(unittest.TestCase):
         bars = S.svg_bar_chart([("CPU", None, 2.0)], label="l", unit="%")
         self.assertIn("GNOME 51: not measured", bars)
         self.assertEqual(bars.count("<rect"), 1)
+        self.assertEqual(S.svg_ratio_chart([("x", None, None)]), "")
+        ratio = S.svg_ratio_chart([("CPU", 8.37, 0.33), ("Memory", 1.01, None)])
+        self.assertEqual(ratio.count('class="then"'), 2)
+        self.assertEqual(ratio.count('class="now"'), 1)
+        self.assertIn("8.37×", ratio)
+
+    def test_hero_cpu_clause_follows_the_measurement(self):
+        self.assertEqual(S.perf_clause(None), "")
+        lower = S.perf_clause({"cpu.whole.total.p50": {"gnome": 15.0, "tuna": 5.0}})
+        self.assertIn("5.0% of a core where GNOME used 15.0%", lower)
+        higher = S.perf_clause({"cpu.whole.total.p50": {"gnome": 15.0, "tuna": 30.0}})
+        self.assertIn("still used more CPU than GNOME", higher)
+
+    def test_architecture_diagram_is_accessible(self):
+        gnome, tuna = S.svg_architecture()
+        for svg, ident in ((gnome, "arch-gnome"), (tuna, "arch-tuna")):
+            self.assertIn(f'aria-labelledby="{ident}-t {ident}-d"', svg)
+            self.assertIn(f'<title id="{ident}-t">', svg)
+            self.assertIn(f'<desc id="{ident}-d">', svg)
+        self.assertIn("tuna-shell-gtk", tuna)
+        self.assertIn("A compositor crash still ends the session.", tuna)
 
 
 class Build(unittest.TestCase):
@@ -245,8 +266,14 @@ class Build(unittest.TestCase):
             ctx = S.build(Path(tmp) / "no-data", out, built="test")
             page = (out / "index.html").read_text()
             self.assertIn("slop copy", page)
-            for ident in ("side-by-side", "motion", "benchmarks", "ledger", "verified"):
+            for ident in ("different", "crash", "architecture", "tiling", "side-by-side", "motion", "benchmarks",
+                          "compare", "ledger", "verified", "sources"):
                 self.assertIn(f'id="{ident}"', page)
+            # Committed media and the October baseline need no artifact.
+            self.assertIn("media/shell-crash.webm", page)
+            self.assertTrue((out / "media/shell-crash.webm").is_file())
+            self.assertIn("media/scroll-tiling.webm", page)
+            self.assertIn("8.37×", page)
             self.assertTrue(all(not p.get("metrics") for p in ctx["pairs"]))
             self.assertIn("No current capture: gtk-shell from ci.yml", page)
             self.assertIn("No current capture: marlin-performance from performance-baseline.yml", page)

@@ -176,9 +176,9 @@ Super+N, Tab, then Return only after the original shell's public Close
 button is observed focused and sensitive. The read-only AT-SPI observer
 binds the control's bounds to original process/bus identities, never
 notification content. Every pixel check and the existing 10-second capture
-and 120-second phase deadlines remain unchanged. No updater service,
-notification policy or failure log is disabled; acknowledging a banner does
-not qualify the update operation that produced it.
+and 120-second phase deadlines remain unchanged. No notification policy or
+failure log is disabled; acknowledging a banner does not qualify whatever
+operation produced it.
 
 Banners queue, as in GNOME's message tray: the shell shows one at a time and
 never times out a critical one, so closing it drops the next into the same
@@ -214,14 +214,14 @@ a jump forward fires every calendar timer it skips: uupd.timer
 (`OnCalendar=*-*-* 04:00:00`) started uupd whenever the probe ran between
 about 01:53 and 04:15 UTC. The probe now sets the clock back, and its gate
 fails if any timer fires ahead of the real time (docs/datetime-proof.md).
-The banner handling stays for banners the image raises on its own.
+The banner handling stays for banners from any other source.
 
 The column-height capture also submits a real critical notification through
 the session's public notification service. It cannot pass until the original
 shell shows the fixed public fixture title, its sensitive Close button receives
 the actual QMP Return action, and the banner disappears. Only a boolean title
 comparison is retained. This control exercises the recovery path even when
-the updater happens to show no banner; it shares the same capture deadline
+nothing else shows a banner; it shares the same capture deadline
 and still requires every original PNG and PPM color sample afterward.
 
 Close readiness uses GTK4's actual AT-SPI state mapping: an interactive
@@ -237,6 +237,43 @@ can pass by crediting a current-build lane. Every boot manifest explicitly
 records `acquisition`, `qualification_mode: "strict"`, `waived_assertions: []`
 and `skipped_assertions: []`; the nightly/repeat receipts preserve and
 classify every actual boot ([receipt contract](marlin-tuna-nightly.md)).
+
+## No updater during the lane
+
+uupd.timer still fired on its own when a run reached 04:00 UTC. It has
+`Persistent=true` and `RandomizedDelaySec=15m`. In marlin-vm run
+46218930518 (gates at about 04:09 UTC) it started uupd at 657 s of guest
+uptime. The system update failed without registry access, and uupd.service's
+`OnFailure=` companion, `tunaos-uupd-notify@uupd.service` (from the image's
+`uupd.service.d/20-tunaos.conf`), posted a critical "Updates failed" banner.
+That banner never times out. uupd's `Restart=on-failure` repeated the update
+at 730 s and 797 s, and each failure posted another banner. The first banner
+appeared 8 s before V-WINDOW-MENU, whose whole-tree AT-SPI search then found
+the banner's Close beside the menu's. The standing banners then broke eight
+later keyboard, notification and overview gates.
+
+The lane tests Tuna Desktop on the installed image, not the image's updater,
+and no gate may depend on the time of day. Both CI test layers
+(`packaging/marlin/vm-lane/Containerfile` and `Containerfile.published`)
+mask the image's updaters: `uupd.timer`, `uupd.service`, bootc's
+`bootc-fetch-apply-updates.timer`/`.service`, and `podman-auto-update`
+for the system and (`systemctl --global`) every user. The shipped image keeps
+them. `V-NO-UPDATER` (`scripts/tuna-vm-lane`) asks the guest's systemd at
+the end of every boot, before the VM quits (`updaters.json`). Every updater
+unit must be masked and none may have started this boot. uupd's notifier
+may not have started either. Every system timer that is armed or fired this
+boot must be one the lane vetted. The vetted timers are archlinux-keyring's
+key refresh, man-db, shadow, tmpfiles cleanup, TunaOS's countme and the
+lifecycle's own `tuna-vm-suspend`; none updates anything or posts a
+notification. Every user timer the session user's manager would arm must be
+masked or vetted. Fired timers are read by their monotonic last-trigger
+stamp, so the datetime probe's clock changes cannot hide one. The serial
+journal must show no uupd log line, no `tunaos-uupd-notify` unit and no
+`notify-send` started as a PAM session by a system service, which is how
+uupd's notifier reaches the session; the lane's own notifications come from
+`runuser`. A new updater timer in the image therefore fails `V-NO-UPDATER`
+on every boot, naming the timer, until the test layers mask it or the lane
+vets it. Missing evidence is a failure, never a pass.
 
 ## Required independent native automatic timezone
 
@@ -276,6 +313,69 @@ row and therefore the existing aggregate CI gate. The consumer retains its
 actual original-shell AddAgent, source/provider, daemon location/timezone
 and panel-clock gates and restoration requirements. Routing implementation
 alone claims no native runtime qualification.
+
+### V-AUTOTZ reverse geocoding answers from a fixture
+
+GNOME 51.1's `gsd-datetime`
+([`gsd-timezone-monitor.c`](https://gitlab.gnome.org/GNOME/gnome-settings-daemon/-/blob/51.1/plugins/datetime/gsd-timezone-monitor.c))
+reverse-geocodes its GeoClue location through geocode-glib and keeps only
+the answer's `country_code`. It then applies the zone.tab or libgweather
+entry of that country nearest the location. geocode-glib 3.26.4 always
+uses the GNOME backend:
+[`geocode_nominatim_get_gnome`](https://gitlab.gnome.org/GNOME/geocode-glib/-/blob/3.26.4/geocode-glib/geocode-nominatim.c)
+hardcodes `https://nominatim.gnome.org` and reads no environment or
+GSettings, and gsd never sets another backend. That service answers
+`/reverse` with the requester's IP geolocation and ignores `lat`/`lon`, so on
+a runner egressing from Chile the New York fixture became
+`America/Santiago` (PR #1355, run 46200338200; `docs/datetime-proof.md`).
+
+The stage therefore answers that host from a fixture:
+
+- **Trust, in this test layer only.** `packaging/marlin/vm-lane/Containerfile`
+  creates a CA named `Tuna VM geocode stub CA`. Its name constraints permit
+  only `nominatim.gnome.org`, and its key is deleted after it signs the one
+  leaf. The CA goes into `/etc/ca-certificates/trust-source/anchors` and
+  `update-ca-trust extract`; p11-kit lists it, and it is the trust GnuTLS and
+  glib-networking read for the daemon. The leaf and its key are under
+  `/usr/share/tuna-vm/geocode-stub`. The shipped image has none of this.
+- **Stub lifetime.** `autotz geocode-stub-start`
+  (`core-apps/autotz.py`) runs before the timedate1 monitor starts and
+  before either switch is enabled. It starts an owned, fixed-lifetime root
+  HTTPS server on `127.0.0.1:443` and `[::1]:443` and saves `/etc/hosts`
+  (bytes, mode, owner). It then appends only that host for the stub's
+  addresses and waits until `getaddrinfo` returns nothing else. A self-test
+  through the system trust store must reach this run's stub, and
+  `trust list --filter=ca-anchors` must show the anchor. `geocode-stub-stop`
+  runs in the stage's `finally` once the switches are off, and again in
+  `restore`. It retires the PID it started and writes back the exact original
+  `/etc/hosts`, checked by readback.
+- **Answer.** `/reverse` returns the real service's JSON shape with
+  `country_code: "us"`, but only for a point within 50 km of the fixture.
+  Any other point gets geocode-glib's `Unable to geocode` error, so no
+  country is ever served for it. Every request is logged with its query,
+  status, body and peer. The peer is the process that holds the client end
+  of the loopback connection, found through `/proc/net/tcp{,6}` and the
+  socket's inode in `/proc/*/fd`.
+- **Assertions.** The positive requires all of the following:
+  - a logged `/reverse` from the original daemon (PID, UID and start ticks)
+    with this run's nonce;
+  - `lat`/`lon` within the daemon's GeoClue accuracy of the fixture point;
+  - a `us` answer;
+  - `find_timezone`, recomputed over the guest's installed zone.tab and
+    libgweather data, giving `America/New_York` for that request;
+  - that request coming before the daemon's own
+    `SetTimezone("America/New_York")`, with timedate1 and `/etc/localtime`
+    agreeing.
+
+  `V-AUTOTZ` therefore always expects `America/New_York`, whatever the
+  runner's network location, and no longer depends on `nominatim.gnome.org`
+  being reachable.
+
+An Arch container with `geocode-glib-2` 3.26.4, glib-networking 2.90.1 and
+GnuTLS 3.8.14 ran this Containerfile step and the stub. A real
+`GeocodeReverse` lookup at the fixture point resolved to `US`/New York and
+was attributed to the client PID; Santiago's coordinates got `Not Found`.
+`/etc/hosts` was then restored byte for byte.
 
 ## Pristine release-disk qualification is separate
 
@@ -1144,7 +1244,7 @@ feature tour:
 | V-WINDOW-BUTTONS | GTK's own title buttons (decoration layout `:minimize,maximize,close`, bounds from GTK on the compositor's window geometry): maximize fills the work area below the top bar, restore returns the original rectangle, minimize hides the window and Alt+Tab restores and focuses it there, close ends the app (desktop-gates/window-buttons.json) |
 | V-MINIMIZE-ANIMATION | GNOME 51's minimize for a Wayland window (#894; windowManager.js `_minimizeWindow` 1183-1201, Mutter sets icon geometry only from X11 `_NET_WM_ICON_GEOMETRY`) in both states of the overview. Overview closed, run over at least two observed frames with partial fade at the session's 400 ms × slow-down duration and completed: after the overview's dash has published the window's icon (`dash_icon_targets`, a real rectangle in the output's bottom half), Escape, then Super+H minimizes to the output's leading corner at scale 0 (`[x, y, 0, 0]`, the session is left to right), not that icon; Alt+Tab restores it over observed frames to its rectangle. A minimize toward nowhere, more than one target or the dash icon fails. Overview open: GNOME 51 animates nothing there (windowManager.js 51.1 `_shouldAnimate()` is false while `Main.overview.visible && !Main.overview.closing`, so `_minimizeWindow` calls `completed_minimize` at once); with the overview's dash showing that icon, the GTK window's own minimize request (`gtk_window_minimize` on SIGUSR1, sent by the armed guest watcher) minimizes it with no minimize started and no frame drawn, toward the icon or anywhere; a click on its overview preview restores it to its rectangle and closes the overview onto it. After every gate, pass or fail, the overview is closed and any minimized fixture window restored, so one failing gate does not fail the next (desktop-gates/minimize*.json, unminimize*.json) |
 | V-TRAY | The nested proof's StatusNotifierItem stub (`scripts/lib/tuna-tray-item-stub.py`) as the session user: the item shows in the top bar's AT-SPI tree with its tooltip; a QMP click at the bar's origin plus its window-relative extents opens its menu (row showing, pixels drawn); Escape closes it; it leaves the bar when the item exits (desktop-gates/tray.json, tray-*.png) |
-| V-WINDOW-MENU | After the desktop gates, on the HID tablet, a fresh main `tuna-vm-desktop-gates` GTK fixture: a QMP right click on its header bar's empty left end opens GNOME 51's window menu, read from the shell's AT-SPI tree by its fixed labels (Take Screenshot, Hide, Maximize, Move, Resize, Always on Top, Always on Visible Workspace, Close, in that order, none greyed out); clicks on its rows at the `tuna-window-menu` overlay's origin plus their window-relative extents: Always on Top puts the window in the snapshot's `above` and, chosen again, takes it out; Maximize fills the work area, after which the menu offers Restore and greys out Always on Top, and Restore returns the original rectangle; Hide minimizes it and a click on its overview preview brings it back; Close removes the window and ends the app (wm-gates/window-menu*.json) |
+| V-WINDOW-MENU | After the desktop gates, on the HID tablet, a fresh main `tuna-vm-desktop-gates` GTK fixture: a QMP right click on its header bar's empty left end opens GNOME 51's window menu, read by its fixed labels (Take Screenshot, Hide, Maximize, Move, Resize, Always on Top, Always on Visible Workspace, Close, in that order, none greyed out) inside the menu's own `Window Menu` toplevel of the shell's AT-SPI tree only, as GNOME's window menu is its own BoxPointer actor (`windowMenu.js`), so another toplevel's Close, such as a notification banner's, neither stands in for the menu's nor counts as a second one; clicks on its rows at the `tuna-window-menu` overlay's origin plus their window-relative extents: Always on Top puts the window in the snapshot's `above` and, chosen again, takes it out; Maximize fills the work area, after which the menu offers Restore and greys out Always on Top, and Restore returns the original rectangle; Hide minimizes it and a click on its overview preview brings it back; Close removes the window and ends the app (wm-gates/window-menu*.json) |
 | V-X11-INPUT-FOCUS | A plain Xlib window (`tuna-vm-wm-gates --x11-window`, ctypes libX11, ICCCM input hint set, as xev in the nested proof) on the session's reserved display: once the compositor focuses it, the X server's input focus (`XGetInputFocus`) is that window, not PointerRoot; with the pointer moved off it a QMP key reaches it (wm-gates/x11-focus.json) |
 | V-X11-ICONIC | The same window: NormalState without `_NET_WM_STATE_HIDDEN` when mapped; Super+H, the window menu's Hide (Alt+Space, then a click on the row) and the client's own `XIconifyWindow` (WM_CHANGE_STATE IconicState) each make it `WM_STATE` IconicState with `_NET_WM_STATE_HIDDEN` and minimized in the snapshot; a click on its overview preview and Alt+Tab make it NormalState without (wm-gates/x11-iconic.json) |
 | V-X11-RESTART | SIGTERM to the compositor's one Xwayland child: its X11 window leaves the snapshot, every native window keeps its ID, `x11_ready` returns with one new Xwayland child on the same display (and a new `ibus-x11` when one ran), the old client exits, and a new Xlib client on that display maps and takes focus (wm-gates/x11-restart.json). Xwayland stays running for the rest of the lifecycle; the VT and sleep comparisons compare app windows and processes, not it |
@@ -1165,14 +1265,14 @@ feature tour:
 | V-SLEEP-AUTH-FAIL-CLOSED / V-SLEEP-FRESH-AUTH | The second real suspend interrupts a correct password attempt delayed by actual pam_exec (prepended to both unlock stacks: `gdm-password`, which GDM's reauthentication worker runs for the lock in this GDM session, and the private helper's `tuna-lock`); the method is the private helper or GDM's root `gdm-session-worker` started after the desktop, each bound to its own delay child and physically gone after the cancel; the real PAM success from the old generation is refused, then fresh correct authentication succeeds |
 | V-SLEEP-CLIENT-REPAINT | The same GTK client receives a fresh key and visibly repaints after wake/unlock |
 | V-VT-FAIL-CLOSED | VT away/back while locked keeps the mask and original application processes |
-| V-AUTH-FAIL-CLOSED | Real PAM services (`gdm-password` and `tuna-lock`) temporarily use `pam_deny`, written to `/etc/pam.d`, which Linux-PAM reads before `/usr/lib/pam.d` where GDM installs `gdm-password`; fresh submitted/refused milestones prove the correct test password was attempted and denied; original services restored afterward |
+| V-AUTH-FAIL-CLOSED | Real PAM services (`gdm-password` and `tuna-lock`) temporarily run `auth required pam_unix.so` then `auth required pam_deny.so` (and `account required pam_deny.so`), written to `/etc/pam.d`, which Linux-PAM reads before `/usr/lib/pam.d` where GDM installs `gdm-password`: pam_unix asks for and checks the password, pam_deny refuses by policy. Escape lifts the curtain on a conversation begun after the swap (or cancels one begun before it, then lifts again); the correct test password is typed only into that conversation's unanswered question, and the gate needs that same request answered, retired unauthenticated and uncancelled, and denied to the shell, with no `pam_unix` or `unix_chkpwd` password-check failure in the window, the session still locked and the apps unchanged. `pam_deny` alone asks no question, so the typed password never reached PAM (run 46213539801). Original services restored afterward |
 | V-CAPTURE-INPUT-FAIL-CLOSED | Reachable real untrusted grim/wtype clients are denied capture/virtual-keyboard interfaces while locked; a successful Wayland connection is required and timeouts do not count as refusal; this does not assert that these interfaces are available while unlocked |
 | V-SHELL-FAIL-CLOSED | Stop the portal and kill the lock UI; original app/compositor identities survive and the supervised replacement stays locked |
 | V-GSD-PLUGINS | Each of the thirteen gnome-settings-daemon plugins the session target wants, MediaKeys included, is the packaged `gsd-*` binary, running as the session user as its unit's main PID and owning its bus name; `org.gnome.SettingsDaemon.Color` belongs to the compositor; A11ySettings has no owner; the session targets are active and the compositor holds `gnome-session-leader-fifo` (lifecycle/gsd-plugins.json, #355, #589) |
 | V-GSD-POWER-IDLE | With `idle-delay` set to 20 s and no input, dbus-monitor records gsd-power's own `SetDimming(true)` before its `PowerSaveMode=3`; the compositor snapshot reports locked and `power_save_mode` 3; Return wakes it to 0 and gsd-power undims; the original delay is restored (lifecycle/gsd-power-idle.json, #355) |
 | V-LOCKED-HINT | logind's `LockedHint` for the login session reads `no`; the session user's `loginctl lock-session` locks the compositor and the hint turns `yes`; the real password unlocks and it reads `no`; Super+L locks with `yes`; `loginctl unlock-session` unlocks with `no`, as GNOME 51's `screenShield.js` does (lifecycle/locked-hint.json, #846). Required on both acquisitions |
 | V-UNLOCK-WAKE | After V-LOCKED-HINT: Super+L locks (the gate's last input) and gsd-power blanks the output once the shield is active (PowerSaveMode 3 in the compositor snapshot); the session user's `loginctl unlock-session`, with no input, unlocks and gsd-power's answer to the shell's `WakeUpScreen` brings PowerSaveMode back to 0 within 15 s, and the snapshot's rendered frame count advances past the blanked output's, as GNOME 51's `screenShield.js` `_continueDeactivate` wakes the screen on every unlock (lifecycle/unlock-wake.json, #1194; `scripts/lib/vm_unlock_wake.py`). Whatever the verdict, the session is then unlocked by password or woken by a key so the tour goes on |
-| V-LOCK-FAILLOCK | With `pam_faillock` in `gdm-password`'s auth stack (read as Linux-PAM reads it: each service and include from `/etc/pam.d`, else `/usr/lib/pam.d`, where GDM installs `gdm-password`) and `deny = 3` in `faillock.conf` (from an empty tally), three wrong passwords at the lock screen are each refused, then the correct one is refused too: the session stays locked and `faillock --user` lists exactly three failures, recorded by GDM's worker, which runs the lock's verification through GDM's reauthentication channel as GNOME 51's unlock dialog does. `faillock --reset` and the original `faillock.conf` are restored before anything else runs; Escape cancels the shell's retry (whose `pam_faillock` preauth may have read the tally before the reset) and Return begins a fresh conversation, in which the correct password then unlocks (lifecycle/lock-faillock.json) |
+| V-LOCK-FAILLOCK | With `pam_faillock` in `gdm-password`'s auth stack (read as Linux-PAM reads it: each service and include from `/etc/pam.d`, else `/usr/lib/pam.d`, where GDM installs `gdm-password`) and `deny = 3` in `faillock.conf` (from an empty tally), three wrong passwords at the lock screen are each refused, then the correct one is refused too: the session stays locked and `faillock --user` lists exactly three failures, recorded by GDM's worker, which runs the lock's verification through GDM's reauthentication channel as GNOME 51's unlock dialog does. Each password is typed only into a password question no answer went to yet (Escape alone lifts the curtain for the first; later ones wait for the shell's next conversation) and counts as refused only when that same request was answered, retired unauthenticated and uncancelled, and denied to the shell; the four requests must be distinct. Polls read the serial journal through its last complete line, so a receipt still being written is never parsed (run 46198922339). `faillock --reset` and the original `faillock.conf` are restored before anything else runs; Escape cancels the shell's retry (whose `pam_faillock` preauth may have read the tally before the reset) and Return begins a fresh conversation, in which the correct password then unlocks (lifecycle/lock-faillock.json) |
 | V-POWER-BUTTON | gsd-media-keys (its unit's main PID, the session user) holds logind's `block` inhibitor on `handle-power-key:handle-suspend-key:handle-hibernate-key` with Why "GNOME handling keypresses". On a fixture desktop chassis, after each gsd restart a new gsd-media-keys must own its name, hold that inhibitor, have `XF86PowerOff` granted by `GrabAccelerators` and the shell must log that it yielded the bindings. QMP `system_powerdown` (ACPI power button) with `power-button-action` `interactive`: `AcceleratorActivated` reaches gsd, gsd calls `org.gnome.SessionManager.Shutdown`, the compositor calls `EndSessionDialog.Open(1, …)` and the `tuna-shell-end-session` layer shows within 15 s; 5 s after the press QEMU is `running` with the same compositor process and logind session and no logind power request; Escape (always sent, far inside the 60 s countdown) removes the layer, the shell emits `Canceled` and logs its D-Bus Power Off dialog. `nothing`: gsd receives the key, and for at least 8 s no Shutdown, dialog call, layer or logind request follows. On the image's `vm` chassis with a fixture `shutdown` block inhibitor held by root: the key reaches gsd and gsd's own process calls logind `PowerOffWithFlags(0)`; gsd sends it without a reply callback (NO_REPLY_EXPECTED), so logind's refusal has no bus reply, and 5 s later logind has emitted no `PrepareForShutdown`/`PrepareForSleep`, `PreparingForShutdown` is still false with the fixture inhibitor held, no other logind request or non-error reply followed, no dialog opened and QEMU, compositor and session are unchanged. Setting, chassis and `/etc/machine-info` are restored (lifecycle/power-button.json, #353, #589) |
 | V-RESTART-DIALOG | Both current-build and published guests must exercise the shell's own power menu by physical keys on the unlocked desktop after V-POWER-BUTTON (#589): Super+S opens quick settings; physical Tab moves until the shell's AT-SPI tree (`tuna-vm-shell-focus` end-session mode, observation only) reports Power Off Menu focused, Return opens the menu with Suspend, Restart…, Power Off… and Log Out… showing, and Tab/Return chooses Restart…. Within 15 s the shell (the `org.gnome.Shell` owner, not the compositor) has called `org.gnome.SessionManager.Reboot` and the compositor's manager has answered with the shell's `EndSessionDialog.Open(2, 0, 60, …)`, with the `tuna-shell-end-session` layer up; the dialog reads "The system will restart automatically in 60 seconds" with Cancel focused, as GNOME 51's endSessionDialog.js. It steps to 50 seconds with QEMU running, the session and compositor identity unchanged, no logind power request, `PrepareFor*` signal or `PreparingForShutdown`, and the request still unanswered; Return on the focused Cancel then emits the shell's `Canceled`, fails `Reboot` with gnome-session's `G_IO_ERROR_CANCELLED` and takes the layer down, still with logind untouched. Any failure presses Escape so no countdown is left running (lifecycle/end-session-menu.json). An older published shell does not waive the gate |
 | V-POWER-OFF-DIALOG | As V-RESTART-DIALOG for Power Off…: `org.gnome.SessionManager.Shutdown`, `Open(1, 0, 60, …)`, "The system will power off automatically in 60 seconds" stepping to 50, Cancel by Return, `Shutdown` failed as cancelled, logind untouched |

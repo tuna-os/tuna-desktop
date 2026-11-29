@@ -25,6 +25,7 @@ import datetime
 import fnmatch
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -106,6 +107,37 @@ HERO_FRAMES = 8
 COMMITTED_DEMO = "docs/walkthrough/overview-demo.mp4"
 COMMITTED_DEMO_POSTER = "docs/walkthrough/overview-demo.png"
 COMMITTED_COMPARISON = "tests/gnome-reference/workspace-insertion-strip.png"
+# Media committed under site/media, each with a JSON provenance record:
+# the recorded shell crash (docs/site.md) and the scroll-mode clip cut
+# from a CI tour.
+SITE_MEDIA = ROOT / "site/media"
+CRASH_MEDIA = ("shell-crash.webm", "shell-crash.mp4", "shell-crash.jpg", "shell-crash.json")
+SCROLL_MEDIA = ("scroll-tiling.webm", "scroll-tiling.jpg", "scroll-tiling.json")
+
+# The committed 2026-10-04 paired run (docs/perf/2026-10-04-marlin-gnome51-fresh):
+# label, the current metric with the same definition (docs/perf/README.md),
+# GNOME 51, Tuna Desktop, unit.
+OCT4_DIR = "docs/perf/2026-10-04-marlin-gnome51-fresh"
+OCT4 = [
+    ("Whole-session CPU, median", "cpu.whole.total.p50", 19.00, 158.97, "% of one core"),
+    ("Overview response, median", "overview.response_ms.p50", 158.95, 381.97, "ms"),
+    ("Overview response, p95", "overview.response_ms.p95", 427.04, 418.54, "ms"),
+    ("Whole-session memory (PSS), median", "pss.whole.total.p50", 900898 / 1024, 906887 / 1024, "MiB"),
+]
+# Merged pull requests that closed the October CPU gap, oldest first.
+PERF_FIXES = [
+    (518, "Attributed Tuna's CPU per process and stopped re-rendering overview cards on every frame."),
+    (531, "Occlusion culling, per-rectangle damage, and throttled frame callbacks for hidden windows."),
+    (678, "A demand-driven compositor main loop; with #676, hidden windows' frame callbacks no longer drive scanout."),
+    (677, "Shell idle wakeups on demand instead of polling timers."),
+    (693, "The shell draws with cairo when OpenGL is a software rasterizer."),
+    (841, "One GLES texture read fence per frame instead of one per drawn texture (vendored Smithay): "
+          "llvmpipe wakeups per thread per tick fell from 8.1 to 3.4 with three windows."),
+    (869, "Damage under opaque windows is culled; the loop idles between client frames."),
+    (1083, "Idle is event-driven and an idle tick draws nothing; #1121 turned five idle pollers into event sources."),
+    (1094, "Hidden windows are suspended, as Mutter suspends them."),
+    (1143, "Overview CPU down 17% on software GL."),
+]
 
 AREAS = {
     "OV": "Overview", "PN": "Top bar and menus", "NT": "Notifications",
@@ -581,7 +613,8 @@ def render_hero(ctx):
 <p class="eyebrow">Tuna Desktop · GNOME 51 parity</p>
 <h1>Tuna Desktop is a slop copy of GNOME 51.</h1>
 <p class="tagline">A slop copy that holds up under measurement: the same screens, the same motion curves,
-the same keys, checked frame by frame against GNOME Shell 51 and run at a lower CPU cost.</p>
+the same keys, checked frame by frame against GNOME Shell 51{perf_clause(ctx['perf'])}. Underneath it is built
+differently: the shell is its own process, so when it crashes your apps stay open.</p>
 <div class="flipbook" aria-label="GNOME 51 and Tuna Desktop, side by side">{''.join(sides)}</div>
 <div class="flip-bar">{controls}<p class="provenance">{provenance}</p></div>
 </div></header>"""
@@ -623,6 +656,445 @@ It runs no GNOME Shell code and no extensions. It ships as the <code>tuna</code>
 below comes from a CI run against a real GNOME 51 session, and links to that run.</p>
 <ul class="facts">{pair_line}{motion_line}{cpu_line}{ledger_line}</ul>
 </div></section>"""
+
+
+def perf_clause(perf):
+    """The hero's CPU clause, true to the current paired benchmark either way."""
+    cpu = (perf or {}).get("cpu.whole.total.p50") or {}
+    gnome, tuna = number(cpu.get("gnome")), number(cpu.get("tuna"))
+    if not gnome or tuna is None:
+        return ""
+    if tuna < gnome:
+        return (f", and in the latest paired benchmark it used {fmt(tuna)}% of a core where GNOME used "
+                f"{fmt(gnome)}%")
+    return (f", though in the latest paired benchmark it still used more CPU than GNOME "
+            f"({fmt(tuna)}% of a core against {fmt(gnome)}%)")
+
+
+def gh(number_, kind="issues"):
+    return f'<a href="{REPO_URL}/{kind}/{number_}">#{number_}</a>'
+
+
+def doc(path, label=None, anchor=""):
+    return f'<a href="{BLOB}/{path}{anchor}">{e(label or path)}</a>'
+
+
+def svg_box(x, y, w, h, cls, lines, rx=12):
+    """A rounded box with a bold first line and muted lines below it."""
+    out = [f'<rect class="{cls}" x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}"/>']
+    for i, text in enumerate(lines):
+        if i == 0:
+            out.append(f'<text class="name" x="{x + 14}" y="{y + 25}">{e(text)}</text>')
+        else:
+            out.append(f'<text class="sub" x="{x + 14}" y="{y + 27 + 19 * i}">{e(text)}</text>')
+    return "".join(out)
+
+
+def svg_architecture():
+    """GNOME's single gnome-shell process beside Tuna's split, with each crash's reach."""
+    arrow = ('<defs><marker id="{id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
+             'orient="auto-start-reverse"><path class="arrowhead" d="M0 0L10 5L0 10z"/></marker></defs>')
+    gnome = [
+        '<svg class="arch" viewBox="0 0 480 560" role="img" aria-labelledby="arch-gnome-t arch-gnome-d">',
+        '<title id="arch-gnome-t">GNOME 51: one gnome-shell process</title>',
+        '<desc id="arch-gnome-d">One process, gnome-shell, holds the Mutter compositor with its Clutter and Cogl '
+        'scene graph, the JavaScript shell UI running in GJS, and every extension. Three apps connect to it over '
+        'Wayland. A dashed red line marks what a crash takes down: the whole process and every app.</desc>',
+        arrow.format(id="arch-arrow-g"),
+        '<text class="panel-title" x="240" y="32" text-anchor="middle">GNOME 51</text>',
+        '<rect class="blast" x="12" y="48" width="456" height="436" rx="18"/>',
+        '<rect class="mono" x="32" y="66" width="416" height="274" rx="14"/>',
+        '<text class="name" x="50" y="94">gnome-shell: one process</text>',
+        '<path class="warn" d="M418 78l14 24h-28z"/><text class="warn-mark" x="418" y="99" text-anchor="middle">!</text>',
+        svg_box(56, 112, 368, 62, "part", ["Mutter", "compositor: windows, input, rendering"]),
+        svg_box(56, 184, 368, 62, "part", ["Shell UI", "JavaScript in GJS, St widgets"]),
+        svg_box(56, 256, 368, 62, "part", ["Extensions", "third-party JavaScript, same process"]),
+    ]
+    for x in (40, 180, 320):
+        gnome.append(f'<line class="link" x1="{x + 60}" y1="408" x2="{x + 60}" y2="344" marker-end="url(#arch-arrow-g)"/>')
+        gnome.append(svg_box(x, 410, 120, 50, "app", ["App"], rx=10))
+    gnome += [
+        '<text class="sub" x="246" y="384">Wayland</text>',
+        '<text class="blast-text" x="240" y="512" text-anchor="middle">A crash anywhere in gnome-shell</text>',
+        '<text class="blast-text" x="240" y="532" text-anchor="middle">ends the session: every app closes.</text>',
+        "</svg>",
+    ]
+    tuna = [
+        '<svg class="arch" viewBox="0 0 480 560" role="img" aria-labelledby="arch-tuna-t arch-tuna-d">',
+        '<title id="arch-tuna-t">Tuna Desktop: a compositor that supervises a separate shell</title>',
+        '<desc id="arch-tuna-d">GDM starts tuna-session, which runs tuna-compositor, a Rust and Smithay process '
+        'that owns windows, focus, input, rendering and lock state. It starts the GTK 4 and libadwaita shell, '
+        'tuna-shell-gtk, as a separate process and talks to it over the shell-control socket, and restarts it '
+        'if it crashes. It also starts helper processes: tuna-ibus-bridge, tuna-x11-frames and '
+        'tuna-wallpaper-svg. Three apps connect to the compositor over Wayland. A dashed red line around the '
+        'shell alone marks what a shell crash takes down; the apps keep running. A compositor crash still ends '
+        'the session.</desc>',
+        arrow.format(id="arch-arrow-t"),
+        '<text class="panel-title" x="240" y="32" text-anchor="middle">Tuna Desktop</text>',
+        '<rect class="dm" x="16" y="48" width="448" height="54" rx="10"/>',
+        '<text class="name small" x="30" y="70">GDM → tuna-session → tuna-compositor</text>',
+        '<text class="sub" x="30" y="91">login screen: tuna-greeter, on GDM\'s daemon</text>',
+        svg_box(16, 124, 170, 200, "comp", ["tuna-compositor", "Rust, Smithay", "windows, focus, input,",
+                                             "rendering, lock state;", "supervises the shell", "and the helpers"]),
+        '<rect class="blast" x="290" y="114" width="184" height="136" rx="18"/>',
+        svg_box(300, 124, 164, 116, "shell", ["tuna-shell-gtk", "GTK 4, libadwaita", "panel, overview,",
+                                              "quick settings, menus"]),
+        '<line class="link dashed" x1="190" y1="172" x2="296" y2="172" marker-start="url(#arch-arrow-t)" '
+        'marker-end="url(#arch-arrow-t)"/>',
+        '<text class="label" x="239" y="162" text-anchor="middle">shell-control</text>',
+        '<text class="label" x="239" y="191" text-anchor="middle">restarts it</text>',
+        '<text class="label" x="239" y="206" text-anchor="middle">on crash</text>',
+        '<rect class="helper" x="300" y="266" width="164" height="90" rx="10"/>',
+        '<text class="sub" x="312" y="286">helper processes</text>',
+        '<text class="mono-text" x="312" y="306">tuna-ibus-bridge</text>',
+        '<text class="mono-text" x="312" y="324">tuna-x11-frames</text>',
+        '<text class="mono-text" x="312" y="342">tuna-wallpaper-svg</text>',
+        '<line class="link" x1="190" y1="300" x2="296" y2="306" marker-end="url(#arch-arrow-t)"/>',
+        '<line class="link" x1="76" y1="372" x2="356" y2="372"/>',
+        '<line class="link" x1="108" y1="372" x2="108" y2="328" marker-end="url(#arch-arrow-t)"/>',
+        '<text class="sub" x="116" y="356">Wayland</text>',
+    ]
+    for x in (16, 156, 296):
+        tuna.append(f'<line class="link" x1="{x + 60}" y1="410" x2="{x + 60}" y2="372"/>')
+        tuna.append(svg_box(x, 410, 120, 50, "app", ["App"], rx=10))
+    tuna += [
+        '<text class="blast-text" x="240" y="502" text-anchor="middle">A shell crash takes down the shell alone:</text>',
+        '<text class="blast-text" x="240" y="522" text-anchor="middle">the compositor restarts it, apps keep running.</text>',
+        '<text class="sub" x="240" y="546" text-anchor="middle">A compositor crash still ends the session.</text>',
+        "</svg>",
+    ]
+    return "".join(gnome), "".join(tuna)
+
+
+def svg_ratio_chart(rows, width=700):
+    """Tuna ÷ GNOME on a log axis, the October baseline hollow and the current run filled.
+
+    ROWS: [(label, then ratio or None, now ratio or None)].
+    """
+    rows = [r for r in rows if r[1] is not None or r[2] is not None]
+    if not rows:
+        return ""
+    left, right, top, row_h = 270, 50, 30, 50
+    lo, hi = 0.25, 10.0
+    sx = lambda v: left + (width - left - right) * (math.log(min(max(v, lo), hi)) - math.log(lo)) / (math.log(hi) - math.log(lo))
+    height = top + row_h * len(rows) + 12
+    out = [f'<svg class="chart bars ratio" viewBox="0 0 {width} {height}" role="img" '
+           'aria-label="Tuna Desktop ÷ GNOME 51 on a logarithmic axis, 2026-10-04 baseline and the current run; '
+           'below 1 Tuna is lower, which is better for every metric shown">'
+           '<title>Tuna Desktop ÷ GNOME 51, then and now</title>']
+    for tick in (0.25, 0.5, 1, 2, 4, 8):
+        cls = "one" if tick == 1 else "grid"
+        out.append(f'<line class="{cls}" x1="{sx(tick):.1f}" x2="{sx(tick):.1f}" y1="{top - 8}" y2="{height - 6}"/>'
+                   f'<text class="tick" x="{sx(tick):.1f}" y="{top - 14}" text-anchor="middle">{tick:g}×</text>')
+    y = top
+    for label, then, now in rows:
+        mid = y + row_h / 2
+        out.append(f'<text class="tick" x="{left - 10}" y="{mid + 4:.1f}" text-anchor="end">{e(label)}</text>')
+        if then is not None and now is not None:
+            out.append(f'<line class="shift" x1="{sx(then):.1f}" x2="{sx(now):.1f}" y1="{mid:.1f}" y2="{mid:.1f}"/>')
+        if then is not None:
+            out.append(f'<circle class="then" cx="{sx(then):.1f}" cy="{mid:.1f}" r="6"><title>2026-10-04: {then:.2f}×</title></circle>'
+                       f'<text class="tick" x="{sx(then):.1f}" y="{mid - 11:.1f}" text-anchor="middle">{then:.2f}×</text>')
+        if now is not None:
+            out.append(f'<circle class="now" cx="{sx(now):.1f}" cy="{mid:.1f}" r="6"><title>Current run: {now:.2f}×</title></circle>'
+                       f'<text class="tick strong" x="{sx(now):.1f}" y="{mid + 21:.1f}" text-anchor="middle">{now:.2f}×</text>')
+        y += row_h
+    out.append("</svg>")
+    return "".join(out)
+
+
+def media_record(name):
+    record = load_json(SITE_MEDIA / name)
+    return record if isinstance(record, dict) else None
+
+
+def render_different(ctx):
+    cards = (
+        '<ul class="shine">'
+        '<li><a href="#crash"><strong>Kill the shell, keep the apps</strong></a> The panel, overview and menus run '
+        'in their own process. When it crashes, the compositor restarts it and every window stays open.</li>'
+        '<li><a href="#tiling"><strong>Scrollable tiling, built in</strong></a> GNOME\'s overview and keys, plus a '
+        'niri-style strip of columns with Super+Shift+T. No extension to break on the next release.</li>'
+        '<li><a href="#architecture"><strong>Rust, fuzzed, gated against GNOME</strong></a> The compositor and the '
+        'shell are Rust; the shell-control decoders are fuzzed in CI, and nightly budgets fail when Tuna regresses '
+        'against GNOME 51.</li></ul>')
+    crash = ctx.get("crash")
+    if crash:
+        apps = crash.get("apps") or []
+        survived = all(a.get("alive_after") for a in apps)
+        names = ", ".join(a.get("name", "") for a in apps)
+        sha = (crash.get("source_commit") or "")[:7]
+        log = "; ".join(f"<code>{e(line.strip())}</code>" for line in crash.get("supervision_log") or [])
+        crash_body = (
+            f'<figure class="demo wide"><video controls muted loop playsinline preload="metadata" data-autoplay '
+            f'poster="media/shell-crash.jpg" aria-describedby="crash-cap">'
+            '<source src="media/shell-crash.webm" type="video/webm"><source src="media/shell-crash.mp4" type="video/mp4">'
+            '</video><figcaption id="crash-cap">'
+            f"Recorded {e(crash.get('recorded', ''))} from main @ <code>{e(sha)}</code>, nested session: "
+            f"<code>tuna-shell-gtk</code> (pid {crash.get('shell_pid_before')}) gets <code>kill -9</code> while "
+            f"{e(names)} run. The compositor (pid {crash.get('compositor_pid')} before and after) covers the gap "
+            f"with its recovery overlay and restarts the shell; its log says {log}. The new shell (pid "
+            f"{crash.get('shell_pid_after')}) opens the overview over the same three windows, and "
+            + ("all three apps keep their process IDs." if survived else "<strong>not every app survived</strong>.")
+            + " The second around the kill is slowed 5×. "
+            f'<a href="{BLOB}/site/media/shell-crash.json">Recording record</a>.</figcaption></figure>')
+    else:
+        crash_body = missing("site/media/shell-crash.json is not committed")
+    crash_text = (
+        "<p>This holds for the shell. A crash of <code>tuna-compositor</code> itself still ends the session, as a "
+        f"gnome-shell crash does ({doc('docs/architecture.md', 'architecture.md')}). The compositor restarts the shell "
+        "from a finite budget with capped backoff, five restarts by default; after that it keeps a recovery overlay "
+        f"up, from which R relaunches the shell ({doc('docs/adr/0003-nested-supervision-and-recovery.md', 'ADR 0003')}, "
+        f"{doc('docs/nested-session.md', 'crash journey')}).</p>"
+        "<p>CI checks the same thing. The nightly stress suite SIGKILLs the shell through its whole restart budget "
+        f"while a client keeps input ({doc('docs/testing.md', 'testing.md')}, {gh(203)}). The upgrade proof kills "
+        "<code>tuna-shell-gtk</code> on the installed TunaOS image, unlocked and locked, and checks that the "
+        "compositor PID is unchanged and both apps still run "
+        f"({doc('docs/upgrade-recovery.md', 'upgrade-recovery.md')}).</p>")
+    gnome_svg, tuna_svg = svg_architecture()
+    arch = (
+        "<p>GNOME on Wayland runs its compositor (Mutter, with the Clutter and Cogl scene graph), its JavaScript "
+        "shell (GJS and St) and every extension inside one process, <code>gnome-shell</code>. Tuna Desktop splits "
+        "them. <code>tuna-session</code> replaces itself with <code>tuna-compositor</code>, a Rust compositor on "
+        "Smithay that owns windows, focus, input, rendering and lock state and stays authoritative when the shell "
+        "is slow or gone. It starts the GTK 4/libadwaita shell, <code>tuna-shell-gtk</code>, as a separate Wayland "
+        "client. The two talk over a private socket with a versioned protocol: length-prefixed "
+        "<a href=\"https://github.com/jamesmunns/postcard\">postcard</a> frames capped at 1 MiB, a full snapshot on "
+        "every reconnect, and a slow shell disconnected rather than waited for "
+        f"({doc('docs/adr/0002-shell-control-ipc-envelope.md', 'ADR 0002')}, "
+        f"{doc('crates/shell-control-schema/src/lib.rs', 'crates/shell-control-schema')}).</p>"
+        "<p>The package installs eight executables: <code>tuna-session</code>, <code>tuna-compositor</code>, "
+        "<code>tuna-shell-gtk</code>, the IBus bridge <code>tuna-ibus-bridge</code>, the X11 title-bar helper "
+        "<code>tuna-x11-frames</code>, the single-use SVG wallpaper decoder <code>tuna-wallpaper-svg</code>, the "
+        "login screen <code>tuna-greeter</code>, and <code>tuna-shell-host</code>, the older software-drawn shell "
+        f"kept as a fallback ({doc('packaging/arch/PKGBUILD', 'PKGBUILD')}). At the login screen GDM's daemon runs "
+        "<code>tuna-compositor --greeter</code> with <code>tuna-greeter</code>, Tuna's own GTK 4 login screen, in "
+        "place of GNOME Shell's greeter; TunaOS images enable it and packages ship it inactive "
+        f"({doc('docs/greeter.md', 'greeter.md')}, {gh(1164)}).</p>")
+    figure = (
+        '<figure class="arch-figure"><div class="arch-pair">'
+        f"{gnome_svg}{tuna_svg}</div><figcaption>What a crash takes down, dashed in red. GNOME keeps the "
+        "compositor, the shell UI and extensions in one process; Tuna Desktop's compositor supervises the shell "
+        "as a separate Wayland client. Drawn from the source: "
+        f"{doc('crates/compositor/src/supervise.rs', 'supervise.rs')}, "
+        f"{doc('crates/compositor/src/bin/tuna-session.rs', 'tuna-session.rs')}.</figcaption></figure>")
+    ends = (
+        '<div class="table-scroll"><table class="ends"><caption>What ends when something crashes</caption><thead><tr>'
+        '<th scope="col">What crashes</th><th scope="col">GNOME 51</th><th scope="col">Tuna Desktop</th></tr></thead><tbody>'
+        '<tr><th scope="row">The shell UI: panel, overview, menus</th><td class="bad">gnome-shell exits: the session '
+        'ends and every app closes</td><td class="ok">The compositor restarts the shell; apps keep running</td></tr>'
+        '<tr><th scope="row">An extension that hangs or crashes its process</th><td class="bad">It runs inside '
+        'gnome-shell, so the whole desktop freezes or ends with it</td><td>Not applicable: the GTK shell loads no '
+        'extensions</td></tr>'
+        '<tr><th scope="row">The compositor</th><td class="bad">The session ends</td><td class="bad">The session '
+        'ends; GDM\'s login screen returns</td></tr></tbody></table></div>')
+    scroll = ctx.get("scroll")
+    pairs = {p["id"]: p for p in ctx["pairs"]}
+    gnome_desk = pairs.get("desktop", {}).get("metrics")
+    gnome_fig = (f'<figure><img src="img/pairs/desktop-gnome.jpg" width="{gnome_desk["width"]}" '
+                 f'height="{gnome_desk["height"]}" loading="lazy" alt="GNOME 51 with Disks, System Monitor and Files '
+                 'open as floating windows"><figcaption>GNOME 51</figcaption></figure>') if gnome_desk else (
+        '<figure>' + missing(missing_reason(ctx["sources"], "marlin-performance")) + "<figcaption>GNOME 51</figcaption></figure>")
+    if scroll:
+        tuna_fig = ('<figure><video controls muted loop playsinline preload="metadata" data-autoplay '
+                    'poster="media/scroll-tiling.jpg" aria-label="Tuna Desktop scroll mode: Super+Shift+T turns '
+                    'System Monitor, Files and Disks into a strip of columns, Super+R widens a column, '
+                    'Super+Left and Right move along the strip, Super+Shift+T returns to floating">'
+                    '<source src="media/scroll-tiling.webm" type="video/webm"></video>'
+                    "<figcaption>Tuna Desktop</figcaption></figure>")
+        origin = (f'<a href="{e(scroll.get("run_url", ""))}">ci.yml run {e(scroll.get("run_url", "").rsplit("/", 1)[-1])}</a>, '
+                  f'{e((scroll.get("created_at") or "")[:10])}, main @ <code>{e((scroll.get("head_sha") or "")[:7])}</code>')
+    else:
+        tuna_fig = '<figure>' + missing("site/media/scroll-tiling.json is not committed") + "<figcaption>Tuna Desktop</figcaption></figure>"
+        origin = ""
+    tiling = (
+        f'<div class="duo">{gnome_fig}{tuna_fig}</div>'
+        '<p class="caption">The same three apps on the same TunaOS Marlin image. GNOME 51 floats them and tiles '
+        "halves at the screen edges; a scrollable layout needs an extension such as PaperWM. Tuna Desktop has the "
+        "halves too, and Super+Shift+T turns the workspace into niri's strip of columns: Super+R steps a column "
+        "through 1/3, 1/2 and 2/3 of the screen, Super+Left and Super+Right move along the strip, and the view "
+        "scrolls the least that shows the focused column whole. Ledger row "
+        f'<a href="{BLOB}/docs/parity-ledger.md">P-WM-07</a> passes in the nested session; '
+        f"{doc('docs/niri-parity.md', 'niri-parity.md')} measures it against niri 26.04. "
+        + (f"Clip: the CI tour on the Marlin VM, driven by QMP key presses ({origin}). " if origin else "")
+        + "GNOME frame: the paired benchmark's desktop.</p>")
+    body = (cards
+            + f'<h3 id="crash">Kill the shell, keep the apps</h3>{crash_body}{crash_text}'
+            + f'<h3 id="architecture">One process against a supervised shell</h3>{arch}{figure}{ends}'
+            + f'<h3 id="tiling">Scrollable tiling, built in</h3>{tiling}')
+    lead = ("The copy is skin deep. Underneath, Tuna Desktop splits what GNOME keeps in one process, and builds in "
+            "a tiling mode GNOME leaves to extensions.")
+    return section("different", "What GNOME can't copy", lead, body)
+
+
+def render_then_and_now(perf):
+    rows, table = [], []
+    for label, metric, g0, t0, unit in OCT4:
+        cur = (perf or {}).get(metric) or {}
+        g1, t1 = number(cur.get("gnome")), number(cur.get("tuna"))
+        now = t1 / g1 if g1 and t1 is not None else None
+        rows.append((label, t0 / g0, now))
+        current = f"{fmt(g1)} / {fmt(t1)}" if now is not None else "not measured"
+        table.append(f'<tr><th scope="row">{e(label)}</th><td>{e(unit)}</td><td>{fmt(g0)} / {fmt(t0)}</td>'
+                     f"<td>{current}</td></tr>")
+    chart = svg_ratio_chart(rows)
+    fixes = "".join(f"<li>{gh(n, 'pull')} {e(text)}</li>" for n, text in PERF_FIXES)
+    return (
+        "<h3>Then and now</h3>"
+        "<p>The first paired run, on 2026-10-04, had Tuna Desktop using more than eight times GNOME's CPU and "
+        "answering the overview more than twice as slowly. Profiling traced the gap to rendering work in the "
+        "compositor: overview cards re-rendered on every transition frame, everything beneath opaque windows "
+        "redrawn, a GLES read fence after every drawn texture "
+        f"({gh(503)}, {doc('docs/perf/2026-10-08-cpu-investigation.md', 'investigation')}, "
+        f"{doc('docs/perf/2026-10-15-cpu-parity-attribution.md', 'attribution')}). "
+        "The metrics below keep their definitions across both runs "
+        f"({doc('docs/perf/README.md', 'docs/perf/README.md')}).</p>"
+        f'<p class="legend"><span class="key hollow"></span> 2026-10-04 '
+        f'(<a href="{BLOB}/{OCT4_DIR}">{e(OCT4_DIR)}</a>) <span class="key now"></span> current run</p>'
+        f'<figure class="bench">{chart}</figure>'
+        '<div class="table-scroll"><table><thead><tr><th scope="col">Metric</th><th scope="col">Unit</th>'
+        '<th scope="col">2026-10-04, GNOME / Tuna</th><th scope="col">Current run, GNOME / Tuna</th></tr></thead>'
+        f'<tbody>{"".join(table)}</tbody></table></div>'
+        f"<h3>What closed the gap</h3><ol class=\"fixes\">{fixes}</ol>"
+        f"<p class=\"note\">Since {gh(547, 'pull')} a nightly run compares every phase against GNOME 51 and fails "
+        f"when a budget regresses ({doc('docs/adr/0009-performance-regression-budgets.md', 'ADR 0009')}, "
+        f"{doc('docs/perf/budgets.json', 'budgets.json')}); memory is measured but not yet enforced "
+        f"({gh(1075, 'pull')}).</p>")
+
+
+COMPARISON = [
+    ("Process model",
+     "One process, gnome-shell: compositor, shell UI and extensions",
+     "tuna-compositor supervises tuna-shell-gtk, a separate Wayland client, and helper processes",
+     "docs/architecture.md"),
+    ("Shell crash",
+     "Ends the session; every app closes",
+     "The compositor restarts the shell; apps keep running. A compositor crash still ends the session",
+     "docs/upgrade-recovery.md"),
+    ("Languages",
+     "C (Mutter, Clutter, Cogl) and JavaScript (GJS)",
+     "Rust, 2021 edition, stable toolchain; Smithay 0.7 vendored with patches",
+     "Cargo.toml"),
+    ("Shell UI",
+     "JavaScript with St and Clutter widgets",
+     "Rust with GTK 4 (4.14 or later), libadwaita and gtk4-layer-shell",
+     "docs/adr/0006-gtk4-libadwaita-shell.md"),
+    ("Shell to compositor",
+     "Function calls inside one process",
+     "Versioned shell-control protocol: postcard frames, 1 MiB cap, snapshot on reconnect; decoders fuzzed in CI",
+     "docs/adr/0002-shell-control-ipc-envelope.md"),
+    ("Window management",
+     "Floating, workspaces, edge half-tiling",
+     "The same, plus a built-in scrollable tiling mode (Super+Shift+T)",
+     "docs/niri-parity.md"),
+    ("Extensions",
+     "JavaScript extensions loaded into gnome-shell, patching its internals",
+     "None: GNOME Shell extensions do not load. Tray icons (StatusNotifierItem/AppIndicator) work",
+     "docs/extensions.md"),
+    ("Login and lock",
+     "GDM, with GNOME Shell as the greeter; the lock screen inside gnome-shell",
+     "GDM's daemon with Tuna's own greeter, tuna-greeter; the lock screen unlocks through GDM "
+     "reauthentication when GDM offers it (#1300)",
+     "docs/greeter.md"),
+    ("Desktop identity",
+     "XDG_CURRENT_DESKTOP=GNOME",
+     "XDG_CURRENT_DESKTOP=Tuna:GNOME; serves GNOME's Shell and Mutter D-Bus interfaces, so GNOME's portal backend works",
+     "crates/compositor/src/bin/tuna-session.rs"),
+    ("Colour",
+     "colord ICC profiles, the Wayland colour-management protocol, HDR",
+     "colord device profiles and calibration as Mutter does them; wp_color_manager_v1 and HDR not yet (#867)",
+     "docs/parity-ledger.md"),
+    ("Hardware",
+     "Production on physical GPUs",
+     "DRM/KMS tested on virtual KMS and Marlin VMs; physical-GPU qualification still open",
+     "README.md"),
+    ("Status",
+     "Stable release",
+     "Beta (1.0.0-beta.3), not yet a daily driver",
+     "docs/v1.md"),
+]
+
+CHOOSE = [
+    ("You like GNOME's overview and keys and want scrollable tiling without extensions",
+     "Tuna Desktop (beta)",
+     "Scroll mode is built into the compositor, beside GNOME's overview, quick settings and gsettings keys."),
+    ("You run TunaOS, or want to try a Rust Wayland desktop",
+     "Tuna Desktop",
+     "It ships as the tuna flavor of the TunaOS bootc images; scripts/tuna-nested run starts it in a window."),
+    ("You depend on GNOME Shell extensions such as Dash to Panel or Blur my Shell",
+     "GNOME 51",
+     "They do not load in Tuna Desktop. Tray icons through StatusNotifierItem/AppIndicator do work (P-TR-01); "
+     "a contract for out-of-process panel applets is proposed in #1364."),
+    ("You need colour management, HDR or a proven bare-metal daily driver",
+     "GNOME 51, for now",
+     "Tuna Desktop does not offer wp_color_manager_v1 or HDR yet (#867), its physical-GPU qualification is "
+     "open, and it is a beta (#1363 proposes the daily-driver cutline)."),
+]
+
+
+def linkify(text):
+    """#N references become links to the repository's issues."""
+    return re.sub(r"#(\d+)", lambda m: gh(m.group(1)), e(text))
+
+
+def render_compare(ctx):
+    rows = "".join(
+        f'<tr><th scope="row">{e(dim)}</th><td>{linkify(g)}</td><td>{linkify(t)}</td>'
+        f'<td><a href="{BLOB}/{e(src)}">{e(src.rsplit("/", 1)[-1])}</a></td></tr>'
+        for dim, g, t, src in COMPARISON)
+    table = ('<div class="table-scroll"><table class="compare-table"><thead><tr><th scope="col">Dimension</th>'
+             '<th scope="col">GNOME 51</th><th scope="col">Tuna Desktop</th><th scope="col">Evidence</th></tr></thead>'
+             f"<tbody>{rows}</tbody></table></div>")
+    choose = "".join(
+        f'<tr><th scope="row">{e(who)}</th><td class="pick">{e(pick)}</td><td>{linkify(why)}</td></tr>'
+        for who, pick, why in CHOOSE)
+    matrix = ('<h3 id="choose">Which one to choose</h3><div class="table-scroll"><table><thead><tr>'
+              '<th scope="col">If</th><th scope="col">Better fit today</th><th scope="col">Why</th></tr></thead>'
+              f"<tbody>{choose}</tbody></table></div>")
+    lead = ("The two stacks, side by side, as they stand on main. Each Tuna row links the document or code it "
+            "comes from.")
+    return section("compare", "GNOME 51 and Tuna Desktop, compared", lead, table + matrix)
+
+
+SOURCES = [
+    ("README.md", "README: status, stack, how to try it"),
+    ("docs/architecture.md", "Program architecture: process and authority boundaries, release gates"),
+    ("docs/adr/0002-shell-control-ipc-envelope.md", "ADR 0002: the shell-control envelope and framing"),
+    ("docs/adr/0003-nested-supervision-and-recovery.md", "ADR 0003: shell supervision and the recovery overlay"),
+    ("docs/adr/0006-gtk4-libadwaita-shell.md", "ADR 0006: the GTK 4/libadwaita shell"),
+    ("docs/adr/0009-performance-regression-budgets.md", "ADR 0009: GNOME-relative performance budgets"),
+    ("docs/nested-session.md", "Nested session and the shell crash journey"),
+    ("docs/upgrade-recovery.md", "Upgrade, rollback and crash-recovery proof on the published image"),
+    ("docs/testing.md", "Testing guide, including the stress suite and decoder fuzzing"),
+    ("docs/greeter.md", "The Tuna greeter on GDM's daemon"),
+    ("docs/niri-parity.md", "Scroll mode measured against niri"),
+    ("docs/perf/README.md", "Paired benchmark method and metric definitions"),
+    (OCT4_DIR, "The 2026-10-04 paired baseline"),
+    ("docs/parity-ledger.md", "Parity ledger"),
+    ("packaging/arch/PKGBUILD", "Package contents: the eight executables"),
+    ("site/media/shell-crash.json", "Record of the shell-crash recording"),
+    ("site/media/scroll-tiling.json", "Provenance of the scroll-mode clip"),
+]
+SOURCE_ISSUES = [
+    (503, "issues", "Outperform GNOME 51: CPU, frame pacing and overview response on the same Marlin VM"),
+    (73, "issues", "Performance baseline against GNOME 51 on the same Marlin VM"),
+    (203, "issues", "Stress and torture tests for the compositor, shell and session"),
+    (1164, "issues", "Epic: Tuna greeter, a login screen on GDM's daemon"),
+    (866, "pull", "Remove the greetd greeter (GDM only)"),
+    (1300, "pull", "Lock: authenticate through GDM reauthentication when available"),
+    (867, "pull", "Colour management protocols: wp_color_manager_v1 (open)"),
+    (1363, "issues", "Proposal: laptop daily-driver fundamentals as the next beta's cutline"),
+    (1364, "issues", "Design: out-of-process panel applet contract"),
+]
+
+
+def render_sources(ctx):
+    docs = "".join(f"<li>{doc(path, path)}: {e(text)}</li>" for path, text in SOURCES)
+    issues = "".join(f"<li>{gh(n, kind)} {e(text)}</li>" for n, kind, text in SOURCE_ISSUES)
+    return section("sources", "Sources", "Everything above comes from these, the CI runs listed under How it's "
+                   "verified, and the pull requests linked in place.",
+                   f'<div class="sources"><div><h3>Documents and code</h3><ul>{docs}</ul></div>'
+                   f"<div><h3>Issues and pull requests</h3><ul>{issues}</ul></div></div>")
 
 
 def render_pair(pair, record_g, record_t):
@@ -755,7 +1227,7 @@ def render_benchmarks(ctx):
     perf, sources = ctx["perf"], ctx["sources"]
     if not perf:
         return section("benchmarks", "Benchmarks", "Paired GNOME 51 and Tuna Desktop sessions on one image.",
-                       missing(missing_reason(sources, "marlin-performance")))
+                       missing(missing_reason(sources, "marlin-performance")) + render_then_and_now(None))
     record = source_of(sources, "marlin-performance")
     meta = ctx["perf_meta"]
     get = lambda m: perf.get(m) or {}
@@ -796,10 +1268,13 @@ def render_benchmarks(ctx):
             f"({e(meta.get('gnome_version', 'GNOME Shell 51'))}; {e(meta.get('tuna_version', 'tuna-desktop'))}), "
             f"{e(meta.get('vm', 'the same VM profile'))}, the same scripted workload, three pairs. "
             f"Run: {run_label(record)}. Method: <a href=\"{BLOB}/docs/perf/README.md\">docs/perf/README.md</a>.")
-    body = (f'<p class="legend"><span class="key gnome"></span> GNOME 51 <span class="key tuna"></span> Tuna Desktop</p>'
+    quote = ('<blockquote class="pull"><p>“Match GNOME\'s functionality, outperform its performance.”</p>'
+             f"<footer>Project direction, 2026-10-08, {gh(503)}</footer></blockquote>")
+    body = (quote + f'<p class="legend"><span class="key gnome"></span> GNOME 51 <span class="key tuna"></span> Tuna Desktop</p>'
             f'<div class="bench-grid">{"".join(blocks)}</div>{note_one_sided}'
             '<p class="note">Login-to-desktop startup time is not part of the paired benchmark yet, so no startup '
             'comparison is shown.</p>'
+            + render_then_and_now(perf) +
             '<h3>Every gated metric</h3><div class="table-scroll"><table><thead><tr><th scope="col">Metric</th>'
             '<th scope="col">Unit</th><th scope="col">GNOME 51</th><th scope="col">Tuna</th><th scope="col">Tuna ÷ GNOME</th>'
             '<th scope="col">90% interval of the ratio</th><th scope="col">Gate</th></tr></thead>'
@@ -851,6 +1326,9 @@ def render_verified(ctx):
          "Window open, close, minimize, maximize, tile, fullscreen and dialog dimming sampled at fixed delays against GNOME 51's recorded curves; CI fails outside tolerance."),
         ("GTK shell proof", f"{BLOB}/scripts/tuna-gtk-shell-proof",
          "Hundreds of staged assertions in a real nested session; the ledger's proof: references name its stages."),
+        ("Shell crash recovery", f"{BLOB}/docs/testing.md",
+         "The nightly stress suite SIGKILLs the shell through its restart budget while a client keeps input; the "
+         "upgrade proof kills tuna-shell-gtk on the installed image and checks the apps still run."),
         ("Paired performance", f"{BLOB}/.github/workflows/performance-baseline.yml",
          "Scheduled paired GNOME/Tuna sessions on one image; budgets in docs/perf/budgets.json, enforced on schedule."),
         ("Parity ledger check", f"{BLOB}/docs/parity-ledger.md",
@@ -868,20 +1346,21 @@ def render_verified(ctx):
 
 def render_page(ctx):
     nav = "".join(f'<a href="#{i}">{t}</a>' for i, t in (
-        ("side-by-side", "Side by side"), ("motion", "Motion"), ("benchmarks", "Benchmarks"),
-        ("ledger", "Parity ledger"), ("verified", "How it's verified")))
+        ("different", "What GNOME can't copy"), ("side-by-side", "Side by side"), ("motion", "Motion"),
+        ("benchmarks", "Benchmarks"), ("compare", "Compared"), ("ledger", "Parity ledger"),
+        ("verified", "How it's verified"), ("sources", "Sources")))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tuna Desktop: a slop copy of GNOME 51, measured</title>
-<meta name="description" content="Tuna Desktop is a slop copy of GNOME 51. Side-by-side screens, motion curves and benchmarks against GNOME Shell 51, from CI.">
+<meta name="description" content="Tuna Desktop is a slop copy of GNOME 51 with a supervised, crash-isolated shell. Side-by-side screens, motion curves, architecture and benchmarks against GNOME Shell 51, from CI.">
 <link rel="stylesheet" href="style.css">
 </head><body>
-<a class="skip" href="#side-by-side">Skip to the comparisons</a>
+<a class="skip" href="#different">Skip to the content</a>
 <nav class="top" aria-label="Sections"><div class="wrap"><a class="brand" href="#top">Tuna Desktop</a>{nav}
 <a class="gh" href="{REPO_URL}">GitHub</a></div></nav>
-<main>{render_hero(ctx)}{render_intro(ctx)}{render_side_by_side(ctx)}{render_motion(ctx)}
-{render_benchmarks(ctx)}{render_ledger(ctx)}{render_verified(ctx)}</main>
+<main>{render_hero(ctx)}{render_different(ctx)}{render_intro(ctx)}{render_side_by_side(ctx)}{render_motion(ctx)}
+{render_benchmarks(ctx)}{render_compare(ctx)}{render_ledger(ctx)}{render_verified(ctx)}{render_sources(ctx)}</main>
 <footer><div class="wrap"><p>Tuna Desktop is an independent project, not affiliated with the GNOME Foundation.
 GNOME frames are captures of GNOME Shell 51 running unmodified. <a href="{REPO_URL}">Source</a></p></div></footer>
 <script src="site.js" defer></script>
@@ -972,6 +1451,13 @@ def build(data, out, built=None):
     if (ROOT / COMMITTED_COMPARISON).is_file():
         shutil.copy(ROOT / COMMITTED_COMPARISON, out / "img/workspace-insertion-strip.png")
 
+    media = {}
+    for key, names in (("crash", CRASH_MEDIA), ("scroll", SCROLL_MEDIA)):
+        if all((SITE_MEDIA / n).is_file() for n in names):
+            for n in names:
+                shutil.copy(SITE_MEDIA / n, out / "media" / n)
+            media[key] = media_record(names[-1])
+
     def read(rel):
         try:
             return (ROOT / rel).read_text()
@@ -992,6 +1478,8 @@ def build(data, out, built=None):
         "ledger": ledger_summary(rows),
         "measurements": parity_measurements(read("docs/gnome-parity.md")),
         "built": built or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "crash": media.get("crash"),
+        "scroll": media.get("scroll"),
     }
     (out / "index.html").write_text(render_page(ctx))
     return ctx

@@ -17,6 +17,9 @@ DND_X=0
 DND_Y=0
 # Monotonic nanoseconds just before the last motion of dnd_glide.
 DND_LAST_MOVE_NS=0
+# Monotonic nanoseconds just before the first motion of dnd_glide that
+# landed inside its optional rect (0: none did).
+DND_ENTER_NS=0
 
 # One drag-capable GTK window: TITLE COLOR LOG.
 dnd_window() {
@@ -25,16 +28,24 @@ dnd_window() {
     DND_PIDS="$DND_PIDS $!"
 }
 
-# The pointer to X Y in ten steps (as a hand does), without lifting the button.
+# The pointer to X Y in ten steps (as a hand does), without lifting the
+# button. With RX RY RW RH, notes when a step first lands in that rect.
 dnd_glide() {
     dnd_from_x="$DND_X"
     dnd_from_y="$DND_Y"
+    DND_ENTER_NS=0
     dnd_step=1
     while [ "$dnd_step" -le 10 ]; do
         dnd_next_x=$((dnd_from_x + ($1 - dnd_from_x) * dnd_step / 10))
         dnd_next_y=$((dnd_from_y + ($2 - dnd_from_y) * dnd_step / 10))
+        dnd_now="$(date +%s%N)"
         if [ "$dnd_step" = 10 ]; then
-            DND_LAST_MOVE_NS="$(date +%s%N)"
+            DND_LAST_MOVE_NS="$dnd_now"
+        fi
+        if [ $# -eq 6 ] && [ "$DND_ENTER_NS" = 0 ] &&
+            [ "$dnd_next_x" -ge "$3" ] && [ "$dnd_next_x" -lt $(($3 + $5)) ] &&
+            [ "$dnd_next_y" -ge "$4" ] && [ "$dnd_next_y" -lt $(($4 + $6)) ]; then
+            DND_ENTER_NS="$dnd_now"
         fi
         xdotool mousemove --window "$WID" "$dnd_next_x" "$dnd_next_y"
         sleep 0.03
@@ -47,6 +58,11 @@ dnd_glide() {
 # Milliseconds since the last motion of dnd_glide.
 dnd_elapsed_ms() {
     echo $((($(date +%s%N) - DND_LAST_MOVE_NS) / 1000000))
+}
+
+# Milliseconds since dnd_glide's first motion into its rect.
+dnd_entered_ms() {
+    echo $((($(date +%s%N) - DND_ENTER_NS) / 1000000))
 }
 
 # A point on the label of window APP that no window above it (APP_OVER)
@@ -138,17 +154,24 @@ dnd_overview_proof() {
     # --- A window preview held 750 ms is activated: the drop lands. ------
     cstate '.overview_progress == 1' "overview settled" ||
         fail G-DND-WINDOW-SWITCH "the overview never settled open"
-    dnd_preview="$(dnd_centre ".previews[] | select(.app_id == \"tuna-test-dnd-target\") | .rect")"
+    dnd_preview_rect="$(jq -r '[.previews[] | select(.app_id == "tuna-test-dnd-target")][0].rect // empty | map(floor) | join(" ")' "$CSTATE")"
+    dnd_preview="$(dnd_centre "[.previews[] | select(.app_id == \"tuna-test-dnd-target\")][0].rect")"
     [ -n "$dnd_preview" ] || fail G-DND-WINDOW-SWITCH "the overview shows no preview of the target"
     cstate '.focused_app_id != "tuna-test-dnd-target"' "target not yet up" ||
         fail G-DND-WINDOW-SWITCH "the target was focused before the drag reached its preview"
+    # GNOME arms the switch on the first motion over the window and keeps
+    # it through later motions over the same window (`overview.js`
+    # `_onDragMotion`), so the wait runs from the glide's first step onto
+    # the preview, not from its last.
     # shellcheck disable=SC2086
-    dnd_glide $dnd_preview
+    dnd_glide $dnd_preview $dnd_preview_rect
     cstate '(.overview_open | not) and .focused_app_id == "tuna-test-dnd-target"' "target activated" 10 ||
         fail G-DND-WINDOW-SWITCH "resting on the target's preview did not activate it and close the overview"
-    dnd_waited="$(dnd_elapsed_ms)"
+    [ "$DND_ENTER_NS" != 0 ] ||
+        fail G-DND-WINDOW-SWITCH "no step of the glide landed on the target's preview"
+    dnd_waited="$(dnd_entered_ms)"
     [ "$dnd_waited" -ge 750 ] ||
-        fail G-DND-WINDOW-SWITCH "the preview was activated after ${dnd_waited} ms, before GNOME's 750 ms"
+        fail G-DND-WINDOW-SWITCH "the preview was activated ${dnd_waited} ms after the drag reached it, before GNOME's 750 ms"
     [ "$dnd_waited" -lt 6000 ] ||
         fail G-DND-WINDOW-SWITCH "the preview took ${dnd_waited} ms to activate"
     cstate ".client_dnd_active and .stacking[-1] == $dnd_target_id and .active_workspace == $dnd_home" "target raised" ||

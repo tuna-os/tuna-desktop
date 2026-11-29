@@ -12,8 +12,8 @@ session-user clients it runs from this same file:
                                    window's WM_STATE and _NET_WM_STATE
   --x11-iconify DISPLAY XID        the client's own ICCCM iconify
                                    (XIconifyWindow: WM_CHANGE_STATE IconicState)
-  --menu-observe SHELL_PID         the shell's AT-SPI tree, the window menu's
-                                   fixed row labels only
+  --menu-observe SHELL_PID         the window menu's own toplevel in the
+                                   shell's AT-SPI tree: its fixed row labels only
 
 Xlib is reached through ctypes (libX11 is on the image for GTK and
 Xwayland), so the probe needs no X11 utilities installed. Every action
@@ -44,6 +44,10 @@ SCENE_KEYS = ("windows", "focused", "minimized", "above", "stacking", "outputs",
 # GNOME 51's window menu rows (windowMenu.js), as the shell labels them.
 MENU_LABELS = ("Take Screenshot", "Hide", "Maximize", "Restore", "Move", "Resize", "Always on Top",
                "Always on Visible Workspace", "Move to Workspace Left", "Move to Workspace Right", "Close")
+# The menu's own toplevel (crates/shell-gtk/src/window_menu.rs), as GNOME's
+# window menu is its own BoxPointer actor (windowMenu.js): rows outside it,
+# such as a notification banner's Close, are not the menu's.
+MENU_FRAME = "Window Menu"
 WM_STATES = {0: "Withdrawn", 1: "Normal", 3: "Iconic"}
 # X.h event types and masks.
 KEY_PRESS, FOCUS_IN, FOCUS_OUT, UNMAP_NOTIFY, MAP_NOTIFY = 2, 9, 10, 18, 19
@@ -230,9 +234,11 @@ def x11_iconify(display, xid):
 
 
 def menu_observe(shell):
-    """The window menu's rows in the shell's AT-SPI tree, by GNOME's fixed
-    labels only: role, showing, sensitive, and window-relative extents (the
-    menu is a full-output overlay layer, so its window is the output)."""
+    """The window menu's rows, by GNOME's fixed labels only, read inside the
+    menu's own toplevel and nowhere else in the shell's AT-SPI tree: role,
+    showing, sensitive, and window-relative extents (the menu is a
+    full-output overlay layer, so its window is the output). A closed menu
+    hides its toplevel, which then shows no rows or is absent."""
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -243,7 +249,17 @@ def menu_observe(shell):
     apps = [a for a in apps if a is not None and a.get_process_id() == shell]
     if len(apps) != 1:
         raise RuntimeError("the shell's accessibility root is not unique")
-    found, pending, visited = [], [(apps[0], 0)], 0
+    frames = []
+    for index in range(min(apps[0].get_child_count(), 64)):
+        try:
+            toplevel = apps[0].get_child_at_index(index)
+            if toplevel is not None and (toplevel.get_name() or "") == MENU_FRAME:
+                frames.append(toplevel)
+        except GLib.Error:
+            continue  # a toplevel that went away (a closing banner)
+    if len(frames) > 1:
+        raise RuntimeError("the window menu's toplevel is not unique")
+    found, pending, visited = [], [(frame, 1) for frame in frames], 0
     while pending:
         node, depth = pending.pop()
         visited += 1
@@ -254,7 +270,7 @@ def menu_observe(shell):
             if name in MENU_LABELS:
                 states = node.get_state_set()
                 extents = node.get_extents(Atspi.CoordType.WINDOW)
-                found.append({"name": name, "role": node.get_role_name(), "depth": depth,
+                found.append({"name": name, "role": node.get_role_name(), "toplevel": MENU_FRAME, "depth": depth,
                               "showing": states.contains(Atspi.StateType.SHOWING),
                               "sensitive": states.contains(Atspi.StateType.SENSITIVE),
                               "extents": [extents.x, extents.y, extents.width, extents.height]})
@@ -262,7 +278,7 @@ def menu_observe(shell):
         except GLib.Error:
             continue  # a node that went away mid-walk (a closing menu row)
         pending.extend((child, depth + 1) for child in children if child is not None)
-    return {"nodes": found, "visited": visited}
+    return {"nodes": found, "frames": len(frames), "visited": visited}
 
 
 # ---- root probe -------------------------------------------------------------

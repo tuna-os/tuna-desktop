@@ -664,6 +664,82 @@ x11f_until 5 x11f_pressed "$x11f_count" ||
 scrot -o "$ARTIFACTS/20-x11-frame-recovered.png" >/dev/null
 pass G-X11-FRAME-RECOVERY "killing tuna-x11-frames leaves X11 windows mapped bare where they were and taking the pointer; the restarted client frames them again"
 
+# G-SCROLL-X11: a framed X11 window in the scroll-mode strip is a column
+# tiled on every edge, as a native one is told by its xdg tiled states.
+# The window manager writes that as _GTK_EDGE_CONSTRAINTS on the frame
+# (Mutter's update_gtk_edge_constraints: per edge from the top, a tiled
+# bit then a resizable bit; 170 is every edge free, 255 every edge tiled
+# and resizable), GTK draws the frame without its shadow, and niri's focus
+# ring (4 px of #7fc8ff in the 16 px gap) shows around the column. A
+# frame that keeps its shadow darkens the ring under it, as G-SCROLL saw
+# whenever an X11 column held the focus.
+x11f_edges() {
+    x11f xprop -id "$1" _GTK_EDGE_CONSTRAINTS 2>/dev/null | sed -n 's/^_GTK_EDGE_CONSTRAINTS(CARDINAL) = //p'
+}
+# Wait up to 5 s for frame $1's _GTK_EDGE_CONSTRAINTS to be $2.
+x11f_wait_edges() {
+    x11f_edges_end=$(($(date +%s) + 5))
+    until [ "$(x11f_edges "$1")" = "$2" ]; do
+        [ "$(date +%s)" -lt "$x11f_edges_end" ] || return 1
+        sleep 0.2
+    done
+}
+# Whether the pixel at $2,$3 of PNG $1 is the focus ring's #7fc8ff, with
+# G-SCROLL's tolerance.
+x11f_ring_at() {
+    read -r x11f_r x11f_g x11f_b <<EOF
+$(px "$1" "$2" "$3")
+EOF
+    [ "${x11f_r:-0}" -ge 122 ] && [ "${x11f_g:-0}" -ge 195 ] && [ "${x11f_b:-0}" -ge 250 ]
+}
+# Wait up to 5 s for a frame whose pixels 2 px left of and above the
+# focused column are the ring's; x11f_ring_px holds the last ones read.
+x11f_wait_ring() {
+    x11f_ring_end=$(($(date +%s) + 5))
+    x11f_ring_png="$ARTIFACTS/24j-scroll-x11.png"
+    read -r x11f_rx x11f_ry x11f_rw x11f_rh <<EOF
+$(jq -r '.focused_rect | map(tostring) | join(" ")' "$CSTATE")
+EOF
+    x11f_left_x=$((x11f_rx - 2)) x11f_left_y=$((x11f_ry + x11f_rh / 2))
+    x11f_top_x=$((x11f_rx + x11f_rw / 2)) x11f_top_y=$((x11f_ry - 2))
+    while :; do
+        scrot -o "$x11f_ring_png" >/dev/null
+        x11f_ring_px="left $(px "$x11f_ring_png" "$x11f_left_x" "$x11f_left_y"), top $(px "$x11f_ring_png" "$x11f_top_x" "$x11f_top_y")"
+        if x11f_ring_at "$x11f_ring_png" "$x11f_left_x" "$x11f_left_y" &&
+            x11f_ring_at "$x11f_ring_png" "$x11f_top_x" "$x11f_top_y"; then
+            return 0
+        fi
+        [ "$(date +%s)" -lt "$x11f_ring_end" ] || return 1
+        sleep 0.2
+    done
+}
+cstate ".focused == $x11f_xev" "recovery probe focused" 5 ||
+    fail G-SCROLL-X11 "the clicked X11 window is not focused"
+x11f_wait_edges "$x11f_frame" 170 ||
+    fail G-SCROLL-X11 "a floating window's frame has _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")', not 170 (every edge free and resizable)"
+xdotool key super+shift+t
+cstate ".session_mode == \"scroll\" and .focused == $x11f_xev and ((.strip_view - .strip_offset) | fabs) < 0.1
+    and (.focused_rect as \$f | .windows[] | select(.id == $x11f_xev) | .x11_framed and .rect == \$f)" "X11 column settled" 10 ||
+    fail G-SCROLL-X11 "Super+Shift+T did not make the framed X11 window the focused, settled column: $(jq -c '{session_mode, focused, focused_rect}' "$CSTATE")"
+x11f_wait_edges "$x11f_frame" 255 ||
+    fail G-SCROLL-X11 "the column's frame has _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")', not 255 (every edge tiled and resizable)"
+# The pointer, left where the recovery click was, may now sit on the ring
+# beside the moved column: rest it inside the column while the ring is
+# read. GTK redraws the frame once it has read the property.
+xdotool mousemove --window "$WID" \
+    "$(jq -r '.focused_rect | .[0] + .[2] / 2 | floor' "$CSTATE")" \
+    "$(jq -r '.focused_rect | .[1] + .[3] / 2 | floor' "$CSTATE")"
+x11f_wait_ring ||
+    fail G-SCROLL-X11 "no focus ring around the framed X11 column (pixels $x11f_ring_px)"
+xdotool key super+shift+t
+cstate ".session_mode == \"gnome\" and (.windows[] | select(.id == $x11f_xev) | .rect == [$x11f_xev_rect])" "X11 window floating again" 10 ||
+    fail G-SCROLL-X11 "Super+Shift+T did not return the X11 window to its floating rectangle"
+# Back where the recovery click left it, for the gates after these.
+xdotool mousemove --window "$WID" "$x11f_click_x" "$x11f_click_y"
+x11f_wait_edges "$x11f_frame" 170 ||
+    fail G-SCROLL-X11 "the floating window's frame kept _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")'"
+pass G-SCROLL-X11 "a framed X11 window in the strip is tiled on every edge (_GTK_EDGE_CONSTRAINTS 255 on its frame), its frame drops the shadow and niri's focus ring shows; floating again it is 170"
+
 # Leave the session as it was found.
 kill "$x11f_xev_pid" "$x11f_other_pid" 2>/dev/null || true
 cstate "all(.windows[]; .id != $x11f_xev and .id != $x11f_other)" "probes closed" 10 ||

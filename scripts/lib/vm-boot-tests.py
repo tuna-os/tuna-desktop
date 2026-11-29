@@ -3701,30 +3701,49 @@ class PrivatePamSleepControls(unittest.TestCase):
         self.assertEqual(lane.stale_sleep_auth_retirement(self.legacy.trace(),self.expected,8),self.legacy.event)
 
 
-class PamRefusalMilestones(unittest.TestCase):
-    RETIRED = {'event': 'retired', 'service': 'password', 'request': 31, 'connection': 2,
-               'epoch': 5, 'locked': True, 'retired': True, 'authenticated': False, 'canceled': False}
-    RESULT = 'tuna-shell-gtk: lock auth result service=password request=31 applied=false'
+class AuthFailClosedRefusal(unittest.TestCase):
+    """V-AUTH-FAIL-CLOSED: the correct password answers a question of the
+    deny stack's own conversation, pam_unix accepts it and pam_deny refuses."""
 
-    def records(self, event=None, result=None):
-        return ['tuna-compositor: lock conversation ' + json.dumps(self.RETIRED if event is None else event),
-                self.RESULT if result is None else result]
+    PREFIX = "[  984.7] /usr/lib/gdm-wayland-session[1661]: tuna-compositor: lock conversation "
+    DENIED = ("[  987.7] /usr/lib/gdm-wayland-session[1772]: tuna-shell-gtk: lock auth result "
+              "service=password request=252 applied=false\n")
 
-    def test_single_password_and_conversation_refusals_accepted(self):
-        self.assertTrue(lane.pam_refusal_observed(['tuna-shell-gtk: lock password submitted',
-                                                   'tuna-shell-gtk: lock command result applied=false request_id=4']))
-        self.assertTrue(lane.pam_refusal_observed(self.records()))
+    def event(self, **fields):
+        return self.PREFIX + json.dumps({"service": "password", "request": 252, "connection": 1,
+                                         "epoch": 23, "locked": True, **fields}) + "\n"
 
-    def test_cancelled_authenticated_unretired_other_request_or_missing_denial_refused(self):
-        for key, value in [('canceled', True), ('authenticated', True), ('retired', False),
-                           ('service', 'fingerprint'), ('event', 'begin'), ('request', 32)]:
-            with self.subTest(key=key):
-                self.assertFalse(lane.pam_refusal_observed(self.records({**self.RETIRED, key: value})))
-        for result in ['', self.RESULT.replace('false', 'true'), self.RESULT.replace('31', '30')]:
-            with self.subTest(result=result):
-                self.assertFalse(lane.pam_refusal_observed(self.records(result=result)))
-        self.assertFalse(lane.pam_refusal_observed(['tuna-shell-gtk: lock password submitted']))
-        self.assertFalse(lane.pam_refusal_observed(['tuna-compositor: lock conversation {broken', self.RESULT]))
+    def serial(self, *middle, asked=True):
+        lines = [self.event(event="begin")]
+        if asked:
+            lines += [self.event(event="query", secret=True, sent=True, sequence=1),
+                      self.event(event="answer", sequence=1)]
+        return "".join(lines + list(middle) + [
+            self.event(event="retired", retired=True, authenticated=False, canceled=False),
+            self.event(event="problem", sent=True), self.DENIED])
+
+    def test_the_answered_correct_password_refused_by_policy_passes(self):
+        self.assertIs(lane.correct_password_denied(self.serial(), 252), True)
+
+    def test_a_refusal_without_the_password_reaching_pam_fails(self):
+        # Run 46213539801: `pam_deny` alone asked nothing, so requests
+        # 252..260 were refused before any password was answered.
+        self.assertIs(lane.correct_password_denied(self.serial(asked=False), 252), False)
+        self.assertIs(lane.correct_password_denied(self.serial(), 254), False)
+
+    def test_a_failed_password_check_fails(self):
+        for check in ("[  985.0] gdm-password][48001]: pam_unix(gdm-password:auth): authentication failure; "
+                      "logname=tuna-test uid=0 euid=0 tty=/dev/tty1 ruser= rhost=  user=tuna-test\n",
+                      "[  985.0] unix_chkpwd[48002]: password check failed for user (tuna-test)\n"):
+            with self.subTest(check=check):
+                self.assertIs(lane.correct_password_denied(self.serial(check), 252), False)
+
+    def test_a_cancelled_or_authenticated_conversation_or_a_malformed_receipt_fails(self):
+        cancelled = self.serial().replace('"canceled": false', '"canceled": true')
+        accepted = self.serial().replace('"authenticated": false', '"authenticated": true')
+        self.assertIs(lane.correct_password_denied(cancelled, 252), False)
+        self.assertIs(lane.correct_password_denied(accepted, 252), False)
+        self.assertIsNone(lane.correct_password_denied(self.PREFIX + "{\n" + self.serial(), 252))
 
 
 
@@ -6010,6 +6029,7 @@ class LockFaillock(unittest.TestCase):
             "enable": {"service": "gdm-password", "deny": 3, "auth_faillock": 3,
                        "account_faillock": 0, "user": "tuna-test", "count": 0, "rows": []},
             "wrong_refusals": [True, True, True],
+            "requests": [78, 81, 84, 87],
             "right_refused": True,
             "locked_after_right": True,
             "status": {"user": "tuna-test", "count": 3, "rows": []},
@@ -6039,6 +6059,10 @@ class LockFaillock(unittest.TestCase):
             self.observation(enable={"service": "gdm-password", "deny": 5, "auth_faillock": 3,
                                      "account_faillock": 0, "count": 0}),
             self.observation(wrong_refusals=[True, False, True]),
+            # A password that answered another's conversation, or none.
+            self.observation(requests=[78, 81, 81, 87]),
+            self.observation(requests=[78, None, 84, 87]),
+            self.observation(requests=[78, 81, 84]),
             self.observation(status={"count": 2}),
             self.observation(reset={"count": 3}),
             self.observation(unlocked_after_reset=False),
@@ -6046,19 +6070,67 @@ class LockFaillock(unittest.TestCase):
         ):
             self.assertFalse(lane.lock_faillock_ok(broken)[0], broken)
 
-    def test_refusals_count_pam_denials_the_shell_was_told_of(self):
+    @staticmethod
+    def event(**fields):
+        return "tuna-compositor: lock conversation " + json.dumps({"service": "password", **fields})
+
+    def test_a_refusal_counts_only_for_the_conversation_the_password_answered(self):
         def retired(request, canceled=False, authenticated=False):
-            return ("tuna-compositor: lock conversation " + json.dumps(
-                {"event": "retired", "service": "password", "request": request, "retired": True,
-                 "authenticated": authenticated, "canceled": canceled}))
+            return self.event(event="retired", request=request, retired=True,
+                              authenticated=authenticated, canceled=canceled)
+        answer = lambda request: self.event(event="answer", request=request, sequence=1)
         denied = "tuna-shell-gtk: lock auth result service=password request={} applied=false"
-        self.assertEqual(lane.password_refusals([retired(4), denied.format(4)]), 1)
-        self.assertEqual(lane.password_refusals([retired(4)]), 0)
-        self.assertEqual(lane.password_refusals([retired(4, canceled=True), denied.format(4)]), 0)
-        self.assertEqual(lane.password_refusals([retired(4, authenticated=True), denied.format(4)]), 0)
-        self.assertEqual(lane.password_refusals(
-            ["tuna-shell-gtk: lock command result applied=false request_id=9"]), 1)
-        self.assertIsNone(lane.password_refusals(["tuna-compositor: lock conversation {"]))
+        self.assertIs(lane.password_refused([answer(4), retired(4), denied.format(4)], 4), True)
+        # Not yet told, or never answered: the empty entry or a held answer
+        # went to another request.
+        self.assertIs(lane.password_refused([answer(4), retired(4)], 4), False)
+        self.assertIs(lane.password_refused([retired(4), denied.format(4)], 4), False)
+        self.assertIs(lane.password_refused([answer(3), retired(3), denied.format(3)], 4), False)
+        self.assertIs(lane.password_refused([answer(4), retired(4, canceled=True), denied.format(4)], 4), False)
+        self.assertIs(lane.password_refused([answer(4), retired(4, authenticated=True), denied.format(4)], 4),
+                      False)
+        self.assertIs(lane.password_refused([answer(4), retired(4, authenticated=None), denied.format(4)], 4),
+                      False)
+        self.assertIsNone(lane.password_refused(["tuna-compositor: lock conversation {"], 4))
+        self.assertIsNone(lane.password_refused(["tuna-compositor: lock conversation [4]"], 4))
+
+    def test_a_password_is_typed_only_into_an_unanswered_question(self):
+        begin = lambda request: self.event(event="begin", request=request)
+        query = lambda request, service="password": self.event(event="query", request=request,
+                                                               service=service, secret=True, sequence=1)
+        answer = lambda request: self.event(event="answer", request=request, sequence=1)
+        self.assertEqual(lane.open_password_question([begin(9), query(9)]), 9)
+        self.assertEqual(lane.open_password_question([begin(9), query(9), answer(9)]), 0)
+        self.assertEqual(lane.open_password_question([begin(9), query(9),
+                                                      self.event(event="retired", request=9)]), 0)
+        self.assertEqual(lane.open_password_question([begin(9), query(9), answer(9), begin(12), query(12)]), 12)
+        self.assertEqual(lane.open_password_question([begin(9), query(9, "fingerprint")]), 0)
+        # A conversation begun before the mark may run another PAM stack.
+        self.assertEqual(lane.open_password_question([query(9)]), 0)
+        self.assertEqual(lane.open_password_question(["tuna-shell-gtk: lock auth query service=password"]), 0)
+        self.assertIsNone(lane.open_password_question(["tuna-compositor: lock conversation {"]))
+
+    def test_live_polls_read_complete_serial_lines_only(self):
+        # Run 46198922339: the poll read the refused second password's
+        # receipt while the console was still writing it, and the
+        # truncated JSON failed the attempt closed.
+        prefix = "[  324.531503] /usr/lib/gdm-wayland-session[1768]: "
+        answer = prefix + self.event(event="answer", request=81, sequence=1) + "\n"
+        retired = prefix + self.event(event="retired", request=81, retired=True,
+                                      authenticated=False, canceled=False, locked=True) + "\n"
+        denied = ("[  324.551051] /usr/lib/gdm-wayland-session[1888]: tuna-shell-gtk: lock auth result "
+                  "service=password request=81 applied=false\n")
+        with tempfile.TemporaryDirectory() as root:
+            serial = Path(root, "serial.log")
+            for written, refused in ((answer + retired[:90], False), (answer + retired, False),
+                                     (answer + retired + denied[:70], False), (answer + retired + denied, True)):
+                serial.write_text(written)
+                complete = lane.complete_serial(serial)
+                self.assertTrue(complete == "" or complete.endswith("\n"))
+                self.assertIs(lane.password_refused(lane.session_records(complete), 81), refused, written)
+            # Unguarded, the same partial read is a malformed receipt.
+            serial.write_text(answer + retired[:90])
+            self.assertIsNone(lane.password_refused(lane.session_records(lane.read_text(serial)), 81))
 
     def test_gdms_reauthentication_worker_is_admitted_as_the_pam_method(self):
         expected = {"pid": 900, "start_ticks": 5000, "serial": 3, "epoch": 2,
@@ -6170,6 +6242,13 @@ class LockFaillock(unittest.TestCase):
         self.assertIn("restore_pam_service(name)", restore)
         self.assertIn("raise RuntimeError", restore)
 
+    def test_the_deny_stack_checks_the_password_before_it_refuses(self):
+        stack = self.guest("DENY_STACK")["DENY_STACK"].splitlines()
+        auth = [line.split()[2] for line in stack if line.split()[0] == "auth"]
+        self.assertEqual(auth, ["pam_unix.so", "pam_deny.so"])
+        self.assertTrue(all(line.split()[1] == "required" for line in stack))
+        self.assertIn("account required pam_deny.so", stack)
+
     def test_guest_overrides_a_vendor_service_through_etc_and_restores_it(self):
         with tempfile.TemporaryDirectory() as root:
             etc, vendor = Path(root, "etc"), Path(root, "usr")
@@ -6194,13 +6273,194 @@ class LockFaillock(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in etc.iterdir()), ["tuna-lock"])
             self.assertIs(scope["restore_pam_service"]("gdm-password"), False)
 
-    def test_password_queries_count_the_compositors_password_questions(self):
-        query = lambda service: "tuna-compositor: lock conversation " + json.dumps(
-            {"event": "query", "service": service, "request": 9, "secret": True})
-        self.assertEqual(lane.password_queries([query("password"), query("fingerprint")]), 1)
-        self.assertEqual(lane.password_queries(["tuna-shell-gtk: lock auth query service=password"]), 0)
-        self.assertIsNone(lane.password_queries(["tuna-compositor: lock conversation {"]))
+    def test_complete_serial_of_a_missing_or_unterminated_journal(self):
+        with tempfile.TemporaryDirectory() as root:
+            serial = Path(root, "serial.log")
+            self.assertEqual(lane.complete_serial(serial), "")
+            serial.write_text("no newline yet")
+            self.assertEqual(lane.complete_serial(serial), "")
+            serial.write_text("one\r\ntwo\npart")
+            self.assertEqual(lane.complete_serial(serial), "one\r\ntwo\n")
 
+
+class NoUpdater(unittest.TestCase):
+    """V-NO-UPDATER: no gate may depend on the time of day. In marlin-vm run
+    46218930518 Marlin's uupd.timer (OnCalendar=*-*-* 04:00:00) fired in the
+    guest during the gates; its failed update's critical banner broke
+    V-WINDOW-MENU and eight later gates."""
+    FIXTURES = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane"
+    # Lines from that run's serial journal.
+    RUN_46218930518 = (
+        "[  657.659942] systemd[1]: Starting Universal Blue Update Oneshot Service...\n"
+        '[  664.249117] uupd[39651]: {"level":"ERROR","msg":"module_fail","module":"system"}\n'
+        "[  664.281873] systemd[1]: uupd.service: Triggering OnFailure= dependencies.\n"
+        "[  664.283997] systemd[1]: Created slice Slice /system/tunaos-uupd-notify.\n"
+        "[  664.349517] (notify-send)[40106]: pam_unix(login:session): session opened for user "
+        "tuna-test(uid=1000) by tuna-test(uid=0)\n")
+    # The lane's own notifications and timers, as every run logs them.
+    QUIET = ("[  729.742998] qemu-ga[695]: info: guest-exec called: \"/usr/libexec/tuna-vm-lifecycle gates-notify "
+             "send 2d34daea Tuna VM Gates first banner\"\n"
+             "[  664.741825] runuser[40137]: pam_unix(runuser:session): session opened for user tuna-test(uid=1000)\n"
+             "[  859.119869] systemd[1]: tuna-vm-suspend.timer: Deactivated successfully.\n"
+             # Run 46226281613 (marlin-vm-autotz): QGA logs the lane's own query.
+             "[  124.179176] qemu-ga[694]: info: guest-exec called: \"/usr/libexec/tuna-vm-lifecycle updaters "
+             "uupd.timer uupd.service tunaos-uupd-notify@uupd.service.service --user podman-auto-update.timer\"\n")
+
+    @staticmethod
+    def unit(name, load="masked", active="inactive", entered="0", exited="0", restarts="0"):
+        row = {"Id": name, "LoadState": load, "ActiveState": active,
+               "ActiveEnterTimestampMonotonic": entered, "InactiveExitTimestampMonotonic": exited}
+        if name.endswith(".service"):
+            row["NRestarts"] = restarts
+        return row
+
+    @staticmethod
+    def timer(name, unit, active="active", fired="0", load="loaded"):
+        return {"Id": name, "Unit": unit, "LoadState": load, "ActiveState": active,
+                "LastTriggerUSecMonotonic": fired}
+
+    def observed(self):
+        """The masked test layer's guest after a lifecycle run."""
+        units = [self.unit(name) for name in lane.UPDATER_UNITS]
+        units += [self.unit(name, load="loaded") for name in lane.UPDATE_NOTIFIER_UNITS]
+        timers = [self.timer(name, name.replace(".timer", ".service")) for name in
+                  ("archlinux-keyring-wkd-sync.timer", "man-db.timer", "shadow.timer", "tunaos-countme.timer")]
+        timers += [self.timer("systemd-tmpfiles-clean.timer", "systemd-tmpfiles-clean.service", fired="900123456"),
+                   self.timer("uupd.timer", "", active="inactive", load="masked")]
+        return {"units": units, "timers": timers, "user_timers": ["podman-auto-update.timer"],
+                "user_units": {"podman-auto-update.service": "masked", "podman-auto-update.timer": "masked"}}
+
+    def test_masked_updaters_and_vetted_timers_pass(self):
+        self.assertEqual(lane.updater_problems(self.observed(), self.QUIET), [])
+
+    def test_run_46218930518_fails(self):
+        observed = self.observed()
+        observed["units"] = [self.unit("uupd.timer", load="loaded", active="active", entered="12388600", exited="12388600"),
+                             self.unit("uupd.service", load="loaded", active="failed", entered="0",
+                                       exited="657659942", restarts="3")]
+        observed["units"] += [row for row in self.observed()["units"] if row["Id"] not in ("uupd.timer", "uupd.service")]
+        observed["timers"][-1] = self.timer("uupd.timer", "uupd.service", fired="657000000")
+        problems = lane.updater_problems(observed, self.QUIET + self.RUN_46218930518)
+        for expected in ("uupd.timer is loaded, not masked", "uupd.timer ran", "uupd.service ran",
+                         "unvetted timer uupd.timer (starts uupd.service) fired", "3 updater journal line(s)"):
+            self.assertTrue(any(expected in problem for problem in problems), (expected, problems))
+
+    def test_the_journal_alone_fails(self):
+        """An update notification in the journal fails even when systemd's
+        state looks clean, whichever line shows it."""
+        for line in self.RUN_46218930518.splitlines(keepends=True)[1:]:
+            if "Triggering OnFailure" in line:
+                continue
+            with self.subTest(line=line):
+                problems = lane.updater_problems(self.observed(), self.QUIET + line)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("1 updater journal line(s)", problems[0])
+
+    def test_a_slipped_in_timer_fails_whether_armed_or_fired(self):
+        for row in (self.timer("flatpak-system-update.timer", "flatpak-system-update.service"),
+                    self.timer("rpm-ostreed-automatic.timer", "rpm-ostreed-automatic.service",
+                               active="inactive", fired="4000000")):
+            with self.subTest(timer=row["Id"]):
+                observed = self.observed()
+                observed["timers"].append(row)
+                problems = lane.updater_problems(observed, self.QUIET)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"unvetted timer {row['Id']}", problems[0])
+        # An unvetted timer that is neither armed nor fired runs nothing.
+        observed = self.observed()
+        observed["timers"].append(self.timer("fstrim.timer", "fstrim.service", active="inactive"))
+        self.assertEqual(lane.updater_problems(observed, self.QUIET), [])
+
+    def test_user_timers_must_be_masked_or_vetted(self):
+        observed = self.observed()
+        observed["user_timers"].append("bluefin-dynamic-wallpaper.timer")
+        observed["user_units"]["bluefin-dynamic-wallpaper.timer"] = "enabled"
+        self.assertIn("unvetted user timer bluefin-dynamic-wallpaper.timer is enabled",
+                      lane.updater_problems(observed, self.QUIET))
+        observed = self.observed()
+        observed["user_units"]["podman-auto-update.timer"] = "enabled"
+        self.assertEqual(lane.updater_problems(observed, self.QUIET),
+                         ["user podman-auto-update.timer is enabled, not masked",
+                          "unvetted user timer podman-auto-update.timer is enabled"])
+
+    def test_missing_evidence_is_never_a_pass(self):
+        self.assertTrue(lane.updater_problems({}, self.QUIET))
+        observed = self.observed()
+        observed["units"] = observed["units"][1:]
+        self.assertEqual(lane.updater_problems(observed, self.QUIET), [f"{lane.UPDATER_UNITS[0]} was not read"])
+        observed = self.observed()
+        observed["timers"] = []
+        self.assertEqual(lane.updater_problems(observed, self.QUIET), ["no system timers were read"])
+        records = {}
+        with tempfile.TemporaryDirectory() as out:
+            lane.record_updaters({"error": "RuntimeError: guest-agent command guest-exec rejected"}, self.QUIET, out,
+                                 lambda name, ok, detail: records.__setitem__(name, (ok, detail)))
+            self.assertIn("error", json.loads(Path(out, "updaters.json").read_text()))
+        self.assertFalse(records["V-NO-UPDATER"][0])
+        self.assertIn("not read", records["V-NO-UPDATER"][1])
+        with tempfile.TemporaryDirectory() as out:
+            lane.record_updaters(self.observed(), self.QUIET, out,
+                                 lambda name, ok, detail: records.__setitem__(name, (ok, detail)))
+        self.assertTrue(records["V-NO-UPDATER"][0], records)
+
+    def test_both_test_layers_mask_every_checked_updater(self):
+        for name in ("Containerfile", "Containerfile.published"):
+            with self.subTest(fixture=name):
+                source = (self.FIXTURES / name).read_text()
+                system = re.findall(r"&& systemctl mask ([^\\\n]+)", source)
+                user = re.findall(r"&& systemctl --global mask ([^\\\n]+)", source)
+                masked = {unit for line in system for unit in line.split()}
+                self.assertLessEqual(set(lane.UPDATER_UNITS), masked)
+                self.assertEqual([tuple(line.split()) for line in user], [lane.USER_UPDATER_UNITS])
+
+    def test_the_lane_asks_the_guest_for_every_checked_unit(self):
+        agent = unittest.mock.Mock()
+        agent.run.return_value = {"units": []}
+        with patch.object(lane.guest_agent, "GuestAgent", return_value=agent):
+            self.assertEqual(lane.observe_updaters("/agent"), {"units": []})
+        agent.run.assert_called_once_with("updaters", *lane.UPDATER_UNITS, *lane.UPDATE_NOTIFIER_UNITS,
+                                          "--user", *lane.USER_UPDATER_UNITS)
+        agent.close.assert_called_once_with()
+        with patch.object(lane.guest_agent, "GuestAgent", side_effect=OSError("no socket")):
+            self.assertEqual(lane.observe_updaters("/agent"), {"error": "OSError: no socket"})
+
+    def test_guest_reads_systemd_state(self):
+        source = self.FIXTURES / "tuna-vm-lifecycle"
+        tree = ast.parse(source.read_text())
+        wanted = {"UNIT_NAME", "UPDATER_PROPERTIES", "TIMER_PROPERTIES", "USER_UNIT_DIRS"}
+        body = [node for node in tree.body
+                if (isinstance(node, ast.Assign) and {getattr(t, "id", None) for t in node.targets} & wanted)
+                or (isinstance(node, ast.FunctionDef) and node.name in ("systemctl_show", "updater_state"))]
+        calls = []
+
+        def call(*argv, check=True):
+            calls.append(argv)
+            if argv[:2] == ("systemctl", "list-units"):
+                return json.dumps([{"unit": "man-db.timer"}, {"unit": "uupd.timer"}])
+            if argv[:2] == ("systemctl", "show"):
+                return "\n\n".join(f"Id={name}\nLoadState=masked\nNRestarts=0" for name in argv[3:])
+            if argv[:3] == ("systemctl", "--global", "is-enabled"):
+                self.assertFalse(check)
+                return "masked" if argv[3].startswith("podman") else ""
+            raise AssertionError(argv)
+        with tempfile.TemporaryDirectory() as root:
+            wants = Path(root, "etc/timers.target.wants")
+            wants.mkdir(parents=True)
+            (wants / "podman-auto-update.timer").symlink_to("/usr/lib/systemd/user/podman-auto-update.timer")
+            Path(root, "lib/default.target.requires").mkdir(parents=True)
+            (Path(root, "lib/default.target.requires") / "other.timer").touch()
+            scope = {"re": re, "json": json, "pathlib": __import__("pathlib"), "call": call}
+            exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+            scope["USER_UNIT_DIRS"] = (str(Path(root, "etc")), str(Path(root, "lib")), str(Path(root, "absent")))
+            state = scope["updater_state"](["uupd.service"], ["podman-auto-update.service"])
+            self.assertTrue(scope["UNIT_NAME"].fullmatch("tunaos-uupd-notify@uupd.service.service"))
+            self.assertFalse(scope["UNIT_NAME"].fullmatch("uupd.service; reboot"))
+        self.assertEqual(state["units"], [{"Id": "uupd.service", "LoadState": "masked", "NRestarts": "0"}])
+        self.assertEqual([row["Id"] for row in state["timers"]], ["man-db.timer", "uupd.timer"])
+        self.assertEqual(state["user_timers"], ["other.timer", "podman-auto-update.timer"])
+        self.assertEqual(state["user_units"], {"other.timer": "unknown", "podman-auto-update.service": "masked",
+                                               "podman-auto-update.timer": "masked"})
+        self.assertIn(("systemctl", "list-units", "--all", "--type=timer", "--output=json"), calls)
 
 
 if __name__ == "__main__":

@@ -40,17 +40,24 @@ ROWS = ("Take Screenshot", "Hide", "Maximize", "Move", "Resize", "Always on Top"
 
 def menu_nodes(x, y, maximized=False, labels=ROWS, insensitive=()):
     """The shell's window menu as AT-SPI shows it: each row a button and the
-    label inside it, both named by the row."""
+    label inside it, both named by the row, in the menu's own toplevel."""
     nodes = []
     for index, label in enumerate(labels):
         if label == "Maximize" and maximized:
             label = "Restore"
         sensitive = label not in insensitive and not (label == "Always on Top" and maximized)
         rect = [x, y + 7 + index * 30, 220, 30]
-        nodes.append({"name": label, "role": "button", "showing": True, "sensitive": sensitive, "extents": rect})
-        nodes.append({"name": label, "role": "label", "showing": True, "sensitive": True,
-                      "extents": [rect[0] + 30, rect[1] + 6, 120, 18]})
+        nodes.append({"name": label, "role": "button", "toplevel": wm.MENU_FRAME, "showing": True,
+                      "sensitive": sensitive, "extents": rect})
+        nodes.append({"name": label, "role": "label", "toplevel": wm.MENU_FRAME, "showing": True,
+                      "sensitive": True, "extents": [rect[0] + 30, rect[1] + 6, 120, 18]})
     return {"nodes": nodes}
+
+
+# A critical banner's own Close (run 46218930518: the updater's "Updates
+# failed" banner), in the shell's Notifications toplevel.
+BANNER_CLOSE = {"name": "Close", "role": "button", "toplevel": "Notifications", "showing": True,
+                "sensitive": True, "extents": [460, 40, 24, 24]}
 
 
 class Menu(unittest.TestCase):
@@ -63,6 +70,20 @@ class Menu(unittest.TestCase):
         apart["nodes"].append({**apart["nodes"][2], "extents": [600, 600, 220, 30]})
         with self.assertRaises(base.GateError):
             wm.menu_rows(apart)
+
+    def test_only_the_menus_own_toplevel_counts(self):
+        """Another toplevel's showing Close neither breaks the menu's rows
+        nor stands in for them; rows without the menu's toplevel are not
+        the menu's."""
+        menu = menu_nodes(100, 100)
+        menu["nodes"].append(BANNER_CLOSE)
+        self.assertEqual(wm.menu_rows(menu), wm.menu_rows(menu_nodes(100, 100)))
+        self.assertEqual(wm.menu_problems(wm.menu_rows(menu), False), [])
+        banner_only = {"nodes": [BANNER_CLOSE] + [n for n in menu_nodes(100, 100)["nodes"] if n["name"] != "Close"]}
+        self.assertNotIn("Close", wm.menu_rows(banner_only))
+        self.assertTrue(wm.menu_problems(wm.menu_rows(banner_only), False))
+        untagged = {"nodes": [{k: v for k, v in n.items() if k != "toplevel"} for n in menu_nodes(100, 100)["nodes"]]}
+        self.assertEqual(wm.menu_rows(untagged), {})
 
     def test_gnome_51_rows_in_order(self):
         self.assertEqual(wm.menu_problems(wm.menu_rows(menu_nodes(100, 100)), False), [])
@@ -460,6 +481,25 @@ class Run(unittest.TestCase):
                 records, _, _ = self.run_gates(old)
                 self.assertEqual(set(records), set(wm.GATES))
                 self.assertEqual({name for name, (ok, _) in records.items() if not ok}, failing, records)
+
+    def test_a_standing_critical_banner_leaves_the_window_menu_gate_alone(self):
+        """Run 46218930518: a critical banner that never times out shows its
+        own Close in the shell's tree for every window-menu observation."""
+        session = Session()
+        agent = Agent(session)
+        original = agent.run
+
+        def run(action, *args, timeout=30):
+            value = original(action, *args, timeout=timeout)
+            if action == "wm-menu":
+                value = {"nodes": value["nodes"] + [BANNER_CLOSE]}
+            return value
+        agent.run = run
+        records = {}
+        with tempfile.TemporaryDirectory() as out, simulated_time():
+            wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=None)
+        for name, (ok, detail) in records.items():
+            self.assertTrue(ok, f"{name}: {detail}")
 
     def test_unconfirmed_cleanup_raises_after_recording(self):
         session = Session()

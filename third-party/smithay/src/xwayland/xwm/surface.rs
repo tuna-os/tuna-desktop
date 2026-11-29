@@ -122,6 +122,54 @@ impl FrameBorder {
     }
 }
 
+/// How the window manager holds one edge of a window, as Mutter's
+/// `MetaEdgeConstraint` (see [`EdgeConstraints`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EdgeConstraint {
+    /// Free: not tiled, resizable.
+    #[default]
+    None,
+    /// Tiled against another window or a layout's neighbour, still
+    /// resizable.
+    Window,
+    /// Held by the monitor: tiled, not resizable.
+    Monitor,
+}
+
+/// The edge constraints of a window, as Mutter's
+/// `MetaWindow::edge_constraints`. GTK reads them as
+/// `_GTK_EDGE_CONSTRAINTS` ([`X11Surface::set_edge_constraints`]): it
+/// draws a tiled edge square and without its shadow, and offers a resize
+/// handle only on a resizable edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EdgeConstraints {
+    /// The top edge.
+    pub top: EdgeConstraint,
+    /// The right edge.
+    pub right: EdgeConstraint,
+    /// The bottom edge.
+    pub bottom: EdgeConstraint,
+    /// The left edge.
+    pub left: EdgeConstraint,
+}
+
+impl EdgeConstraints {
+    /// The `_GTK_EDGE_CONSTRAINTS` cardinal, as window-x11.c
+    /// `edge_constraints_to_gtk_edge_constraints`: for the top, right,
+    /// bottom and left edge in turn, a tiled bit, then a resizable bit
+    /// (GDK shifts them onto `GDK_TOPLEVEL_STATE_TOP_TILED` onwards).
+    pub fn to_gtk(self) -> u32 {
+        [self.top, self.right, self.bottom, self.left]
+            .into_iter()
+            .enumerate()
+            .fold(0, |bits, (edge, constraint)| {
+                let tiled = u32::from(constraint != EdgeConstraint::None);
+                let resizable = u32::from(constraint != EdgeConstraint::Monitor);
+                bits | (tiled | resizable << 1) << (2 * edge)
+            })
+    }
+}
+
 /// The borders of a framed X11 window, as Mutter's `MetaFrameBorders`.
 ///
 /// Three rectangles describe such a window:
@@ -379,6 +427,8 @@ pub(crate) struct SharedSurfaceState {
     frame_extents: FrameExtents,
     /// The window's own `_GTK_FRAME_EXTENTS` in client pixels.
     gtk_frame_extents: FrameBorder,
+    /// What [`X11Surface::set_edge_constraints`] last told the window.
+    edge_constraints: Option<EdgeConstraints>,
     /// `set_mapped(true)` was the last request.
     mapped: bool,
     /// UnmapNotify events still to come from reparents by this window
@@ -516,6 +566,7 @@ impl X11Surface {
                 framed: false,
                 frame_extents: FrameExtents::default(),
                 gtk_frame_extents: FrameBorder::default(),
+                edge_constraints: None,
                 mapped: false,
                 unmaps_pending: 0,
                 title: String::from(""),
@@ -778,6 +829,17 @@ impl X11Surface {
             AtomEnum::ATOM,
             &net_state,
         )?;
+        // update_gtk_edge_constraints: a framed window's constraints are
+        // on its frame, where GTK draws the shadow they drop.
+        if let Some(constraints) = state.edge_constraints {
+            conn.change_property32(
+                PropMode::REPLACE,
+                frame,
+                self.atoms._GTK_EDGE_CONSTRAINTS,
+                AtomEnum::CARDINAL,
+                &[constraints.to_gtk()],
+            )?;
+        }
         send_configure_notify(
             &conn,
             &self.window,
@@ -872,6 +934,16 @@ impl X11Surface {
                 AtomEnum::CARDINAL,
                 &[0, 0, 0, 0],
             )?;
+            // Without its frame, the window itself carries them again.
+            if let Some(constraints) = state.edge_constraints {
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    self.window,
+                    self.atoms._GTK_EDGE_CONSTRAINTS,
+                    AtomEnum::CARDINAL,
+                    &[constraints.to_gtk()],
+                )?;
+            }
         }
         state.mapped_onto = Some(wrapper);
         state.geometry = rect.to_f64().to_logical(scale).to_i32_round();
@@ -906,8 +978,10 @@ impl X11Surface {
         } else {
             conn.destroy_window(onto)?;
         }
-        // A new map request decides again.
+        // A new map request decides again, and the window manager tells
+        // the window its edges again wherever it is mapped onto then.
         state.needs_frame = false;
+        state.edge_constraints = None;
         state.mapped = false;
         conn.delete_property(self.window, self.atoms._MUTTER_NEEDS_FRAME)?;
         Ok(())
@@ -1417,6 +1491,39 @@ impl X11Surface {
             self.change_net_state(&[], &[self.atoms._NET_WM_STATE_FOCUSED])?;
         }
         Ok(())
+    }
+
+    /// Tells the window how each of its edges is held, as Mutter's
+    /// `update_gtk_edge_constraints`: `_GTK_EDGE_CONSTRAINTS` on the frame
+    /// window of a framed window, on the window itself otherwise; a frame
+    /// adopted later gets what the window was told. Since the window
+    /// manager lists the property in `_NET_SUPPORTED`, GDK takes a window
+    /// without it for one with no tiled and no resizable edge: every
+    /// managed window is to be told, floating ones too.
+    pub fn set_edge_constraints(&self, constraints: EdgeConstraints) -> Result<(), ConnectionError> {
+        let Some(conn) = self.conn.upgrade() else {
+            return Ok(());
+        };
+        let mut state = self.state.lock().unwrap();
+        if state.edge_constraints == Some(constraints) {
+            return Ok(());
+        }
+        state.edge_constraints = Some(constraints);
+        let target = state.mapped_onto.filter(|_| state.framed).unwrap_or(self.window);
+        conn.change_property32(
+            PropMode::REPLACE,
+            target,
+            self.atoms._GTK_EDGE_CONSTRAINTS,
+            AtomEnum::CARDINAL,
+            &[constraints.to_gtk()],
+        )?;
+        conn.flush()?;
+        Ok(())
+    }
+
+    /// What [`X11Surface::set_edge_constraints`] last told the window.
+    pub fn edge_constraints(&self) -> Option<EdgeConstraints> {
+        self.state.lock().unwrap().edge_constraints
     }
 
     /// The X11 half of keyboard focus, per the window's ICCCM input mode:

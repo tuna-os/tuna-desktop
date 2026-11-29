@@ -44,7 +44,12 @@
 #     tuna.vm.fresh-accounts credential, record-free standard and admin
 #     accounts made with useradd at boot, plus a pre-seeded control;
 #   - gdb, so the lane's startup watchdog (tuna-vm-lifecycle shell-stack)
-#     can record every shell thread's stack when startup stalls.
+#     can record every shell thread's stack when startup stalls;
+#   - the image's updaters masked: uupd's daily 04:00 timer ran a failing
+#     update in the guest and its critical banner broke the gates
+#     (marlin-vm run 46218930518). The lane tests Tuna Desktop, not the
+#     updater, so no gate may depend on the time of day; V-NO-UPDATER
+#     (scripts/tuna-vm-lane) proves they stayed idle (docs/vm-lifecycle.md).
 #
 # Built and installed to a raw disk by the marlin-vm job in
 # .github/workflows/ci.yml; booted by scripts/tuna-vm-lane.
@@ -168,12 +173,41 @@ RUN mkdir -p /usr/share/tuna-vm \
     && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service \
     && systemctl enable tuna-vm-health.service tuna-vm-fresh-accounts.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
+    && systemctl mask uupd.timer uupd.service bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service podman-auto-update.timer podman-auto-update.service \
+    && systemctl --global mask podman-auto-update.timer podman-auto-update.service \
     && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt
 
 # The real helper proves ordered unique policy inclusion and extends, never
 # regenerates, the receipt before later Orca/GDM upgrades must preserve it.
 RUN python3 /tmp/tuna-vm-admin-policy && rm /tmp/tuna-vm-admin-policy
+
+# V-AUTOTZ reverse-geocode stub (core-apps/autotz.py STUB_*). GNOME 51.1's
+# gsd-datetime keeps only the country code of geocode-glib's reverse lookup at
+# https://nominatim.gnome.org, which answers from the requester's IP and
+# ignores lat/lon; neither library offers a base-URL override. During the
+# stage only, the guest points that host at an owned loopback stub that
+# answers for the fixture's point. This layer trusts a CA limited by name
+# constraints to that one host; its key is discarded after signing the leaf.
+RUN set -eu; work="$(mktemp -d)"; stub=/usr/share/tuna-vm/geocode-stub; mkdir -p "$stub" \
+    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+         -subj '/CN=Tuna VM geocode stub CA' -keyout "$work/ca.key" -out "$work/ca.pem" \
+         -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+         -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+         -addext 'nameConstraints=critical,permitted;DNS:nominatim.gnome.org' \
+    && openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+         -subj '/CN=nominatim.gnome.org' -keyout "$stub/key.pem" -out "$work/leaf.csr" \
+    && printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
+         'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:nominatim.gnome.org' \
+         'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' > "$work/leaf.ext" \
+    && openssl x509 -req -in "$work/leaf.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
+         -days 3650 -extfile "$work/leaf.ext" -out "$stub/cert.pem" \
+    && openssl verify -CAfile "$work/ca.pem" "$stub/cert.pem" \
+    && chmod 0600 "$stub/key.pem" && chmod 0644 "$stub/cert.pem" \
+    && install -D -m 0644 "$work/ca.pem" /etc/ca-certificates/trust-source/anchors/tuna-vm-geocode-stub-ca.crt \
+    && update-ca-trust extract \
+    && trust list --filter=ca-anchors | grep -qx '    label: Tuna VM geocode stub CA' \
+    && rm -rf "$work"
 
 LABEL org.opencontainers.image.title="marlin-tuna-vm-lane" \
       org.opencontainers.image.description="CI-only Marlin Tuna Desktop test layer: stock GDM with tunaOS's tuna-flavor login path, real lifecycle probes, journal on serial"

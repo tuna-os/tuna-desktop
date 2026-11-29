@@ -85,6 +85,16 @@ does it:
   undoes both (`meta_window_x11_set_wm_state`,
   `meta_window_x11_set_net_wm_state`). The window stays mapped: the overview
   and the switcher still draw it.
+- Every managed window is told its edge constraints as
+  `_GTK_EDGE_CONSTRAINTS` (Mutter's `update_gtk_edge_constraints`), on its
+  frame when it has one, and the property is listed in `_NET_SUPPORTED`: per
+  edge from the top, a tiled bit, then a resizable bit. A floating window
+  is 170 (every edge free), a maximized one 85, a half tile tiled and fixed
+  on its three outer edges, and a scroll-mode strip column 255, tiled on
+  every edge like a native column's xdg tiled states, so GTK draws its frame
+  square and without the shadow that would cover niri's focus ring
+  (`G-SCROLL-X11`). GDK takes a window without the property for one with no
+  resizable edge, so floating windows are told too.
 
 A window without a frame is wrapped in a window of its own depth and visual,
 so a client-decorated X11 window keeps the alpha channel its shadow is drawn

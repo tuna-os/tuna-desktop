@@ -867,6 +867,7 @@ impl ImportMemWl for GlesRenderer {
                             y_inverted: false,
                             size: (width, height).into(),
                             egl_images: None,
+                            mipmapped: Default::default(),
                             destruction_callback_sender: self.destruction_callback_sender.clone(),
                         });
                         if let Some(cache) = surface_lock.as_mut() {
@@ -1037,6 +1038,7 @@ impl ImportMem for GlesRenderer {
                 y_inverted: flipped,
                 size,
                 egl_images: None,
+                mipmapped: Default::default(),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }
         }));
@@ -1183,6 +1185,7 @@ impl ImportEgl for GlesRenderer {
             y_inverted: egl.y_inverted,
             size: egl.size,
             egl_images: Some(egl.into_images()),
+            mipmapped: Default::default(),
             destruction_callback_sender: self.destruction_callback_sender.clone(),
         }));
 
@@ -1226,6 +1229,7 @@ impl ImportDma for GlesRenderer {
                 y_inverted: buffer.y_inverted(),
                 size: buffer.size(),
                 egl_images: Some(vec![image]),
+                mipmapped: Default::default(),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }));
             self.dmabuf_cache.insert(buffer.weak(), texture.clone());
@@ -1842,6 +1846,37 @@ impl GlesRenderer {
             self.egl.make_current()?;
         }
         Ok(func(&self.gl))
+    }
+
+    /// Build the mipmap chain of `texture` from its level 0 (`glGenerateMipmap`).
+    ///
+    /// From then on, [`GlesFrame::render_texture_from_to`] draws a minified texture from the
+    /// level Mutter's sampler takes: `GL_LINEAR_MIPMAP_NEAREST` with Cogl's −0.5 LOD bias
+    /// (`_cogl_texture_min_filter_get_lod_bias`), so the level below the one GL would round
+    /// to. OpenGL ES has no LOD bias without `GL_EXT_texture_lod_bias`, which Mesa does not
+    /// expose there, so the draw pins that level with `GL_TEXTURE_BASE_LEVEL` and samples it
+    /// linearly; for the axis-aligned draws a frame makes, λ is constant over the quad and the
+    /// picture is the same. Call again after changing level 0. Needs OpenGL ES 3.0; external
+    /// textures have no mipmaps.
+    #[instrument(level = "trace", parent = &self.span, skip_all)]
+    pub fn generate_mipmaps(&mut self, texture: &GlesTexture) -> Result<(), GlesError> {
+        if texture.0.is_external {
+            return Err(GlesError::UnsupportedPixelLayout);
+        }
+        if self.gl_version < version::GLES_3_0 {
+            return Err(GlesError::GLVersionNotSupported(version::GLES_3_0));
+        }
+        unsafe {
+            self.egl.make_current()?;
+            self.gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+            self.gl.GenerateMipmap(ffi::TEXTURE_2D);
+            self.gl.BindTexture(ffi::TEXTURE_2D, 0);
+        }
+        texture
+            .0
+            .mipmapped
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     /// Compile a custom pixel shader for rendering with [`GlesFrame::render_pixel_shader_to`].
@@ -2566,6 +2601,23 @@ impl GlesFrame<'_, '_> {
         {
             self.renderer.min_filter = TextureFilter::Nearest;
             self.renderer.max_filter = TextureFilter::Nearest;
+        }
+        if texture.0.mipmapped.load(std::sync::atomic::Ordering::Acquire) {
+            let level = match self.renderer.min_filter {
+                TextureFilter::Linear => mip_level(
+                    (unscaled.w / f64::from(dest.size.w.max(1)))
+                        .max(unscaled.h / f64::from(dest.size.h.max(1))),
+                    texture.0.size,
+                ),
+                TextureFilter::Nearest => 0,
+            };
+            unsafe {
+                let gl = &self.renderer.gl;
+                gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_BASE_LEVEL, level);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAX_LEVEL, level);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
         }
 
         let render_texture = |renderer: &mut Self, damage: &[Rectangle<i32, Physical>]| {
@@ -3702,4 +3754,137 @@ mod instanced_rect_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+mod mipmap_tests {
+    use super::*;
+    use crate::backend::egl::{native::EGLSurfacelessDisplay, EGLDisplay};
+
+    fn renderer() -> GlesRenderer {
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.expect("surfaceless EGL display");
+        let context = EGLContext::new(&display).expect("EGL context");
+        unsafe { GlesRenderer::new(context) }.expect("GLES renderer")
+    }
+
+    /// 64x64 white texels, the fourth column of every 16 black: shrunk to 4x4, a linear
+    /// sample at each pixel centre reads columns 7 and 8 (23 and 24, ...) and never a line.
+    fn lines(renderer: &mut GlesRenderer) -> GlesTexture {
+        let data: Vec<u8> = (0..64)
+            .flat_map(|_| (0..64).map(|x| if x % 16 == 3 { 0 } else { 255 }))
+            .flat_map(|v| [v, v, v, 255])
+            .collect();
+        renderer
+            .import_memory(&data, Fourcc::Abgr8888, (64, 64).into(), false)
+            .expect("texture upload")
+    }
+
+    /// Draws all of `texture` into a `size` square; returns the red channel, and the
+    /// minification filter and base level the draw left on the texture.
+    fn draw(renderer: &mut GlesRenderer, texture: &GlesTexture, size: i32) -> (Vec<u8>, [u32; 2]) {
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (size, size).into())
+            .expect("render target");
+        let mut state = [0i32; 2];
+        {
+            let mut framebuffer = renderer.bind(&mut target).unwrap();
+            let area = Rectangle::from_size((size, size).into());
+            let mut frame = renderer
+                .render(&mut framebuffer, area.size, Transform::Normal)
+                .unwrap();
+            let src = Rectangle::from_size((64.0, 64.0).into());
+            Frame::render_texture_from_to(
+                &mut frame,
+                texture,
+                src,
+                area,
+                &[area],
+                &[],
+                Transform::Normal,
+                1.0,
+            )
+            .expect("draw");
+            unsafe {
+                let gl = &frame.renderer.gl;
+                gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, &mut state[0]);
+                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_BASE_LEVEL, &mut state[1]);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
+            frame.finish().unwrap().wait().unwrap();
+        }
+        let framebuffer = renderer.bind(&mut target).expect("bind");
+        let mapping = renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size((size, size).into()),
+                Fourcc::Abgr8888,
+            )
+            .expect("read back");
+        let pixels = renderer.map_texture(&mapping).expect("map");
+        (
+            pixels.chunks_exact(4).map(|p| p[0]).collect(),
+            state.map(|v| v as u32),
+        )
+    }
+
+    #[test]
+    fn a_mipmapped_texture_minifies_from_its_chain() {
+        let mut renderer = renderer();
+        let texture = lines(&mut renderer);
+        // Plain linear filtering skips the lines: the picture comes out white.
+        let (red, state) = draw(&mut renderer, &texture, 4);
+        assert_eq!(state, [ffi::LINEAR, 0]);
+        assert!(red.iter().all(|v| *v == 255), "{red:?}");
+        renderer.generate_mipmaps(&texture).expect("mipmaps");
+        // λ = 4 less Cogl's half: level 3, 8x8, each texel the mean of 8 columns, every
+        // other one with a line; each pixel the mean of two texels.
+        let (red, state) = draw(&mut renderer, &texture, 4);
+        assert_eq!(state, [ffi::LINEAR, 3]);
+        assert!(red.iter().all(|v| (237..=241).contains(v)), "{red:?}");
+    }
+
+    #[test]
+    fn the_level_is_the_one_cogls_biased_sampler_takes() {
+        let size = (1024, 1024).into();
+        // GL rounds λ to the nearest level; Cogl's −0.5 bias takes the one below.
+        assert_eq!(mip_level(2f64.powf(3.9), size), 3);
+        assert_eq!(mip_level(2f64.powf(3.4), size), 3);
+        assert_eq!(mip_level(2f64.powf(3.1), size), 3);
+        assert_eq!(mip_level(2f64.powf(2.9), size), 2);
+        // Magnified or barely shrunk: level 0; never past the last level.
+        assert_eq!(mip_level(0.5, size), 0);
+        assert_eq!(mip_level(1.9, size), 0);
+        assert_eq!(mip_level(1e6, size), 10);
+    }
+
+    #[test]
+    fn a_mipmapped_texture_drawn_texel_for_pixel_stays_exact() {
+        let mut renderer = renderer();
+        let texture = lines(&mut renderer);
+        renderer.generate_mipmaps(&texture).expect("mipmaps");
+        // A shrunk draw first, so the texel-for-pixel one has a level to reset.
+        let _ = draw(&mut renderer, &texture, 4);
+        let (red, state) = draw(&mut renderer, &texture, 64);
+        assert_eq!(state, [ffi::NEAREST, 0]);
+        for row in red.chunks_exact(64) {
+            for (x, v) in row.iter().enumerate() {
+                assert_eq!(*v, if x % 16 == 3 { 0 } else { 255 });
+            }
+        }
+    }
+}
+
+/// The mip level `GL_LINEAR_MIPMAP_NEAREST` samples, under Cogl's −0.5 LOD bias, for a draw
+/// that shrinks a texture of `size` by `rho` texels per pixel along its more shrunk axis
+/// (OpenGL ES 3.2 §8.14.3: λ′ = log2 ρ − 0.5; level 0 for λ′ ≤ ½, else ⌈λ′ + ½⌉ − 1).
+fn mip_level(rho: f64, size: Size<i32, BufferCoord>) -> i32 {
+    let lambda = rho.log2() - 0.5;
+    let level = if lambda <= 0.5 {
+        0
+    } else {
+        (lambda + 0.5).ceil() as i32 - 1
+    };
+    let last = f64::from(size.w.max(size.h).max(1)).log2().floor() as i32;
+    level.clamp(0, last)
 }

@@ -26,7 +26,8 @@
 #   G-SCREENSHOT-CTRL-C) only.
 #   --x11-frames-only runs panel readiness, the P-WM-10 X11 frame gates
 #   (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD,
-#   G-X11-FRAME-RECOVERY), the P-SY-04 gates for override-redirect X11
+#   G-X11-FRAME-RECOVERY), G-SCROLL-X11 (P-WM-07: a framed X11 strip
+#   column), the P-SY-04 gates for override-redirect X11
 #   windows (G-X11-MENU, G-X11-TOOLTIP), G-RESIZE-BORDER (P-WM-04: the
 #   invisible border a native window is resized from, as an X11 frame is)
 #   and G-SHELL-STABLE only.
@@ -238,6 +239,9 @@
 #   G-X11-FRAME-RECOVERY killing tuna-x11-frames leaves X11 windows mapped
 #                  bare and taking input; the restarted client frames them
 #                  again
+#   G-SCROLL-X11 a framed X11 window in the scroll-mode strip is tiled on
+#                  every edge (_GTK_EDGE_CONSTRAINTS on its frame): the
+#                  frame drops its shadow and niri's focus ring shows
 #   G-X11-ICONIC a minimized X11 window is WM_STATE IconicState with
 #                  _NET_WM_STATE_HIDDEN, and NormalState without once restored
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
@@ -3670,6 +3674,30 @@ cstate '.switcher_thumbnails == 4' "all window thumbnails" || fail G-WINDOW-SWIT
 sleep 0.7
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-switcher.json" 20 || fail G-WINDOW-SWITCHER "a11y dump failed"
 [ "$(jq '[.[] | select(.showing and .role == "list item" and .name == "Alpha: Alpha")] | length' "$ARTIFACTS/a11y-window-switcher.json")" = 2 ] || fail G-WINDOW-SWITCHER "Alpha windows were grouped instead of two entries"
+# GNOME 51's WindowSwitcher (altTab.js): square items around 128px
+# previews (WINDOW_PREVIEW_SIZE), the app icon over each preview's
+# bottom-right corner (WindowIcon's BinLayout), and one title under the
+# list, the selected window's (WindowSwitcher `highlight`). The
+# comparison slice runs old binaries that predate this layout.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    cstate '(.switcher_thumbnail_frames | length) == 4 and all(.switcher_thumbnail_frames[]; .[2] == 128 and .[3] == 128) and (.switcher_thumbnail_windows | length) == 4 and all(.switcher_thumbnail_windows[]; .[2] <= 128 and .[3] <= 128)' "128px window previews" ||
+        { xdotool keyup Control_L; fail G-WINDOW-SWITCHER "the window switcher's previews are not GNOME's 128px boxes"; }
+    cstate '.switcher_icon_layers == 1 and ([.layers[] | select(.namespace == "tuna-shell-switcher-icons") | .rect] == [.layers[] | select(.namespace == "tuna-shell-switcher") | .rect])' "app icons over the previews" ||
+        { xdotool keyup Control_L; fail G-WINDOW-SWITCHER "the app icons are not drawn over the previews in the popup's own layout"; }
+    jq -e '
+        def subtree($i): .[$i].depth as $d
+            | [foreach .[$i + 1:][] as $n (true; . and $n.depth > $d; if . then $n else empty end)];
+        . as $all
+        | [range(0; length) | select($all[.].name == "Switch Windows" and $all[.].showing and ($all[.].role == "frame" or $all[.].role == "window"))] as $popups
+        | [$popups[] as $i | $all | subtree($i)[]] as $popup
+        | ([$popup[] | select(.role == "label" and .showing) | .name]) as $titles
+        | ([$popup[] | select(.role == "list item" and .showing)]) as $items
+        | ([$items[] | select(.selected) | .name | sub("^[^:]*: "; "")]) as $picked
+        | ($titles | length) == 1 and $picked == $titles and ($items | length) == 4
+            and all($items[]; .bounds[2] == 140 and .bounds[3] == 140)
+    ' "$ARTIFACTS/a11y-window-switcher.json" >/dev/null ||
+        { xdotool keyup Control_L; fail G-WINDOW-SWITCHER "the window switcher does not show one title, the selected window's, under four square 140px items"; }
+fi
 xdotool keyup Control_L
 cstate ".focused != $original" "window switcher commit" || fail G-WINDOW-SWITCHER "releasing Control did not activate the window"
 original="$(jq -r .focused "$CSTATE")"
@@ -3906,9 +3934,11 @@ cstate '.switcher_thumbnails == 2' "thumbnails" 5 ||
     { xdotool keyup Alt_L; fail G-SWITCHER-GROUP "Alt+Above_Tab drew no window thumbnails"; }
 sleep 0.5
 scrot "$ARTIFACTS/08c-switcher-thumbnails.png" >/dev/null
-# GNOME keeps the strip on screen under the app row (#508): the
-# thumbnails' surface, shadow room included, lies inside the output.
-cstate "any(.layers[]; .namespace == \"tuna-shell-switcher-thumbnails\" and .rect[0] >= 0 and .rect[1] >= 0 and .rect[0] + .rect[2] <= $WIDTH and .rect[1] + .rect[3] <= $HEIGHT)" \
+# GNOME keeps the strip on screen under the app row (#508): the list
+# itself lies inside the output; its 16px shadow room on the sides and top
+# may not, as altTab.js vfunc_allocate clamps the list to the monitor's
+# edges (`.switcher-popup` has no padding).
+cstate "any(.layers[]; .namespace == \"tuna-shell-switcher-thumbnails\" and .rect[0] + 16 >= 0 and .rect[1] + 16 >= 0 and .rect[0] + .rect[2] - 16 <= $WIDTH and .rect[1] + .rect[3] <= $HEIGHT)" \
     "thumbnails on screen" 5 ||
     { xdotool keyup Alt_L; fail G-SWITCHER-GROUP "the thumbnail strip runs off the output"; }
 xdotool keyup Alt_L
@@ -11177,7 +11207,9 @@ fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 fy="$(jq -r '.focused_rect[1]' "$CSTATE")"
 # shellcheck disable=SC2046
 set -- $(px "$ARTIFACTS/24j-scroll-strip.png" $((fx - 2)) $((fy + 200)))
-# Columns are tiled on every edge, so no client shadow dims the ring.
+# Columns are tiled on every edge (xdg tiled states for native windows,
+# _GTK_EDGE_CONSTRAINTS for X11 ones, G-SCROLL-X11), so no client shadow
+# dims the ring, whichever window holds the focus.
 if [ "${1:-0}" -lt 122 ] || [ "${2:-0}" -lt 195 ] || [ "${3:-0}" -lt 250 ]; then
     fail G-SCROLL "no focus ring left of the focused column (pixel ${1:-?} ${2:-?} ${3:-?})"
 fi

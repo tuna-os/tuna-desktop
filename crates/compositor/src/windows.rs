@@ -53,7 +53,7 @@ use crate::xwayland::{
 use smithay::reexports::wayland_server::Resource as _;
 #[cfg(feature = "xwayland")]
 use smithay::xwayland::{
-    xwm::{ResizeEdge, WmWindowType},
+    xwm::{EdgeConstraint, EdgeConstraints, ResizeEdge, WmWindowType},
     X11Surface,
 };
 use smithay::{
@@ -253,6 +253,34 @@ pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
         _ => State::TiledLeft,
     });
     tiled.chain(constrained.iter().copied()).collect()
+}
+
+/// The X11 counterpart of [`edge_states`]: the edge constraints Mutter
+/// writes as `_GTK_EDGE_CONSTRAINTS` for the same layout
+/// (`update_gtk_edge_constraints` in src/x11/window-x11.c), on the frame
+/// of a framed window. A constrained edge is held by the monitor; a
+/// tiled one that is not (the strip's) is held by its neighbours, so a
+/// frames-client frame or a client-decorated X11 window drops its shadow
+/// on a strip column as a native one does, and keeps its resize edges.
+#[cfg(feature = "xwayland")]
+pub fn x11_edge_constraints(layout: &WindowLayout) -> EdgeConstraints {
+    use xdg_toplevel::State;
+    let states = edge_states(layout);
+    let edge = |tiled: State, constrained: State| {
+        if states.contains(&constrained) {
+            EdgeConstraint::Monitor
+        } else if states.contains(&tiled) {
+            EdgeConstraint::Window
+        } else {
+            EdgeConstraint::None
+        }
+    };
+    EdgeConstraints {
+        top: edge(State::TiledTop, State::ConstrainedTop),
+        right: edge(State::TiledRight, State::ConstrainedRight),
+        bottom: edge(State::TiledBottom, State::ConstrainedBottom),
+        left: edge(State::TiledLeft, State::ConstrainedLeft),
+    }
 }
 
 /// Session-wide window-management mode (scrollable-tiling spec).
@@ -3643,12 +3671,16 @@ impl WindowManager {
                 // _NET_WM_STATE follows the layout, on the client and its
                 // frame (meta_window_x11_set_net_wm_state): GTK draws a
                 // maximized frame without shadow and a fullscreen one
-                // without title bar, and the frame's extents follow.
+                // without title bar, and the frame's extents follow. So
+                // do the edge constraints: a strip column or half tile
+                // is drawn square and without shadow on its tiled edges.
                 let buffer = X11Frame::of(surface).buffer_rect(window.geometry);
+                let edges = x11_edge_constraints(&layout);
                 if only_changes
                     && surface.is_activated() == activated
                     && surface.is_maximized() == (layout == WindowLayout::Maximized)
                     && surface.is_fullscreen() == (layout == WindowLayout::Fullscreen)
+                    && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
                     return;
@@ -3660,6 +3692,7 @@ impl WindowManager {
                     || surface
                         .set_fullscreen(layout == WindowLayout::Fullscreen)
                         .is_err()
+                    || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
                 {
                     eprintln!("tuna-compositor: window {id} X11 configure refused");
@@ -11056,6 +11089,40 @@ mod introspect_type_tests {
         ] {
             assert!(!introspect_x11_type(Some(kind)), "auxiliary type {kind:?}");
         }
+    }
+
+    #[test]
+    fn x11_edge_constraints_are_gtks_bits_for_each_layout() {
+        // Floating: no tiled edge, every edge resizable.
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Floating).to_gtk(),
+            0b10_10_10_10
+        );
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Fullscreen).to_gtk(),
+            0b10_10_10_10
+        );
+        // Maximized: every edge held by the monitor, tiled and fixed.
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Maximized).to_gtk(),
+            0b01_01_01_01
+        );
+        // A strip column: tiled on every edge, still resizable, so its
+        // frame drops the shadow that would cover the focus ring.
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Strip).to_gtk(),
+            0b11_11_11_11
+        );
+        // A left half tile: left, bottom and top held, the right edge
+        // free (bits from the top edge up: top, right, bottom, left).
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Tiled(TileSide::Left)).to_gtk(),
+            0b01_01_10_01
+        );
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Tiled(TileSide::Right)).to_gtk(),
+            0b10_01_01_01
+        );
     }
 }
 

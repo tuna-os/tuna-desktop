@@ -213,7 +213,7 @@ described in [VM lifecycle](../vm-lifecycle.md):
 | `V-NORMAL-INPUT-FAIL-CLOSED` | A real GTK client gets no QMP keys while locked |
 | `V-CAPTURE-INPUT-FAIL-CLOSED` | Reachable untrusted `grim` and `wtype` are refused capture and virtual keyboard while locked |
 | `V-VT-FAIL-CLOSED` | VT away and back while locked keeps the lock mask and the same app processes |
-| `V-AUTH-FAIL-CLOSED` | With `tuna-lock` swapped to `pam_deny`, the correct password is tried and refused; still locked |
+| `V-AUTH-FAIL-CLOSED` | With the unlock services swapped to `pam_unix` then `pam_deny`, the correct password answers the conversation's question, passes `pam_unix` and is refused by `pam_deny`; still locked |
 | `V-SHELL-FAIL-CLOSED` | Portal stopped and shell killed: the replacement shell stays locked and masked, apps survive, no input leaks |
 
 ### Capture and remote grant lifecycle

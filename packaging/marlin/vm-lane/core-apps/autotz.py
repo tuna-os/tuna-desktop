@@ -1,4 +1,5 @@
 """Original-session automatic-timezone observations and owned D-Bus monitor."""
+import hashlib
 import importlib
 import json
 import os
@@ -239,7 +240,7 @@ def _timedate(bus):
 
 
 def _geoclue(bus):
-    result = {'clients': [], 'errors': [], 'source': 'actual GeoClue service; no clients created'}
+    result = {'clients': [], 'errors': [], 'source': 'actual GeoClue service'}
     try:
         result['service'] = _service(bus, GEO_NAME)
     except Exception as error:
@@ -305,6 +306,8 @@ def _geoclue(bus):
             raise RuntimeError('GeoClue service identity changed during observation')
     except Exception as error:
         result['errors'].append({'operation': 'service-owner-recheck', 'error': str(error)})
+    result['source'] += '; ' + (f"{len(result['clients'])} client(s) observed"
+                                if result['clients'] else 'no clients observed')
     return result
 
 
@@ -394,6 +397,413 @@ def _mapped_libraries(context, gsd):
         raise RuntimeError('required actual datetime library mappings unavailable: ' +
                            json.dumps({'missing': missing, 'libraries': rows}))
     return {'process': before, 'libraries': rows}
+
+
+# gnome-settings-daemon 51.1 plugins/datetime/tz.h TZ_DATA_FILE.
+TZ_DATA_FILE = '/usr/share/zoneinfo/zone.tab'
+
+
+def _zone_tab_position(text, digits):
+    """gsd 51.1 plugins/datetime/tz.c convert_pos(): signed degrees, minutes, optional seconds."""
+    if len(text) < digits + 3:
+        return 0.0
+    degrees = float(text[:digits + 1])
+    minutes = float(text[digits + 1:digits + 3])
+    rest = text[digits + 3:]
+    seconds = float(rest) if rest and rest[0] not in '+-' else 0.0
+    if text[0] == '-':
+        return degrees - minutes / 60 - seconds / 3600
+    return degrees + minutes / 60 + seconds / 3600
+
+
+def _zone_tab(text):
+    """The Olson locations gsd 51.1 tz_load_db() reads, as [country, zone, latitude, longitude]."""
+    rows = []
+    for line in text.splitlines():
+        if line.startswith('#'):
+            continue
+        fields = line.split('\t', 5)
+        coordinates = fields[1]
+        split = next(index for index in range(1, len(coordinates)) if coordinates[index] in '+-')
+        rows.append([fields[0], fields[2], _zone_tab_position(coordinates[:split], 2),
+                     _zone_tab_position(coordinates[split:], 3)])
+    return rows
+
+
+def _gweather_cities(country_code):
+    """gsd 51.1 weather-tz.c weather_tz_db_get_locations() through the installed libgweather."""
+    import gi
+    gi.require_version('GWeather', '4.0')
+    from gi.repository import GWeather
+    country = GWeather.Location.get_world().find_by_country_code(country_code)
+    if country is None:
+        return {'country_found': False, 'incomplete': 0, 'entries': []}
+
+    def cities(parent):
+        child = None
+        while (child := parent.next_child(child)) is not None:
+            if child.get_level() == GWeather.LocationLevel.CITY:
+                yield child
+            else:
+                yield from cities(child)
+    entries, incomplete = [], 0
+    for city in cities(country):
+        timezone = city.get_timezone()
+        if not city.has_coords() or timezone is None:
+            incomplete += 1
+            continue
+        latitude, longitude = city.get_coords()
+        entries.append([city.get_country(), timezone.get_identifier(), latitude, longitude])
+    return {'country_found': True, 'incomplete': incomplete, 'entries': entries}
+
+
+# The reverse geocoder the daemon reaches during the stage is this owned stub.
+# nominatim.gnome.org/reverse answers from the requester's IP geolocation and
+# ignores lat/lon, so the real service makes the zone follow the runner's
+# egress (America/Santiago from a Chilean runner). Neither geocode-glib 3.26.4
+# (geocode_nominatim_get_gnome) nor gsd 51.1 offers a base-URL override, so the
+# test-only vm-lane layer trusts a CA whose only leaf is this host, and the
+# stage points the host at loopback in /etc/hosts while the stub runs.
+STUB_HOST = 'nominatim.gnome.org'
+STUB_CERTIFICATE = Path('/usr/share/tuna-vm/geocode-stub/cert.pem')
+STUB_KEY = Path('/usr/share/tuna-vm/geocode-stub/key.pem')
+STUB_ANCHOR = Path('/etc/ca-certificates/trust-source/anchors/tuna-vm-geocode-stub-ca.crt')
+STUB_ANCHOR_LABEL = 'Tuna VM geocode stub CA'
+STUB_SECONDS = 150
+STUB_COUNTRY = 'us'
+STUB_RADIUS_METRES = 50000
+HOSTS = Path('/etc/hosts')
+
+
+def _stub_answer():
+    """The real service's /reverse JSON shape, fixed for the fixture's point."""
+    emulation = importlib.import_module('geoclue_fixture')._EMULATION
+    return {'lat': repr(emulation['latitude']), 'lon': repr(emulation['longitude']),
+            'display_name': 'New York, New York, United States',
+            'address': {'city': 'New York', 'state': 'New York', 'country': 'United States',
+                        'country_code': STUB_COUNTRY},
+            'type': 'city', 'class': 'place'}
+
+
+def _fixture_distance(latitude, longitude):
+    import math
+    emulation = importlib.import_module('geoclue_fixture')._EMULATION
+    first, second = math.radians(emulation['latitude']), math.radians(latitude)
+    haversine = (math.sin((second - first) / 2) ** 2 + math.cos(first) * math.cos(second)
+                 * math.sin(math.radians(longitude - emulation['longitude']) / 2) ** 2)
+    return 6371000 * 2 * math.asin(math.sqrt(min(1, max(0, haversine))))
+
+
+def _proc_net_address(family, host, port):
+    """An address as /proc/net/tcp{,6} prints it: host-order 32-bit words, then the port."""
+    import socket
+    packed = socket.inet_pton(family, host)
+    return ''.join(packed[index:index + 4][::-1].hex().upper()
+                   for index in range(0, len(packed), 4)) + ':%04X' % port
+
+
+def _socket_owner(family, local, peer):
+    """The process holding the client end of an accepted loopback connection."""
+    import socket
+    table = Path('/proc/net/tcp6' if family == socket.AF_INET6 else '/proc/net/tcp')
+    client = _proc_net_address(family, peer[0], peer[1])
+    server = _proc_net_address(family, local[0], local[1])
+    targets = {'socket:[' + fields[9] + ']'
+               for fields in (line.split() for line in table.read_text().splitlines()[1:])
+               if fields[1] == client and fields[2] == server}
+    pids = set()
+    for process in Path('/proc').iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            for descriptor in (process / 'fd').iterdir():
+                try:
+                    if os.readlink(descriptor) in targets:
+                        pids.add(int(process.name))
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    if len(pids) != 1:
+        return {'attributed': False, 'pids': sorted(pids)}
+    identity = _proc_identity(pids.pop())
+    return {'attributed': True, **{key: identity[key] for key in ('pid', 'uid', 'start_ticks', 'exe')}}
+
+
+def _geocode_stub(nonce):
+    """Owned fixed-lifetime HTTPS stub for the daemon's reverse geocoding."""
+    import http.server
+    import socket
+    import ssl
+    import urllib.parse
+    signal.alarm(STUB_SECONDS)
+    started = time.monotonic()
+    directory = _directory(nonce)
+    state = _read_json(directory / 'state.json')
+    if state['nonce'] != nonce or state['boot_id'] != _boot():
+        raise RuntimeError('geocode stub saved boot/run differs')
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(STUB_CERTIFICATE, STUB_KEY)
+    tls.set_alpn_protocols(['http/1.1'])
+    log = os.open(directory / 'geocode-requests.jsonl',
+                  os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    lock = threading.Lock()
+    answer = json.dumps(_stub_answer()).encode()
+
+    def record(value):
+        line = json.dumps(value | {'nonce': nonce, 'boot_id': state['boot_id'], 'epoch': time.time()},
+                          separators=(',', ':')) + '\n'
+        with lock:
+            os.write(log, line.encode())
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *arguments):
+            pass
+
+        def do_GET(self):
+            received = time.monotonic()
+            parsed = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            status, body = 404, b'{"detail":"Not Found"}'
+            if parsed.path == '/status':
+                status, body = 200, json.dumps({'stub': nonce}).encode()
+            elif parsed.path == '/reverse':
+                try:
+                    [latitude], [longitude] = query['lat'], query['lon']
+                    distance = _fixture_distance(float(latitude), float(longitude))
+                except (KeyError, ValueError):
+                    distance = None
+                if distance is not None and distance <= STUB_RADIUS_METRES:
+                    status, body = 200, answer
+                else:
+                    status, body = 404, b'{"error":"Unable to geocode"}'
+            record({'kind': 'request', 'monotonic': received, 'method': 'GET', 'path': parsed.path,
+                    'query': query, 'host': self.headers.get('Host'),
+                    'user_agent': self.headers.get('User-Agent'),
+                    'peer': self.server.owners.pop(self.client_address[:2], None),
+                    'status': status, 'body': body.decode()})
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+
+    def server(family, address):
+        class Server(http.server.ThreadingHTTPServer):
+            address_family = family
+            daemon_threads = True
+            owners = {}
+
+            def get_request(self):
+                connection, peer = self.socket.accept()
+                owner = _socket_owner(family, connection.getsockname(), peer)
+                connection.settimeout(5)
+                try:
+                    secure = tls.wrap_socket(connection, server_side=True)
+                except OSError as error:
+                    record({'kind': 'handshake-failed', 'monotonic': time.monotonic(),
+                            'peer': owner, 'error': str(error)})
+                    connection.close()
+                    raise
+                self.owners[peer[:2]] = owner
+                return secure, peer
+        return Server((address, 443), Handler)
+
+    servers = [server(socket.AF_INET, '127.0.0.1')]
+    try:
+        servers.append(server(socket.AF_INET6, '::1'))
+    except OSError:
+        pass
+    for instance in servers:
+        threading.Thread(target=instance.serve_forever, daemon=True).start()
+    _write_json(directory / 'geocode-stub-ready.json', {
+        'ready': True, 'pid': os.getpid(), 'start_ticks': _proc_identity(os.getpid())['start_ticks'],
+        'nonce': nonce, 'boot_id': state['boot_id'],
+        'addresses': [instance.server_address[0] for instance in servers],
+        'certificate_sha256': _digest(STUB_CERTIFICATE),
+        'started_monotonic': started, 'deadline_monotonic': started + STUB_SECONDS,
+        'lifetime_seconds': STUB_SECONDS})
+    signal.signal(signal.SIGTERM, lambda *arguments: os._exit(0))
+    while True:
+        signal.pause()
+
+
+def _file_state(path):
+    import base64
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return {'exists': False}
+    if not stat.S_ISREG(metadata.st_mode):
+        raise RuntimeError(str(path) + ' is not a regular file')
+    raw = path.read_bytes()
+    return {'exists': True, 'bytes_base64': base64.b64encode(raw).decode(),
+            'sha256': hashlib.sha256(raw).hexdigest(), 'mode': stat.S_IMODE(metadata.st_mode),
+            'uid': metadata.st_uid, 'gid': metadata.st_gid}
+
+
+def _write_file(path, raw, mode, uid, gid):
+    # In place: /etc/hosts keeps its inode, and a bind-mounted hosts file
+    # cannot be replaced by rename.
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'wb') as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fchown(stream.fileno(), uid, gid)
+        os.fchmod(stream.fileno(), mode)
+        os.fsync(stream.fileno())
+
+
+def _restore_hosts(directory, state):
+    import base64
+    stub = state['geocode_stub']
+    original = stub.get('hosts_original')
+    if original is None or stub.get('hosts_restored'):
+        return
+    if original['exists']:
+        raw = base64.b64decode(original['bytes_base64'], validate=True)
+        _write_file(HOSTS, raw, original['mode'], original['uid'], original['gid'])
+    else:
+        HOSTS.unlink(missing_ok=True)
+    if _file_state(HOSTS) != original:
+        raise RuntimeError('/etc/hosts restoration readback differs from its saved original')
+    stub['hosts_restored'] = True
+    _persist(directory, state)
+
+
+def _stub_requests(directory):
+    path = directory / 'geocode-requests.jsonl'
+    if not path.exists():
+        return []
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor) as stream:
+        metadata = os.fstat(stream.fileno())
+        if metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) != 0o600:
+            raise RuntimeError('geocode stub log ownership differs')
+        return [json.loads(line) for line in stream.read().splitlines(keepends=True)
+                if line.endswith('\n')]
+
+
+def _stub_status(directory, state):
+    stub = state.get('geocode_stub')
+    if stub is None:
+        return None
+    return ({key: stub[key] for key in ('pid', 'start_ticks', 'nonce', 'boot_id', 'stopped',
+                                        'hosts_restored') if key in stub}
+            | {'requests': _stub_requests(directory)})
+
+
+def _geocode_stub_start(context, directory, state):
+    import base64
+    import socket
+    import ssl
+    import urllib.request
+    if 'geocode_stub' in state:
+        raise RuntimeError('repeated geocode stub start refused')
+    if 'monitor' in state:
+        raise RuntimeError('the geocode stub must answer before the daemon is observed')
+    if _gsd(context) != state['gsd']:
+        raise RuntimeError('original datetime service changed before geocode stub')
+    material = {}
+    for path in (STUB_CERTIFICATE, STUB_KEY, STUB_ANCHOR):
+        metadata = path.lstat()
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022
+                or (path == STUB_KEY and stat.S_IMODE(metadata.st_mode) != 0o600)):
+            raise RuntimeError('test-layer geocode stub material is not root-installed: ' + str(path))
+        material[str(path)] = _digest(path)
+    argv = [sys.executable, str(Path(__file__).resolve(strict=True)), '--geocode-stub', context.nonce]
+    output = os.open(directory / 'geocode-stub-output.txt',
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    process = None
+    try:
+        launch = time.monotonic()
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                   close_fds=True, start_new_session=True)
+        actual = _proc_identity(process.pid)
+        state['geocode_stub'] = {
+            key: actual[key] for key in ('pid', 'start_ticks', 'exe', 'exe_device', 'exe_inode')}
+        state['geocode_stub'].update(argv=argv, nonce=context.nonce, boot_id=_boot(),
+                                     launch_monotonic=launch, lifetime_seconds=STUB_SECONDS)
+        _persist(directory, state)
+        deadline = time.monotonic() + 8
+        while not (directory / 'geocode-stub-ready.json').exists():
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError('geocode stub did not become ready; output: ' +
+                                   (directory / 'geocode-stub-output.txt').read_text())
+            time.sleep(0.05)
+        ready = _read_json(directory / 'geocode-stub-ready.json')
+        if (ready.get('pid') != process.pid or ready.get('start_ticks') != actual['start_ticks']
+                or ready.get('nonce') != context.nonce or ready.get('boot_id') != state['boot_id']):
+            raise RuntimeError('geocode stub readiness identity differs')
+        original = _file_state(HOSTS)
+        state['geocode_stub']['hosts_original'] = original
+        _persist(directory, state)
+        raw = base64.b64decode(original['bytes_base64']) if original['exists'] else b''
+        if raw and not raw.endswith(b'\n'):
+            raw += b'\n'
+        raw += ('# tuna-autotz geocode stub ' + context.nonce + '\n' + ''.join(
+            address + ' ' + STUB_HOST + '\n' for address in ready['addresses'])).encode()
+        _write_file(HOSTS, raw, original.get('mode', 0o644), original.get('uid', 0), original.get('gid', 0))
+        # systemd-resolved rereads /etc/hosts at most every two seconds.
+        resolution_deadline = time.monotonic() + 6
+        while True:
+            resolved = sorted({row[4][0] for row in socket.getaddrinfo(
+                STUB_HOST, 443, proto=socket.IPPROTO_TCP)})
+            if resolved and set(resolved) <= set(ready['addresses']):
+                break
+            if time.monotonic() >= resolution_deadline:
+                raise RuntimeError(STUB_HOST + ' still resolves outside the stub: ' + json.dumps(resolved))
+            time.sleep(0.25)
+        with urllib.request.urlopen('https://' + STUB_HOST + '/status', timeout=5,
+                                    context=ssl.create_default_context()) as response:
+            self_test = json.loads(response.read(4096))
+        if self_test != {'stub': context.nonce}:
+            raise RuntimeError('geocode stub self-test reached another server: ' + json.dumps(self_test))
+        anchors = _command(context, ['trust', 'list', '--filter=ca-anchors']).stdout
+        if 'label: ' + STUB_ANCHOR_LABEL not in anchors:
+            raise RuntimeError('p11-kit trust store does not list the test-layer geocode stub anchor')
+        zone_tab = Path(TZ_DATA_FILE)
+        return {'stub': ready, 'material_sha256': material, 'hosts_original_sha256': original.get('sha256'),
+                'resolution': resolved, 'self_test': self_test, 'trust_anchor_label': STUB_ANCHOR_LABEL,
+                'host': STUB_HOST, 'country_code': STUB_COUNTRY, 'answer': _stub_answer(),
+                'radius_metres': STUB_RADIUS_METRES,
+                'tzdb': {'path': TZ_DATA_FILE, 'sha256': _digest(zone_tab),
+                         'entries': _zone_tab(zone_tab.read_text(encoding='utf-8'))},
+                'gweather': _gweather_cities(STUB_COUNTRY),
+                'algorithm': 'gnome-settings-daemon 51.1 gsd-timezone-monitor.c find_timezone'}
+    except Exception:
+        if 'geocode_stub' in state:
+            _geocode_stub_stop(directory, state)
+        elif process is not None:
+            process.terminate()
+            process.wait(timeout=3)
+        raise
+    finally:
+        os.close(output)
+
+
+def _geocode_stub_stop(directory, state):
+    if 'geocode_stub' not in state:
+        return {'started': False}
+    errors = []
+    try:
+        _stop_monitor(directory, state, 'geocode_stub')
+    except Exception as error:
+        errors.append({'operation': 'stop-geocode-stub', 'error': str(error)})
+    try:
+        _restore_hosts(directory, state)
+    except Exception as error:
+        errors.append({'operation': 'restore-hosts', 'error': str(error)})
+    if errors:
+        raise RuntimeError('geocode stub retirement failed: ' + json.dumps(errors))
+    stub = state['geocode_stub']
+    return {'started': True, 'stopped': stub.get('stopped') is True,
+            'hosts_restored': 'hosts_original' not in stub or stub.get('hosts_restored') is True,
+            'requests': _stub_requests(directory)}
 
 
 def _location_agent_registration(context, identity):
@@ -661,6 +1071,7 @@ def _snapshot(context, directory=None, state=None, restoration=False):
               'clock': {'source': 'actual native shell process; rendering observed separately by host AT-SPI',
                         'process': shell['shell'], 'timezone_file': '/etc/localtime'},
               'source_packages': _sources(context), 'timezone_calls': calls, 'monitor': monitor,
+              'geocode_stub': _stub_status(directory, state) if state is not None else None,
               'commands': list(state.get('commands', [])) if state else []}
     if restoration:
         result['historical_timezone_calls'] = result.pop('timezone_calls')
@@ -683,8 +1094,8 @@ def _proc_identity(pid):
             'argv': [word.decode() for word in (root / 'cmdline').read_bytes().split(b'\0') if word]}
 
 
-def _stop_monitor(directory, state):
-    monitor = state.get('monitor')
+def _stop_monitor(directory, state, key='monitor'):
+    monitor = state.get(key)
     if monitor is None or monitor.get('stopped'):
         return
     try:
@@ -1182,6 +1593,10 @@ def _restore(context, directory, state):
         _stop_monitor(directory, state)
     except Exception as error:
         errors.append({'operation': 'stop-monitor', 'error': str(error)})
+    try:
+        _geocode_stub_stop(directory, state)
+    except Exception as error:
+        errors.append({'operation': 'stop-geocode-stub', 'error': str(error)})
     # Cleanup is the sole root SetTimezone path. Attempt every restoration even after failure.
     for key in ('automatic', 'master'):
         schema, name = SETTINGS[key]
@@ -1250,7 +1665,8 @@ def dispatch(operation, arguments, context):
         observed['original_saved'] = state['original']
         observed['save_reused'] = False
         return observed
-    if operation not in ('configure', 'manual-baseline', 'snapshot', 'watch-start', 'restore'):
+    if operation not in ('configure', 'manual-baseline', 'snapshot', 'watch-start',
+                         'geocode-stub-start', 'geocode-stub-stop', 'restore'):
         raise ValueError('unknown automatic-timezone operation')
     directory, state = _load(context)
     if operation == 'restore':
@@ -1270,15 +1686,20 @@ def dispatch(operation, arguments, context):
         return result
     elif operation == 'watch-start':
         return _watch_start(context, directory, state)
+    elif operation == 'geocode-stub-start':
+        return _geocode_stub_start(context, directory, state)
+    elif operation == 'geocode-stub-stop':
+        return _geocode_stub_stop(directory, state)
     return _snapshot(context, directory, state)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3 or sys.argv[1] != '--monitor':
-        raise ValueError('only the owned fixed-lifetime timezone monitor subprocess is supported')
+    if len(sys.argv) != 3 or sys.argv[1] not in ('--monitor', '--geocode-stub'):
+        raise ValueError('only the owned fixed-lifetime timezone monitor and geocode stub are supported')
     try:
-        _monitor(sys.argv[2])
+        (_monitor if sys.argv[1] == '--monitor' else _geocode_stub)(sys.argv[2])
     except Exception as error:
-        _write_json(_directory(sys.argv[2]) / 'monitor-error.json',
+        name = 'monitor-error.json' if sys.argv[1] == '--monitor' else 'geocode-stub-error.json'
+        _write_json(_directory(sys.argv[2]) / name,
                     {'error': str(error), 'epoch': time.time(), 'pid': os.getpid()})
         raise

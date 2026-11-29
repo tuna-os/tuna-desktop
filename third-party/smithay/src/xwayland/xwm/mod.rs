@@ -215,6 +215,7 @@ mod atoms {
             _NET_WM_STATE_HIDDEN,
             _NET_WM_STATE_FULLSCREEN,
             _NET_WM_STATE_FOCUSED,
+            _GTK_EDGE_CONSTRAINTS,
             _NET_SUPPORTING_WM_CHECK,
             _XSETTINGS_SETTINGS,
             _NET_FRAME_EXTENTS,
@@ -872,10 +873,13 @@ impl X11Wm {
                 // As Mutter's set_supported_hint: GTK draws client-side
                 // shadows (and frames-client frames their invisible
                 // borders) only when the window manager lists
-                // _GTK_FRAME_EXTENTS, and asks for the window menu only
-                // when it lists _GTK_SHOW_WINDOW_MENU.
+                // _GTK_FRAME_EXTENTS, asks for the window menu only when
+                // it lists _GTK_SHOW_WINDOW_MENU, and reads tiled and
+                // resizable edges from _GTK_EDGE_CONSTRAINTS only when it
+                // lists that (X11Surface::set_edge_constraints).
                 atoms._GTK_FRAME_EXTENTS,
                 atoms._GTK_SHOW_WINDOW_MENU,
+                atoms._GTK_EDGE_CONSTRAINTS,
             ],
         )?;
         conn.change_property32(

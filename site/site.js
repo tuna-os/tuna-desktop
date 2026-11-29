@@ -41,13 +41,26 @@
     if (!reduced) play(true);
   }
 
-  // Demo video: autoplay muted only without a reduced-motion preference.
-  document.querySelectorAll("video[data-autoplay]").forEach(function (video) {
-    if (reduced) return;
-    video.autoplay = true;
+  // Videos: muted autoplay without a reduced-motion preference, and only
+  // while on screen, so the page never plays several clips nobody sees.
+  var videos = document.querySelectorAll("video[data-autoplay]");
+  var start = function (video) {
     var p = video.play();
     if (p && p.catch) p.catch(function () {});
-  });
+  };
+  if (!reduced && videos.length) {
+    if ("IntersectionObserver" in window) {
+      var seen = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) start(entry.target);
+          else entry.target.pause();
+        });
+      }, { threshold: 0.4 });
+      videos.forEach(function (video) { seen.observe(video); });
+    } else {
+      videos.forEach(start);
+    }
+  }
 
   // Motion replays: measured rect/opacity samples, interpolated, slowed 6x.
   var SLOW = 6;

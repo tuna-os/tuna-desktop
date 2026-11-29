@@ -543,9 +543,14 @@ pub struct View {
 impl View {
     /// A global logical point in this output's physical pixels.
     pub fn physical(&self, x: f64, y: f64) -> Point<i32, smithay::utils::Physical> {
+        self.physical_f64(x, y).to_i32_round()
+    }
+
+    /// [`View::physical`], unrounded.
+    pub fn physical_f64(&self, x: f64, y: f64) -> Point<f64, smithay::utils::Physical> {
         (
-            ((x - f64::from(self.offset.0)) * self.scale).round() as i32,
-            ((y - f64::from(self.offset.1)) * self.scale).round() as i32,
+            (x - f64::from(self.offset.0)) * self.scale,
+            (y - f64::from(self.offset.1)) * self.scale,
         )
             .into()
     }
@@ -919,6 +924,8 @@ pub struct Runtime {
     ime: Option<crate::ime::ImeBridge>,
     overlay: Overlay,
     wallpaper: Wallpaper,
+    /// Mipmapped copies of windows drawn below half size.
+    mipmaps: crate::scaled_surface::Mipmaps,
     /// The compositor-drawn pointer and locate-pointer (#342).
     cursor: crate::cursor::Cursor,
     triggers: TriggerState,
@@ -1809,6 +1816,7 @@ impl Runtime {
                 .flatten(),
             overlay,
             wallpaper: Wallpaper::new(),
+            mipmaps: Default::default(),
             cursor: crate::cursor::Cursor::new(),
             triggers: TriggerState::default(),
             lock: SessionLock::new(idle_timeout_ms()),
@@ -3344,6 +3352,22 @@ impl Runtime {
             "brightness": wellbeing_sample.brightness,
             "animating": self.wellbeing_effects.animating(wellbeing_now),
         });
+        // Where the switcher's window images go: each frame the shell laid
+        // out (the window switcher's 128px boxes, altTab.js
+        // WINDOW_PREVIEW_SIZE), and the window fitted into it.
+        doc["switcher_thumbnail_frames"] = serde_json::json!(self
+            .switcher_thumbnails
+            .iter()
+            .map(|t| [t.x, t.y, t.width, t.height])
+            .collect::<Vec<_>>());
+        doc["switcher_thumbnail_windows"] =
+            serde_json::json!(switcher_previews(&self.manager, &self.switcher_thumbnails)
+                .iter()
+                .map(|p| [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h])
+                .collect::<Vec<_>>());
+        // The window switcher's app icon surfaces drawn over those images.
+        doc["switcher_icon_layers"] =
+            serde_json::json!(switcher_icon_layers(&self.state, &self.switcher_thumbnails).len());
         // Overdraw per output for the last drawn frame (#503).
         doc["workspaces"] = serde_json::json!(model.workspaces());
         // GNOME's Multitasking preferences as the compositor applies them
@@ -4738,21 +4762,22 @@ impl Runtime {
                 .tile
                 .extend(focus_ring_elements(&self.manager, view, None));
         }
-        elements.top = previews_to_elements(
+        elements.top = switcher_elements(
             renderer,
+            &mut self.mipmaps,
+            &self.state,
             &self.manager,
             view,
-            &switcher_previews(&self.manager, &self.switcher_thumbnails),
+            &self.switcher_thumbnails,
         );
-        elements.top.extend(dnd_icon_elements(
-            renderer,
-            &self.state,
-            view,
-            self.manager.pointer_pos(),
-        ));
+        elements.top.extend(
+            dnd_icon_elements(renderer, &self.state, view, self.manager.pointer_pos())
+                .into_iter()
+                .map(crate::scaled_surface::ScaledSurface::flat),
+        );
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
-        let previews = preview_elements(renderer, &self.manager, view, cards);
+        let previews = preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
         let paper = backdrop(
             &mut self.wallpaper,
             renderer,
@@ -7039,6 +7064,8 @@ impl Runtime {
     /// no wallpaper — over a dark lock background.
     fn render(&mut self) -> Result<(), RuntimeError> {
         crate::grid_trace::event(&self.state, "render_begin", format_args!(""));
+        // Free the mipmaps of windows no longer drawn shrunk.
+        self.mipmaps.trim();
         let locked = self.is_locked();
         #[cfg(feature = "drm")]
         if locked {
@@ -7310,24 +7337,31 @@ impl Runtime {
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, None));
                     }
-                    elements.top = previews_to_elements(
+                    elements.top = switcher_elements(
                         renderer,
+                        &mut self.mipmaps,
+                        &self.state,
                         &self.manager,
                         view,
-                        &switcher_previews(&self.manager, &self.switcher_thumbnails),
+                        &self.switcher_thumbnails,
                     );
                     if !locked {
-                        elements.top.extend(dnd_icon_elements(
-                            renderer,
-                            &self.state,
-                            view,
-                            self.manager.pointer_pos(),
-                        ));
+                        elements.top.extend(
+                            dnd_icon_elements(
+                                renderer,
+                                &self.state,
+                                view,
+                                self.manager.pointer_pos(),
+                            )
+                            .into_iter()
+                            .map(crate::scaled_surface::ScaledSurface::flat),
+                        );
                     }
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews = preview_elements(renderer, &self.manager, view, cards);
+                    let previews =
+                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -7722,24 +7756,31 @@ impl Runtime {
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, None));
                     }
-                    elements.top = previews_to_elements(
+                    elements.top = switcher_elements(
                         renderer,
+                        &mut self.mipmaps,
+                        &self.state,
                         &self.manager,
                         view,
-                        &switcher_previews(&self.manager, &self.switcher_thumbnails),
+                        &self.switcher_thumbnails,
                     );
                     if !locked {
-                        elements.top.extend(dnd_icon_elements(
-                            renderer,
-                            &self.state,
-                            view,
-                            self.manager.pointer_pos(),
-                        ));
+                        elements.top.extend(
+                            dnd_icon_elements(
+                                renderer,
+                                &self.state,
+                                view,
+                                self.manager.pointer_pos(),
+                            )
+                            .into_iter()
+                            .map(crate::scaled_surface::ScaledSurface::flat),
+                        );
                     }
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews = preview_elements(renderer, &self.manager, view, cards);
+                    let previews =
+                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -8223,15 +8264,14 @@ fn decor_for_output(
         .collect()
 }
 
-/// A window preview element: the window's surface tree, shrunk about
-/// its top-left corner.
-type PreviewElement = smithay::backend::renderer::element::utils::RescaleRenderElement<
-    WaylandSurfaceRenderElement<GlesRenderer>,
->;
+/// A window surface element, drawn scaled where a scene shrinks or
+/// grows its window ([`crate::scaled_surface`]).
+type PreviewElement = crate::scaled_surface::ScaledSurface;
 
 /// Overview previews for one output, front to back (#54).
 fn preview_elements(
     renderer: &mut GlesRenderer,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
     manager: &WindowManager,
     view: View,
     overview: Option<&crate::overview::OverviewLayout>,
@@ -8239,12 +8279,13 @@ fn preview_elements(
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, manager, view, &layout.previews)
+    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
 fn previews_to_elements(
     renderer: &mut GlesRenderer,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
     manager: &WindowManager,
     view: View,
     previews: &[crate::overview::Preview],
@@ -8254,23 +8295,35 @@ fn previews_to_elements(
         let Some(surface) = manager.surface_of(preview.id) else {
             continue;
         };
+        let Some(window) = manager.geometry(preview.id) else {
+            continue;
+        };
         // Shrink about the surface origin, placed so the visible window
-        // (inside client shadows, also shrunk) fills the preview rect.
-        let geo = crate::popup::window_geometry_loc(&surface);
-        let origin = view.physical(
-            f64::from(preview.rect.loc.x) - f64::from(geo.x) * preview.scale,
-            f64::from(preview.rect.loc.y) - f64::from(geo.y) * preview.scale,
+        // (inside client shadows, also shrunk) fills the preview's
+        // unrounded rect, as GNOME's clone does.
+        let exact = preview.exact;
+        let scale = (
+            exact.size.w / f64::from(window.size.w.max(1)),
+            exact.size.h / f64::from(window.size.h.max(1)),
         );
+        let geo = crate::popup::window_geometry_loc(&surface);
+        let origin = view.physical_f64(
+            exact.loc.x - f64::from(geo.x) * scale.0,
+            exact.loc.y - f64::from(geo.y) * scale.1,
+        );
+        let anchor = origin.to_i32_round();
+        let placement = crate::scaled_surface::Placement {
+            anchor,
+            origin,
+            scale: scale.into(),
+            output_scale: view.scale.into(),
+        };
         for element in
-            surface_tree_bottom_to_top(renderer, &surface, origin, view.scale, preview.alpha)
+            surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
-            out.push(
-                smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
-                    element,
-                    origin,
-                    preview.scale,
-                ),
-            );
+            out.push(crate::scaled_surface::ScaledSurface::minified(
+                element, placement, renderer, mipmaps,
+            ));
         }
     }
     crate::layer::front_to_back(out)
@@ -8282,11 +8335,7 @@ fn dnd_icon_elements<R>(
     state: &State,
     view: View,
     pointer: Point<f64, Logical>,
-) -> Vec<
-    smithay::backend::renderer::element::utils::RescaleRenderElement<
-        WaylandSurfaceRenderElement<R>,
-    >,
->
+) -> Vec<WaylandSurfaceRenderElement<R>>
 where
     R: smithay::backend::renderer::Renderer + smithay::backend::renderer::ImportAll,
     R::TextureId: Clone + 'static,
@@ -8314,13 +8363,6 @@ where
         1.0,
         Kind::Unspecified,
     )
-    .into_iter()
-    .map(|e| {
-        smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
-            e, origin, 1.0,
-        )
-    })
-    .collect()
 }
 
 /// A surface tree's elements bottom to top, for the scenes here that
@@ -8358,33 +8400,133 @@ fn switcher_previews(
 ) -> Vec<crate::overview::Preview> {
     thumbnails
         .iter()
-        .filter_map(|t| Some(switcher_preview(t, manager.geometry(t.window)?.size)))
+        .filter_map(|t| {
+            let size = manager.geometry(t.window)?.size;
+            // The client's shadows around the window: what its buffer
+            // has beyond the window geometry it committed.
+            let (inset, outer) =
+                manager
+                    .surface_of(t.window)
+                    .map_or((Point::default(), size), |surface| {
+                        let outer = crate::windows::buffer_size(&surface)
+                            .zip(crate::windows::committed_size(&surface))
+                            .map_or(size, |(buffer, committed)| {
+                                (
+                                    buffer.w - committed.w + size.w,
+                                    buffer.h - committed.h + size.h,
+                                )
+                                    .into()
+                            });
+                        (crate::popup::window_geometry_loc(&surface), outer)
+                    });
+            Some(switcher_preview(t, size, inset, outer))
+        })
         .collect()
 }
 
-/// One thumbnail's window (of `size`) fitted into its frame, drawn at the
-/// frame's opacity: the clone sits inside the thumbnail list, so it fades
-/// with it (altTab.js THUMBNAIL_FADE_TIME) and with the whole popup
-/// (switcherPopup.js POPUP_FADE_OUT_TIME).
+/// One thumbnail's window fitted into its frame, drawn at the frame's
+/// opacity: the clone sits inside the thumbnail list, so it fades with it
+/// (altTab.js THUMBNAIL_FADE_TIME) and with the whole popup
+/// (switcherPopup.js POPUP_FADE_OUT_TIME). GNOME fits the window actor,
+/// client shadows included (`window.get_size()`): the window of `size`,
+/// `inset` into its `outer` size, ends up smaller than the frame.
 fn switcher_preview(
     t: &tuna_shell_control::SwitcherThumbnail,
     size: smithay::utils::Size<i32, Logical>,
+    inset: Point<i32, Logical>,
+    outer: smithay::utils::Size<i32, Logical>,
 ) -> crate::overview::Preview {
-    let (w, h) = (f64::from(size.w.max(1)), f64::from(size.h.max(1)));
+    let (w, h) = (f64::from(outer.w.max(1)), f64::from(outer.h.max(1)));
     let scale = (f64::from(t.width) / w)
         .min(f64::from(t.height) / h)
         .min(1.0);
     let (sw, sh) = ((w * scale).round() as i32, (h * scale).round() as i32);
+    let at = |frame: i32, span: i32, scaled: i32, inset: i32| {
+        frame + (span - scaled) / 2 + (f64::from(inset) * scale).round() as i32
+    };
     crate::overview::Preview {
         id: t.window,
         rect: Rectangle::new(
-            (t.x + (t.width - sw) / 2, t.y + (t.height - sh) / 2).into(),
-            (sw, sh).into(),
+            (
+                at(t.x, t.width, sw, inset.x),
+                at(t.y, t.height, sh, inset.y),
+            )
+                .into(),
+            (
+                (f64::from(size.w) * scale).round() as i32,
+                (f64::from(size.h) * scale).round() as i32,
+            )
+                .into(),
+        ),
+        // The clone is the actor (window and shadows) times the scale,
+        // centred, unrounded; the window sits `inset` into it.
+        exact: Rectangle::new(
+            (
+                f64::from(t.x)
+                    + (f64::from(t.width) - w * scale) / 2.0
+                    + f64::from(inset.x) * scale,
+                f64::from(t.y)
+                    + (f64::from(t.height) - h * scale) / 2.0
+                    + f64::from(inset.y) * scale,
+            )
+                .into(),
+            (f64::from(size.w) * scale, f64::from(size.h) * scale).into(),
         ),
         scale,
         active: false,
         alpha: f32::from(t.opacity) / 255.0,
     }
+}
+
+/// The window switcher's app icon surfaces and where they sit, while
+/// there are window images to draw them over.
+fn switcher_icon_layers(
+    state: &State,
+    thumbnails: &[tuna_shell_control::SwitcherThumbnail],
+) -> Vec<(
+    smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    (i32, i32),
+)> {
+    if thumbnails.is_empty() {
+        return Vec::new();
+    }
+    crate::layer::layer_layout(state)
+        .into_iter()
+        .filter(|(surface, _, _)| state.is_switcher_icons(surface))
+        .map(|(surface, at, _)| (surface, at))
+        .collect()
+}
+
+/// The Alt+Tab switcher's window images over everything, and over them
+/// the window switcher's app icons (altTab.js `WindowIcon` stacks the
+/// icon on the clone), front to back. The icons' surface is drawn here
+/// instead of in its layer, and only while there are window images.
+fn switcher_elements(
+    renderer: &mut GlesRenderer,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
+    state: &State,
+    manager: &WindowManager,
+    view: View,
+    thumbnails: &[tuna_shell_control::SwitcherThumbnail],
+) -> Vec<PreviewElement> {
+    let mut icons = Vec::new();
+    for (surface, (x, y)) in switcher_icon_layers(state, thumbnails) {
+        let origin = view.physical(f64::from(x), f64::from(y));
+        icons.extend(
+            surface_tree_bottom_to_top(renderer, &surface, origin, view.scale, 1.0)
+                .into_iter()
+                .map(crate::scaled_surface::ScaledSurface::flat),
+        );
+    }
+    let mut top = crate::layer::front_to_back(icons);
+    top.extend(previews_to_elements(
+        renderer,
+        mipmaps,
+        manager,
+        view,
+        &switcher_previews(manager, thumbnails),
+    ));
+    top
 }
 
 use crate::wellbeing_effects::FrameColor;
@@ -8434,13 +8576,7 @@ impl Scene {
         Self {
             elements: elements
                 .into_iter()
-                .map(|element| {
-                    use smithay::backend::renderer::element::Element;
-                    let origin = element.geometry(1.0.into()).loc;
-                    smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
-                        element, origin, 1.0,
-                    )
-                })
+                .map(crate::scaled_surface::ScaledSurface::flat)
                 .collect(),
             above,
             tile: Vec::new(),
@@ -8828,16 +8964,11 @@ fn scene_elements(
                 sx: f64,
                 alpha: f32| {
         let origin = view.physical(f64::from(at.x), f64::from(at.y));
+        let placement = crate::scaled_surface::Placement::about(origin, (sx, 1.0), view.scale);
         elements.extend(
             surface_tree_bottom_to_top(renderer, surface, origin, view.scale, alpha)
                 .into_iter()
-                .map(|element| {
-                    smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
-                        element,
-                        origin,
-                        (sx, 1.0),
-                    )
-                }),
+                .map(|element| crate::scaled_surface::ScaledSurface::new(element, placement)),
         );
     };
     // Size-change snapshots with the bottom-to-top index they sit at.
@@ -8875,8 +9006,16 @@ fn scene_elements(
                     r.size.w / f64::from(buffer_size.w),
                     r.size.h / f64::from(buffer_size.h),
                 );
-                let origin = view.physical(r.loc.x, r.loc.y);
-                elements.extend(surface_tree_bottom_to_top(renderer, &surface, origin, view.scale, fade).into_iter().map(|e| smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(e, origin, scale)));
+                let placement = lifecycle_placement(view, r.loc, scale);
+                for e in surface_tree_bottom_to_top(
+                    renderer,
+                    &surface,
+                    placement.anchor,
+                    view.scale,
+                    fade,
+                ) {
+                    elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                }
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -8894,21 +9033,24 @@ fn scene_elements(
                 if frame.live_visible {
                     let geo = crate::popup::window_geometry_loc(&surface);
                     let (sx, sy) = frame.live_scale;
-                    let origin = view.physical(
-                        frame.live.loc.x - f64::from(geo.x) * sx,
-                        frame.live.loc.y - f64::from(geo.y) * sy,
+                    let placement = lifecycle_placement(
+                        view,
+                        (
+                            frame.live.loc.x - f64::from(geo.x) * sx,
+                            frame.live.loc.y - f64::from(geo.y) * sy,
+                        )
+                            .into(),
+                        (sx, sy),
                     );
-                    elements.extend(
-                        surface_tree_bottom_to_top(renderer, &surface, origin, view.scale, alpha)
-                        .into_iter()
-                        .map(|element| {
-                            smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(
-                                element,
-                                origin,
-                                (sx, sy),
-                            )
-                        }),
-                    );
+                    for e in surface_tree_bottom_to_top(
+                        renderer,
+                        &surface,
+                        placement.anchor,
+                        view.scale,
+                        alpha,
+                    ) {
+                        elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                    }
                 }
                 snapshots.extend(
                     crate::size_change::snapshot_element(renderer, snapshot, &frame, view).map(
@@ -8932,8 +9074,17 @@ fn scene_elements(
                     r.size.w / f64::from(buffer_size.w),
                     r.size.h / f64::from(buffer_size.h),
                 );
-                let origin = view.physical(r.loc.x, r.loc.y);
-                elements.extend(surface_tree_bottom_to_top(renderer,&surface,origin,view.scale,fade*manager.render_alpha(&window)).into_iter().map(|e|smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(e,origin,scale)));
+                let placement = lifecycle_placement(view, r.loc, scale);
+                let alpha = fade * manager.render_alpha(&window);
+                for e in surface_tree_bottom_to_top(
+                    renderer,
+                    &surface,
+                    placement.anchor,
+                    view.scale,
+                    alpha,
+                ) {
+                    elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                }
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -8941,9 +9092,17 @@ fn scene_elements(
                 // GNOME scales the whole actor, client shadows included, so
                 // the pivot sits on the buffer rect (windowManager.js:1514).
                 let r = crate::window_lifecycle::rect(buffer_geometry, frame);
-                let origin = view.physical(r.loc.x, r.loc.y);
+                let placement = lifecycle_placement(view, r.loc, frame.scale);
                 let alpha = frame.alpha * manager.render_alpha(&window);
-                elements.extend(surface_tree_bottom_to_top(renderer,&surface,origin,view.scale,alpha).into_iter().map(|e|smithay::backend::renderer::element::utils::RescaleRenderElement::from_element(e,origin,frame.scale)));
+                for e in surface_tree_bottom_to_top(
+                    renderer,
+                    &surface,
+                    placement.anchor,
+                    view.scale,
+                    alpha,
+                ) {
+                    elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                }
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -9003,6 +9162,11 @@ fn scene_elements(
         }
         #[cfg(not(feature = "xwayland"))]
         let _ = layer;
+        // The window switcher's app icons go over its window images
+        // (`switcher_elements`), not in their layer.
+        if state.is_switcher_icons(&surface) {
+            continue;
+        }
         tree(renderer, &mut elements, &surface, (x, y).into(), 1.0, 1.0);
         for popup in crate::popup::placed_popups(&surface, (x, y).into(), false) {
             tree(
@@ -9063,6 +9227,18 @@ fn scene_elements(
         blur_markers: Vec::new(),
     }
     .with_blur(state, view.scale)
+}
+
+/// A window's surface tree drawn scaled by `scale` with its buffer
+/// origin at the global logical point `at`, rounded to the pixel as the
+/// window lifecycle's retained snapshots are drawn: a window that dies
+/// mid-animation hands over to its snapshot without a visible change.
+fn lifecycle_placement(
+    view: View,
+    at: Point<f64, Logical>,
+    scale: impl Into<smithay::utils::Scale<f64>>,
+) -> crate::scaled_surface::Placement {
+    crate::scaled_surface::Placement::about(view.physical(at.x, at.y), scale, view.scale)
 }
 
 fn background_geometry(
@@ -10055,18 +10231,65 @@ mod tests {
             opacity,
         };
         let size = (1280, 800).into();
+        let bare = |opacity| switcher_preview(&thumbnail(opacity), size, (0, 0).into(), size);
         // Half way through a fade (Clutter's 0-255 opacity): half alpha.
-        let half = switcher_preview(&thumbnail(128), size);
+        let half = bare(128);
         assert_eq!(half.alpha, 128.0 / 255.0);
         assert!((half.alpha - 0.5).abs() <= 1.0 / 255.0);
-        assert_eq!(switcher_preview(&thumbnail(255), size).alpha, 1.0);
-        assert_eq!(switcher_preview(&thumbnail(0), size).alpha, 0.0);
+        assert_eq!(bare(255).alpha, 1.0);
+        assert_eq!(bare(0).alpha, 0.0);
         // The fit is unchanged: scaled down to the frame, centred in it.
         assert_eq!(half.scale, 0.2);
         assert_eq!(
             half.rect,
             Rectangle::new((100, 50).into(), (256, 160).into())
         );
+    }
+
+    #[test]
+    fn switcher_thumbnails_fit_the_window_with_its_shadows() {
+        // altTab.js `_createWindowClone` fits the window actor, client
+        // shadows included, into the window switcher's 128px box: an
+        // 800x600 window with 24px shadows all round is 848x648.
+        let frame = tuna_shell_control::SwitcherThumbnail {
+            window: 3,
+            x: 10,
+            y: 20,
+            width: 128,
+            height: 128,
+            opacity: 255,
+        };
+        let preview = switcher_preview(
+            &frame,
+            (800, 600).into(),
+            (24, 24).into(),
+            (848, 648).into(),
+        );
+        assert_eq!(preview.scale, 128.0 / 848.0);
+        // The actor 128x98 centred in the box from (10, 35); the window
+        // 4px into it, so narrower than the box.
+        assert_eq!(
+            preview.rect,
+            Rectangle::new((14, 39).into(), (121, 91).into())
+        );
+        // Sampled unrounded, as GNOME's clone is: the window itself
+        // (shadows excluded) at its fractional place in the actor.
+        let s = 128.0 / 848.0;
+        let want = [
+            10.0 + 24.0 * s,
+            20.0 + (128.0 - 648.0 * s) / 2.0 + 24.0 * s,
+            800.0 * s,
+            600.0 * s,
+        ];
+        let got = [
+            preview.exact.loc.x,
+            preview.exact.loc.y,
+            preview.exact.size.w,
+            preview.exact.size.h,
+        ];
+        for (got, want) in got.into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-9, "{got} != {want}");
+        }
     }
 
     /// A preview record must ping an idle loop through the share's

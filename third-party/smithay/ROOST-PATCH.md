@@ -715,3 +715,46 @@ bits instead of bits 16 to 47. The emulated Wacom Cintiq 22HD pen and
 pad of D-TABLET (scripts/tuna-drm-smoke) cover it with a GTK 4 client
 and the shell's pad OSD. The isolated diff is retained in
 TABLET-PAD-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Tuna Desktop's antialiasing parity work changes src/backend/renderer/gles/
+(mod.rs, texture.rs) additively: GlesRenderer::generate_mipmaps builds a
+texture's mipmap chain (glGenerateMipmap; OpenGL ES 3.0; external textures
+are refused) and marks the texture. render_texture_from_to then draws a
+marked texture from the level Mutter 51's sampler takes: Mutter paints a
+window below half size from a half-size copy and its chain
+(meta-shaped-texture.c do_paint_content, meta-texture-mipmap.c) with
+GL_LINEAR_MIPMAP_NEAREST, and Cogl adds a -0.5 LOD bias for that filter
+(_cogl_texture_min_filter_get_lod_bias), so the level below the one GL would
+round to. OpenGL ES has no LOD bias without GL_EXT_texture_lod_bias, which
+Mesa does not expose there, so the draw pins that level with
+GL_TEXTURE_BASE_LEVEL/MAX_LEVEL and samples it linearly; for an
+axis-aligned draw lambda is constant over the quad, so the picture is the
+one the biased sampler makes. The compositor keeps the copies
+(crates/compositor/src/scaled_surface.rs). Unmarked textures are unchanged;
+unscaled draws of marked ones sample level 0 with GL_NEAREST. GL tests in
+mipmap_tests (surfaceless Mesa EGL) shrink a texture whose thin lines plain
+linear filtering skips (white) and level 3 averages (about 239), check
+level selection against the GL rule with the bias, and check that an
+unscaled draw of a mipmapped texture stays texel for pixel. The isolated
+diff is retained in MIPMAP-MINIFY-PATCH.diff; the pinned version stays
+0.7.0.
+
+The G-SCROLL focus-ring fix additionally changes src/xwayland/xwm/mod.rs
+and surface.rs, additively. X11Surface::set_edge_constraints writes
+_GTK_EDGE_CONSTRAINTS as Mutter's update_gtk_edge_constraints does
+(window-x11.c): per edge from the top, a tiled bit then a resizable bit,
+from the new EdgeConstraints (Mutter's MetaEdgeConstraint none, window or
+monitor per edge), on the frame of a framed window and on the window
+itself otherwise. adopt_frame copies the last value onto a new frame,
+unframe back onto the window, and a withdrawal forgets it so the next map
+is told again; X11Surface::edge_constraints returns it. The window manager
+now lists _GTK_EDGE_CONSTRAINTS in _NET_SUPPORTED, as Mutter's
+set_supported_hint does, without which GDK ignores the property; with it,
+GDK takes a window lacking the property for one without resizable edges,
+so Roost tells every managed window. Roost tells a scroll-mode strip
+column it is tiled on every edge, as a native column's xdg tiled states,
+so a tuna-x11-frames frame drops the shadow that covered niri's focus
+ring. Covered by cargo:x11_edge_constraints_are_gtks_bits_for_each_layout
+and scripts/tuna-gtk-shell-proof's G-SCROLL-X11. The isolated diff is
+retained in X11-EDGE-CONSTRAINTS-API-PATCH.diff; the pinned version stays
+0.7.0.

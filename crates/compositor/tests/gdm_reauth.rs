@@ -665,6 +665,105 @@ fn a_cancel_ends_every_attempt_already_sent_on_the_channel() {
     fingerprint.shutdown();
 }
 
+/// Three wrong passwords back to back, as the lock screen sends them under
+/// `pam_faillock` (V-LOCK-FAILLOCK), each alone or beside a fingerprint
+/// conversation the shell cancels at a seeded random point relative to it:
+/// before the password begins, between its begin and its answer, or between
+/// its answer and its result. Every wrong password is refused in time, never
+/// unlocks and never hangs: alone or after the cancel's `Reset`, with
+/// GDM's own refusal; else with that refusal or the reset ending it (as
+/// `a_cancel_ends_every_attempt_already_sent_on_the_channel`). The right
+/// password then unlocks: no stale result or reset leaks into it. The seed
+/// is printed; `TUNA_GDM_REAUTH_SEED` replays one.
+#[test]
+fn consecutive_wrong_passwords_are_each_refused_as_their_own() {
+    let seed = std::env::var("TUNA_GDM_REAUTH_SEED")
+        .ok()
+        .and_then(|seed| seed.parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            u64::from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .subsec_nanos(),
+            ) | 1
+        });
+    eprintln!("gdm_reauth: TUNA_GDM_REAUTH_SEED={seed}");
+    let mut state = seed;
+    let mut next = |bound: u64| {
+        // xorshift64: reproducible from the printed seed.
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    let gdm = FakeGdm::start(false, right_password());
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let password = backend(Reauth::password(source.clone()), &helpers);
+    let fingerprint = backend(Reauth::fingerprint(source), &helpers);
+    let cancel = |(mut scan, cue): (ConversationTicket, Challenge), pause: Duration| {
+        std::thread::sleep(pause);
+        scan.cancel();
+        drop(cue);
+        assert_eq!(
+            outcome(&mut scan),
+            Verification::Retired {
+                authenticated: false
+            }
+        );
+    };
+    for request in [2, 4, 6] {
+        let ordering = next(4);
+        let pause = Duration::from_millis(next(40));
+        let mut scan = (ordering > 0).then(|| {
+            let scan = conversation(&fingerprint, request + 100);
+            let cue = challenge(&scan);
+            (scan, cue)
+        });
+        if ordering == 1 {
+            cancel(scan.take().unwrap(), pause);
+        }
+        let mut typed = conversation(&password, request);
+        if ordering == 2 {
+            cancel(scan.take().unwrap(), pause);
+        }
+        answer_password(&typed, request, "wrong");
+        if let Some(scan) = scan.take() {
+            cancel(scan, pause);
+        }
+        let context = format!("wrong password {request}, ordering {ordering}, seed {seed}");
+        assert_eq!(
+            outcome(&mut typed),
+            Verification::Retired {
+                authenticated: false
+            },
+            "{context}"
+        );
+        if ordering <= 1 {
+            assert_eq!(typed.refusal(), Some(Refusal::Failed), "{context}");
+        } else {
+            assert!(
+                matches!(typed.refusal(), None | Some(Refusal::Failed)),
+                "{context}: {:?}",
+                typed.refusal()
+            );
+        }
+    }
+    let mut right = conversation(&password, 8);
+    answer_password(&right, 8, "right");
+    assert_eq!(
+        outcome(&mut right),
+        Verification::Retired {
+            authenticated: true
+        },
+        "the right password after three refusals, seed {seed}"
+    );
+    assert_eq!(helpers.load(Ordering::SeqCst), 0);
+    password.shutdown();
+    fingerprint.shutdown();
+}
+
 /// Entries `faillock` lists for `user` in `dir`.
 fn tally(dir: &Path, user: &str) -> usize {
     let output = Command::new("faillock")

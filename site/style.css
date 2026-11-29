@@ -171,8 +171,61 @@ td.bad, p.bad { color: var(--bad); font-weight: 600; }
 .lanes li, .runs li { margin: .45rem 0; }
 footer { border-top: 1px solid var(--line); padding: 2rem 0; color: var(--muted); font-size: .9rem; }
 
+.shine { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.shine li { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem;
+  color: var(--muted); font-size: .95rem; }
+.shine li strong { display: block; color: var(--fg); font-size: 1.05rem; margin-bottom: .3rem; }
+.shine a { text-decoration: none; }
+.shine a:hover strong { text-decoration: underline; }
+.demo.wide video { max-width: 1040px; }
+.demo.wide figcaption { max-width: 1040px; }
+.arch-figure { margin: 1.5rem 0; }
+.arch-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; }
+.arch { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); width: 100%; }
+.arch-figure figcaption { color: var(--muted); font-size: .92rem; margin-top: .6rem; }
+.arch text { fill: var(--fg); font-family: inherit; font-size: 13.5px; }
+.arch .panel-title { font-size: 22px; font-weight: 700; }
+.arch .name { font-size: 15.5px; font-weight: 700; }
+.arch .name.small { font-size: 14px; }
+.arch .sub { fill: var(--muted); font-size: 13px; }
+.arch .label { fill: var(--muted); font-size: 12px; }
+.arch .mono-text { font-family: "Adwaita Mono", "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; }
+.arch .mono { fill: color-mix(in srgb, var(--gnome) 14%, var(--card)); stroke: var(--gnome); stroke-width: 2; }
+.arch .part { fill: var(--card); stroke: var(--gnome); stroke-width: 1.2; }
+.arch .comp { fill: color-mix(in srgb, var(--tuna) 16%, var(--card)); stroke: var(--tuna); stroke-width: 2; }
+.arch .shell { fill: color-mix(in srgb, var(--tuna) 8%, var(--card)); stroke: var(--tuna); stroke-width: 1.5; }
+.arch .helper, .arch .dm { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+.arch .app { fill: var(--bg); stroke: var(--muted); stroke-width: 1.2; }
+.arch .link { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+.arch .link.dashed { stroke-dasharray: 6 4; }
+.arch .arrowhead { fill: var(--muted); }
+.arch .blast { fill: none; stroke: var(--bad); stroke-width: 2.2; stroke-dasharray: 8 6; }
+.arch .blast-text { fill: var(--bad); font-weight: 700; font-size: 14px; }
+.arch .warn { fill: var(--partial); stroke: #1f1f23; stroke-width: 1; }
+.arch .warn-mark { fill: #1f1f23; font-weight: 700; font-size: 14px; }
+table caption { text-align: left; font-weight: 600; padding: .6rem 0; }
+.ends { margin-top: 1rem; }
+blockquote.pull { margin: 0 0 1.5rem; padding: .8rem 1.25rem; border-left: 4px solid var(--tuna); background: var(--card);
+  border-radius: 0 var(--radius) var(--radius) 0; max-width: 46rem; }
+blockquote.pull p { font-size: 1.35rem; font-weight: 600; margin: 0 0 .3rem; }
+blockquote.pull footer { color: var(--muted); font-size: .9rem; }
+.key.hollow { background: transparent; border: 2px solid var(--tuna); border-radius: 50%; width: .8rem; height: .8rem; }
+.key.now { background: var(--tuna); border-radius: 50%; width: .8rem; height: .8rem; }
+.ratio .one { stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.ratio .shift { stroke: var(--tuna); stroke-width: 2; opacity: .5; }
+.ratio .then { fill: var(--card); stroke: var(--tuna); stroke-width: 2.2; }
+.ratio .now { fill: var(--tuna); }
+.ratio .strong { fill: var(--fg); font-weight: 700; }
+.ratio text { paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+.fixes li { margin: .35rem 0; }
+td.pick { font-weight: 600; white-space: nowrap; }
+.sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 1.5rem; }
+.sources li { margin: .3rem 0; }
+
 @media (max-width: 760px) {
-  .flipbook, .duo { grid-template-columns: 1fr; }
+  .flipbook, .duo, .arch-pair { grid-template-columns: 1fr; }
+  td.pick { white-space: normal; }
   .score .sub { text-align: left; }
   .flip-bar { flex-direction: column; }
 }

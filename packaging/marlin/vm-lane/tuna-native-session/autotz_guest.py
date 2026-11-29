@@ -2,7 +2,8 @@
 """Typed standalone clock consumer on the original native GDM session.
 
 No application catalog, Core matrix, private service bus, login substitute,
-account elevation or source-provider override is admitted here.
+account elevation or GeoClue source override is admitted here. The only
+substitute is autotz.py's owned reverse-geocode stub for nominatim.gnome.org.
 """
 import json
 import os
