@@ -482,7 +482,25 @@ def _software(desktop):
     # Ctrl+R is the supported native refresh, not a helper-performed update.
     desktop.keys("ctrl", "r")
     _await_text(desktop, actor, "software-real-update-available", "gitg", timeout=30)
-    _click(desktop, actor, "Update", "Update All", roles=("push button", "button"))
+    # The online section lists gitg's row with its own "Update" button
+    # (gs-app-row.c refresh, UPDATABLE_LIVE with show-update) beside the
+    # section's "Update All" (gs-updates-section.c _update_buttons, ONLINE
+    # kind). The row's button updates exactly that app
+    # (_app_row_button_clicked_cb → gs_page_update_app); Update All would
+    # update every online-updatable app the image happens to carry.
+    updates = desktop.tree(actor)
+    shown = _visible(updates)
+    row_buttons = []
+    for row in shown:
+        if row.get("role") != "list item":
+            continue
+        subtree = [n for n in shown if n["path"][:len(row["path"])] == row["path"]]
+        if "gitg" in _content_strings({"nodes": subtree}):
+            row_buttons += [n for n in subtree if n.get("name") == "Update" and n.get("sensitive", True)
+                            and n.get("role") in ("push button", "button")]
+    _require(len(row_buttons) == 1, "Software's updates page must show exactly one Update button on gitg's row")
+    evidence["update_control"] = {"tree": updates, "row_button": row_buttons[0]}
+    desktop.click_path(actor, row_buttons[0]["path"])
     updated = desktop.await_state("software-native-ui-update", lambda: desktop.guest("system", "flatpak-read", **args),
         lambda state: state["installed"] and state["commit"] == fixture["current_commit"], timeout=30)
     _require(updated["permissions_sha256"] == installed["permissions_sha256"] and updated["runtime"] == installed["runtime"],
@@ -500,6 +518,9 @@ def _software(desktop):
         _click(desktop, current, "gitg", roles=("label",))
         _await_text(desktop, current, "software-remove-after-restart", "Uninstall")
         _click(desktop, current, "Uninstall", "Remove", roles=("push button", "button"))
+        # The confirmation opens asynchronously, as before the update.
+        desktop.await_state("software-remove-after-restart-confirmation", lambda: desktop.tree(current),
+                            control("Cancel"))
         _click(desktop, current, "Uninstall", "Remove", roles=("push button", "button"))
         removed = desktop.await_state("software-native-ui-remove", lambda: desktop.guest("system", "flatpak-read", **args),
                                        lambda state: not state["installed"], timeout=30)

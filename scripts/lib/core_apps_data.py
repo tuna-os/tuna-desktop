@@ -649,6 +649,18 @@ def _default_import_cancel(desktop, actor, path, kind, name, source_uid, uid):
     require(opened["actor"]["id"] == actor["id"], "real exported data default-handler differs from original app")
     consumer = opened["actor"]
     consent = content(desktop, consumer, kind + "-real-default-import-consent", name)
+    if kind == "calendar":
+        # GNOME 51 leaves a running Calendar unfocused when Files opens a
+        # file in it: gcal_application_open calls g_application_activate,
+        # whose local before_emit (GLib 1bb48a76, >= 2.85.2) drops the
+        # token Files passed, and Mutter refuses the token Calendar mints
+        # unfocused (token_can_activate). Mutter flags the window instead
+        # and gnome-shell posts "“Calendar” is ready", which Tuna lacks
+        # (parity-ledger row P-WM-13).
+        require(any(n["role"] == "dialog" for n in visible(consent)),
+                "Calendar did not show its import dialog for the opened file")
+        require(consumer["initially_focused"] is False,
+                "Calendar took focus from Files, which GNOME 51 does not give it")
     press(desktop, consumer, "Cancel")
     desktop.select(actor)
     unchanged = _eds_read(desktop, kind, kind + "-default-import-cancel-unchanged",
@@ -838,7 +850,12 @@ def _calendar(desktop):
         # A real attempted app operation under a verified real backend outage.
         press(desktop, actor, "Add Event")
         tree = desktop.tree(actor)
-        writable = [n for n in visible(tree) if n["role"] in ("text", "entry") and n["sensitive"]]
+        # Editable, not merely sensitive: with its calendar unreachable
+        # Calendar opens the new event read-only (gcal-event-editor-dialog.c
+        # gcal_event_editor_dialog_set_event: set_writable(!read_only),
+        # Cancel hidden, "Done"), its fields sensitive but not editable
+        # (run 46268981841).
+        writable = [n for n in visible(tree) if n["role"] in ("text", "entry") and n["sensitive"] and n.get("editable")]
         if writable:
             edit(desktop, actor, blocked, "Title")
             buttons = [n for n in visible(desktop.tree(actor)) if n["name"] in ("Save", "Done") and n["role"] in ("button", "push button")]
@@ -848,7 +865,18 @@ def _calendar(desktop):
             else:
                 evidence["outage_disabled_save"] = buttons[0]
                 press(desktop, actor, "Cancel")
+        else:
+            require(any(n["role"] == "label" and "read-only calendar" in (n["name"] or "") for n in visible(tree)),
+                    "Calendar outage editor neither writable nor stated read-only")
+            evidence["outage_read_only_editor"] = tree
         evidence["outage_UI"] = desktop.observe("calendar-real-service-unavailable", actor)
+        if not writable:
+            # Without Cancel the read-only editor closes as an AdwDialog
+            # does: Escape (adw-dialog.c close shortcut).
+            desktop.select(actor)
+            desktop.keys("esc")
+            desktop.await_state("calendar-outage-read-only-editor-closed", lambda: desktop.tree(actor),
+                                lambda tree: not any(n["role"] == "dialog" for n in visible(tree)))
         evidence["outage_no_durable_event"] = _disk(desktop, kind, blocked, present=False)
         require(not desktop.guest("data", "service", kind=kind)["available"], "Calendar activated a replacement service during masked outage")
         evidence["outage_independent_query"] = desktop.guest("data", "eds", kind=kind, source_uid=source_uid)

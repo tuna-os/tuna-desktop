@@ -206,7 +206,12 @@ def desktop(operation, arguments, context):
             # widget of its window, never a GtkWindow, so never active.
             # Calendar shows its import consent as one
             # (gcal-window.c gcal_window_import_files → adw_dialog_present).
-            # The window's own frame scopes it.
+            # The window's own frame scopes it. A running Calendar opening
+            # a file from Files stays unfocused, under GNOME too:
+            # gcal_application_open calls g_application_activate, whose
+            # local before_emit (GLib >= 2.85.2) resets GTK's startup id,
+            # so Calendar presents with a token it minted unfocused, which
+            # Mutter refuses (meta-wayland-activation.c token_can_activate).
             shown = [node for node in tree['nodes'] if node['role'] in roles and node['showing']]
             frames = [node for node in shown if not any(
                 other is not node and node['path'][:len(other['path'])] == other['path'] for other in shown)]

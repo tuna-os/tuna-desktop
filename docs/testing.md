@@ -1413,6 +1413,20 @@ therefore claims no remote → local copy, and it does not assert that the
 local clipboard stays unchanged, which would pin the upstream bug
 (parity-ledger row P-SY-15).
 
+Calendar, already running when Files opens the exported `.ics` in it,
+shows its import dialog in its existing window and stays unfocused behind
+Files, as on GNOME 51; the data leg asserts the dialog and that Calendar
+was not focused. Files passes a valid activation token, but
+`gcal_application_open` calls `g_application_activate`, and since GLib
+2.85.2 (commit 1bb48a76) that runs `before_emit` with the instance's own
+platform data, which resets GTK's startup id. Calendar then presents with
+a token it mints while unfocused, which Mutter refuses
+(`meta-wayland-activation.c` `token_can_activate`) and Tuna refuses at
+mint. Mutter marks the window as demanding attention and gnome-shell posts
+"“Calendar” is ready" (`windowAttentionHandler.js`); Tuna has neither
+yet, so the leg does not look for the notification (parity-ledger row
+P-WM-13).
+
 Software opens its `.flatpakref` fixture explicitly, not through the
 session's default handler. The Marlin image configures
 `io.github.kolunmi.Bazaar` as the default for `application/vnd.flatpak.ref`,
