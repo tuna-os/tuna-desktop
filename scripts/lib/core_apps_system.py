@@ -392,11 +392,9 @@ def _connections(desktop):
 
 
 def _software(desktop):
-    config = desktop.metadata.get("core_apps_software")
-    _require(isinstance(config, dict) and config.get("app_id") == "org.gnome.gitg"
-             and config.get("branch", "stable") == "stable",
-             "Software requires the real org.gnome.gitg/stable Flathub historical-update fixture")
-    args = {"app_id": config["app_id"], "branch": config.get("branch", "stable")}
+    # The guest owns the one supported fixture (system.py
+    # _flatpak_configuration): genuine org.gnome.gitg/stable from Flathub.
+    args = {"app_id": "org.gnome.gitg", "branch": "stable"}
     remote = desktop.guest("system", "flatpak-remote-prepare", **args)
     catalog = desktop.guest("system", "flatpak-catalog-prepare", **args)
     fixture = desktop.guest("system", "flatpak-history-prepare", **args)
