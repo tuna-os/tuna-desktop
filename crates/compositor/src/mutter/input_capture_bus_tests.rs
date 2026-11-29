@@ -259,12 +259,8 @@ fn an_input_capture_session_follows_mutter_from_barrier_to_release() {
     let outputs: Outputs = Arc::new(Mutex::new(vec![monitor("DP-1", 0), monitor("DP-2", 1920)]));
     let (to_loop, from_dbus) = calloop::channel::channel();
     let (warps, stop) = loop_requests(from_dbus);
-    let server = zbus::block_on(
-        zbus::connection::Builder::address(bus.1.as_str())
-            .name(IC)
-            .build(),
-    )
-    .unwrap();
+    let server =
+        zbus::block_on(zbus::connection::Builder::address(bus.1.as_str()).build()).unwrap();
     let emitter = SignalEmitter::new(&server, PATH)
         .unwrap()
         .to_owned()
@@ -291,6 +287,12 @@ fn an_input_capture_session_follows_mutter_from_barrier_to_release() {
         },
     ))
     .unwrap();
+    // The name only once the session is served: an object server added to a
+    // built connection (`object_server().at`) starts listening in the
+    // background, and a call through a name it already owned could arrive
+    // before it does and go unanswered. Taking the name afterwards is the
+    // order zbus's `Connection::object_server` documents as safe.
+    zbus::block_on(server.request_name(IC)).unwrap();
     let mine = signals(&owner);
     let theirs = signals(&foreign);
     let next = |member: &str| loop {

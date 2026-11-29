@@ -229,6 +229,12 @@ OWNED = [
     # nested lock and greeter proofs run in gtk-shell.
     ("crates/compositor/src/gdm_reauth.rs", [*CORE, "marlin-vm"]),
     ("crates/gdm/*", [*CORE, "marlin-vm"]),
+    # Keys the IBus bridge returns across the lock boundary: check runs the
+    # compositor's Wayland tests (osk_ime_tests); only marlin-vm's
+    # V-ORCA-LOCK-PRIVACY drives the real bridge through a PAM unlock.
+    ("crates/compositor/src/ime_returns.rs", [*CORE, "marlin-vm"]),
+    ("crates/shell-host/src/bin/tuna-ibus-bridge.rs", [*CORE, "marlin-vm"]),
+    ("crates/shell-host/src/bin/tuna-ibus-bridge/*", [*CORE, "marlin-vm"]),
     # Window motion paired with GNOME 51 (#493-#498): the gtk-shell job runs
     # these proofs on its frozen minimize build, against the distilled
     # capture.

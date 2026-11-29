@@ -6360,6 +6360,9 @@ impl WindowManager {
         } else {
             Vec::new()
         };
+        // An input-method grab may hand this key back later: remember the
+        // lock side it was routed on ([`crate::ime_returns`]).
+        state.protocols.ime_returns.routed(keycode, pressed, time);
         // Smithay's keyboard input takes XKB codespace (evdev + 8):
         // it feeds the code straight to xkbcommon and sends
         // `raw - 8` on the wire, so passing our evdev tables through

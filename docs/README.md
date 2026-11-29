@@ -229,6 +229,8 @@ How one feature matches GNOME 51 and how it is proved. New notes go in
   [security/password-owner-epoch.md](security/password-owner-epoch.md),
   [security/fingerprint-prompt-guards.md](security/fingerprint-prompt-guards.md)
   — the PAM authentication path, piece by piece.
+- [security/ime-lock-boundary.md](security/ime-lock-boundary.md) — keys
+  the input-method bridge returns never cross the lock boundary.
 - [../SECURITY.md](../SECURITY.md) — reporting a vulnerability.
 
 ## Design decisions (ADRs)

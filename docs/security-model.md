@@ -178,6 +178,15 @@ their repeats and eventual releases for ordinary session clients and shortcuts
 until genuine key-up; a fresh press can then route normally. Physical pressed
 state and XKB state remain intact, without synthetic modifier releases.
 
+Keys the IBus bridge returns from its input-method grab are bound by the
+same boundary. Each routed key records the lock generation it was routed
+in. A returned key from another generation is dropped and does not go to
+the focus current when it comes back. A lock-screen key never reaches the
+session; this covers a password character, or the Enter release still in
+the bridge when PAM grants. A session key never types into the lock
+screen. See
+[Input-method keys at the lock boundary](security/ime-lock-boundary.md).
+
 This boundary does not hide password keys from the user's trusted assistive
 technology. The same-UID, unreaped compositor-owned Orca process must own
 `org.gnome.Orca.KeyboardMonitor`; delivery targets only its admitted unique bus

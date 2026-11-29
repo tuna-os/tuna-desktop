@@ -680,29 +680,29 @@ mod tests {
             .read_line(&mut address)
             .unwrap();
         let address = address.trim().to_owned();
-        let connect = || {
-            zbus::block_on(
-                zbus::connection::Builder::address(address.as_str())
-                    .method_timeout(Duration::from_secs(5))
-                    .build(),
-            )
-            .unwrap()
+        let builder = || {
+            zbus::connection::Builder::address(address.as_str())
+                .method_timeout(Duration::from_secs(5))
         };
+        let connect =
+            |builder: zbus::connection::Builder<'_>| zbus::block_on(builder.build()).unwrap();
 
         let run = tempfile::tempdir().unwrap();
         let own = run.path().join(name);
         let authority = crate::capture_security::Authority::default();
         let (to_loop, from_dbus) = calloop::channel::channel();
-        let server = connect();
-        zbus::block_on(server.object_server().at(
+        // Served from the start, as `start` does: an object server added
+        // to a built connection (`object_server().at`) starts listening in
+        // the background, so a call to the unique name could arrive before
+        // it does and go unanswered (zbus's `Connection::object_server`).
+        let server = connect(builder().serve_at(
             PATH,
             WindowsService {
                 authority: authority.clone(),
                 to_loop,
                 runtime_dir: Some(run.path().to_owned()),
             },
-        ))
-        .unwrap();
+        ));
 
         let reached = Arc::new(Mutex::new(Vec::<(&str, PathBuf)>::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -735,7 +735,7 @@ mod tests {
             }
         });
 
-        let caller = connect();
+        let caller = connect(builder());
         // The shell is the bus names its pinned control session declared
         // (ADR 0010); this test's caller connection stands in for it.
         let shell = caller.unique_name().unwrap().to_string();

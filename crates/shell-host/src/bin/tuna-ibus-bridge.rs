@@ -811,6 +811,10 @@ struct Bridge {
     ibus: Option<gio::DBusConnection>,
     context: Option<IbusContext>,
     repeat: KeyRepeat,
+    /// The time of the grabbed key processed last. IBus's forwards carry
+    /// it: the compositor matches each returned key to the lock side it
+    /// was routed on, and drops one that crossed a lock boundary.
+    key_time: u32,
     /// `done` events so far: the serial a commit names.
     serial: u32,
     /// Activation pending the next `done`, and the applied one.
@@ -998,6 +1002,7 @@ impl Bridge {
 
     /// One grabbed key: IBus first, then the app if IBus passes.
     fn key(&mut self, time: u32, key: u32, pressed: bool) {
+        self.key_time = time;
         let repeatable = self
             .xkb
             .as_ref()
@@ -1123,7 +1128,7 @@ impl Bridge {
                         }
                     }
                 } else {
-                    self.forward(0, keycode, state & RELEASE == 0);
+                    self.forward(self.key_time, keycode, state & RELEASE == 0);
                 }
             }
             FromIbus::DeleteSurrounding { offset, nchars } => {

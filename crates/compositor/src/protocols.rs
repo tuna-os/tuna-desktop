@@ -215,6 +215,9 @@ pub(crate) struct Protocols {
     shortcut_next: u64,
     shortcut_changed: bool,
     pub(crate) shortcut_locked: bool,
+    /// Which side of the lock each key handed to the IBus bridge was
+    /// routed on ([`crate::ime_returns`]).
+    pub(crate) ime_returns: crate::ime_returns::ImeReturns,
     _pointer_warp: GlobalId,
     _fixes: GlobalId,
     /// ext_background_effect_manager_v1 (blur behind surfaces).
@@ -306,6 +309,7 @@ impl Protocols {
             shortcut_next: 0,
             shortcut_changed: false,
             shortcut_locked: false,
+            ime_returns: Default::default(),
             #[cfg(feature = "xwayland")]
             x11_interop: crate::x11_interop::Interop::new(dh),
             #[cfg(feature = "xwayland")]
@@ -600,7 +604,12 @@ impl State {
     }
 
     /// Lock transitions fail closed and invalidate outstanding consent.
+    /// They are also the boundary keys returned by the IBus bridge may not
+    /// cross ([`crate::ime_returns`]).
     pub fn set_shortcut_inhibition_locked(&mut self, locked: bool) {
+        if self.protocols.shortcut_locked != locked {
+            self.protocols.ime_returns.boundary();
+        }
         self.protocols.shortcut_locked = locked;
         if locked {
             self.cancel_shortcut_consent();
@@ -1148,6 +1157,11 @@ impl Dispatch<
         match request {
             Request::Key { time, key, state: pressed } => {
                 let Some(keyboard) = state.seat.get_keyboard() else { return };
+                // A key routed on the other side of a lock boundary is
+                // dropped, never delivered to whatever now has focus.
+                if !state.protocols.ime_returns.admit(key, pressed == 1, time) {
+                    return;
+                }
                 // The physical event has already updated XKB. Do not update
                 // it twice or send it back into the IM grab recursively.
                 let ime_grab = keyboard.with_grab(|_, grab| {

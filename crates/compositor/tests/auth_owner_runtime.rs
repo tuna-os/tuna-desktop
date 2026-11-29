@@ -896,20 +896,19 @@ impl FprintdStub {
             .read_line(&mut address)
             .unwrap();
         let address = address.trim().to_owned();
+        // Served from the start, the name taken after: an object server
+        // added to a built connection (`object_server().at`) starts
+        // listening in the background, so a client's first call could
+        // arrive before it does and go unanswered.
         let service = zbus::block_on(
             zbus::connection::Builder::address(address.as_str())
                 .method_timeout(Duration::from_secs(10))
+                .serve_at("/net/reactivated/Fprint/Manager", StubManager)
+                .serve_at(STUB_DEVICE, StubDevice)
+                .name("net.reactivated.Fprint")
                 .build(),
         )
         .unwrap();
-        zbus::block_on(service.request_name("net.reactivated.Fprint")).unwrap();
-        zbus::block_on(
-            service
-                .object_server()
-                .at("/net/reactivated/Fprint/Manager", StubManager),
-        )
-        .unwrap();
-        zbus::block_on(service.object_server().at(STUB_DEVICE, StubDevice)).unwrap();
         Self {
             daemon,
             address,
