@@ -666,7 +666,10 @@ def dispatch(operation, arguments, context):
                 or peers[0]['client_uid'] != context.uid or peers[0]['actual_keyboard_focus'] is not True):
             raise RuntimeError('actual native dialog seat peer does not match original provider')
         observed = context.actor({'actor': picker})
-        frames = [node for node in observed['nodes'] if node['role'] in ('frame', 'dialog', 'file chooser')
+        # xdg-desktop-portal-gtk's access dialog is a GtkMessageDialog
+        # (access.c handle_access_dialog), whose GTK 3 accessible role is
+        # alert (gtkmessagedialog.c class_init: ATK_ROLE_ALERT).
+        frames = [node for node in observed['nodes'] if node['role'] in ('frame', 'dialog', 'file chooser', 'alert')
                   and node['showing'] and node['active']]
         if len(frames) != 1:
             raise RuntimeError('actual focused native dialog accessibility frame not unique')
