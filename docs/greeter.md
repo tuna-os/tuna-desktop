@@ -354,49 +354,168 @@ moved to `userVerifier.js` and the auth services):
   (choice list, button, web login dialog with QR code), `timed_login.rs`,
   `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens),
   `accounts.rs` (AccountsService list), `sessions.rs` (libgdm's session
-  enumeration), `main.rs` (layer-shell window, pages, Login Options).
+  enumeration), `main.rs` (layer-shell window, pages, Login Options). The
+  chrome around the prompt (`chrome.rs`): `input.rs` (input settings and
+  the keyboard indicator),
+  `quick.rs` and `power.rs` (quick settings, power menu, end-session
+  dialog), `branding.rs` (banner and logo), `a11y.rs` (accessibility menu
+  and its effects), `control.rs` (the compositor's control socket),
+  `i18n.rs` (gnome-shell's catalogs). `build.rs` bundles the icons the
+  greeter draws (the accessibility menu's, shared with the shell, and
+  gnome-control-center's `org.gnome.Settings-accessibility-symbolic`).
 - The AuthPrompt machine gained GNOME's non-entry steps (`Ask`: choice
   list, button, web login, answered through the same query sequence),
   `cancel_requested`, soft `restart`, and the entry area's visibility
   (`clear()` hides it until a question); the lock screen ignores them.
+- `crates/osk` (`tuna-osk`): GNOME's on-screen keyboard, shared with the
+  shell; the login screen uses its `PromptKeyboard`, which edits only the
+  prompt. `tuna_shell_control::gsettings` (feature `gio`) and
+  `tuna_magnifier::gsettings` (feature `gio`) read GNOME's input and
+  magnifier settings for both the shell and the greeter.
+
+## Services at the login screen
+
+GNOME 51's login screen is `gnome-shell --mode=gdm` on Mutter. In
+`--greeter` mode the compositor serves only what that has
+(`crates/compositor/src/login_services.rs`); a refused service gets no bus
+name and no object, and each refusal is logged once at startup
+(`G-GREETER-SERVICES`).
+
+| Service | Login screen | Why (GNOME 51 source) |
+|---|---|---|
+| `org.gnome.Mutter.DisplayConfig`, `IdleMonitor`, `ServiceChannel`, `ColorManager`, `org.freedesktop.a11y.Manager` (KeyboardMonitor) | served | Mutter 51.1 serves them in every mode |
+| `org.gnome.Shell.Introspect`, `org.gnome.Shell.Screenshot` | served | gnome-shell keeps them, restricted to allowed callers (the compositor has equivalent caller checks) |
+| `org.gnome.Mutter.ScreenCast`, `RemoteDesktop`, `InputCapture` | refused | gnome-shell inhibits remote access in a mode without `allowScreencast` (`main.js`); the `gdm` mode has none |
+| `org.gnome.SettingsDaemon.Color` | refused | GDM's login session starts no colour plugin |
+| `org.gnome.SessionManager` | refused | gnome-session (`--session gnome-login`) owns it |
+| `tuna-ibus-bridge` | not started | the login screen's sources are XKB layouts (deviation below) |
+
+What the greeter itself reads, on the system bus unless noted:
+
+| Service | For | GNOME 51 equivalent |
+|---|---|---|
+| GDM (`org.gnome.DisplayManager`), AccountsService | the user list and the conversations | `loginDialog.js`, libgdm |
+| logind `CanSuspend`/`CanReboot`/`CanPowerOff`, `Suspend`/`Reboot`/`PowerOff` | the power menu and end-session dialog | `systemActions.js` through gnome-session |
+| localed `X11Layout`/`X11Variant`/`X11Options` | the input sources | `keyboard.js` `InputSourceSystemSettings` |
+| UPower `DisplayDevice` | the battery | `status/system.js` `PowerToggle` |
+| NetworkManager | the network indicator and row | `status/network.js` |
+| the compositor's control socket (`TUNA_CONTROL_SOCKET`) | `SetScreenReader`, `SetInputSettings`, `SwitchInputSource` | Mutter in-process |
+| `$XDG_RUNTIME_DIR/tuna-magnifier.json` | Zoom | gnome-shell's magnifier in-process |
+
+## The login screen's chrome
+
+- **Panel** (`gdm` mode: `dwellClick`, `keyboard`, `quickSettings` at the
+  right, the clock in the middle). The keyboard indicator ("Keyboard")
+  shows the current source's short name, hides with fewer than two
+  sources and lists them by their xkeyboard-config names; choosing one
+  switches the compositor's layout. Quick settings ("System") show the
+  battery (percentage and `battery-level-N` icon, the panel's power icon
+  without a battery), the primary network connection, and the power
+  button ("Power Off Menu": Suspend, Restart…, Power Off…).
+  `disable-restart-buttons` hides all three, live, as `systemActions.js`
+  does at the login screen. Restart… and Power Off… open
+  `endSessionDialog.js`'s dialog: title, 60-second countdown (tens until
+  the last ten), Cancel and the action, also taken when the count ends.
+- **Accessibility menu** (the bottom-right group, after Login Options,
+  `loginDialog.js` `A11yMenuButton`): two columns of GNOME's toggles in its
+  order — High Contrast, Zoom, Large Text, Screen Reader, Screen Keyboard,
+  Visual Alerts, Sticky Keys, Slow Keys, Bounce Keys, Mouse Keys — bound to
+  their keys (the greeter user's, kept across boots by GDM). Their
+  effects: Screen Reader → the compositor's trusted Orca
+  (`SetScreenReader`); Zoom → the compositor's magnifier (the snapshot the
+  shell also publishes); Screen Keyboard → the prompt's keyboard over the
+  login screen; Large Text → `text-scaling-factor` 1.25 and the greeter's
+  `gtk-xft-dpi`; High Contrast → the greeter's high-contrast style; Visual
+  Alerts and the keyboard aids → the compositor (`SetInputSettings`).
+- **Banner and logo** follow `org.gnome.login-screen` live: the banner
+  shows `banner-message-text`, or with `banner-message-source` `file` the
+  contents of `banner-message-path` (re-read when it changes); the logo is
+  `logo` at its natural size at the bottom centre.
+- **Strings** are gnome-shell's msgids through gettext in gnome-shell's
+  own domain (`i18n.rs`), so GNOME's catalogs translate them; the catalog
+  dir is the first `XDG_DATA_DIRS` entry with a `gnome-shell.mo`.
+
+### Deviations from GDM 51's login screen
+
+- **Input sources:** GNOME's login screen uses localed's layouts only. The
+  greeter uses the greeter user's `org.gnome.desktop.input-sources
+  sources` when set and localed's otherwise, so a source chosen for the
+  login screen stays across boots (GDM keeps the greeter user's
+  settings). IBus engines are never used at the login screen (GNOME
+  starts ibus-daemon there, but no IBus source is ever active).
+- **Power:** GNOME asks gnome-session (`CanShutdown`, `Shutdown`, …), which
+  asks logind; the greeter asks logind directly, with interactive
+  authorization, as the login session has no inhibitors or other sessions
+  of its own to show. Power actions exist on hardware only
+  (`TUNA_SESSION_KIND=hardware`): a nested login screen's logind is the
+  host's.
+- **Quick settings:** the network row shows the primary connection only
+  (no device toggles, Wi-Fi list or VPN); no volume, brightness,
+  Bluetooth or dwell-click indicator yet.
+- **Large Text and High Contrast** restyle the login screen itself (its
+  own `gtk-xft-dpi` and high-contrast style); in GNOME, St and Mutter
+  follow the keys globally. The login screen has no other clients.
+- **Keyboard-toggled aids:** turning Sticky or Slow Keys on with the
+  keyboard switches them in the compositor, but the greeter does not show
+  GNOME's `kbdA11yDialog` or write the key back yet.
 
 ## Proof
 
 `scripts/tuna-greeter-proof` (gtk-shell CI job, on the source build) runs
-the real `tuna-compositor --greeter` nested on Xvfb with the real `tuna-greeter`;
-GDM's daemon, AccountsService, logind and gsd-smartcard are
-`scripts/lib/tuna-gdm-mock.py` on a private system bus (gsd-smartcard on
-the private session bus), serving the API above with GDM 51.1.1's signal
-order and failure text, and a control interface (`org.tuna.Proof.GdmMock`)
-the proof uses to insert the card or the passkey (and touch it), install
-`gdm-switchable-auth`, set timed login, add and delete users, end a user's
-sessions and close GDM's channels. `org.gnome.login-screen` is GDM 51.1.1's
-schema (`scripts/lib/org.gnome.login-screen.gschema.xml`), compiled for the
-run and set with `gsettings` on the keyfile backend. Users are chosen and
-passwords typed with real X11 keys, and the result is read back through
-AT-SPI, the mock's call log and the compositor's state; `A-1-user-list.png`,
-`C-1-prompt.png` and `P-1-policy.png` are the review shots against GNOME
+the real `tuna-compositor --greeter --screen-reader` nested on Xvfb with the
+real `tuna-greeter`; GDM's daemon, AccountsService, logind (its sessions and
+power calls), gsd-smartcard, localed (`us,de`), UPower (a 57 % battery) and
+NetworkManager (wired) are `scripts/lib/tuna-gdm-mock.py` on a private
+system bus (gsd-smartcard on the private session bus), serving the API
+above with GDM 51.1.1's signal order and failure text, and a control
+interface (`org.tuna.Proof.GdmMock`) the proof uses to insert the card or
+the passkey (and touch it), install `gdm-switchable-auth`, set timed login,
+add and delete users, end a user's sessions and close GDM's channels.
+GDM 51.1.1's own `org.gnome.login-screen` schema (`scripts/lib`,
+unmodified) is installed for the greeter, its keys are set with
+`gsettings` on the keyfile backend, and the login screen runs as on
+hardware (`TUNA_SESSION_KIND=hardware`, the mock's logind). Users are
+chosen and passwords typed with real X11 keys, and the result is read back
+through AT-SPI, the mock's call log, Orca's speech (speech-dispatcher's
+generic module writing `spoken.log`, as `scripts/tuna-orca-speech-proof`)
+and the compositor's state; `A-1-user-list.png`, `C-1-prompt.png`,
+`F-0-chrome.png` and `P-1-policy.png` are the review shots against GNOME
 51's login dialog, with `F-2-code.png`, `G-2-conflict.png`,
 `G-3-timeout.png`, `H-1-insert.png`, `H-2-choice.png`, `I-2-web-login.png`,
 `P-2-pin.png`, `P-3-touch.png`, `S-1-identity.png`, `X-2-new.png`,
 `J-1-policy.png`, `K-1-timed.png` and `L-1-prompt-timed.png` for the flows.
-Gates: `G-GREETER-READY`, `-USER-LIST`, `-NO-SHELL`, `-NOT-LISTED`,
-`-GIVE-UP`, `-SESSION`, `-WRONG-PASSWORD`, `-PASSWORD`, `-START`,
-`-MULTISTEP`, `-SWITCH-RETURN`, `-CONFLICT`, `-CONFLICT-TIMEOUT`,
-`-SMARTCARD`, `-CHOICE-LIST`, `-WEB-LOGIN`, `-PASSKEY`, `-SSSD-SMARTCARD`,
-`-PASSWORD-EXPIRED`, `-POLICY-AUTH`, `-TIMED-LOGIN`, `-TIMED-LOGIN-PROMPT`,
-`-SUPERVISION`, `-HYGIENE`. A second login screen on the same mock then
-runs with `TUNA_SESSION_KIND=hardware`: `G-GREETER-POLICY`, `-CAPS-LOCK`,
-`-POWER-MENU`, `-LIVE-USERS`, `-RECONNECT`. Nested only: no real GDM, PAM,
-SSSD, card reader, passkey, identity provider, gnome-session or DRM. The
-journey CI job runs the same proof against the installed `.deb`'s own binaries
+Gates: `G-GREETER-READY`, `-USER-LIST`, `-NO-SHELL`, `-SERVICES`, `-LOGO`,
+`-INPUT-SOURCE`, `-A11Y-MENU`, `-LARGE-TEXT`, `-OSK`, `-POWER`,
+`-NOT-LISTED`, `-GIVE-UP`, `-SESSION`, `-WRONG-PASSWORD`, `-PASSWORD`,
+`-START`, `-MULTISTEP`, `-SWITCH-RETURN`, `-CONFLICT`,
+`-CONFLICT-TIMEOUT`, `-SMARTCARD`, `-CHOICE-LIST`, `-WEB-LOGIN`,
+`-PASSKEY`, `-SSSD-SMARTCARD`, `-PASSWORD-EXPIRED`, `-POLICY-AUTH`,
+`-TIMED-LOGIN`, `-TIMED-LOGIN-PROMPT`, `-SUPERVISION`. A second login
+screen on the same mock then starts with `org.gnome.login-screen` set:
+`G-GREETER-POLICY`, `-CAPS-LOCK`, `-LIVE-USERS`, `-RECONNECT`.
+Last, `G-GREETER-I18N` starts a third login screen in `de_DE.UTF-8`
+(built with `localedef` into a private `LOCPATH`, as the runners generate
+only `C.UTF-8`, which ignores catalogs) with a fixture German
+`gnome-shell.mo` that `msgfmt` compiles into the greeter's data dir, and
+reads the translated "Not listed?" and "Accessibility" back through AT-SPI
+(`G-1-i18n.png`); then `G-GREETER-HYGIENE`. `G-GREETER-ORCA` needs Orca 50
+or later: the compositor starts Orca without `DISPLAY`, where Ubuntu
+24.04's Orca 46 dies. The default run skips it and says so;
+`scripts/tuna-greeter-proof --orca-only` (`G-GREETER-READY`, then
+`G-GREETER-ORCA`) runs in the orca-speech CI job on its Orca 50, and the
+parity ledger reads both jobs' assertions. The journey CI job runs the
+default proof against the installed `.deb`'s own binaries
 (`TUNA_PROOF_BIN_DIR=/usr/bin`, artifacts under `journey-artifacts/greeter`),
-and the parity ledger requires both runs' gates to pass.
-`scripts/check-deb-clean-install` (journey; unit suite
-`scripts/lib/deb-clean-install-tests.py`) and arch-package's installed smoke
-check the packaged layout: `tuna-greeter` runs (`--version`) beside the
-compositor, the unit and the inactive drop-in are installed, and no drop-in
-is installed at GDM's `/etc/systemd/user` path.
+and the parity ledger requires the source and installed runs' gates to
+pass. `scripts/ci-select-lanes` selects gtk-shell, journey and orca-speech
+for the proof and its fixtures, and the core lanes plus orca-speech for
+`crates/greeter` and the compositor's `login_services.rs`. Nested only: no
+real GDM, PAM, SSSD, card reader, passkey, identity provider,
+gnome-session or DRM. `scripts/check-deb-clean-install` (journey; unit
+suite `scripts/lib/deb-clean-install-tests.py`) and arch-package's
+installed smoke check the packaged layout: `tuna-greeter` runs
+(`--version`) beside the compositor, the unit and the inactive drop-in are
+installed, and no drop-in is installed at GDM's `/etc/systemd/user` path.
 
 ## Security model
 
@@ -449,11 +568,12 @@ is installed at GDM's `/etc/systemd/user` path.
 | GDM's channel closes: reconnect, owed results denied | yes | yes | G-GREETER-RECONNECT; cargo: `wire_failures_and_disconnects_deny_what_is_owed` |
 | No overview, lock or panel layers; greeter supervised | yes (`gdm` mode) | yes | G-GREETER-NO-SHELL, G-GREETER-SUPERVISION; cargo: `the_login_screen_never_locks_and_has_no_overview`, `ready_is_sent_once_when_the_greeter_first_maps`, `greeter_flag_makes_a_login_screen_session`, `help_documents_greeter_mode`, `a_spent_greeter_budget_fails_the_unit` |
 | Register session/display with GDM | yes | yes (the greeter; the compositor only publishes the display) | G-GREETER-READY (mock GDM); cargo: `the_greeter_publishes_only_its_display`; V-GDM-LOGIN once packaged |
-| Banner, logo, `disable-user-list`, `disable-restart-buttons` | yes | yes, read at start (banner text only, not `banner-message-source=file`) | G-GREETER-POLICY, G-GREETER-POWER-MENU; cargo: `login_screen_keys_make_the_policy`, `banner_needs_enable_and_text_and_failures_allow_one_try` |
+| Banner (text and file), logo, `disable-restart-buttons` | yes | yes, read at start and followed live | G-GREETER-POLICY (at start), G-GREETER-LOGO, G-GREETER-POWER (live); cargo: `the_banner_shows_gnomes_text_or_file`, `the_logo_shows_only_when_named`, `disable_restart_buttons_hides_every_action_and_the_button` |
+| `disable-user-list` | yes | read at start | G-GREETER-POLICY; cargo: `login_screen_keys_make_the_policy` |
 | Wiggle, fades | yes | no | — |
 | Fingerprint | re-auth only in 51; not on the login dialog | not offered (as GNOME) | not applicable; see Login flows |
 | Smartcard (`gdm-smartcard`, gsd-smartcard insertion, PIN) | yes | yes | G-GREETER-SMARTCARD; cargo: `smartcard_changes_restart_only_the_smartcard_mechanism`, `tokens_report_insertions_like_smartcard_manager` |
-| Authentication policy keys (`enable-password-/smartcard-/switchable-authentication`, `allowed-failures`) | yes | yes (followed live) | G-GREETER-POLICY-AUTH; cargo: `password_policy_leaves_smartcard_without_a_username`, `the_schemas_defaults_are_the_default_policy`, `allowed_failures_leaves_at_least_one_try`, `a_reset_lands_on_the_list_the_question_or_no_user` |
+| Authentication policy keys (`enable-password-/smartcard-/switchable-authentication`, `allowed-failures`) | yes | yes (followed live) | G-GREETER-POLICY-AUTH; cargo: `password_policy_leaves_smartcard_without_a_username`, `the_schemas_defaults_are_the_default_policy`, `allowed_failures_leaves_at_least_one_try`, `failures_allow_one_try_and_mistyped_keys_read_as_zero`, `a_reset_lands_on_the_list_the_question_or_no_user` |
 | ChoiceList | yes | yes | G-GREETER-CHOICE-LIST; cargo: `legacy_choice_lists_answer_with_select_choice` |
 | Login Options' mechanisms (`_onMechanismsChanged`, `selectMechanism`) | yes | yes | G-GREETER-SMARTCARD, G-GREETER-POLICY-AUTH; cargo: `login_options_select_the_first_mechanism_and_start_it`, `no_mechanism_is_chosen_while_an_answer_is_checked` |
 | Switchable auth, CustomJSON web login (`eidp`) | yes | yes | G-GREETER-WEB-LOGIN; cargo: `sssd_web_login_*`, `missing_switchable_service_cascades_to_password`, `plain_pam_on_the_switchable_service_is_not_sssd` |
@@ -461,11 +581,13 @@ is installed at GDM's `/etc/systemd/user` path.
 | SSSD smartcard certificates ("Select Identity", PIN) | yes | yes | G-GREETER-SSSD-SMARTCARD; cargo: `sssd_smartcard_lists_certificates_then_asks_the_pin` |
 | SSSD expired password (`_resettingPassword`) | yes | yes | G-GREETER-PASSWORD-EXPIRED; cargo: `an_expired_sssd_password_is_changed_through_pam_queries`, `only_the_password_mechanism_takes_the_expiry_notice` |
 | Multi-step (2FA after the password, Back at step 2 soft-resets) | yes | yes | G-GREETER-MULTISTEP; cargo: `a_second_query_after_the_password_is_the_next_step` |
-| Accessibility menu, Orca, OSK, input sources before login | yes | AT-SPI tree only | #1164 |
-| Quick settings (power, volume, network) | yes | power actions (Suspend, Restart…, Power Off… straight to logind) on hardware only | G-GREETER-POWER-MENU; cargo: `power_actions_need_hardware_and_restart_buttons` |
+| Accessibility menu (bottom right, GNOME's ten toggles in order) and their effects: Orca, OSK, Zoom, Large Text, High Contrast, Visual Alerts, keyboard aids | yes | yes | G-GREETER-A11Y-MENU, G-GREETER-ORCA, G-GREETER-OSK, G-GREETER-LARGE-TEXT; cargo: `a11y::tests::*` (Screen Reader → `SetScreenReader`), `control::tests::*` (the control socket's frames and dial errors), `chrome::tests::*` (the prompt keyboard's focus and layout) |
+| Input sources before login (indicator, switching) | yes (localed) | yes (greeter user's sources, else localed's) | G-GREETER-INPUT-SOURCE; cargo: `input::tests::*`, `the_keyboard_follows_the_current_input_source` |
+| Quick settings: battery, network, Suspend/Restart…/Power Off…, end-session dialog | yes | yes (hardware only; primary connection only; no volume) | G-GREETER-POWER; cargo: `power::tests::*` (`disable-restart-buttons`, `TUNA_SESSION_KIND`), `quick::tests::*` |
+| Only the `gdm` mode's services | yes | yes | G-GREETER-SERVICES (every served and refused name); cargo: `login_services::tests::*` |
 | Timed login (row countdown, key or click starts over; prompt countdown under `disable-user-list`) | yes | yes | G-GREETER-TIMED-LOGIN, G-GREETER-TIMED-LOGIN-PROMPT; cargo: `long_delays_wait_for_five_idle_seconds` |
 | Conflicting session dialog | yes | yes (in-window dialog; the timeout notice is a toast) | G-GREETER-CONFLICT, G-GREETER-CONFLICT-TIMEOUT; cargo: `the_banner_names_who_and_where`, `an_unanswered_dialog_times_out_after_a_minute`, `a_closed_dialogs_timer_does_nothing`, `the_conflicting_sessions_end_starts_the_login_and_stops_the_timer` |
 | User switching: logged-in ring, return to the running session | yes | yes | G-GREETER-SWITCH-RETURN; cargo: `access_denied_verifies_on_the_greeters_channel`, `a_replaced_reauthentication_channel_is_closed_but_never_the_greeters`, `a_closed_channel_is_the_greeters_or_a_users`, `begins_for_a_user_ask_for_the_users_channel_and_the_rest_follow`, `calls_go_out_one_at_a_time_in_order`, `begins_on_the_greeters_channel_select_the_session_again`, `access_denied_is_gdms_refusal_only`, `reauthentication_channels_are_opened_for_running_sessions_only`, `users_with_a_session_are_ringed`, `only_a_return_to_an_active_login_screen_starts_over` |
 | Realmd login hint | yes | no | — |
-| Translations | yes | no | — |
+| Translations (gnome-shell's catalogs and msgids) | yes | yes | G-GREETER-I18N (fixture catalog, `de_DE.UTF-8`); cargo: `i18n::tests::*` |
 | Greeter on every variant, `org.gnome.Shell@gdm.service` gone | — | both packages ship it inactive beside the compositor; the VM lane's tunaOS layer enables it | `check-deb-clean-install` (journey), arch-package installed smoke, journey's installed-package greeter proof, V-GREETER-TUNA; V-GREETER-LIST, V-GDM-LOGIN, V-GDM-FALLBACK |
