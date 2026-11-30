@@ -303,6 +303,12 @@ def error_receipt(error, arguments):
         if isinstance(value, str) and value.strip():
             result['guest_stderr_tail'] = value.strip()[-2000:]
             break
+    # Likewise a bare exception type never diagnoses a guest require:
+    # keep the error's own message, bounded (run 46384884068: desktop
+    # tree reads failed as bare RuntimeError with the message dropped).
+    message = str(error).strip()
+    if message:
+        result['message'] = message[:2000]
     return result
 
 
