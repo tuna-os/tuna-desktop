@@ -622,14 +622,16 @@ def _calendar_after_delete(desktop, actor, label):
     """
     desktop.await_state(label + "-delete-abort", lambda: desktop.guest("desktop", "departed", actor=actor),
                         lambda value: value["original_process_departed"], timeout=30)
-    # systemd-coredump files its journal record before the backtrace text
-    # lands in MESSAGE: the run on 327c734e6 read ready=true with an empty
-    # coredump_message and rejected a genuine abort. Wait for the backtrace
-    # itself (bounded), then require the full signature.
+    # The signature is the crashing process's own stderr, not the journal
+    # backtrace: this image's journal carries no coredump backtraces
+    # (runs 46353596886 and 46362878272 read ready=true with an empty
+    # coredump_message after 30 s of polls, and the media leg's collector
+    # reports "No coredumps found"). Requiring the backtrace would fail
+    # every genuine abort here, so the exact g_assert text with file:line
+    # plus exe and SIGABRT is the whole signature.
     record = desktop.await_state(label + "-delete-abort-record",
                                  lambda: desktop.guest("desktop", "abort-record", actor=actor),
-                                 lambda value: value["ready"] and "gcal_month_view_row_focus_underlying_cell" in value["record"]["coredump_message"],
-                                 timeout=30)["record"]
+                                 lambda value: value["ready"], timeout=30)["record"]
     require(record["exe"] == "/usr/bin/gnome-calendar" and record["signal"] == 6
             and any(CALENDAR_DELETE_ABORT in line for line in record["app_messages"]),
             "Calendar's departure after Delete is not its upstream focus abort")

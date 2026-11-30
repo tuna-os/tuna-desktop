@@ -156,12 +156,13 @@ class CalendarDeleteAbort(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(RuntimeError):
                 self.run_after_delete(self.record(**changes))
 
-    def test_empty_coredump_keeps_waiting(self):
-        # systemd-coredump files its record before the backtrace text lands:
-        # an empty coredump_message is incomplete evidence, not a different
-        # abort, so the read keeps waiting instead of mismatching.
-        with self.assertRaises(TimeoutError):
-            self.run_after_delete(self.record(coredump_message=''))
+    def test_empty_coredump_still_matches(self):
+        # This image's journal carries no coredump backtraces (empty
+        # coredump_message on real runs): the crashing process's own
+        # stderr assertion plus exe and SIGABRT is the whole signature.
+        actor, evidence, calls = self.run_after_delete(self.record(coredump_message=''))
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(evidence['signal'], 6)
 
     def test_a_calendar_that_stays_fails(self):
         class Alive:
