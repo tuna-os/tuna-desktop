@@ -294,21 +294,6 @@ def error_receipt(error, arguments):
         value = getattr(error, name, None)
         if type(value) is int and -4095 <= value <= 4095:
             result[name] = value
-    # A bare returncode never diagnoses a guest child (runs 46362878272,
-    # 46373260123: Contacts EDS and the file picker failed with
-    # returncode 1 and no message). Keep the child's own stderr tail,
-    # bounded, so the next run names the actual failing require.
-    for name in ('stderr', 'output'):
-        value = getattr(error, name, None)
-        if isinstance(value, str) and value.strip():
-            result['guest_stderr_tail'] = value.strip()[-2000:]
-            break
-    # Likewise a bare exception type never diagnoses a guest require:
-    # keep the error's own message, bounded (run 46384884068: desktop
-    # tree reads failed as bare RuntimeError with the message dropped).
-    message = str(error).strip()
-    if message:
-        result['message'] = message[:2000]
     return result
 
 

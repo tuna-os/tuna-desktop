@@ -174,8 +174,7 @@ def valid_probe_frames(frames):
 
 def valid_core_apps_error(value):
     if (type(value) is not dict or not {'domain', 'operation', 'exception_type', 'sites'} <= set(value)
-            or not set(value) <= {'domain', 'operation', 'exception_type', 'sites', 'returncode', 'errno',
-                                 'message', 'guest_stderr_tail'}):
+            or not set(value) <= {'domain', 'operation', 'exception_type', 'sites', 'returncode', 'errno'}):
         return False
     if (type(value['domain']) is not str
             or value['domain'] not in {'arguments', 'desktop', 'basic', 'data', 'media', 'system', 'web', 'autotz'}):
@@ -192,10 +191,8 @@ def valid_core_apps_error(value):
                 or type(site['function']) is not str
                 or re.fullmatch(r'[A-Za-z_<][A-Za-z0-9_<>]{0,79}', site['function']) is None):
             return False
-    return (all(type(value[key]) is int and -4095 <= value[key] <= 4095
-                for key in ('returncode', 'errno') if key in value)
-            and all(type(value[key]) is str and len(value[key]) <= 2000
-                    for key in ('message', 'guest_stderr_tail') if key in value))
+    return all(type(value[key]) is int and -4095 <= value[key] <= 4095
+               for key in ('returncode', 'errno') if key in value)
 
 
 def valid_tour_public_ui_error(value):
