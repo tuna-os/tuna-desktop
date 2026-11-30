@@ -286,6 +286,57 @@ class LocationSettingsPage(unittest.TestCase):
         page = {'nodes': [DIALOG, node('Automatic Device Location', 'switch', [0, 3, 1]),
                           node('', 'switch', [0, 3, 1, 2])]}
         self.assertEqual([n['path'] for n in _switches(page, _LOCATION_MASTER)], [[0, 3, 1, 2]])
+    def test_rerendered_switch_is_found_at_its_new_path(self):
+        # The wait re-resolves by name instead of watching the clicked
+        # path: a re-render moving the switch must not wedge it on the
+        # stale path.
+        from core_apps_web import _switch
+        before = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]), checked=True)]}
+        after = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 5]), checked=False)]}
+        calls = {'trees': 0}
+
+        class Desktop:
+            def tree(self, actor):
+                calls['trees'] += 1
+                return after if calls['trees'] > 1 else before
+
+            def click_path(self, actor, path):
+                self.clicked = path
+
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+                return read()
+
+        desktop = Desktop()
+        _switch(desktop, None, 'Automatic Device Location', False)
+        self.assertEqual(desktop.clicked, [0, 3, 1])
+
+    def test_rerendered_duplicate_holds_instead_of_watching_either_path(self):
+        # Run 46384884068: one master switch at click time, two showing
+        # True at timeout. Persistent duplicates stay ambiguous and hold
+        # the wait instead of watching a possibly stale path.
+        from core_apps_web import _switch
+        before = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]), checked=True)]}
+        after = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]), checked=True),
+                           dict(node('Automatic Device Location', 'switch', [0, 3, 2]), checked=True)]}
+        calls = {'trees': 0}
+
+        class Desktop:
+            def tree(self, actor):
+                calls['trees'] += 1
+                return after if calls['trees'] > 1 else before
+
+            def click_path(self, actor, path):
+                pass
+
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+                return read()
+
+        with self.assertRaises(TimeoutError):
+            _switch(Desktop(), None, 'Automatic Device Location', False)
 
 
 class RowsHolding(unittest.TestCase):

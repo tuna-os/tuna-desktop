@@ -400,13 +400,27 @@ def _switch(desktop, settings, title, enabled):
     require(isinstance(node.get("checked"), bool), "Location switch lacks actual checked state")
     if node["checked"] != enabled:
         desktop.click_path(settings, node["path"])
-    return desktop.await_state("location-policy-ui-change", lambda: desktop.tree(settings),
-                               lambda row: any(n.get("path") == node["path"] and n.get("checked") == enabled for n in nodes(row)))
+    # Re-resolve the switch on every poll instead of pinning the clicked
+    # path: the page re-renders after the click (run 46384884068 showed
+    # one switch at click time and two at timeout), so a pinned path can
+    # watch a stale duplicate forever.
+    def settled(row):
+        found = _switches(row, titles)
+        return len(found) == 1 and found[0].get("checked") == enabled
+    return desktop.await_state("location-policy-ui-change", lambda: desktop.tree(settings), settled)
 
 
 def _master(desktop, settings, enabled, app):
     desktop.select(settings)
-    result = _switch(desktop, settings, _LOCATION_MASTER, enabled)
+    try:
+        result = _switch(desktop, settings, _LOCATION_MASTER, enabled)
+    except TimeoutError:
+        # Name the actual states: the guest setting tells whether the click
+        # took effect, the UI summary tells what the tree showed instead.
+        actual = desktop.guest("web", "state", app=app)
+        switches = [(n.get("path"), n.get("checked")) for n in _switches(desktop.tree(settings), _LOCATION_MASTER)]
+        raise RuntimeError("location switch did not settle: gsettings enabled=%r, switches=%r, wanted %r"
+                           % (actual.get("location_master"), switches, enabled))
     actual = desktop.guest("web", "state", app=app)
     require(actual["location_master"] is enabled, "actual location master readback differs from Settings UI")
     return {"ui": result, "independent": actual}
