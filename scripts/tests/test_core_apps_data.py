@@ -152,9 +152,16 @@ class CalendarDeleteAbort(unittest.TestCase):
 
     def test_any_other_departure_fails(self):
         for changes in ({'signal': 11}, {'app_messages': ['Bail out! something else']},
-                        {'exe': '/usr/bin/gnome-contacts'}, {'coredump_message': ''}):
+                        {'exe': '/usr/bin/gnome-contacts'}):
             with self.subTest(changes=changes), self.assertRaises(RuntimeError):
                 self.run_after_delete(self.record(**changes))
+
+    def test_empty_coredump_keeps_waiting(self):
+        # systemd-coredump files its record before the backtrace text lands:
+        # an empty coredump_message is incomplete evidence, not a different
+        # abort, so the read keeps waiting instead of mismatching.
+        with self.assertRaises(TimeoutError):
+            self.run_after_delete(self.record(coredump_message=''))
 
     def test_a_calendar_that_stays_fails(self):
         class Alive:
