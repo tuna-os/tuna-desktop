@@ -643,6 +643,14 @@ def _volume_grid(tree):
     return grids[0]
 
 
+def _ext4_radio(tree):
+    """The one Ext4 filesystem radio on the Format Volume page."""
+    types = [n for n in _visible(tree)
+             if "ext4" in (n.get("name") or "").lower() and n.get("role") == "radio button"]
+    _require(len(types) == 1, "native Ext4 filesystem choice is missing or ambiguous")
+    return types[0]
+
+
 def _grid_walker(first_line, press):
     """A tree predicate stepping the focused volume grid until `first_line` heads its name.
 
@@ -807,13 +815,18 @@ def _disks(desktop):
                                lambda tree: len(name_entries(tree)) == 1)
     name = name_entries(page)[0]
     evidence["ime"] = desktop.ime(create, name.get("name", ""), field_path=name["path"])
-    _write_entry(desktop, create, _focused_entry(desktop, create), fixture["label"])
-    evidence["volume_label_clipboard"] = _copy_entry(desktop, create, fixture["label"])
-    types = [n for n in _visible(desktop.tree(create)) if "ext4" in n.get("name", "").lower() and n.get("role") == "radio button"]
-    _require(len(types) == 1, "native Ext4 filesystem choice is missing or ambiguous")
-    desktop.click_path(create, types[0]["path"])
+    # The page defaults to FAT, whose volume label caps at 11 characters:
+    # typing the 14-character fixture label first truncates it, so Ext4
+    # (16) is chosen before the name is entered (runs 46353596886,
+    # 46384884068 kept only the label's first 11 characters).
+    radio = _ext4_radio(desktop.tree(create))
+    desktop.click_path(create, radio["path"])
     desktop.await_state("disks-ext4-chosen", lambda: desktop.tree(create),
-        lambda tree: any(n["path"] == types[0]["path"] and n.get("checked") for n in tree["nodes"]))
+        lambda tree: any(n["path"] == radio["path"] and n.get("checked") for n in tree["nodes"]))
+    renamed = desktop.tree(create)
+    _require(len(name_entries(renamed)) == 1, "native Format Volume name entry is missing or ambiguous")
+    _write_entry(desktop, create, name_entries(renamed)[0], fixture["label"])
+    evidence["volume_label_clipboard"] = _copy_entry(desktop, create, fixture["label"])
     _click(desktop, create, "Create", roles=("push button", "button"))
     formatted = desktop.await_state("disks-native-ext4-create", lambda: desktop.guest("system", "disk-read"), lambda state: filesystem(state) is not None, timeout=30)
     fs_identity = filesystem(formatted)

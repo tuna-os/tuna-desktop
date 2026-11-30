@@ -632,6 +632,54 @@ class DisksControls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no element headed"):
             self.walk(["Free Space\n%d MB" % n for n in range(10)])
 
+    @staticmethod
+    def format_volume_tree():
+        radios = ["Other", "For use with all systems and devices (FAT)",
+                  "For use with Windows (NTFS)", "Internal disk for use with Linux systems only (Ext4)"]
+        nodes = [{"path": [1, 1, 0, 0, i], "role": "radio button", "name": name,
+                  "checked": name.endswith("(FAT)"), "showing": True} for i, name in enumerate(radios)]
+        nodes.append({"path": [1, 1, 0, 0, 10], "role": "text", "name": None, "text": "",
+                      "editable": True, "showing": True})
+        return {"nodes": nodes}
+
+    def test_ext4_radio_is_the_internal_linux_choice(self):
+        radio = core_apps_system._ext4_radio(self.format_volume_tree())
+        self.assertEqual(radio["name"], "Internal disk for use with Linux systems only (Ext4)")
+
+    def test_ext4_radio_refuses_a_missing_or_ambiguous_choice(self):
+        missing = self.format_volume_tree()
+        missing["nodes"] = [n for n in missing["nodes"] if "ext4" not in (n.get("name") or "").lower()]
+        with self.assertRaisesRegex(RuntimeError, "Ext4"):
+            core_apps_system._ext4_radio(missing)
+        ambiguous = self.format_volume_tree()
+        ambiguous["nodes"].append(dict(ambiguous["nodes"][3], path=[9]))
+        with self.assertRaisesRegex(RuntimeError, "Ext4"):
+            core_apps_system._ext4_radio(ambiguous)
+
+    @staticmethod
+    def entry_desktop(kept):
+        desktop = SimpleNamespace()
+        desktop.click_path = lambda actor, path: None
+        desktop.keys = lambda *chord: None
+        desktop.type_ascii = lambda text: None
+        desktop.tree = lambda actor: {"nodes": [
+            {"path": [1], "role": "text", "name": "", "text": kept,
+             "focused": True, "editable": True, "showing": True}]}
+        return desktop
+
+    def test_write_entry_refuses_a_fat_truncated_label(self):
+        # Runs 46353596886/46384884068 typed the 14-character fixture label
+        # while FAT was selected and kept only its first 11 characters.
+        desktop = self.entry_desktop("TC7af694227")
+        with self.assertRaisesRegex(RuntimeError, "differs from requested text"):
+            core_apps_system._write_entry(desktop, {"id": "create"}, {"path": [1]}, "TC7af6942270a1")
+
+    def test_write_entry_accepts_the_exact_label(self):
+        desktop = self.entry_desktop("TC7af6942270a1")
+        self.assertEqual(
+            core_apps_system._write_entry(desktop, {"id": "create"}, {"path": [1]}, "TC7af6942270a1")["text"],
+            "TC7af6942270a1")
+
 
 if __name__ == "__main__":
     unittest.main()
