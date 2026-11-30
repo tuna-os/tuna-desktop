@@ -1076,34 +1076,23 @@ def _camera_planes(fmt):
     return [("packed", 0, size)]
 
 
-def _camera_crash(c, a):
-    """A departed Snapshot's fault, set against the Vivid buffer it was sampling.
+def _snapshot_crash_record(c, pid, rows):
+    """One stored Snapshot core, set against the Vivid buffer it was sampling.
 
-    Diagnostic evidence for the one Mesa llvmpipe use-after-unmap Snapshot
-    hits on software GL (docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md):
-    PipeWire exports Vivid's buffers O_RDONLY, llvmpipe's own import maps
-    dma-bufs read-write and fails, and the fallback display target is
-    munmapped on the next sampler bind while a queued scene still reads it.
-    The fault then lies in the hole one camera buffer left right below the
-    next mapping. The caller decides; nothing here accepts the crash.
+    Shared record for a departed camera consumer and for a launch that died
+    before owning its application bus: the journal entry, the core's own
+    fault notes, the capture format, and the camera buffer plane the fault
+    falls in. The caller decides by the exact signature; nothing here
+    accepts the crash.
     """
     from native import crash_journal
-    _require(type(a["pid"]) is int and type(a["start_ticks"]) is int, "invalid camera consumer")
-    try:
-        fields = Path(f"/proc/{a['pid']}/stat").read_text().rsplit(")", 1)[1].split()
-        _require(fields[0] == "Z" or int(fields[19]) != a["start_ticks"], "camera consumer is still running")
-    except FileNotFoundError:
-        pass
-    journal = crash_journal(c, a["pid"])
+    journal = crash_journal(c, pid)
     if journal is None:
         return {"ready": False}
-    rows = [row for row in json.loads(c.command(["coredumpctl", "--no-pager", "--json=short", "list",
-                                                  str(a["pid"])]).stdout)
-            if row.get("uid") == c.owner.pw_uid and row.get("corefile") == "present"]
     _require(len(rows) == 1, "camera consumer has no unique stored core")
     core = Path("/var/tmp/tuna-core-apps-crash.core")
     try:
-        c.command(["coredumpctl", "--no-pager", "dump", str(a["pid"]), "--output=" + str(core)])
+        c.command(["coredumpctl", "--no-pager", "dump", str(pid), "--output=" + str(core)])
         with core.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             report = _core_report(data)
     finally:
@@ -1127,6 +1116,46 @@ def _camera_crash(c, a):
                       for name, start, length in _camera_planes(fmt) if start <= offset < start + length), None)
     return {"ready": True, "journal": journal, "core": report, "camera_format": fmt,
             "faulting_rip_mapping": report["registers"]["rip"]["mapping"], "unmapped_buffer_plane": plane}
+
+
+def _camera_crash(c, a):
+    """A departed Snapshot's fault, set against the Vivid buffer it was sampling.
+
+    Diagnostic evidence for the one Mesa llvmpipe use-after-unmap Snapshot
+    hits on software GL (docs/upstream-reports/mesa-llvmpipe-dmabuf-unmap.md):
+    PipeWire exports Vivid's buffers O_RDONLY, llvmpipe's own import maps
+    dma-bufs read-write and fails, and the fallback display target is
+    munmapped on the next sampler bind while a queued scene still reads it.
+    The fault then lies in the hole one camera buffer left right below the
+    next mapping. The caller decides; nothing here accepts the crash.
+    """
+    _require(type(a["pid"]) is int and type(a["start_ticks"]) is int, "invalid camera consumer")
+    try:
+        fields = Path(f"/proc/{a['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        _require(fields[0] == "Z" or int(fields[19]) != a["start_ticks"], "camera consumer is still running")
+    except FileNotFoundError:
+        pass
+    rows = [row for row in json.loads(c.command(["coredumpctl", "--no-pager", "--json=short", "list",
+                                                  str(a["pid"])]).stdout)
+            if row.get("uid") == c.owner.pw_uid and row.get("corefile") == "present"]
+    return _snapshot_crash_record(c, a["pid"], rows)
+
+
+def _camera_launch_crash(c):
+    """A Snapshot launch that died before owning its application bus.
+
+    discover then reports application-bus-not-owned, which is correct: the
+    process is gone. The newest stored Snapshot core of this boot identifies
+    the launch crash; the caller decides by its exact signature, and nothing
+    here accepts the crash.
+    """
+    rows = [row for row in json.loads(c.command(["coredumpctl", "--no-pager", "--json=short", "list"]).stdout)
+            if row.get("uid") == c.owner.pw_uid and row.get("corefile") == "present"
+            and (row.get("exe") or "").rsplit("/", 1)[-1] == "snapshot"]
+    if not rows:
+        return {"ready": False}
+    pid = sorted(rows, key=lambda row: row["time"])[-1]["pid"]
+    return _snapshot_crash_record(c, pid, [row for row in rows if row["pid"] == pid])
 
 
 def dispatch(operation, arguments, context):
@@ -1180,6 +1209,8 @@ def dispatch(operation, arguments, context):
         return _crash_reports(c)
     if operation == "camera-crash":
         return _camera_crash(c, a)
+    if operation == "camera-launch-crash":
+        return _camera_launch_crash(c)
     if operation == "cleanup":
         return _cleanup(c)
     raise ValueError("unknown media operation: " + operation)
