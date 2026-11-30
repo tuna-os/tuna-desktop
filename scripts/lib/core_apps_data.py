@@ -637,6 +637,41 @@ def _calendar_after_delete(desktop, actor, label):
             "Calendar's departure after Delete is not its upstream focus abort")
     return desktop.start("org.gnome.Calendar", "Calendar"), record
 
+# gcal-calendar-monitor.c:898, as Calendar 51's journal states it.
+CALENDAR_MONITOR_ABORT = ("message_queue_source_prepare: assertion failed: "
+                          "(GCAL_IS_THREAD (self->thread) || (!self->thread && g_async_queue_length (self->messages) == 0))")
+
+
+def _calendar_after_monitor_abort(desktop, actor, label):
+    """Calendar 51's abort on its first search after launch, then a fresh Calendar.
+
+    A search runs gcal_search_engine_search, which sets the timeline
+    filter before the new subscriber's range spawns each calendar's
+    monitor thread (search-engine then timeline update_range into
+    gcal_calendar_monitor_set_range). set_filter pushes FILTER_UPDATED
+    into a monitor queue whose view thread does not exist yet, and the
+    new thread's first message_queue_source_prepare can run before
+    g_thread_new returns, so self->thread is still NULL while the queue
+    is already non-empty and the g_assert aborts Calendar (run
+    46384884068; docs/upstream-reports/gnome-calendar-monitor-abort.md).
+    create_view re-reads the shared filter under lock anyway, so the
+    pre-spawn message is redundant upstream. Only this exact departure
+    (SIGABRT, this assertion in Calendar's own journal lines) is
+    characterised; any other departure, or none, fails.
+    """
+    desktop.await_state(label + "-monitor-abort", lambda: desktop.guest("desktop", "departed", actor=actor),
+                        lambda value: value["original_process_departed"], timeout=30)
+    # Same journal-only signature as the delete abort: this image's
+    # journal carries no coredump backtraces, so the exact g_assert text
+    # plus exe and SIGABRT is the whole signature.
+    record = desktop.await_state(label + "-monitor-abort-record",
+                                 lambda: desktop.guest("desktop", "abort-record", actor=actor),
+                                 lambda value: value["ready"], timeout=30)["record"]
+    require(record["exe"] == "/usr/bin/gnome-calendar" and record["signal"] == 6
+            and any(CALENDAR_MONITOR_ABORT in line for line in record["app_messages"]),
+            "Calendar's departure during search is not its upstream monitor abort")
+    return desktop.start("org.gnome.Calendar", "Calendar"), record
+
 
 def _calendar_new(desktop, actor, title, source, cancel=False, use_ime=False):
     press(desktop, actor, "Add Event")
@@ -885,7 +920,17 @@ def _calendar(desktop):
     current = [actor]
     def probe(live, stage):
         current[0] = live
-        _calendar_open_event(desktop, live, edited)
+        try:
+            _calendar_open_event(desktop, live, edited)
+        except (TimeoutError, RuntimeError):
+            # The first search on a freshly launched Calendar can abort it
+            # on its own monitor start-up race (run 46384884068). Only that
+            # exact upstream signature is characterised, then the open is
+            # retried on a fresh Calendar. Any other failure still fails.
+            current[0], evidence["search_monitor_abort_" + stage] = _calendar_after_monitor_abort(
+                desktop, live, "calendar-crosscut-" + stage)
+            _calendar_open_event(desktop, current[0], edited)
+        live = current[0]
         ui = desktop.observe("calendar-saved-event-" + stage, live)
         require(field(desktop, live, "Title")["text"] == edited, "Calendar reopened editor lost persisted event content")
         press(desktop, live, "Cancel")
@@ -956,7 +1001,15 @@ def _calendar(desktop):
     # popover offers "View Additional Details", gcal-event-popover.c) until
     # Calendar restarts, as on GNOME 51.
     actor = desktop.restart(actor, "Calendar")
-    _calendar_open_event(desktop, actor, edited)
+    try:
+        _calendar_open_event(desktop, actor, edited)
+    except (TimeoutError, RuntimeError):
+        # The recovered EDS state above is verified first: only Calendar's
+        # exact upstream monitor abort on this first search after the
+        # restart is characterised, then the open is retried on a fresh
+        # Calendar. Any other departure still fails.
+        actor, evidence["search_monitor_abort"] = _calendar_after_monitor_abort(desktop, actor, "calendar-local")
+        _calendar_open_event(desktop, actor, edited)
     _calendar_delete(desktop, actor)
     evidence["deleted"] = _eds_read(desktop, kind, "calendar-real-delete-EDS", lambda row: not _records(row, edited), source_uid)
     require(evidence["deleted"]["unrelated_sha256"] == baseline["unrelated_sha256"], "Calendar Delete changed unrelated events")
