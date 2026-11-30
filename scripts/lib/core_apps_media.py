@@ -585,6 +585,52 @@ def _camera_denied(d, actor, label):
     return {"frame": d.observe(label, actor), "photos": _camera_inventory(d)}
 
 
+def _check_llvmpipe_crash(record, main_pid):
+    """Require the exact Mesa llvmpipe dma-buf use-after-unmap signature.
+
+    SIGSEGV in runtime-generated llvmpipe shader code, the fault inside a
+    camera buffer plane in the hole its munmap left, the main thread in
+    gdk_texture_downloader inside libgallium. Anything else is not the
+    recorded crash.
+    """
+    stacks = {}
+    for block in record["journal"]["coredump_message"].split("Stack trace of thread ")[1:]:
+        thread, _, frames = block.partition(":")
+        stacks[thread.strip()] = frames
+    faulting = stacks.get(str(record["core"]["faulting_thread"]), "").strip().splitlines()
+    main = stacks.get(str(main_pid), "")
+    rip = record["faulting_rip_mapping"]
+    _require(record["journal"]["exe"] == "/usr/bin/snapshot" and record["journal"]["signal"] == 11
+             and record["core"]["signal"]["signo"] == 11
+             and rip.get("anonymous") is not None and rip.get("perm") == "rx"
+             and record["unmapped_buffer_plane"] is not None
+             and len(faulting) > 1 and "(n/a + 0x0)" in faulting[0] and "libgallium" in faulting[1]
+             and "gdk_texture_downloader_download_into" in main and "libgallium" in main,
+             "Snapshot crash is not the recorded llvmpipe dma-buf use-after-unmap")
+
+
+def _snapshot_start(d, guard):
+    """Start Snapshot, absorbing the one characterised launch-time llvmpipe crash.
+
+    A launch that dies to the recorded dma-buf use-after-unmap before owning
+    its bus (run 46384884068: SIGSEGV right after window 57 mapped, so
+    discover polls application-bus-not-owned until one poll also hits the
+    guest-exec retirement race) relaunches once, exactly like a mid-run
+    crash. No stored matching crash, or a second crash, fails the leg.
+    """
+    try:
+        return d.start("org.gnome.Snapshot", "Camera")
+    except Exception:
+        if guard["crash"] is not None:
+            raise
+        record = d.guest("media", "camera-launch-crash")
+        if not record.get("ready"):
+            raise
+        _check_llvmpipe_crash(record, record["journal"]["pid"])
+        guard["crash"] = record
+        return d.start("org.gnome.Snapshot", "Camera")
+
+
 def _llvmpipe_crash(d, guard, actor):
     """The one Mesa llvmpipe crash a leg's Snapshot may take, or None.
 
@@ -604,20 +650,7 @@ def _llvmpipe_crash(d, guard, actor):
                            lambda: d.guest("media", "camera-crash", pid=actor["pid"],
                                            start_ticks=actor["start_ticks"]),
                            lambda value: value["ready"], timeout=30)
-    stacks = {}
-    for block in record["journal"]["coredump_message"].split("Stack trace of thread ")[1:]:
-        thread, _, frames = block.partition(":")
-        stacks[thread.strip()] = frames
-    faulting = stacks.get(str(record["core"]["faulting_thread"]), "").strip().splitlines()
-    main = stacks.get(str(actor["pid"]), "")
-    rip = record["faulting_rip_mapping"]
-    _require(record["journal"]["exe"] == "/usr/bin/snapshot" and record["journal"]["signal"] == 11
-             and record["core"]["signal"]["signo"] == 11
-             and rip.get("anonymous") is not None and rip.get("perm") == "rx"
-             and record["unmapped_buffer_plane"] is not None
-             and len(faulting) > 1 and "(n/a + 0x0)" in faulting[0] and "libgallium" in faulting[1]
-             and "gdk_texture_downloader_download_into" in main and "libgallium" in main,
-             "Snapshot crash is not the recorded llvmpipe dma-buf use-after-unmap")
+    _check_llvmpipe_crash(record, actor["pid"])
     _require(guard["crash"] is None, "Snapshot crashed again after its one llvmpipe relaunch")
     guard["crash"] = record
     return record
@@ -646,13 +679,13 @@ def _camera(d):
     device = d.guest("media", "camera-device", mode="prepare")
     d.guest("media", "camera-pattern", mode="bars")
     d.guest("media", "camera-permission", action="delete")
-    actor = d.start("org.gnome.Snapshot", "Camera")
+    guard = {"crash": None}
+    actor = _snapshot_start(d, guard)
     initial_files = _camera_inventory(d)
     denied_reply = d.portal(actor, interface="Camera", response="deny")
     denied = _camera_denied(d, actor, "camera-portal-denied")
     _require(_camera_inventory(d) == initial_files, "denied camera request produced a photo")
     d.guest("media", "camera-permission", action="delete")
-    guard = {"crash": None}
     live = [d.restart(actor, "Camera")]
     def granted(actor, relaunched):
         reply = _grant(d, actor, relaunched)
@@ -686,7 +719,7 @@ def _camera(d):
     before_device_loss = _camera_inventory(d)
     missing = d.guest("media", "camera-device", mode="remove")
     try:
-        actor = d.start("org.gnome.Snapshot", "Camera")
+        actor = _snapshot_start(d, guard)
         ui = _wait_text(d, actor, "camera-device-lost", "No Camera Found", timeout=30)
         _require(_camera_inventory(d) == before_device_loss,
                  "absent camera device produced an unexpected native image")
@@ -694,7 +727,7 @@ def _camera(d):
     finally:
         restored = d.guest("media", "camera-device", mode="restore")
         d.guest("media", "camera-pattern", mode="bars")
-    live[0] = d.start("org.gnome.Snapshot", "Camera")
+    live[0] = _snapshot_start(d, guard)
     def recovered(actor, relaunched):
         _wait_text(d, actor, "camera-device-recovered", "Take Picture", timeout=30)
         return {"consumer": _camera_shot(d, actor, "device-recovered"),

@@ -612,5 +612,105 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
                 core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
 
 
+class SnapshotLaunchStart(unittest.TestCase):
+    """A Snapshot launch that dies to the recorded crash relaunches once."""
+
+    LAUNCH_FAILURE = ("guest lifecycle core-apps timed out; "
+                      "child retired late (exit=0) within 10s grace")
+
+    def record(self, **change):
+        journal = {"pid": 47210, "exe": "/usr/bin/snapshot", "signal": 11,
+                   "coredump_message": SNAPSHOT_COREDUMP}
+        return dict({"ready": True, "journal": journal, "core": SNAPSHOT_CORE,
+                     "faulting_rip_mapping": SNAPSHOT_CORE["registers"]["rip"]["mapping"],
+                     "unmapped_buffer_plane": {"plane": "Cr", "buffer_offset": 0x278D3F,
+                                               "plane_offset": 0x278D00}},
+                    **change)
+
+    def desktop(self, launches, launch_crash):
+        """A start that fails per `launches`; the stored launch crash is `launch_crash`."""
+        calls = []
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                return launch_crash
+            def start(self, app_id, search_name):
+                calls.append("start")
+                outcome = launches.pop(0)
+                if outcome != "ok":
+                    raise TimeoutError(SnapshotLaunchStart.LAUNCH_FAILURE)
+                return {"pid": 2, "start_ticks": 3}
+        return Desktop(), calls
+
+    def test_launch_crash_relaunches_the_start_once(self):
+        d, calls = self.desktop(["crash", "ok"], self.record())
+        guard = {"crash": None}
+        self.assertEqual(core_apps_media._snapshot_start(d, guard)["pid"], 2)
+        self.assertEqual(calls, ["start", "camera-launch-crash", "start"])
+        self.assertTrue(guard["crash"]["ready"])
+
+    def test_launch_without_a_stored_crash_reraises(self):
+        d, calls = self.desktop(["crash"], {"ready": False})
+        with self.assertRaisesRegex(TimeoutError, "child retired late"):
+            core_apps_media._snapshot_start(d, {"crash": None})
+        self.assertEqual(calls, ["start", "camera-launch-crash"])
+
+    def test_launch_with_a_different_crash_fails(self):
+        d, _ = self.desktop(["crash"], self.record(unmapped_buffer_plane=None))
+        with self.assertRaisesRegex(RuntimeError, "not the recorded"):
+            core_apps_media._snapshot_start(d, {"crash": None})
+
+    def test_second_launch_crash_fails(self):
+        d, calls = self.desktop(["crash"], self.record())
+        with self.assertRaisesRegex(TimeoutError, "child retired late"):
+            core_apps_media._snapshot_start(d, {"crash": {"earlier": True}})
+        self.assertEqual(calls, ["start"])
+
+    def test_healthy_start_never_queries_a_crash(self):
+        d, calls = self.desktop(["ok"], self.record())
+        core_apps_media._snapshot_start(d, {"crash": None})
+        self.assertEqual(calls, ["start"])
+
+    def launch_context(self, rows):
+        class Context:
+            uid = 1000
+            owner = mock.Mock(pw_uid=1000)
+            def command(self, argv, check=True, **kwargs):
+                if argv[:2] == ["v4l2-ctl", "--device"]:
+                    return mock.Mock(stdout=VIVID_FORMAT, returncode=0)
+                if "dump" in argv:
+                    Path(argv[-1].split("=", 1)[1]).write_bytes(b"core")
+                    return mock.Mock(stdout="", returncode=0)
+                return mock.Mock(stdout=json.dumps(rows))
+        native = mock.Mock(crash_journal=lambda c, pid: {
+            "pid": pid, "exe": "/usr/bin/snapshot", "signal": 11,
+            "coredump_message": SNAPSHOT_COREDUMP, "app_messages": []})
+        return Context(), native
+
+    def scoped(self, root):
+        def scoped(path):
+            return Path(root) / (Path(path).name if str(path).startswith("/var/tmp/") else "absent")
+        return mock.patch.object(guest, "Path", side_effect=scoped)
+
+    def test_launch_crash_reads_the_newest_snapshot_core(self):
+        rows = [{"pid": 111, "uid": 1000, "exe": "/usr/bin/snapshot", "corefile": "present", "time": 1},
+                {"pid": 222, "uid": 1000, "exe": "/usr/bin/snapshot", "corefile": "present", "time": 2},
+                {"pid": 333, "uid": 1000, "exe": "/usr/bin/snapshot", "corefile": "present", "time": 3}]
+        context, native = self.launch_context(rows)
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.dict(sys.modules, {"native": native}), \
+                mock.patch.object(guest, "_core_report",
+                                  return_value=json.loads(json.dumps(SNAPSHOT_CORE))), \
+                self.scoped(root):
+            record = guest._camera_launch_crash(context)
+        self.assertEqual(record["journal"]["pid"], 333)
+        self.assertEqual(record["unmapped_buffer_plane"]["plane"], "Cr")
+
+    def test_launch_crash_without_a_snapshot_core_is_not_ready(self):
+        rows = [{"pid": 111, "uid": 1000, "exe": "/usr/bin/decibels", "corefile": "present", "time": 1}]
+        context, native = self.launch_context(rows)
+        with mock.patch.dict(sys.modules, {"native": native}):
+            self.assertEqual(guest._camera_launch_crash(context), {"ready": False})
+
 if __name__ == "__main__":
     unittest.main()
