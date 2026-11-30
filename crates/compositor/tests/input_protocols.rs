@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 
 use smithay::input::keyboard::xkb;
 
+use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::utils::{Logical, Point};
 use tuna_compositor::motion_coalesce::MotionCoalescer;
 use tuna_compositor::windows::{ManagerInput, WindowManager};
@@ -571,6 +572,119 @@ fn an_input_method_types_into_the_focused_text_field() {
     im.commit(ime.client.ime_done);
     pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
     assert_eq!(app.client.committed, ["é"]);
+}
+
+/// GTK 4 draws a GtkPopover's entry in an xdg popup and reports its
+/// caret in that popup's surface coordinates (gtkimcontextwayland.c
+/// after_layout_cb); Mutter maps it through that surface's own actor
+/// (meta-wayland-text-input.c, meta_wayland_surface_get_absolute_coordinates).
+/// Run 46309595052: Weather's city-search candidates landed by the
+/// window's origin instead, the popover's offset away from the caret,
+/// over the preedit.
+fn popover_caret_reaches_the_bridge_globally(scale: f64) {
+    let mut comp = TestCompositor::new();
+    let output = Output::new(
+        "fixture".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".into(),
+            model: "Test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: ((1280.0 * scale) as i32, (800.0 * scale) as i32).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(scale)),
+        Some((0, 0).into()),
+    );
+    output.create_global::<tuna_compositor::State>(&comp.display.handle());
+    comp.state.add_output("fixture", Some(output), 1280, 800);
+    let mut manager = comp.window_manager();
+    let mut app = connect(&mut comp);
+    let mut ime = connect_ime_bridge(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let qh = ime.queue.handle();
+    let im = ime
+        .client
+        .input_method_manager
+        .as_ref()
+        .unwrap()
+        .get_input_method(ime.client.seat.as_ref().unwrap(), &qh, ());
+    let bridge_surface = ime
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let _input_popup = im.get_input_popup_surface(&bridge_surface, &qh, ());
+    let qh = app.queue.handle();
+    let text = app
+        .client
+        .text_input_manager
+        .as_ref()
+        .unwrap()
+        .get_text_input(app.client.seat.as_ref().unwrap(), &qh, ());
+    let surface = app
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let wm = app.client.wm.clone().unwrap();
+    let xdg = wm.get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let window = manager.visible_windows()[0].1.loc;
+    // A 100x50 popover whose top-left sits at (40, 30) in the window's
+    // geometry, grabbing the keyboard as an autohide GtkPopover does.
+    let positioner = wm.create_positioner(&qh, ());
+    positioner.set_size(100, 50);
+    positioner.set_anchor_rect(40, 30, 1, 1);
+    positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+    positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+    let popover = app
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let popover_xdg = wm.get_xdg_surface(&popover, &qh, ());
+    let popup = popover_xdg.get_popup(Some(&xdg), &positioner, &qh, ());
+    popup.grab(app.client.seat.as_ref().unwrap(), 1);
+    popover.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    // Acked its configure: the next commit maps it into the popup tree.
+    popover.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let origin = manager
+        .popup_at(&comp.state, (window + Point::from((45, 35))).to_f64())
+        .expect("the popover is mapped")
+        .origin;
+    assert_eq!(origin, window + Point::from((40, 30)));
+    text.enable();
+    text.set_cursor_rectangle(5, 6, 1, 15);
+    text.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert_eq!(
+        ime.client.ime_rectangles.last().copied(),
+        Some((origin.x + 5, origin.y + 6, 1, 15)),
+        "the caret is the popover's origin plus its surface-local rectangle"
+    );
+}
+
+#[test]
+fn the_bridge_hears_a_popover_fields_caret_in_global_coordinates() {
+    popover_caret_reaches_the_bridge_globally(1.0);
+}
+
+#[test]
+fn the_bridge_hears_a_popover_fields_caret_globally_at_fractional_scale() {
+    popover_caret_reaches_the_bridge_globally(1.25);
 }
 
 #[test]

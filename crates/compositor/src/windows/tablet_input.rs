@@ -134,10 +134,8 @@ impl WindowManager {
                 self.apply_focus_raise(state, Some(id), self.focus_policy.raise_on_click);
                 return true;
             }
-            let keyboard_matches = self
-                .keyboard
-                .as_ref()
-                .is_none_or(|keyboard| keyboard.current_focus() == self.surface_of(id));
+            let keyboard_matches =
+                self.keyboard.is_none() || state.keyboard_focus_root() == self.surface_of(id);
             if self.model.focused() != Some(id) || !keyboard_matches {
                 self.apply_focus_raise(state, Some(id), self.focus_policy.raise_on_click);
             } else if self.focus_policy.raise_on_click && self.mode == super::SessionMode::Gnome {

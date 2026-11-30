@@ -5438,11 +5438,10 @@ impl WindowManager {
         } else if let Some(id) = self.window_at(pos) {
             // A lock or on-demand layer can own the keyboard while the
             // model still names this window. A click must restore actual
-            // seat focus even when the model's focused ID is unchanged.
-            let keyboard_matches = self
-                .keyboard
-                .as_ref()
-                .is_none_or(|keyboard| keyboard.current_focus() == self.surface_of(id));
+            // seat focus even when the model's focused ID is unchanged;
+            // the window's own grabbed popup holding it is the window's.
+            let keyboard_matches =
+                self.keyboard.is_none() || state.keyboard_focus_root() == self.surface_of(id);
             if self.model.focused() != Some(id) || !keyboard_matches {
                 self.apply_focus_raise(state, Some(id), raise);
             } else if raise && self.mode == SessionMode::Gnome {
@@ -5851,22 +5850,38 @@ impl WindowManager {
     }
 
     /// The focused field's cursor in global coordinates: `rect` is local
-    /// to `surface`, a window's toplevel surface (mutter's input focus
-    /// reports the cursor in stage coordinates).
+    /// to `surface`, a window's toplevel surface or a popup of it (a
+    /// GtkPopover's entry), which slides that window as gnome-shell's
+    /// keyboard slides `global.display.focus_window` (mutter's input
+    /// focus reports the cursor in stage coordinates, through the
+    /// popup's own actor).
     pub fn field_cursor(
         &self,
         surface: &WlSurface,
         rect: (i32, i32, i32, i32),
     ) -> Option<crate::osk::FieldCursor> {
-        let (id, window) = self
-            .windows
-            .iter()
-            .find(|(_, window)| window.surface.wl_surface().as_deref() == Some(surface))?;
-        let origin = crate::popup::surface_origin(surface, window.geometry.loc);
-        Some(crate::osk::FieldCursor {
-            window: *id,
+        let at = |id: u64, origin: Point<i32, Logical>| crate::osk::FieldCursor {
+            window: id,
             y: origin.y + rect.1,
             height: rect.3,
+        };
+        if let Some((id, window)) = self
+            .windows
+            .iter()
+            .find(|(_, window)| window.surface.wl_surface().as_deref() == Some(surface))
+        {
+            return Some(at(
+                *id,
+                crate::popup::surface_origin(surface, window.geometry.loc),
+            ));
+        }
+        self.windows.iter().find_map(|(id, window)| {
+            let root = window.surface.wl_surface()?;
+            let origin = crate::popup::surface_origin(&root, window.geometry.loc);
+            crate::popup::placed_popups(&root, origin, true)
+                .into_iter()
+                .find(|placed| &placed.surface == surface)
+                .map(|placed| at(*id, placed.origin))
         })
     }
 

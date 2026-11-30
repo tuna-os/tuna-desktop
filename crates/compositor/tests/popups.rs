@@ -36,7 +36,7 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup::{Event as PopupEvent, XdgPopup},
     xdg_positioner::{Anchor, Gravity, XdgPositioner},
     xdg_surface::XdgSurface,
-    xdg_toplevel::XdgToplevel,
+    xdg_toplevel::{Event as ToplevelEvent, State as ToplevelState, XdgToplevel},
     xdg_wm_base::XdgWmBase,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -75,6 +75,8 @@ struct Client {
     /// Mapped Exclusive layer surface, committed on configure ack.
     layer_wl: Option<WlSurface>,
     layer_configured: bool,
+    /// Whether the toplevel's latest configure carried `activated`.
+    toplevel_activated: Option<bool>,
 }
 
 impl Client {
@@ -232,6 +234,28 @@ impl Dispatch<WlPointer, ()> for Client {
     }
 }
 
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: <XdgToplevel as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ToplevelEvent::Configure { states, .. } = event {
+            let activated = ToplevelState::Activated as u32;
+            state.toplevel_activated = Some(
+                states
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|s| u32::from_ne_bytes(*s) == activated),
+            );
+        }
+    }
+}
+
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(
         state: &mut Self,
@@ -291,7 +315,6 @@ empty_dispatch!(WlShmPool);
 empty_dispatch!(WlBuffer);
 empty_dispatch!(WlRegion);
 empty_dispatch!(WlSeat);
-empty_dispatch!(XdgToplevel);
 empty_dispatch!(XdgPositioner);
 empty_dispatch!(ZwlrLayerShellV1);
 
@@ -568,6 +591,63 @@ fn press_on_the_grab_owners_own_surface_is_delivered() {
     );
     assert_eq!(f.client.presses, 1);
     assert_eq!(f.client.releases, 1);
+}
+
+#[test]
+fn a_window_whose_grabbed_popup_holds_the_keyboard_stays_focused() {
+    // A GtkPopover's entry (Weather's city search) grabs the keyboard in
+    // its xdg popup. Mutter steers the keyboard to the topmost grabbed
+    // popup (meta-wayland-popup.c popup_grab_get_focus_surface) while
+    // the window keeps focus (meta_window_has_focus) and stays
+    // activated; a press on that window leaves the keyboard on the
+    // popup until the client closes it.
+    let mut f = fixture();
+    let id = f.manager.window_ids().next().expect("the menu host");
+    let (popup_surface, _popup) = open_popup(&mut f, true);
+    let popup_id = popup_surface.id().protocol_id();
+    assert_eq!(f.client.keyboard_entered.last().copied(), Some(popup_id));
+    assert_eq!(f.manager.model().focused(), Some(id));
+    assert_eq!(f.client.toplevel_activated, Some(true));
+    let entered = f.client.keyboard_entered.len();
+    let own = (f.window_origin + Point::from((300, 200))).to_f64();
+    f.manager.pointer_motion(&mut f.comp.state, own, 2);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 3);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    sync(&mut f);
+    sync(&mut f);
+    assert_eq!(f.client.presses, 1, "the owner hears its press");
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "the press leaves the keyboard on the grabbed popup"
+    );
+    assert_eq!(f.manager.model().focused(), Some(id));
+    assert_eq!(f.client.toplevel_activated, Some(true));
+}
+
+#[test]
+fn a_popover_fields_cursor_belongs_to_its_window_for_the_keyboard_slide() {
+    // gnome-shell's keyboard slides `global.display.focus_window`, the
+    // popover's toplevel, by the caret mutter reports through the
+    // popover's own actor.
+    let mut f = fixture();
+    let id = f.manager.window_ids().next().expect("the menu host");
+    let _ = open_popup(&mut f, true);
+    let placed = f
+        .manager
+        .popup_at(
+            &f.comp.state,
+            (f.window_origin + Point::from((20, 20))).to_f64(),
+        )
+        .expect("the popover is mapped");
+    assert_eq!(placed.origin, f.window_origin + Point::from((10, 10)));
+    let cursor = f.manager.field_cursor(&placed.surface, (5, 6, 1, 15));
+    assert_eq!(
+        cursor.map(|c| (c.window, c.y, c.height)),
+        Some((id, placed.origin.y + 6, 15))
+    );
 }
 
 #[test]

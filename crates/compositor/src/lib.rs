@@ -1253,6 +1253,23 @@ impl State {
         self.popup_grab.iter().any(|p| p.wl_surface() == surface)
     }
 
+    /// The window-level surface holding the keyboard: the focused
+    /// surface, or for a popup (a grabbed menu, a GtkPopover's entry)
+    /// the toplevel or layer surface its chain hangs off. Mutter's popup
+    /// grab steers wl_keyboard to the topmost popup
+    /// (meta-wayland-popup.c popup_grab_get_focus_surface) while the
+    /// focus window, the one meta_window_has_focus names and the
+    /// activated toplevel, stays the popup's parent.
+    pub(crate) fn keyboard_focus_root(&self) -> Option<wl_surface::WlSurface> {
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        Some(
+            self.popups
+                .find_popup(&focus)
+                .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
+                .unwrap_or(focus),
+        )
+    }
+
     /// Number of physically held keys, without exposing their identities.
     /// Whether a client surface holds pointer focus: only then does its
     /// cursor request apply; elsewhere the compositor shows its arrow.
@@ -1606,9 +1623,7 @@ impl State {
     pub(crate) fn new_window_output(&self) -> Option<&OutputEntry> {
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
         let focused = self
-            .seat
-            .get_keyboard()
-            .and_then(|k| k.current_focus())
+            .keyboard_focus_root()
             .and_then(|s| self.window_origins.get(&s).copied());
         self.outputs
             .iter()
