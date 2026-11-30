@@ -85,6 +85,23 @@ class NativeSession:
                 child.communicate(timeout=2)
             raise
         result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+        if check and child.returncode:
+            # The failure receipt carries no guest text by design (it is
+            # validated and sanitized for transport), and qemu-ga err-data
+            # never reaches an artifact — so a bare returncode is
+            # undiagnosable. The guest journal is already collected (serial
+            # log), and crash tracebacks already land there: keep the
+            # child's own stderr tail there too, bounded, then raise
+            # exactly as before.
+            tail = (stderr or '').strip()[-2000:]
+            if tail:
+                try:
+                    subprocess.run(['logger', '-t', 'tuna-core-apps',
+                                    f"child failed: {' '.join(argv[:3])} exit={child.returncode}\n{tail}"],
+                                   timeout=5, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
         if check:
             result.check_returncode()
         return result
