@@ -325,7 +325,7 @@ class MultiOutput(unittest.TestCase):
 
     def test_every_app_integration_gate_is_defaulted_by_the_lane(self):
         self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN",
-                                          "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX"})
+                                          "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX", "V-SWITCH-MONITOR"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertEqual(lane.count("for gate in app_integration.GATES:"), 2)
         self.assertIn("for gate in DESKTOP_GATES:", lane)
