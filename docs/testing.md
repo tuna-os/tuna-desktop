@@ -261,6 +261,15 @@ a click on the banner must focus the window and withdraw the notification, and
 after a second refusal a click on the window itself must withdraw it too.
 `window-attention.png` in DIR shows the banner.
 
+`scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs
+G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real GTK apps
+(`scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`): one
+copies text and exits by being killed, another copies an image and closes its
+window; a separate reader app must paste the same text and a 37x23 image after
+each owner is gone, and a new owner's copy replaces the retained one. The full
+run, which the `journey` job runs against the installed package, makes the
+same assertion.
+
 `scripts/tuna-gtk-shell-proof --window-leak-only --artifacts DIR` runs
 G-WINDOW-LEAK (#1088): after five warm-up windows, 100 libadwaita windows
 (`TUNA_WINDOW_LEAK_WINDOWS` sets the count) are opened and closed, odd ones
