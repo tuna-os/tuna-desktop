@@ -4353,6 +4353,7 @@ dependencies = [
  "pipewire",
  "resvg",
  "roxmltree",
+ "rustix",
  "serde_json",
  "svgtypes",
  "tempfile",
