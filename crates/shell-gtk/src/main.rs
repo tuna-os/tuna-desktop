@@ -213,6 +213,7 @@ use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 
 use logic::ClockFormat;
 
+pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
