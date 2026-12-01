@@ -22,7 +22,6 @@ TOPLEVEL = (1280, 800)
 SECOND = (1024, 768)
 PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "cancel"), ("SaveFile", "accept"))
 # Every gate this boot records, in order.
-GATES = ("V-PICKER", "V-INTROSPECT-SCREEN", "V-INTROSPECT-SANDBOX", "V-SWITCH-MONITOR")
 # The shell's switch-monitor popup: its layer-shell namespace
 # (crates/shell-gtk/src/monitor_switch.rs NAMESPACE) and GNOME's choices in
 # Meta.MonitorSwitchConfigType order (switchMonitor.js); the last two only
@@ -740,7 +739,8 @@ class Lane:
         return failures
 
 
-GATES = ("V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX")
+GATES = ("V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX",
+         "V-SWITCH-MONITOR")
 
 
 def run(qmp, connect, out, record, display_bus):
