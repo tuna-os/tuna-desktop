@@ -549,8 +549,8 @@ pub struct WindowManager {
     #[cfg(feature = "xwayland")]
     x11_unmanaged: Vec<X11Surface>,
     /// The `WM_STATE` last sent to each X11 window: true is IconicState
-    /// with `_NET_WM_STATE_HIDDEN` (hidden by minimize), false is
-    /// NormalState. A window absent here has not been told yet.
+    /// with `_NET_WM_STATE_HIDDEN` (hidden by minimize, or on a workspace
+    /// that is not showing), false is NormalState. A window absent here has not been told yet.
     #[cfg(feature = "xwayland")]
     x11_iconic: HashMap<u64, bool>,
     /// Model ids bottom-to-top; focus raises to the top.
@@ -3001,6 +3001,9 @@ impl WindowManager {
                         self.sync_x11_urgency(model);
                     }
                 }
+                X11ManagerEvent::Activate(id, source, _time) => {
+                    self.x11_activate_request(state, id, source);
+                }
                 X11ManagerEvent::DemandsAttention(id, demands) => {
                     self.x11_demands_attention_request(id, demands);
                 }
@@ -3590,7 +3593,9 @@ impl WindowManager {
     /// meta_window_showing_on_its_workspace has it) is `WM_STATE`
     /// IconicState with `_NET_WM_STATE_HIDDEN`, and restoring it makes it
     /// NormalState without, so the client can pause rendering and playback
-    /// while hidden. Only changes reach the X server.
+    /// while hidden. So is a window on a workspace that is not active
+    /// (window-x11.c: iconic whenever the window is not showing), unless
+    /// it is on all workspaces. Only changes reach the X server.
     fn sync_x11_iconic(&mut self) {
         #[cfg(feature = "xwayland")]
         {
@@ -3598,11 +3603,17 @@ impl WindowManager {
                 return;
             }
             let hidden = self.hidden_by_minimize();
+            let active = self.model.active_workspace();
             for (id, window) in &self.windows {
                 let WindowSurface::X11(surface) = window.surface.underlying_surface() else {
                     continue;
                 };
-                let iconic = hidden.contains(id);
+                let elsewhere = !self.on_all_workspaces(*id)
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace != active);
+                let iconic = hidden.contains(id) || elsewhere;
                 if self.x11_iconic.get(id) == Some(&iconic) {
                     continue;
                 }

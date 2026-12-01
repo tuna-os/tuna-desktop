@@ -451,6 +451,9 @@ pub enum X11ManagerEvent {
     /// A `_NET_WM_STATE` message adding (`true`), removing or toggling
     /// `_NET_WM_STATE_DEMANDS_ATTENTION` (X11 window id, demands?).
     DemandsAttention(u32, bool),
+    /// A `_NET_ACTIVE_WINDOW` message (X11 window id, source indication,
+    /// X server time).
+    Activate(u32, u32, u32),
     /// An X11 maximize/unmaximize request (X11 window id, maximize?).
     Maximize(u32, bool),
     /// An X11 fullscreen/unfullscreen request (X11 window id, on?).
@@ -853,6 +856,19 @@ mod handlers {
                     push(
                         $state(self),
                         X11ManagerEvent::DemandsAttention(window.window_id(), demands),
+                    );
+                }
+
+                fn activate_request(
+                    &mut self,
+                    _xwm: XwmId,
+                    window: X11Surface,
+                    source: u32,
+                    time: u32,
+                ) {
+                    push(
+                        $state(self),
+                        X11ManagerEvent::Activate(window.window_id(), source, time),
                     );
                 }
 
