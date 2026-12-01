@@ -223,6 +223,7 @@ use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 
 use logic::ClockFormat;
 
+pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 /// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
 const STRIP_SCHEMA: &str = "org.tuna.shell.strip";

@@ -1110,6 +1110,7 @@ fn switch_linear(
                 monitors: vec![MonitorConfig {
                     spec: monitor.spec.clone(),
                     mode: Some(mode),
+                    color_mode: ColorMode::Default,
                 }],
             };
             x += switch_logical_width(mode.width, scale);
@@ -1169,6 +1170,7 @@ fn switch_mirror(state: &DisplayState) -> Option<MonitorsConfig> {
             Some(MonitorConfig {
                 spec: monitor.spec.clone(),
                 mode: Some(*mode),
+                color_mode: ColorMode::Default,
             })
         })
         .collect();
