@@ -1126,7 +1126,9 @@ fn unplug_racing_a_wl_output_bind_keeps_the_client() {
 /// A laptop panel ("left") and a projector ("right") as GetCurrentState
 /// reports them: the panel is built in and primary.
 fn laptop_and_projector() -> tuna_compositor::display_config::DisplayState {
-    use tuna_compositor::display_config::{DisplayState, LogicalState, ModeSpec, MonitorState};
+    use tuna_compositor::display_config::{
+        ColorMode, DisplayState, LogicalState, ModeSpec, MonitorState,
+    };
     use tuna_compositor::monitors::MonitorSpec;
     let mode = |width, height| ModeSpec {
         width,
@@ -1143,6 +1145,8 @@ fn laptop_and_projector() -> tuna_compositor::display_config::DisplayState {
         modes,
         preferred: 0,
         current: Some(0),
+        color_mode: ColorMode::Default,
+        supported_color_modes: vec![ColorMode::Default],
         privacy_screen: None,
     };
     let logical = |connector: &str, x, primary| LogicalState {
