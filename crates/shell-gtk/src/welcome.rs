@@ -148,7 +148,7 @@ pub fn handle_startup(
 ) {
     let Some(settings) = settings else { return };
     // GNOME shows a privileged-user warning instead of the welcome.
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().as_raw() == 0 {
         return;
     }
     if settings
