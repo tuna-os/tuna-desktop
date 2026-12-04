@@ -1,5 +1,32 @@
 # Scroll mode and niri
 
+## Turning it on
+
+Press **Super+Shift+T**. Every window in the session joins one strip of
+columns; press it again to go back to floating, and each window returns to
+its floating size and position. There is no gsettings key or Settings
+toggle yet, so the mode is not remembered across logins, and it applies to
+the whole session rather than to one workspace
+([#1492](https://github.com/tuna-os/tuna-desktop/issues/1492)).
+
+In the strip:
+
+| Keys | Action |
+| --- | --- |
+| Super+R / Super+Shift+R | Step the focused column through 1/3, 1/2 and 2/3 of the work area |
+| Super+Left / Super+Right | Focus the column to the left or right |
+| Super+Shift+Left / Super+Shift+Right | Move the focused column |
+| Super+[ / Super+] | Join the column on that side, or leave a shared column for a new one |
+| Super+, / Super+. | Take the next column's top window into this column / send this column's bottom window out to the right |
+| Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
+
+These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
+on 2026-12-04. Dialogs currently become columns of their own rather than
+floating over their parent as in niri
+([#1493](https://github.com/tuna-os/tuna-desktop/issues/1493)).
+
+## Measurements
+
 The post-animation #238 package was also captured after all 13 checks passed
 and it merged as `27fd8bf`. [Raw paired frames and reports](niri-parity/animation-238/provenance.json)
 use candidate `571ff66`, run 37177834905, against the same niri/Fedora fixture.
