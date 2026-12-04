@@ -44,19 +44,28 @@ cb_request() {
     done
 }
 
-# cb_paste NAME KIND EXPECTED LABEL: NAME pastes KIND (text or image) and
-# must read EXPECTED.
+# cb_paste NAME KIND EXPECTED LABEL: an unrelated app pastes KIND (text or
+# image) and must read EXPECTED. Clipboard focus follows keyboard focus (as
+# in mutter), so each paste runs in a freshly mapped, focused window, which
+# is closed afterwards.
 cb_paste() {
-    cb_out="$ARTIFACTS/clipboard-$1-$2.out"
+    CB_READS=$((${CB_READS:-0} + 1))
+    cb_reader="$1$CB_READS"
+    cb_window "$cb_reader" tuna-clipboard-reader
+    cb_reader_pid=$CB_LAST_PID
+    cb_out="$ARTIFACTS/clipboard-$cb_reader-$2.out"
     rm -f "$cb_out"
-    cb_request "$1" "paste-$2" "$cb_out"
+    cb_request "$cb_reader" "paste-$2" "$cb_out"
     cb_end=$(($(date +%s) + 10))
     until [ -s "$cb_out" ]; do
         [ "$(date +%s)" -le "$cb_end" ] || fail G-CLIPBOARD-PERSIST "$1 never finished pasting $2 ($4)"
         sleep 0.2
     done
-    [ "$(cat "$cb_out")" = "$3" ] ||
-        fail G-CLIPBOARD-PERSIST "$4: $1 pasted \"$(cat "$cb_out")\", wanted \"$3\""
+    cb_got=$(cat "$cb_out")
+    kill "$cb_reader_pid" 2>/dev/null || true
+    wait "$cb_reader_pid" 2>/dev/null || true
+    [ "$cb_got" = "$3" ] ||
+        fail G-CLIPBOARD-PERSIST "$4: $1 pasted \"$cb_got\", wanted \"$3\""
 }
 
 # cb_key: a real key press into the focused window, so the
@@ -67,9 +76,6 @@ cb_key() {
 }
 
 clipboard_proof() {
-    cb_window Reader tuna-clipboard-reader
-    CB_READER_PID=$CB_LAST_PID
-
     # Text: copy in one app, kill it, paste in another.
     cb_window Writer tuna-clipboard-writer
     CB_WRITER_PID=$CB_LAST_PID
@@ -102,8 +108,8 @@ clipboard_proof() {
     cb_key
     cb_request Second copy-text "" "second owner"
     cb_paste Reader text "text:second owner" "new owner replaces the retained copy"
-    kill "$CB_SECOND_PID" "$CB_READER_PID"
-    wait "$CB_SECOND_PID" "$CB_READER_PID" 2>/dev/null || true
+    kill "$CB_SECOND_PID"
+    wait "$CB_SECOND_PID" 2>/dev/null || true
 
     pass G-CLIPBOARD-PERSIST "a real GTK app's copied text and image stay pasteable in another app after it is killed or closes, and a new owner replaces them"
 }
