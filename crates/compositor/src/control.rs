@@ -38,9 +38,9 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use tuna_shell_control::{
-    decode_frame, encode_frame, ActivationToken, CommandKind, CommandStatus, DecodeError,
+    decode_frame, encode_frame, framing, ActivationToken, CommandKind, CommandStatus, DecodeError,
     ErrorKind, Message, OutputInfo, ProtocolVersion, StateOp, SwitcherAction, WorkspaceInfo,
-    CURRENT_VERSION, MAX_FRAME_BYTES,
+    CURRENT_VERSION,
 };
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
@@ -113,21 +113,11 @@ impl ControlConn {
     /// length cap is enforced from the prefix before any body is awaited.
     pub fn read_frame(&mut self) -> Result<Message, ControlError> {
         loop {
-            if self.rbuf.len() >= 4 {
-                let len =
-                    u32::from_le_bytes([self.rbuf[0], self.rbuf[1], self.rbuf[2], self.rbuf[3]])
-                        as usize;
-                if len > MAX_FRAME_BYTES {
-                    return Err(ControlError::Decode(DecodeError::Oversize {
-                        len,
-                        max: MAX_FRAME_BYTES,
-                    }));
-                }
-                if self.rbuf.len() >= 4 + len {
-                    let frame = self.rbuf[..4 + len].to_vec();
-                    self.rbuf.drain(..4 + len);
-                    return decode_frame(&frame).map_err(ControlError::Decode);
-                }
+            if let Some(total) = framing::complete_frame_len(&self.rbuf)
+                .map_err(|e| ControlError::Decode(e.into()))?
+            {
+                let frame: Vec<u8> = self.rbuf.drain(..total).collect();
+                return decode_frame(&frame).map_err(ControlError::Decode);
             }
             let mut chunk = [0u8; 8192];
             match self.stream.read(&mut chunk) {
@@ -196,12 +186,7 @@ impl ControlConn {
     /// at once) already arrived. The socket is then not readable, so the
     /// loop must come back without waiting for it.
     pub fn has_buffered_frame(&self) -> bool {
-        if self.rbuf.len() < 4 {
-            return false;
-        }
-        let len =
-            u32::from_le_bytes([self.rbuf[0], self.rbuf[1], self.rbuf[2], self.rbuf[3]]) as usize;
-        len > MAX_FRAME_BYTES || self.rbuf.len() >= 4 + len
+        !matches!(framing::complete_frame_len(&self.rbuf), Ok(None))
     }
 }
 
@@ -3225,6 +3210,7 @@ mod readiness_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+    use tuna_shell_control::MAX_FRAME_BYTES;
 
     #[test]
     fn buffered_complete_frames_require_continuation_but_partial_frames_wait_for_io() {

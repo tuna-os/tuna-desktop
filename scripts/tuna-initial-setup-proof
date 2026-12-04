@@ -1,0 +1,205 @@
+#!/usr/bin/python3
+"""G-INITIAL-SETUP: Tuna Desktop hosting GNOME Initial Setup's session (#1430).
+
+Usage:
+  scripts/tuna-initial-setup-proof [--artifacts DIR] [--assertions FILE]
+
+GDM runs GNOME Initial Setup as its own gnome-session session, as the
+`gnome-initial-setup` system user that polkit lets create accounts. GNOME
+Shell's `initial-setup` mode hosts it with no overview, launcher or lock.
+`tuna-compositor --initial-setup` replaces it with the login screen's
+restrictions and no supervised client. This proof runs that compositor nested
+on Xvfb (winit) and asserts:
+
+  - no supervised client runs: no tuna-shell-gtk, tuna-shell-host or
+    tuna-greeter child, and no layer surface (no panel, no dock);
+  - an ordinary GTK 4 window, standing in for gnome-initial-setup, maps and
+    takes the focus;
+  - Super, the top-left hot corner and Super+L leave the overview closed and
+    the session unlocked.
+
+The line "G-INITIAL-SETUP pass|fail <detail>" is appended to FILE (default
+DIR/assertions.txt). Exits nonzero on failure.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+GATE = "G-INITIAL-SETUP"
+PROBE_APP = "org.tuna.InitialSetupProbe"
+SHELL_CLIENTS = ("tuna-shell-gtk", "tuna-shell-host", "tuna-greeter")
+PROBE = r'''
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.InitialSetupProbe")
+def activate(app):
+    window = Gtk.ApplicationWindow(application=app, title="Tuna Initial Setup Probe")
+    window.set_default_size(640, 480)
+    window.present()
+    print("ready", flush=True)
+app.connect("activate", activate)
+app.run([])
+'''
+
+
+class GateFailure(Exception):
+    pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--artifacts", default="initial-setup-artifacts")
+    parser.add_argument("--assertions")
+    args = parser.parse_args()
+    out = Path(args.artifacts).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit("tuna-initial-setup-proof: the artifacts directory must be fresh and empty")
+    out.mkdir(parents=True, exist_ok=True)
+    assertions = Path(args.assertions).resolve() if args.assertions else out / "assertions.txt"
+
+    def record(ok, detail):
+        line = f"{GATE} {'pass' if ok else 'fail'} {detail}"
+        with assertions.open("a") as stream:
+            stream.write(line + "\n")
+        print(f"tuna-initial-setup-proof: {line}", flush=True)
+
+    for tool in ("Xvfb", "xdotool", "dbus-daemon"):
+        if shutil.which(tool) is None:
+            raise SystemExit(f"tuna-initial-setup-proof: {tool} is required")
+
+    subprocess.run(["cargo", "build", "--quiet", "--manifest-path", str(ROOT / "Cargo.toml"),
+                    "-p", "tuna-compositor"], check=True)
+    compositor_bin = ROOT / "target/debug/tuna-compositor"
+
+    runtime = Path(tempfile.mkdtemp(prefix="tuna-initial-setup-"))
+    os.chmod(runtime, 0o700)
+    state_path = out / "state.json"
+    processes = []
+    logs = []
+
+    def launch(command, name, env, **kwargs):
+        log = (out / f"{name}.log").open("w")
+        logs.append(log)
+        process = subprocess.Popen(command, env=env, stdout=kwargs.pop("stdout", log), stderr=log,
+                                   start_new_session=True, **kwargs)
+        processes.append(process)
+        return process
+
+    def state():
+        try:
+            return json.loads(state_path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    compositor = None
+
+    def wait_for(what, predicate, timeout=30):
+        deadline = time.monotonic() + timeout
+        while True:
+            if compositor is not None and compositor.poll() is not None:
+                raise GateFailure(f"the compositor exited with {compositor.returncode} while waiting for {what}")
+            value = predicate()
+            if value:
+                return value
+            if time.monotonic() > deadline:
+                raise GateFailure(f"timed out after {timeout}s: {what}")
+            time.sleep(0.2)
+
+    try:
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS")}
+        env.update(XDG_RUNTIME_DIR=str(runtime), GSETTINGS_BACKEND="memory", TUNA_XWAYLAND="0",
+                   TUNA_COMPOSITOR_STATE=str(state_path), GSK_RENDERER="cairo")
+        read_fd, write_fd = os.pipe()
+        launch(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+               "xvfb", env, pass_fds=(write_fd,))
+        os.close(write_fd)
+        with os.fdopen(read_fd) as stream:
+            env["DISPLAY"] = ":" + stream.readline().strip()
+        bus = subprocess.check_output(["dbus-daemon", "--session", "--fork", "--print-address=1",
+                                       "--print-pid=1"], env=env, text=True).splitlines()
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus[0]
+        bus_pid = int(bus[1])
+
+        socket = "tuna-initial-setup-proof"
+        compositor = launch([str(compositor_bin), "--backend", "winit", "--socket", socket,
+                             "--width", "1280", "--height", "800", "--initial-setup"], "compositor", env)
+        wid = wait_for("the nested compositor window",
+                       lambda: subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                                              capture_output=True, text=True).stdout.split()[:1], 60)[0]
+        wait_for("the compositor state", lambda: "layers" in state(), 60)
+        time.sleep(2)
+
+        children = subprocess.run(["pgrep", "-P", str(compositor.pid), "-l"], capture_output=True,
+                                  text=True).stdout.split()
+        shells = sorted(name for name in children if name in SHELL_CLIENTS or name.startswith("tuna-shell"))
+        if shells:
+            raise GateFailure(f"a supervised client runs: {shells}")
+        layers = [layer.get("namespace") for layer in state().get("layers", [])]
+        if layers:
+            raise GateFailure(f"layer surfaces mapped with no shell: {layers}")
+
+        probe_env = dict(env, WAYLAND_DISPLAY=socket, GDK_BACKEND="wayland")
+        probe = launch(["/usr/bin/python3", "-c", PROBE], "probe", probe_env, stdout=subprocess.PIPE, text=True)
+        if probe.stdout.readline().strip() != "ready":
+            raise GateFailure("the GTK probe window did not start; see probe.log")
+
+        def probe_window():
+            return next((w for w in state().get("windows", []) if w.get("app_id") == PROBE_APP), None)
+        window = wait_for("the probe window maps", probe_window)
+        wait_for("the probe window takes the focus", lambda: state().get("focused") == window["id"])
+
+        def keys(*combo):
+            subprocess.run(["xdotool", "key", "--window", wid, "--clearmodifiers", *combo], env=env, check=True)
+            time.sleep(1.5)
+
+        keys("super")
+        if state().get("overview_open"):
+            raise GateFailure("Super opened the overview")
+        subprocess.run(["xdotool", "mousemove", "--window", wid, "0", "0"], env=env, check=True)
+        time.sleep(1.5)
+        subprocess.run(["xdotool", "mousemove", "--window", wid, "640", "400"], env=env, check=True)
+        time.sleep(1)
+        if state().get("overview_open"):
+            raise GateFailure("the hot corner opened the overview")
+        keys("super+l")
+        final = state()
+        shutil.copy(state_path, out / "final-state.json")
+        if final.get("locked"):
+            raise GateFailure("Super+L locked the session")
+        if final.get("focused") != window["id"]:
+            raise GateFailure(f"the probe lost the focus to {final.get('focused')}")
+        record(True, "no supervised client and no layer surface; a GTK 4 window mapped and took the "
+                     "focus; Super, the hot corner and Super+L left the overview closed and the session unlocked")
+    except (GateFailure, subprocess.CalledProcessError) as error:
+        record(False, str(error))
+        return 1
+    finally:
+        for process in reversed(processes):
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, 15)
+                    process.wait(timeout=10)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    pass
+        if "bus_pid" in locals():
+            try:
+                os.kill(bus_pid, 15)
+            except ProcessLookupError:
+                pass
+        for log in logs:
+            log.close()
+        shutil.rmtree(runtime, ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -586,6 +586,11 @@ pub struct DrmBackend {
     layout_generation: u64,
     rollback_layout: Option<Vec<crate::display_config::OutputLayout>>,
     connectors_changed: bool,
+    /// The lid switches (by libinput sysname) that last reported the lid
+    /// closed. A switch re-added after a VT switch or suspend counts as
+    /// open until libinput reports its initial closed state, which it
+    /// does in the same dispatch.
+    closed_lids: Vec<String>,
     /// Mutter's privacy screen policy (#356).
     privacy: crate::privacy_screen::PrivacyScreens,
     /// A setting read that arrived off-seat, applied on activation.
@@ -908,6 +913,7 @@ impl DrmBackend {
             layout_generation: 0,
             rollback_layout: None,
             connectors_changed: false,
+            closed_lids: Vec::new(),
             privacy: Default::default(),
             privacy_read_pending: None,
             privacy_write: None,
@@ -1319,6 +1325,12 @@ impl DrmBackend {
         self.outputs
             .iter()
             .any(|out| out.awaiting_configuration_commit || out.mode_reverted)
+    }
+
+    /// Whether a laptop lid is closed (Mutter's `lid-is-closed`), from
+    /// libinput's lid switches.
+    pub fn lid_closed(&self) -> bool {
+        !self.closed_lids.is_empty()
     }
 
     pub fn take_connectors_changed(&mut self) -> bool {
@@ -1928,6 +1940,18 @@ impl DrmBackend {
                 inputs
             }
             InputEvent::DeviceAdded { device } => {
+                // A lid switch reports its initial state only when closed.
+                {
+                    use smithay::reexports::input::{
+                        event::switch::Switch as LibinputSwitch, DeviceCapability,
+                    };
+                    if device.has_capability(DeviceCapability::Switch)
+                        && device.switch_has_switch(LibinputSwitch::Lid) == Ok(true)
+                    {
+                        let name = device.sysname().to_owned();
+                        self.closed_lids.retain(|lid| *lid != name);
+                    }
+                }
                 // Mutter counts a two-finger touchpad before applying its settings.
                 self.devices.push(device);
                 let two_finger = self.two_finger_available();
@@ -2188,9 +2212,17 @@ impl DrmBackend {
         use smithay::reexports::input::DeviceCapability;
         let device = match event {
             InputEvent::SwitchToggle { event } => {
-                if SwitchToggleEvent::switch(event) == Some(Switch::TabletMode) {
-                    self.touch_mode.tablet_mode =
-                        SwitchToggleEvent::state(event) == SwitchState::On;
+                let on = SwitchToggleEvent::state(event) == SwitchState::On;
+                match SwitchToggleEvent::switch(event) {
+                    Some(Switch::TabletMode) => self.touch_mode.tablet_mode = on,
+                    Some(Switch::Lid) => {
+                        let name = Event::device(event).sysname().to_owned();
+                        self.closed_lids.retain(|lid| *lid != name);
+                        if on {
+                            self.closed_lids.push(name);
+                        }
+                    }
+                    _ => {}
                 }
                 None
             }

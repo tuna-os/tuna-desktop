@@ -622,6 +622,17 @@ impl Pointer {
             other => other,
         }
     }
+
+    /// GNOME's hover-click gesture mode shows the crosshair while the
+    /// pointer's direction is read (dwellClick.js sets
+    /// `Meta.Cursor.CROSSHAIR`), over whatever the client asked for.
+    pub fn gesture(self, gesture: bool) -> Self {
+        if gesture {
+            Self::Named(CursorIcon::Crosshair, "gesture")
+        } else {
+            self
+        }
+    }
 }
 
 /// The cursor elements of one output's frame, drawn above everything.
@@ -1939,6 +1950,21 @@ mod tests {
             Pointer::resolve(&CursorImageStatus::Hidden, None, true),
             Pointer::Hidden
         );
+    }
+
+    /// #1203: gesture mode shows the crosshair over any cursor, and
+    /// leaves the cursor alone otherwise.
+    #[test]
+    fn gesture_mode_shows_the_crosshair() {
+        let crosshair = Pointer::Named(CursorIcon::Crosshair, "gesture");
+        for shown in [
+            Pointer::Hidden,
+            Pointer::Named(CursorIcon::Text, "client"),
+            Pointer::Named(CursorIcon::Default, "default"),
+        ] {
+            assert_eq!(shown.clone().gesture(false), shown);
+            assert_eq!(shown.gesture(true), crosshair);
+        }
     }
 
     /// #1193, mutter 51 `meta_backend_get_cursor`: a pending startup

@@ -232,7 +232,17 @@ pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: &Rc<PromptK
         let control = control.clone();
         let keyboard = keyboard.clone();
         apps.connect_changed(None, move |apps, key| match key {
-            SCREEN_READER => reader(apps, &control),
+            // GLib's keyfile backend emits `changed` before it writes the
+            // file (gkeyfilesettingsbackend.c `write`). Starting Orca from
+            // inside the emission let it load the keyfile without the new
+            // value, then rewrite it while migrating its own settings,
+            // switching the screen reader straight back off. On idle the
+            // write has landed; dconf is unaffected either way.
+            SCREEN_READER => {
+                let apps = apps.clone();
+                let control = control.clone();
+                glib::idle_add_local_once(move || reader(&apps, &control));
+            }
             "screen-keyboard-enabled" => osk(apps, &keyboard),
             _ => {}
         });

@@ -344,6 +344,8 @@ pub struct Widgets {
     pub battery_summary: gtk::Label,
     /// The microphone: the panel's privacy indicator and the slider row.
     pub panel_mic: gtk::Image,
+    /// The panel's camera-in-use privacy indicator.
+    pub panel_camera: gtk::Image,
     pub mic: gtk::Scale,
     pub mic_mute: gtk::Button,
     pub mic_row: gtk::Box,
@@ -1106,6 +1108,7 @@ impl AudioUi {
         let recording = snapshot.recording && snapshot.source.is_some();
         w.mic_row.set_visible(recording);
         w.panel_mic.set_visible(recording);
+        w.panel_camera.set_visible(snapshot.camera_in_use);
         if let Some((percent, muted)) = snapshot.source {
             let icon = logic::mic_icon(percent, muted);
             w.panel_mic.set_icon_name(Some(icon));
@@ -1418,6 +1421,7 @@ fn audio(w: &Rc<Widgets>) {
     w.panel_volume.set_visible(false);
     w.mic_row.set_visible(false);
     w.panel_mic.set_visible(false);
+    w.panel_camera.set_visible(false);
     w.sound_arrow.set_visible(false);
     let ui = Rc::new(AudioUi {
         widgets: w.clone(),

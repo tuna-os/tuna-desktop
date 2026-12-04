@@ -3029,6 +3029,11 @@ impl WindowManager {
                         self.minimize(state, model);
                     }
                 }
+                X11ManagerEvent::Pong(id) => {
+                    if let Some(model) = self.x11_index.get(&id).copied() {
+                        self.x11_pong(model);
+                    }
+                }
                 X11ManagerEvent::Close(id) => {
                     if let Some(model) = self.x11_index.get(&id).copied() {
                         self.close_window(model);
@@ -9117,7 +9122,14 @@ impl TriggerState {
         outputs
             .filter(|(rect, _)| rect.size.w > 0 && rect.size.h > 0)
             .any(|(rect, primary)| {
-                primary && self.in_region(pointer, rect, ACTIVITIES_WIDTH_PX, ACTIVITIES_STRIP_PX)
+                // The hot corner sits above the button: a drag in it opens
+                // the overview there and is not a rest on the button, which
+                // would close what the corner just opened.
+                let corner = !self.hot_corner_off
+                    && self.in_region(pointer, rect, HOT_CORNER_PX, HOT_CORNER_PX);
+                primary
+                    && !corner
+                    && self.in_region(pointer, rect, ACTIVITIES_WIDTH_PX, ACTIVITIES_STRIP_PX)
             })
     }
 
@@ -9239,13 +9251,30 @@ impl WindowManager {
         let config = XkbConfig {
             layout: &settings.xkb_layout,
             variant: &settings.xkb_variant,
+            model: &settings.xkb_model,
             options: (!settings.xkb_options.is_empty()).then(|| settings.xkb_options.clone()),
             ..XkbConfig::default()
         };
         // Num Lock, Caps Lock and the active input source survive the new
         // keymap, as mutter keeps them; the shell's input-source manager
         // relies on the layout staying put (#346).
-        if let Err(e) = keyboard.set_xkb_config_keeping_locks(state, config) {
+        // A model the installed rules lack must not cost the user their
+        // layouts: retry with xkbcommon's default model.
+        let mut result = keyboard.set_xkb_config_keeping_locks(state, config.clone());
+        if result.is_err() && !settings.xkb_model.is_empty() {
+            eprintln!(
+                "tuna-compositor: keyboard model {} refused, using the default",
+                settings.xkb_model
+            );
+            result = keyboard.set_xkb_config_keeping_locks(
+                state,
+                XkbConfig {
+                    model: "",
+                    ..config
+                },
+            );
+        }
+        if let Err(e) = result {
             eprintln!(
                 "tuna-compositor: keymap {}({}) refused: {e:?}",
                 settings.xkb_layout, settings.xkb_variant

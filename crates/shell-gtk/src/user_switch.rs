@@ -102,6 +102,31 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
     allowed && can_switch(facts) && facts.has_multiple_users && !locked
 }
 
+/// The unlock dialog's other-user button (unlockDialog.js
+/// `_otherUserButton`): its accessible name and symbolic icon.
+pub const OTHER_USER_LABEL: &str = "Log in as another user";
+pub const OTHER_USER_ICON: &str = "system-users-symbolic";
+
+/// unlockDialog.js `_updateUserSwitchVisibility`: the user manager can
+/// switch, `org.gnome.desktop.screensaver user-switch-enabled` is on and
+/// `disable-user-switching` allows it (`allowed`). Unlike the power
+/// menu's row it needs neither several users nor an unlocked session.
+pub fn other_user_visible(allowed: bool, facts: &SeatFacts, user_switch_enabled: bool) -> bool {
+    allowed && can_switch(facts) && user_switch_enabled
+}
+
+/// `org.gnome.desktop.screensaver user-switch-enabled`, true (its
+/// default) when the schema or key is absent.
+pub fn screensaver_user_switch_enabled() -> bool {
+    const SCHEMA: &str = "org.gnome.desktop.screensaver";
+    const KEY: &str = "user-switch-enabled";
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY))
+        .map(|_| gio::Settings::new(SCHEMA).boolean(KEY))
+        .unwrap_or(true)
+}
+
 /// The logind session properties libgdm and accountsservice read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionProps {
@@ -676,6 +701,33 @@ mod tests {
         };
         assert!(!can_switch(&empty_seat));
         assert!(!switch_user_visible(true, &SeatFacts::default(), false));
+    }
+
+    #[test]
+    fn the_unlock_dialog_offers_another_user_when_the_seat_can_switch() {
+        // One user is enough, and the session is locked by definition.
+        let single_user = SeatFacts {
+            has_multiple_users: false,
+            ..switchable()
+        };
+        assert!(other_user_visible(true, &single_user, true));
+        assert!(
+            !other_user_visible(false, &single_user, true),
+            "disable-user-switching"
+        );
+        assert!(
+            !other_user_visible(true, &single_user, false),
+            "user-switch-enabled off"
+        );
+        let single_session_seat = SeatFacts {
+            can_multi_session: false,
+            ..switchable()
+        };
+        assert!(!other_user_visible(true, &single_session_seat, true));
+        assert!(
+            !other_user_visible(true, &SeatFacts::default(), true),
+            "not loaded"
+        );
     }
 
     #[test]

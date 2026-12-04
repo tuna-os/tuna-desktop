@@ -7,20 +7,19 @@ use std::{
     time::{Duration, Instant},
 };
 use tuna_shell_control::{
-    decode_frame, encode_frame, CommandKind, CommandStatus, InputSettings, Message, MotionLevel,
-    MotionPolicy, CURRENT_VERSION, MAX_FRAME_BYTES,
+    decode_frame, encode_frame, framing, CommandKind, CommandStatus, InputSettings, Message,
+    MotionLevel, MotionPolicy, CURRENT_VERSION,
 };
 
 fn receive(stream: &mut UnixStream) -> std::io::Result<Message> {
-    let mut prefix = [0; 4];
+    let mut prefix = [0; framing::PREFIX_LEN];
     stream.read_exact(&mut prefix)?;
-    let n = u32::from_le_bytes(prefix) as usize;
-    if n > MAX_FRAME_BYTES {
-        return Err(std::io::Error::other("oversize control frame"));
-    }
-    let mut frame = vec![0; n + 4];
-    frame[..4].copy_from_slice(&prefix);
-    stream.read_exact(&mut frame[4..])?;
+    let n = framing::body_len(&prefix)
+        .map_err(std::io::Error::other)?
+        .expect("a whole prefix declares a length");
+    let mut frame = vec![0; framing::PREFIX_LEN + n];
+    frame[..framing::PREFIX_LEN].copy_from_slice(&prefix);
+    stream.read_exact(&mut frame[framing::PREFIX_LEN..])?;
     decode_frame(&frame).map_err(std::io::Error::other)
 }
 fn command(stream: &mut UnixStream, replies: &mpsc::Receiver<Message>, id: u64, kind: CommandKind) {

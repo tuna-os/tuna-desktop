@@ -2226,7 +2226,7 @@ impl DragRig {
                     self.manager.focus(&mut self.comp.state, Some(id));
                     self.open(false);
                 }
-                DndAction::CloseOverview => self.open(false),
+                DndAction::CloseOverview | DndAction::ToggleClose => self.open(false),
             }
         }
     }
@@ -2402,6 +2402,12 @@ fn a_drag_resting_on_the_activities_button_opens_the_overview() {
     assert!(!rig.overview_open);
     assert_eq!(rig.poll(1_200 + wait), [DndAction::OpenOverview]);
     assert!(rig.overview_open);
+    // Resting on it again with the overview showing closes it (GNOME's
+    // handleDragOver toggles).
+    assert!(rig.drag_to((400.0, 400.0), 2_000).is_empty());
+    assert!(rig.drag_to((40.0, 10.0), 2_100).is_empty());
+    assert_eq!(rig.poll(2_100 + wait), [DndAction::ToggleClose]);
+    assert!(!rig.overview_open);
     // Leaving the button first cancels it.
     let mut rig = DragRig::new(false);
     rig.start();
@@ -2409,6 +2415,20 @@ fn a_drag_resting_on_the_activities_button_opens_the_overview() {
     rig.drag_to((400.0, 400.0), 100);
     assert!(rig.poll(10_000).is_empty());
     assert!(!rig.overview_open);
+}
+
+#[test]
+fn a_drag_resting_in_the_hot_corner_is_not_a_rest_on_the_button() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    // The corner sits above the button: it opens the overview, and the
+    // drag staying there must not then close it as a rest on the button.
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::Open);
+    rig.open(true);
+    assert!(rig.drag_to((2.0, 3.0), 0).is_empty());
+    assert_eq!(rig.dnd.deadline(), None);
+    assert!(rig.poll(10_000).is_empty());
+    assert!(rig.overview_open);
 }
 
 #[test]

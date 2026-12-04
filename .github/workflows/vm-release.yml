@@ -54,7 +54,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version: stable
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.4
       - name: Install native image and disk tools
@@ -101,7 +101,7 @@ jobs:
         with:
           name: vm-pristine-candidate
           path: ${{ runner.temp }}/vm-release
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.4
       # Sign the exact staged bytes once. These are not release assets yet.
@@ -210,7 +210,7 @@ jobs:
         with:
           pattern: vm-native-*
           path: ${{ runner.temp }}/vm-evidence-download
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.4
       - name: Install signed artifact inspection tools

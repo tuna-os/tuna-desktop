@@ -1,6 +1,7 @@
 # ADR 0006: The shell is drawn with GTK4 and libadwaita
 
-- Status: Decided (spike landed as `tuna-shell-gtk`; migration tracked per surface)
+- Status: Decided (spike landed as `tuna-shell-gtk`; migration tracked per surface);
+  amended 2026-11-20: the `tuna-shell-host` fallback shell is retired
 - Date: 2026-10-01
 - Owner: project
 - Dependent issues: #53 (decision), #54 overview, #55 panel and quick settings,
@@ -40,6 +41,26 @@ session and through the accessibility bus.
   all fixed with protocol tests: popups ignored (#88), no `wl_pointer.frame`
   (GTK4 dropped every click), scroll never delivered outside strip mode, and a
   top-strip rule that toggled the overview on any panel click.
+
+## Amendment 2026-11-20: no fallback shell
+
+The owner decided on #534 to retire the legacy painter instead of
+decomposing it. `tuna-shell-gtk` is the only shell. The `tuna-shell-host`
+binary and its hand-written painter (`crates/shell-host/src/panel.rs`) are
+removed, and the compositor resolver, packaging and proof lanes stop
+offering a fallback. Removal is tracked in #1261 and has these rules:
+
+- The toolkit-free modules of the `tuna-shell-host` crate (control client,
+  search, tiles, notifications, model, IBus bridge) stay while
+  `tuna-shell-gtk` and `tuna-ibus-bridge` use them; the IBus protocol
+  extraction is #751.
+- Every gate that runs only against the legacy shell gets an equivalent
+  gate on `tuna-shell-gtk` before the painter is deleted.
+- Parity-ledger rows that cite legacy-shell evidence are re-pointed at
+  `tuna-shell-gtk` evidence in the same change that removes the lane.
+
+Until that removal lands, the "Current installed-session default" note
+under Consequences still describes the code.
 
 ## Alternatives considered
 

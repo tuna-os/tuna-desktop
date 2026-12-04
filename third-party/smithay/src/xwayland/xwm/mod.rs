@@ -362,6 +362,12 @@ pub trait XwmHandler {
     fn unfullscreen_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
     }
+    /// A client answered [`X11Surface::ping`]: its `_NET_WM_PING` came
+    /// back to the root window with the ping's `timestamp` (Roost #1035,
+    /// Mutter's `meta_display_pong_for_serial`).
+    fn ping_reply(&mut self, xwm: XwmId, window: X11Surface, timestamp: u32) {
+        let _ = (xwm, window, timestamp);
+    }
     /// Window requests to be minimized.
     fn minimize_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
@@ -2649,6 +2655,18 @@ where
                             xwm.unpaired_surfaces.insert(serial, xsurface.window_id());
                             guard.wl_surface = None;
                         }
+                    }
+                }
+                // EWMH: a client answers `_NET_WM_PING` by sending the
+                // message back to the root window, its window in data[2].
+                x if x == xwm.atoms.WM_PROTOCOLS
+                    && msg.window == xwm.screen.root
+                    && msg.data.as_data32()[0] == xwm.atoms._NET_WM_PING =>
+                {
+                    let data = msg.data.as_data32();
+                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == data[2]).cloned() {
+                        drop(_guard);
+                        state.ping_reply(xwm_id, surface, data[1]);
                     }
                 }
                 x if x == xwm.atoms._XWAYLAND_MAY_GRAB_KEYBOARD => {

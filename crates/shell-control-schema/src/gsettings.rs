@@ -99,6 +99,9 @@ pub fn input_settings(all: &[Option<gio::Settings>], right_to_left: bool) -> Inp
             .map(|o| o.to_string())
             .collect::<Vec<_>>()
             .join(",");
+        if has(sources, "xkb-model") {
+            out.xkb_model = sources.string("xkb-model").to_string();
+        }
     }
     if let Some(kbd) = get(1) {
         out.repeat = kbd.boolean("repeat");

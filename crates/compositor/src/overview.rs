@@ -502,7 +502,7 @@ impl Tween {
 }
 
 /// Whether `preview` is a miniature in the thumbnails strip.
-fn in_thumbnail(layout: &OverviewLayout, preview: &Preview) -> bool {
+pub(crate) fn in_thumbnail(layout: &OverviewLayout, preview: &Preview) -> bool {
     let center = preview.rect.loc
         + Point::<i32, Logical>::from((preview.rect.size.w / 2, preview.rect.size.h / 2));
     layout.thumbnails.iter().any(|t| t.rect.contains(center))

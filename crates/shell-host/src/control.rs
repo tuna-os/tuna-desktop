@@ -40,9 +40,9 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tuna_shell_control::{
-    ActivationToken, CommandKind, CommandStatus, DecodeError, ErrorKind, Message, OutputInfo,
-    PadOsd, PadOsdEvent, PadOsdLabels, PadOsdTarget, SwitcherAction, WindowInfo, WorkspaceInfo,
-    CURRENT_VERSION, MAX_FRAME_BYTES,
+    framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Message, OutputInfo, PadOsd,
+    PadOsdEvent, PadOsdLabels, PadOsdTarget, SwitcherAction, WindowInfo, WorkspaceInfo,
+    CURRENT_VERSION,
 };
 
 /// Transport and protocol failures, shared with the compositor endpoint.
@@ -441,11 +441,7 @@ impl ControlClient {
     /// The socket does not report these as readable, so a caller that
     /// waits for readability drains them first.
     pub fn has_buffered_frame(&self) -> bool {
-        let Some(prefix) = self.read_buf.first_chunk::<4>() else {
-            return false;
-        };
-        let len = u32::from_le_bytes(*prefix) as usize;
-        len > MAX_FRAME_BYTES || self.read_buf.len() >= 4 + len
+        !matches!(framing::complete_frame_len(&self.read_buf), Ok(None))
     }
 
     /// Session-lock display value from the latest snapshot (false before
@@ -1578,21 +1574,12 @@ impl ControlClient {
     /// without waiting for more bytes.
     fn read_frame(&mut self) -> Result<Message, ControlError> {
         loop {
-            if self.read_buf.len() >= 4 {
-                let mut prefix = [0u8; 4];
-                prefix.copy_from_slice(&self.read_buf[..4]);
-                let len = u32::from_le_bytes(prefix) as usize;
-                if len > MAX_FRAME_BYTES {
-                    return Err(ControlError::Decode(DecodeError::Oversize {
-                        len,
-                        max: MAX_FRAME_BYTES,
-                    }));
-                }
-                if self.read_buf.len() >= 4 + len {
-                    let msg = tuna_shell_control::decode_frame(&self.read_buf[..4 + len])?;
-                    self.read_buf.drain(..4 + len);
-                    return Ok(msg);
-                }
+            if let Some(total) = framing::complete_frame_len(&self.read_buf)
+                .map_err(|e| ControlError::Decode(e.into()))?
+            {
+                let msg = tuna_shell_control::decode_frame(&self.read_buf[..total])?;
+                self.read_buf.drain(..total);
+                return Ok(msg);
             }
             let mut chunk = [0u8; 8192];
             match self.stream.read(&mut chunk) {
@@ -1810,7 +1797,9 @@ fn apply_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_control::{decode_frame, encode_frame, ProtocolVersion, WindowId, WorkspaceId};
+    use tuna_shell_control::{
+        decode_frame, encode_frame, DecodeError, ProtocolVersion, WindowId, WorkspaceId,
+    };
 
     fn pair() -> (ControlClient, UnixStream) {
         let (ours, peer) = UnixStream::pair().expect("socketpair");
@@ -1820,9 +1809,11 @@ mod tests {
 
     /// Blocking one-frame read for the in-test fake server.
     fn server_read(peer: &mut UnixStream) -> Message {
-        let mut prefix = [0u8; 4];
+        let mut prefix = [0u8; framing::PREFIX_LEN];
         peer.read_exact(&mut prefix).expect("server prefix");
-        let len = u32::from_le_bytes(prefix) as usize;
+        let len = framing::body_len(&prefix)
+            .expect("server prefix within cap")
+            .expect("whole prefix");
         let mut body = vec![0u8; len];
         peer.read_exact(&mut body).expect("server body");
         let mut frame = prefix.to_vec();

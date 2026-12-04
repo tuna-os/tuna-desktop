@@ -110,6 +110,11 @@ install -Dm0644 share/systemd/user/tuna-greeter.service \
     "$STAGE/usr/lib/systemd/user/tuna-greeter.service"
 install -Dm0644 share/greeter/gnome-login.session.conf \
     "$STAGE/usr/share/tuna-desktop/greeter/gnome-login.session.conf"
+# GNOME Initial Setup without GNOME Shell (#1430), inactive the same way.
+install -Dm0644 share/systemd/user/tuna-initial-setup.service \
+    "$STAGE/usr/lib/systemd/user/tuna-initial-setup.service"
+install -Dm0644 share/initial-setup/gnome-initial-setup.conf \
+    "$STAGE/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf"
 install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal \
     "$STAGE/usr/share/xdg-desktop-portal/portals/tuna.portal"
 install -Dm0644 packaging/marlin/tuna-portals.conf \

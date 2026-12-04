@@ -116,7 +116,14 @@ keyboard enter) is sent enter at once, that instance alone, as
 meta_wayland_text_input_create_new_resource does. Input-method
 deactivation stays gated on an instance, and text-input requests without
 an input method are still discarded by Smithay (Roost tracks them itself
-before Smithay dispatches them). The isolated diff is retained in
+before Smithay dispatches them). Issue #1288 additionally changes
+src/wayland/input_method/mod.rs: upstream replays text-input enter to the
+focused field when an input method binds, because enter was withheld until
+then. With enter now sent on every keyboard enter, that replay was a second
+enter without a leave; it is now a balanced leave and enter, so a field
+whose enable was discarded before the input method existed still enables
+for it (the IBus bridge starting or restarting while a field is focused).
+The isolated diff is retained in
 TEXT-INPUT-FOCUS-API-PATCH.diff; the pinned version stays 0.7.0.
 
 Issue #349's IBus OSK route additionally changes
@@ -888,3 +895,14 @@ ring. Covered by cargo:x11_edge_constraints_are_gtks_bits_for_each_layout
 and scripts/tuna-gtk-shell-proof's G-SCROLL-X11. The isolated diff is
 retained in X11-EDGE-CONSTRAINTS-API-PATCH.diff; the pinned version stays
 0.7.0.
+
+Issue #1035 additionally changes src/xwayland/xwm/mod.rs and surface.rs so
+X11 windows take part in Mutter's alive checks. `WM_PROTOCOLS` now records
+`_NET_WM_PING`; the additive `X11Surface::supports_ping` and
+`X11Surface::ping(timestamp)` send the EWMH ping (Mutter's
+`meta_window_x11_ping`), and a reply arriving on the root window reaches
+the new `XwmHandler::ping_reply` (default no-op), as
+`meta_display_pong_for_serial`. The additive `X11Surface::kill_client`
+issues `XKillClient` for Force Quit when the client's pid is unknown
+(`meta_window_x11_kill`). Existing APIs are unchanged. The isolated diff is
+retained in X11-PING-API-PATCH.diff; the pinned version stays 0.7.0.

@@ -392,6 +392,12 @@ class GuestAgent:
                 self._connect(min(deadline, time.monotonic() + attempt))
             except TimeoutError:
                 continue
+            except BlockingIOError:
+                # A full chardev listen backlog (EAGAIN) is transient: QEMU has
+                # not accepted the earlier reopened connections yet. Back off
+                # briefly and reopen instead of failing the whole resync.
+                time.sleep(max(0, min(.05, deadline - time.monotonic())))
+                continue
             return connections
         self._poison()
         raise TimeoutError(f"guest-agent wake resynchronization: no guest-sync reply on "

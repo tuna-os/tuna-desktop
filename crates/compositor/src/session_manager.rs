@@ -31,22 +31,28 @@
 //! caller's bus name vanishes) and `gsm-systemd.c` (the logind session's
 //! `Active`; `PowerOff(true)`/`Reboot(true)`;
 //! `SuspendWithFlags(SD_LOGIND_SKIP_INHIBITORS)`). gnome-session asks its
-//! registered clients before the dialog (QueryEndSession); Tuna has no
-//! client registration, so the logout inhibitors held here are the whole
-//! answer. `RestoreSupported` is false, as gnome-session 51 sets it ("For
+//! registered clients before the dialog (QueryEndSession): `RegisterClient`
+//! exports `/org/gnome/SessionManager/Client<N>` (`Client` and
+//! `ClientPrivate`), the manager sends the registering caller
+//! `QueryEndSession(flags)` and waits up to one second for its
+//! `EndSessionResponse(is_ok, reason)`; a refusal joins the dialog's
+//! inhibitor list (`Inhibitor.GetClientId` names the client), then the
+//! confirmed end sends `EndSession`, a cancelled one `CancelEndSession`. `RestoreSupported` is false, as gnome-session 51 sets it ("For
 //! GNOME 50, we've disabled the save/restore feature",
 //! `_gsm_manager_set_active_session`): GNOME Settings then hides its
 //! "Reopen Windows After Login" switch, and window restoration is what
 //! clients opt into through `xdg_session_manager_v1`
-//! ([`crate::xdg_session`]). Not provided: client registration, presence,
+//! ([`crate::xdg_session`]). Not provided: client `Stop`/`QueryInteraction` choreography, presence,
 //! the weak logind inhibitors gnome-session takes for the logout and
 //! suspend flags, and the `RegisterRestore` family that only a session
 //! supporting restore is asked.
 
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures_lite::StreamExt;
 
@@ -56,6 +62,13 @@ use zbus::{interface, ObjectServer};
 pub const NAME: &str = "org.gnome.SessionManager";
 pub const PATH: &str = "/org/gnome/SessionManager";
 const INHIBITOR_PREFIX: &str = "/org/gnome/SessionManager/Inhibitor";
+const CLIENT_PREFIX: &str = "/org/gnome/SessionManager/Client";
+const CLIENT_PRIVATE_IFACE: &str = "org.gnome.SessionManager.ClientPrivate";
+/// How long a registered client has to answer `QueryEndSession`; one
+/// that stays silent does not object.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
+/// `GsmClientEndSessionFlag`: the forceful bit.
+const END_FLAG_FORCEFUL: u32 = 1;
 
 /// `GsmInhibitorFlag` (gnome-session 51 `gsm-inhibitor-flag.h`).
 pub const FLAG_LOGOUT: u32 = 1 << 0;
@@ -76,10 +89,23 @@ pub struct Inhibitor {
     pub bus_name: String,
 }
 
+/// A client registered through `RegisterClient` (`gsm-dbus-client.c`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    pub path: String,
+    pub app_id: String,
+    pub startup_id: String,
+    /// Unique name of the registering caller; QueryEndSession goes to it
+    /// and the client goes when it leaves the bus.
+    pub bus_name: String,
+}
+
 /// The inhibitor store, without D-Bus.
 #[derive(Debug)]
 pub struct Registry {
     inhibitors: Vec<Inhibitor>,
+    clients: Vec<Client>,
+    next_client: u32,
     /// `inhibitor_serial` in `gsm-inhibitor.c`: starts at 1, back to 1
     /// when it would turn negative as a signed 32-bit integer.
     next_serial: u32,
@@ -90,6 +116,8 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             inhibitors: Vec::new(),
+            clients: Vec::new(),
+            next_client: 1,
             next_serial: 1,
             seed: std::collections::hash_map::RandomState::new()
                 .build_hasher()
@@ -114,14 +142,8 @@ impl Registry {
         if flags == 0 {
             return Err("Invalid inhibit flags");
         }
-        let serial = self.next_serial;
-        self.next_serial = if serial >= i32::MAX as u32 {
-            1
-        } else {
-            serial + 1
-        };
         let inhibitor = Inhibitor {
-            path: format!("{INHIBITOR_PREFIX}{serial}"),
+            path: self.next_inhibitor_path(),
             cookie: self.unique_cookie(),
             app_id: app_id.to_owned(),
             reason: reason.to_owned(),
@@ -130,6 +152,75 @@ impl Registry {
         };
         self.inhibitors.push(inhibitor.clone());
         Ok(inhibitor)
+    }
+
+    fn next_inhibitor_path(&mut self) -> String {
+        let serial = self.next_serial;
+        self.next_serial = if serial >= i32::MAX as u32 {
+            1
+        } else {
+            serial + 1
+        };
+        format!("{INHIBITOR_PREFIX}{serial}")
+    }
+
+    /// A registered client's refusal of the end of the session, shown in
+    /// the dialog like an inhibitor (gnome-session turns the objection
+    /// of `EndSessionResponse(false, reason)` into one). It is not held:
+    /// it lasts for the one request.
+    pub fn objection(&mut self, client: &Client, reason: &str) -> Inhibitor {
+        Inhibitor {
+            path: self.next_inhibitor_path(),
+            cookie: 0,
+            app_id: client.app_id.clone(),
+            reason: reason.to_owned(),
+            flags: FLAG_LOGOUT,
+            bus_name: client.bus_name.clone(),
+        }
+    }
+
+    /// `gsm_manager_register_client`: a client path `Client<N>`; an
+    /// empty startup id is generated.
+    pub fn register_client(&mut self, app_id: &str, startup_id: &str, bus_name: &str) -> Client {
+        let serial = self.next_client;
+        self.next_client = if serial >= i32::MAX as u32 {
+            1
+        } else {
+            serial + 1
+        };
+        let client = Client {
+            path: format!("{CLIENT_PREFIX}{serial}"),
+            app_id: app_id.to_owned(),
+            startup_id: if startup_id.is_empty() {
+                format!("tuna-{serial}")
+            } else {
+                startup_id.to_owned()
+            },
+            bus_name: bus_name.to_owned(),
+        };
+        self.clients.push(client.clone());
+        client
+    }
+
+    /// `gsm_manager_unregister_client`: only the registering caller.
+    pub fn unregister_client(&mut self, path: &str, bus_name: &str) -> Option<Client> {
+        let at = self
+            .clients
+            .iter()
+            .position(|c| c.path == path && c.bus_name == bus_name)?;
+        Some(self.clients.remove(at))
+    }
+
+    pub fn clients(&self) -> Vec<Client> {
+        self.clients.clone()
+    }
+
+    fn vanished_clients(&mut self, bus_name: &str) -> Vec<Client> {
+        let (gone, kept) = std::mem::take(&mut self.clients)
+            .into_iter()
+            .partition(|c| c.bus_name == bus_name);
+        self.clients = kept;
+        gone
     }
 
     /// `_generate_unique_cookie`: random in `[1, G_MAXINT32)`, never one
@@ -178,6 +269,7 @@ impl Registry {
 
     fn holds(&self, bus_name: &str) -> bool {
         self.inhibitors.iter().any(|i| i.bus_name == bus_name)
+            || self.clients.iter().any(|c| c.bus_name == bus_name)
     }
 }
 
@@ -240,7 +332,11 @@ struct Manager {
     /// Serial of the latest dialog opened: the shell shows one dialog,
     /// so a newer `Open` supersedes an older request still waiting.
     dialogs: Arc<AtomicU64>,
+    /// `EndSessionResponse`s of the registered clients, by client path.
+    answers: Answers,
 }
+
+type Answers = Arc<Mutex<HashMap<String, (bool, String)>>>;
 
 /// Reads the end-session policy: `(locked_down, logout_prompt)`.
 type Policy = Arc<dyn Fn() -> (bool, bool) + Send + Sync>;
@@ -274,6 +370,94 @@ impl Manager {
         self.share.publish(registry.inhibited_actions())
     }
 
+    fn clients_handle(&self, conn: zbus::Connection) -> ClientsHandle {
+        ClientsHandle {
+            conn,
+            registry: self.registry.clone(),
+        }
+    }
+
+    async fn notify_clients(&self, conn: &zbus::Connection, signal: &'static str, flags: u32) {
+        self.clients_handle(conn.clone())
+            .notify(signal, flags)
+            .await;
+    }
+
+    async fn finish_query(
+        &self,
+        conn: &zbus::Connection,
+        objections: &[Inhibitor],
+        confirmed: bool,
+        flags: u32,
+    ) {
+        self.clients_handle(conn.clone())
+            .finish(objections, confirmed, flags)
+            .await;
+    }
+
+    /// gnome-session's QueryEndSession round: every registered client is
+    /// sent `QueryEndSession(flags)`; the ones that answer
+    /// `EndSessionResponse(false, reason)` within [`QUERY_TIMEOUT`] object.
+    /// Each objection is exported as an inhibitor for the dialog.
+    async fn query_end_session(&self, conn: &zbus::Connection, flags: u32) -> Vec<Inhibitor> {
+        let clients = self
+            .registry
+            .lock()
+            .map(|r| r.clients())
+            .unwrap_or_default();
+        if clients.is_empty() {
+            return Vec::new();
+        }
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.clear();
+        }
+        for client in &clients {
+            let _ = conn
+                .emit_signal(
+                    Some(client.bus_name.as_str()),
+                    client.path.as_str(),
+                    CLIENT_PRIVATE_IFACE,
+                    "QueryEndSession",
+                    &(flags,),
+                )
+                .await;
+        }
+        let deadline = Instant::now() + QUERY_TIMEOUT;
+        loop {
+            let done = self
+                .answers
+                .lock()
+                .map(|a| clients.iter().all(|c| a.contains_key(&c.path)))
+                .unwrap_or(true);
+            if done || Instant::now() >= deadline {
+                break;
+            }
+            async_io::Timer::after(Duration::from_millis(10)).await;
+        }
+        let answers = self.answers.lock().map(|a| a.clone()).unwrap_or_default();
+        let mut objections = Vec::new();
+        for client in &clients {
+            let Some((false, reason)) = answers.get(&client.path) else {
+                continue;
+            };
+            let objection = {
+                let Ok(mut registry) = self.registry.lock() else {
+                    continue;
+                };
+                registry.objection(client, reason)
+            };
+            let _ = conn
+                .object_server()
+                .at(
+                    objection.path.as_str(),
+                    InhibitorNode(objection.clone(), Some(client.path.clone())),
+                )
+                .await;
+            objections.push(objection);
+        }
+        objections
+    }
+
     /// `Shutdown`, `Reboot` and `Logout`: gnome-session 51
     /// `gsm_manager_shutdown`, `_reboot`, `_logout` then
     /// `end_session_or_show_shell_dialog`; the shell's confirmation is
@@ -285,7 +469,7 @@ impl Manager {
         kind: EndSession,
         mode: u32,
     ) -> Result<(), EndSessionError> {
-        let (logout_inhibited, inhibitors) = self
+        let (logout_inhibited, mut inhibitors) = self
             .registry
             .lock()
             .map(|r| (r.is_inhibited(FLAG_LOGOUT), r.paths()))
@@ -294,27 +478,54 @@ impl Manager {
         let (locked_down, prompt) = off_executor(move || policy())
             .await
             .unwrap_or((false, true));
-        let route = route(mode, locked_down, prompt, logout_inhibited)?;
+        let mut route = route(mode, locked_down, prompt, logout_inhibited)?;
+        // A forced logout never asks; otherwise each registered client is
+        // asked first, and an objection shows the dialog.
+        let flags = if mode == LOGOUT_MODE_FORCE {
+            END_FLAG_FORCEFUL
+        } else {
+            0
+        };
+        let objections = if mode == LOGOUT_MODE_FORCE {
+            Vec::new()
+        } else {
+            self.query_end_session(conn, flags).await
+        };
+        if !objections.is_empty() {
+            route = Route::Dialog;
+            inhibitors.extend(objections.iter().map(|o| o.path.clone()));
+        }
         eprintln!("tuna-compositor: session manager: {kind:?} (mode {mode}) -> {route:?}");
         // The nested preview's logind session is the host's: there the
         // session only ends through the dialog.
         if route == Route::Now && logind_session_is_ours() {
             let perform = self.perform.clone();
+            self.notify_clients(conn, "EndSession", flags).await;
             off_executor(move || perform(Act::End(kind))).await;
             return Ok(());
         }
         let serial = self.dialogs.fetch_add(1, Ordering::AcqRel) + 1;
-        let pending = open_dialog(conn, kind, inhibitors).await?;
+        let pending = match open_dialog(conn, kind, inhibitors).await {
+            Ok(pending) => pending,
+            Err(e) => {
+                self.finish_query(conn, &objections, false, flags).await;
+                return Err(e);
+            }
+        };
         let latest = self.dialogs.clone();
         let perform = self.perform.clone();
+        let this = self.clients_handle(conn.clone());
         let answered = async move {
             let confirmed = pending.answer().await;
-            if latest.load(Ordering::Acquire) != serial {
+            let confirmed = if latest.load(Ordering::Acquire) != serial {
                 eprintln!(
                     "tuna-compositor: session manager: {kind:?} superseded by a newer dialog"
                 );
-                return Err(EndSessionError::Cancelled);
-            }
+                None
+            } else {
+                confirmed
+            };
+            this.finish(&objections, confirmed.is_some(), flags).await;
             let Some(confirmed) = confirmed else {
                 eprintln!("tuna-compositor: session manager: {kind:?} cancelled");
                 return Err(EndSessionError::Cancelled);
@@ -363,7 +574,9 @@ impl Manager {
         };
         let path = inhibitor.path.clone();
         let cookie = inhibitor.cookie;
-        let _ = server.at(path.as_str(), InhibitorNode(inhibitor)).await;
+        let _ = server
+            .at(path.as_str(), InhibitorNode(inhibitor, None))
+            .await;
         if let Ok(path) = zbus::ObjectPath::try_from(path.as_str()) {
             let _ = Manager::inhibitor_added(&emitter, path).await;
         }
@@ -394,6 +607,70 @@ impl Manager {
             let _ = self.inhibited_actions_changed(&emitter).await;
         }
         Ok(())
+    }
+
+    /// `gsm_manager_register_client`: the caller gets a client object
+    /// and is asked `QueryEndSession` before the end of the session.
+    async fn register_client(
+        &self,
+        app_id: &str,
+        startup_id: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<zbus::OwnedObjectPath, ManagerError> {
+        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
+        let client = self
+            .registry
+            .lock()
+            .map_err(|_| ManagerError::GeneralError("client store unavailable".into()))?
+            .register_client(app_id, startup_id, &sender);
+        let path = client.path.clone();
+        let _ = server.at(path.as_str(), ClientNode(client.clone())).await;
+        let _ = server
+            .at(
+                path.as_str(),
+                ClientPrivateNode {
+                    client,
+                    answers: self.answers.clone(),
+                },
+            )
+            .await;
+        if let Ok(added) = zbus::ObjectPath::try_from(path.as_str()) {
+            let _ = Manager::client_added(&emitter, added).await;
+        }
+        zbus::OwnedObjectPath::try_from(path)
+            .map_err(|_| ManagerError::GeneralError("bad client path".into()))
+    }
+
+    async fn unregister_client(
+        &self,
+        client_id: zbus::ObjectPath<'_>,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), ManagerError> {
+        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
+        let gone = self
+            .registry
+            .lock()
+            .map_err(|_| ManagerError::GeneralError("client store unavailable".into()))?
+            .unregister_client(client_id.as_str(), &sender)
+            .ok_or_else(|| {
+                ManagerError::GeneralError("Unable to unregister client: not registered".into())
+            })?;
+        retire_clients(server, &emitter, &[gone]).await;
+        Ok(())
+    }
+
+    fn get_clients(&self) -> Vec<zbus::OwnedObjectPath> {
+        self.registry
+            .lock()
+            .map(|r| r.clients())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| zbus::OwnedObjectPath::try_from(c.path).ok())
+            .collect()
     }
 
     fn is_inhibited(&self, flags: u32) -> bool {
@@ -469,6 +746,18 @@ impl Manager {
     }
 
     #[zbus(signal)]
+    async fn client_added(
+        emitter: &SignalEmitter<'_>,
+        id: zbus::ObjectPath<'_>,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn client_removed(
+        emitter: &SignalEmitter<'_>,
+        id: zbus::ObjectPath<'_>,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn inhibitor_added(
         emitter: &SignalEmitter<'_>,
         id: zbus::ObjectPath<'_>,
@@ -479,6 +768,19 @@ impl Manager {
         emitter: &SignalEmitter<'_>,
         id: zbus::ObjectPath<'_>,
     ) -> zbus::Result<()>;
+}
+
+/// Unexport departed clients and announce their removal.
+async fn retire_clients(server: &ObjectServer, emitter: &SignalEmitter<'_>, gone: &[Client]) {
+    for client in gone {
+        let _ = server.remove::<ClientNode, _>(client.path.as_str()).await;
+        let _ = server
+            .remove::<ClientPrivateNode, _>(client.path.as_str())
+            .await;
+        if let Ok(path) = zbus::ObjectPath::try_from(client.path.as_str()) {
+            let _ = Manager::client_removed(emitter, path).await;
+        }
+    }
 }
 
 /// Unexport released inhibitors and announce their removal.
@@ -817,7 +1119,131 @@ async fn open_dialog(
     })
 }
 
-struct InhibitorNode(Inhibitor);
+/// What the end of a request tells the registered clients, outside the
+/// manager's lock.
+struct ClientsHandle {
+    conn: zbus::Connection,
+    registry: Arc<Mutex<Registry>>,
+}
+
+impl ClientsHandle {
+    async fn notify(&self, signal: &'static str, flags: u32) {
+        let clients = self
+            .registry
+            .lock()
+            .map(|r| r.clients())
+            .unwrap_or_default();
+        for client in clients {
+            let _ = match signal {
+                "CancelEndSession" => {
+                    self.conn
+                        .emit_signal(
+                            Some(client.bus_name.as_str()),
+                            client.path.as_str(),
+                            CLIENT_PRIVATE_IFACE,
+                            signal,
+                            &(),
+                        )
+                        .await
+                }
+                _ => {
+                    self.conn
+                        .emit_signal(
+                            Some(client.bus_name.as_str()),
+                            client.path.as_str(),
+                            CLIENT_PRIVATE_IFACE,
+                            signal,
+                            &(flags,),
+                        )
+                        .await
+                }
+            };
+        }
+    }
+
+    /// The request is over: unexport the objections and tell the clients
+    /// `EndSession(flags)` (confirmed) or `CancelEndSession`.
+    async fn finish(&self, objections: &[Inhibitor], confirmed: bool, flags: u32) {
+        for objection in objections {
+            let _ = self
+                .conn
+                .object_server()
+                .remove::<InhibitorNode, _>(objection.path.as_str())
+                .await;
+        }
+        let signal = if confirmed {
+            "EndSession"
+        } else {
+            "CancelEndSession"
+        };
+        self.notify(signal, flags).await;
+    }
+}
+
+/// `org.gnome.SessionManager.Client` of one registered client.
+struct ClientNode(Client);
+
+#[interface(name = "org.gnome.SessionManager.Client")]
+impl ClientNode {
+    fn get_app_id(&self) -> String {
+        self.0.app_id.clone()
+    }
+
+    fn get_startup_id(&self) -> String {
+        self.0.startup_id.clone()
+    }
+
+    /// `GSM_CLIENT_RESTART_NEVER`: Tuna restarts nothing.
+    fn get_restart_style_hint(&self) -> u32 {
+        0
+    }
+
+    fn get_status(&self) -> u32 {
+        0
+    }
+}
+
+/// `org.gnome.SessionManager.ClientPrivate`: the registering caller's
+/// answer to `QueryEndSession`.
+struct ClientPrivateNode {
+    client: Client,
+    answers: Answers,
+}
+
+// The signals are sent by name, to the registering caller only; the
+// declarations publish them in the introspection data.
+#[interface(name = "org.gnome.SessionManager.ClientPrivate")]
+impl ClientPrivateNode {
+    /// `EndSessionResponse(is_ok, reason)`; only the registering caller
+    /// may answer for its client.
+    fn end_session_response(
+        &self,
+        is_ok: bool,
+        reason: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> Result<(), ManagerError> {
+        if header.sender().map(|s| s.as_str()) != Some(self.client.bus_name.as_str()) {
+            return Err(ManagerError::GeneralError(
+                "Only the registering caller may answer for its client".into(),
+            ));
+        }
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.insert(self.client.path.clone(), (is_ok, reason.to_owned()));
+        }
+        Ok(())
+    }
+
+    #[zbus(signal)]
+    async fn query_end_session(emitter: &SignalEmitter<'_>, flags: u32) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn end_session(emitter: &SignalEmitter<'_>, flags: u32) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn cancel_end_session(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+struct InhibitorNode(Inhibitor, Option<String>);
 
 #[interface(name = "org.gnome.SessionManager.Inhibitor")]
 impl InhibitorNode {
@@ -826,7 +1252,10 @@ impl InhibitorNode {
     }
 
     fn get_client_id(&self) -> Result<zbus::OwnedObjectPath, InhibitorError> {
-        Err(InhibitorError::NotSet("Value is not set".into()))
+        self.1
+            .as_deref()
+            .and_then(|p| zbus::OwnedObjectPath::try_from(p).ok())
+            .ok_or_else(|| InhibitorError::NotSet("Value is not set".into()))
     }
 
     fn get_reason(&self) -> String {
@@ -886,6 +1315,7 @@ fn serve_with(
                     policy,
                     perform,
                     dialogs: Arc::default(),
+                    answers: Arc::default(),
                 },
             )
             .await?;
@@ -908,7 +1338,7 @@ fn serve_with(
                     if !new.is_empty() || !name.starts_with(':') {
                         continue;
                     }
-                    let (gone, changed) = {
+                    let (gone, gone_clients, changed) = {
                         let Ok(mut registry) = registry.lock() else {
                             return;
                         };
@@ -916,7 +1346,12 @@ fn serve_with(
                             continue;
                         }
                         let gone = registry.vanished(&name);
-                        (gone, share.publish(registry.inhibited_actions()))
+                        let gone_clients = registry.vanished_clients(&name);
+                        (
+                            gone,
+                            gone_clients,
+                            share.publish(registry.inhibited_actions()),
+                        )
                     };
                     let Ok(manager) = conn.object_server().interface::<_, Manager>(PATH).await
                     else {
@@ -924,6 +1359,7 @@ fn serve_with(
                     };
                     let emitter = manager.signal_emitter().clone();
                     retire(conn.object_server(), &emitter, &gone).await;
+                    retire_clients(conn.object_server(), &emitter, &gone_clients).await;
                     if changed {
                         let _ = manager
                             .get()
@@ -1112,6 +1548,24 @@ mod tests {
         assert!(served.publish(0));
         assert!(!share.idle_inhibited());
         assert_eq!(woken(&mut loop_), 1, "its release does");
+    }
+
+    #[test]
+    fn clients_register_unregister_and_leave_with_their_bus_name() {
+        let mut registry = Registry::default();
+        let a = registry.register_client("org.example.A", "", ":1.1");
+        let b = registry.register_client("org.example.B", "startup", ":1.2");
+        assert_eq!(a.path, format!("{CLIENT_PREFIX}1"));
+        assert_eq!(b.path, format!("{CLIENT_PREFIX}2"));
+        assert!(!a.startup_id.is_empty());
+        assert_eq!(b.startup_id, "startup");
+        assert!(registry.holds(":1.1"));
+        // Only the registering caller unregisters.
+        assert!(registry.unregister_client(&a.path, ":1.2").is_none());
+        assert_eq!(registry.unregister_client(&a.path, ":1.1"), Some(a));
+        assert_eq!(registry.vanished_clients(":1.2"), vec![b]);
+        assert!(registry.clients().is_empty());
+        assert!(!registry.holds(":1.2"));
     }
 
     #[test]
@@ -1526,6 +1980,111 @@ mod tests {
         answer(&shell, "ConfirmedLogout");
         wait_until("the logout", || performed.lock().unwrap().len() == 4);
         assert_eq!(performed.lock().unwrap()[3], Act::End(EndSession::Logout));
+    }
+
+    #[test]
+    fn registered_clients_are_asked_before_the_dialog_and_may_object() {
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let (perform, performed) = recorder();
+        let policy: Policy = Arc::new(|| (false, true));
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let _watcher =
+            serve_with(&service, registry, Share::default(), true, policy, perform).unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+        let (shell, opened) = fake_shell(&bus);
+
+        // An editor registers and answers QueryEndSession from its own
+        // connection, objecting while `objects` is set.
+        let client = bus.connect();
+        let manager = proxy(&client, PATH, "org.gnome.SessionManager");
+        let id: zbus::OwnedObjectPath =
+            zbus::block_on(manager.call("RegisterClient", &("org.example.Editor", ""))).unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let objects = Arc::new(AtomicBool::new(true));
+        {
+            let (client, seen, objects, id) = (
+                client.clone(),
+                seen.clone(),
+                objects.clone(),
+                id.to_string(),
+            );
+            std::thread::spawn(move || {
+                zbus::block_on(async {
+                    let mut stream = zbus::MessageStream::from(&client);
+                    while let Some(Ok(message)) = stream.next().await {
+                        let header = message.header();
+                        if header.interface().map(|i| i.as_str()) != Some(CLIENT_PRIVATE_IFACE) {
+                            continue;
+                        }
+                        let Some(member) = header.member().map(|m| m.to_string()) else {
+                            continue;
+                        };
+                        seen.lock().unwrap().push(member.clone());
+                        if member == "QueryEndSession" {
+                            let ok = !objects.load(Ordering::Acquire);
+                            let private = proxy(&client, &id, CLIENT_PRIVATE_IFACE);
+                            let _ = private
+                                .call::<_, _, ()>(
+                                    "EndSessionResponse",
+                                    &(ok, if ok { "" } else { "Unsaved document" }),
+                                )
+                                .await;
+                        }
+                    }
+                });
+            });
+        }
+
+        // Restart…: the objection reaches the dialog as an inhibitor
+        // naming the client; Cancel tells the client.
+        let reboot = call_in_thread(&bus, "Reboot", None);
+        wait_until("Reboot's dialog", || opened.lock().unwrap().len() == 1);
+        let listed = opened.lock().unwrap()[0].3.clone();
+        assert_eq!(listed.len(), 1);
+        let objection = proxy(&shell, &listed[0], "org.gnome.SessionManager.Inhibitor");
+        let reason: String = zbus::block_on(objection.call("GetReason", &())).unwrap();
+        let app: String = zbus::block_on(objection.call("GetAppId", &())).unwrap();
+        let from: zbus::OwnedObjectPath =
+            zbus::block_on(objection.call("GetClientId", &())).unwrap();
+        assert_eq!(
+            (reason.as_str(), app.as_str(), from.as_str()),
+            ("Unsaved document", "org.example.Editor", id.as_str())
+        );
+        answer(&shell, "Canceled");
+        assert_eq!(error_name(reboot.join().unwrap()), CANCELLED);
+        wait_until("CancelEndSession", || {
+            seen.lock().unwrap().iter().any(|m| m == "CancelEndSession")
+        });
+        assert!(zbus::block_on(objection.call::<_, _, String>("GetReason", &())).is_err());
+        assert!(performed.lock().unwrap().is_empty());
+
+        // A client that agrees adds nothing to the dialog, and the
+        // confirmed end reaches it as EndSession.
+        objects.store(false, Ordering::Release);
+        let reboot = call_in_thread(&bus, "Reboot", None);
+        wait_until("the second dialog", || opened.lock().unwrap().len() == 2);
+        assert!(opened.lock().unwrap()[1].3.is_empty());
+        answer(&shell, "ConfirmedReboot");
+        reboot.join().unwrap().unwrap();
+        wait_until("EndSession", || {
+            seen.lock().unwrap().iter().any(|m| m == "EndSession")
+        });
+        assert_eq!(*performed.lock().unwrap(), [Act::End(EndSession::Reboot)]);
+        assert_eq!(
+            seen.lock().unwrap()[..2],
+            ["QueryEndSession", "CancelEndSession"]
+        );
+
+        // Unregistering stops the questions.
+        zbus::block_on(manager.call::<_, _, ()>(
+            "UnregisterClient",
+            &(zbus::ObjectPath::try_from(id.as_str()).unwrap(),),
+        ))
+        .unwrap();
+        let clients: Vec<zbus::OwnedObjectPath> =
+            zbus::block_on(manager.call("GetClients", &())).unwrap();
+        assert!(clients.is_empty());
     }
 
     #[test]

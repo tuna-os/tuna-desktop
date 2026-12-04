@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use gtk4 as gtk;
+use gtk4::gdk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::gsettings::MOUSE_A11Y_SCHEMA;
@@ -132,6 +133,25 @@ pub struct PieTimer {
     run: Rc<Cell<Option<(Instant, Duration)>>>,
     done: Rc<Cell<Option<Instant>>>,
     tick: RefCell<Option<glib::SourceId>>,
+    /// The output the surface is on now.
+    monitor: RefCell<Option<gdk::Monitor>>,
+}
+
+/// The monitor (by index into `rects`, each `(x, y, width, height)` in
+/// compositor coordinates) holding the point, and the point relative to
+/// that monitor. Falls back to the first monitor for a point outside
+/// them all (GNOME draws on the pointer's own output).
+pub fn monitor_for_point(
+    rects: &[(i32, i32, i32, i32)],
+    x: i32,
+    y: i32,
+) -> Option<(usize, i32, i32)> {
+    let found = rects
+        .iter()
+        .position(|&(rx, ry, w, h)| x >= rx && x < rx + w && y >= ry && y < ry + h)
+        .or(if rects.is_empty() { None } else { Some(0) })?;
+    let (rx, ry, _, _) = rects[found];
+    Some((found, x - rx, y - ry))
 }
 
 /// The pie's angle (0 to a full turn) `elapsed` into `duration`.
@@ -220,12 +240,38 @@ impl PieTimer {
             run,
             done,
             tick: RefCell::default(),
+            monitor: RefCell::default(),
         })
     }
 
     /// A timeout started at `(x, y)`.
     pub fn start(self: &Rc<Self>, x: i32, y: i32, duration_ms: u32) {
         self.stop_tick();
+        // On the output holding the pointer, not the primary one.
+        let (mut x, mut y) = (x, y);
+        if let Some(display) = gdk::Display::default() {
+            let monitors = display.monitors();
+            let (mut rects, mut objs) = (Vec::new(), Vec::new());
+            for i in 0..monitors.n_items() {
+                if let Some(m) = monitors
+                    .item(i)
+                    .and_then(|o| o.downcast::<gdk::Monitor>().ok())
+                {
+                    let g = m.geometry();
+                    rects.push((g.x(), g.y(), g.width(), g.height()));
+                    objs.push(m);
+                }
+            }
+            if let Some((i, lx, ly)) = monitor_for_point(&rects, x, y) {
+                // A move to another output needs the surface remapped.
+                if self.monitor.borrow().as_ref() != Some(&objs[i]) {
+                    self.window.set_visible(false);
+                    self.window.set_monitor(Some(&objs[i]));
+                    *self.monitor.borrow_mut() = Some(objs[i].clone());
+                }
+                (x, y) = (lx, ly);
+            }
+        }
         // Centered on the point (the surface is twice the pie).
         self.window.set_margin(Edge::Left, (x - PIE_SIZE).max(0));
         self.window.set_margin(Edge::Top, (y - PIE_SIZE).max(0));
@@ -311,6 +357,17 @@ mod tests {
         assert!(chooser_visible(true, "window"));
         assert!(!chooser_visible(true, "gesture"));
         assert!(!chooser_visible(false, "window"));
+    }
+
+    #[test]
+    fn the_pie_follows_the_output_under_the_pointer() {
+        let rects = [(0, 0, 1920, 1080), (1920, 0, 1280, 1024)];
+        assert_eq!(monitor_for_point(&rects, 100, 50), Some((0, 100, 50)));
+        assert_eq!(monitor_for_point(&rects, 1920, 10), Some((1, 0, 10)));
+        assert_eq!(monitor_for_point(&rects, 2000, 500), Some((1, 80, 500)));
+        // Outside every output: the first one.
+        assert_eq!(monitor_for_point(&rects, -5, 5), Some((0, -5, 5)));
+        assert_eq!(monitor_for_point(&[], 1, 1), None);
     }
 
     #[test]

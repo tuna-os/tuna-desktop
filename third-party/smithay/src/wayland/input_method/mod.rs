@@ -230,7 +230,14 @@ where
                     },
                 );
                 if handle.add_instance(&instance) {
+                    // Roost #1288: text-input focus is announced on every
+                    // keyboard enter (#349), so the focused field already
+                    // holds `enter`, and its `enable` was discarded while no
+                    // input method ran. Leave and enter again so it enables
+                    // for this input method, never a second `enter`
+                    // without a `leave` (text-input-v3).
                     text_input_handle.with_focused_text_input(|ti, surface| {
+                        ti.leave(surface);
                         ti.enter(surface);
                     });
                 }

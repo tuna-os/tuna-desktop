@@ -1,0 +1,99 @@
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+index ec2c5ea2..fa91f8e2 100644
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -362,6 +362,12 @@ pub trait XwmHandler {
+     fn unfullscreen_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+     }
++    /// A client answered [`X11Surface::ping`]: its `_NET_WM_PING` came
++    /// back to the root window with the ping's `timestamp` (Roost #1035,
++    /// Mutter's `meta_display_pong_for_serial`).
++    fn ping_reply(&mut self, xwm: XwmId, window: X11Surface, timestamp: u32) {
++        let _ = (xwm, window, timestamp);
++    }
+     /// Window requests to be minimized.
+     fn minimize_request(&mut self, xwm: XwmId, window: X11Surface) {
+         let _ = (xwm, window);
+@@ -2651,6 +2657,18 @@ where
+                         }
+                     }
+                 }
++                // EWMH: a client answers `_NET_WM_PING` by sending the
++                // message back to the root window, its window in data[2].
++                x if x == xwm.atoms.WM_PROTOCOLS
++                    && msg.window == xwm.screen.root
++                    && msg.data.as_data32()[0] == xwm.atoms._NET_WM_PING =>
++                {
++                    let data = msg.data.as_data32();
++                    if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == data[2]).cloned() {
++                        drop(_guard);
++                        state.ping_reply(xwm_id, surface, data[1]);
++                    }
++                }
+                 x if x == xwm.atoms._XWAYLAND_MAY_GRAB_KEYBOARD => {
+                     // A client allowing its own keyboard grabs (Mutter's
+                     // events.c sets the window's xwayland-may-grab-keyboard).
+diff --git a/src/xwayland/xwm/surface.rs b/src/xwayland/xwm/surface.rs
+index 9ca36922..52adf7d8 100644
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -461,6 +461,8 @@ pub(super) type Protocols = Vec<WMProtocol>;
+ pub(super) enum WMProtocol {
+     TakeFocus,
+     DeleteWindow,
++    /// `_NET_WM_PING` (EWMH): the client answers pings (Roost #1035).
++    Ping,
+ }
+ 
+ /// https://x.org/releases/X11R7.6/doc/xorg-docs/specs/ICCCM/icccm.html#input_focus
+@@ -1882,6 +1884,7 @@ impl X11Surface {
+             .filter_map(|atom| match atom {
+                 x if x == self.atoms.WM_TAKE_FOCUS => Some(WMProtocol::TakeFocus),
+                 x if x == self.atoms.WM_DELETE_WINDOW => Some(WMProtocol::DeleteWindow),
++                x if x == self.atoms._NET_WM_PING => Some(WMProtocol::Ping),
+                 _ => None,
+             })
+             .collect::<Vec<_>>();
+@@ -2018,6 +2021,41 @@ impl X11Surface {
+         conn.flush()
+     }
+ 
++    /// Whether the client lists `_NET_WM_PING` in `WM_PROTOCOLS`, so it
++    /// answers [`ping`](Self::ping) (Mutter pings only such windows).
++    pub fn supports_ping(&self) -> bool {
++        self.state.lock().unwrap().protocols.contains(&WMProtocol::Ping)
++    }
++
++    /// Send `_NET_WM_PING` with `timestamp` (EWMH; Mutter's
++    /// `meta_window_x11_ping`). The client's reply reaches
++    /// [`XwmHandler::ping_reply`](super::XwmHandler::ping_reply). Returns
++    /// false, sending nothing, when the window does not support pings.
++    pub fn ping(&self, timestamp: u32) -> Result<bool, ConnectionError> {
++        if !self.supports_ping() {
++            return Ok(false);
++        }
++        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
++        let event = ClientMessageEvent::new(
++            32,
++            self.window,
++            self.atoms.WM_PROTOCOLS,
++            [self.atoms._NET_WM_PING, timestamp, self.window, 0, 0],
++        );
++        conn.send_event(false, self.window, EventMask::NO_EVENT, event)?;
++        conn.flush()?;
++        Ok(true)
++    }
++
++    /// `XKillClient` on this window's client: the X server closes its
++    /// connection (Mutter's `meta_window_x11_kill` fallback when the
++    /// client's pid is unknown).
++    pub fn kill_client(&self) -> Result<(), ConnectionError> {
++        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
++        conn.kill_client(self.window)?;
++        conn.flush()
++    }
++
+     /// Get the client PID associated with the X11 window.
+     pub fn get_client_pid(&self) -> Result<u32, Box<dyn std::error::Error>> {
+         if let Some(connection) = self.conn.upgrade() {

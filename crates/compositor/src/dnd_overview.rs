@@ -4,8 +4,9 @@
 //! surface sees hover and the overview's own controls never answer. GNOME
 //! reads the drag's position itself:
 //!
-//! - the Activities button opens the overview once the drag has rested on
-//!   it for [`DND_ACTIVITIES_TIMEOUT`] (`panel.js`, `handleDragOver`); the
+//! - the Activities button toggles the overview once the drag has rested on
+//!   it for [`DND_ACTIVITIES_TIMEOUT`] (`panel.js`, `handleDragOver`: open
+//!   when closed, close when showing); the
 //!   hot corner opens it at once (`layout.js`, `HotCorner.handleDragOver`,
 //!   answered by [`crate::windows::TriggerState::set_client_drag`]);
 //! - a window preview held under the drag for [`DND_WINDOW_SWITCH_TIMEOUT`]
@@ -46,8 +47,9 @@ pub struct Hover {
     pub activities: bool,
     /// The workspace whose thumbnail it is over.
     pub thumbnail: Option<u32>,
-    /// The window whose preview it is over: on the picker's card, on a
-    /// neighboring card, or a thumbnail's miniature.
+    /// The window whose preview it is over: on the picker's card or on a
+    /// neighboring card. A thumbnail's miniature is not a target
+    /// (`workspaceThumbnail.js` leaves `WindowClone`s out of the drag).
     pub window: Option<u64>,
 }
 
@@ -69,6 +71,7 @@ impl Hover {
                 .previews
                 .iter()
                 .rev()
+                .filter(|p| !crate::overview::in_thumbnail(layout, p))
                 .find(|p| p.rect.to_f64().contains(pos))
                 .map(|p| p.id),
         }
@@ -80,6 +83,8 @@ impl Hover {
 pub enum DndAction {
     /// Open the overview.
     OpenOverview,
+    /// Close the overview: the Activities button, rested on while it shows.
+    ToggleClose,
     /// Activate this workspace (the overview stays).
     SwitchWorkspace(u32),
     /// Activate this window, on its workspace, and close the overview.
@@ -182,8 +187,12 @@ impl DndOverview {
         let mut actions = Vec::new();
         if session.activities.is_some_and(|due| now >= due) {
             session.activities = None;
-            if hover.activities && !overview_open {
-                actions.push(DndAction::OpenOverview);
+            if hover.activities {
+                actions.push(if overview_open {
+                    DndAction::ToggleClose
+                } else {
+                    DndAction::OpenOverview
+                });
             }
         }
         if let Some((id, _)) = session.window.filter(|(_, due)| now >= *due) {
@@ -268,14 +277,15 @@ mod tests {
     }
 
     #[test]
-    fn an_open_overview_is_left_open_by_the_button() {
+    fn an_open_overview_is_closed_by_the_button() {
         let mut dnd = DndOverview::default();
         dnd.sync(true, 0, true);
         let t0 = Instant::now();
         dnd.motion(BUTTON, 0, t0);
-        assert!(dnd
-            .poll(BUTTON, true, t0 + DND_ACTIVITIES_TIMEOUT)
-            .is_empty());
+        assert_eq!(
+            dnd.poll(BUTTON, true, t0 + DND_ACTIVITIES_TIMEOUT),
+            [DndAction::ToggleClose]
+        );
     }
 
     #[test]
@@ -376,5 +386,36 @@ mod tests {
         dnd.sync(true, 1, true);
         assert!(dnd.sync(false, 3, false).is_empty());
         assert!(!dnd.active());
+    }
+
+    #[test]
+    fn a_thumbnail_miniature_is_not_a_window_target() {
+        use crate::overview::{OverviewLayout, Preview, WorkspaceCard};
+        use smithay::utils::Rectangle;
+        let rect = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+        let preview = |id, r: Rectangle<i32, Logical>| Preview {
+            id,
+            rect: r,
+            exact: r.to_f64(),
+            scale: 1.0,
+            active: false,
+            alpha: 1.0,
+        };
+        let mut layout = OverviewLayout::default();
+        let thumb = WorkspaceCard {
+            workspace: 0,
+            rect: rect(0, 0, 100, 60),
+            active: false,
+            alpha: 1.0,
+            settled: (100, 60).into(),
+        };
+        layout.thumbnails.push(thumb);
+        // A miniature inside the strip, and a card preview below it.
+        layout.previews.push(preview(1, rect(10, 10, 40, 30)));
+        layout.previews.push(preview(2, rect(0, 200, 300, 200)));
+        let at = |x, y| Hover::in_overview(&layout, (x as f64, y as f64).into(), false);
+        assert_eq!(at(20, 20).window, None);
+        assert_eq!(at(20, 20).thumbnail, Some(0));
+        assert_eq!(at(20, 250).window, Some(2));
     }
 }
