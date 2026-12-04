@@ -120,6 +120,9 @@ Extensions are untrusted code. The authority model follows the
 - **Revocation.** Revoking a grant while the extension runs stops broker
   and service access within a documented bound.
 
+The first slice of this architecture, a panel applet contract, is proposed in
+[ADR 0012](adr/0012-out-of-process-panel-applet-contract.md).
+
 ### IPC options
 
 | Option | Fit |

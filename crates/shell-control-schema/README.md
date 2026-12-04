@@ -103,6 +103,10 @@ before decoding.
   `_NET_WM_STATE_DEMANDS_ATTENTION`) and `urgent` (the X11 urgency hint)
   for every flagged window the taskbar does not skip, on change and in each
   handshake; the shell posts gnome-shell's "“%s” is ready" notification.
+- Keyboard model (0.65): `InputSettings.xkb_model` carries
+  `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
+  default, and a model the installed rules lack falls back to it in the
+  compositor.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -1,6 +1,7 @@
 # Pixel parity with GNOME 51
 
-Tuna Desktop aims to look like GNOME 51 to the pixel, element by element and
+Tuna Desktop is a slop reimplementation of GNOME Shell, not the apps: it
+aims to look like GNOME 51's shell to the pixel, element by element and
 state by state. The harness below measures that against GNOME Shell 51.0
 itself, not against screenshots or memory.
 

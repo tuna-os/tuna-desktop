@@ -114,6 +114,8 @@ struct Screen {
     _hint: Rc<lock_curtain::Hint>,
     /// The unseen notifications (unlockDialog.js `NotificationsBox`).
     notifications: NotificationsBox,
+    /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
+    other_user: gtk::Button,
 }
 
 impl Screen {
@@ -215,6 +217,9 @@ pub struct LockUi {
     /// Where the notifications box reads its media players, and how its
     /// controls reach them (#348).
     media: RefCell<Option<(LockMedia, MediaActions)>>,
+    /// AccountsService and seat facts for the other-user button; none in
+    /// a nested session, which has no GDM to switch to.
+    user_switch: Option<Rc<crate::user_switch::Availability>>,
 }
 
 impl LockUi {
@@ -249,7 +254,17 @@ impl LockUi {
             shown_entries: RefCell::new(None),
             wake: RefCell::new(None),
             media: RefCell::new(None),
+            user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
         });
+        if let Some(availability) = &ui.user_switch {
+            let weak = Rc::downgrade(&ui);
+            availability.connect_changed(Rc::new(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.sync_other_user();
+                }
+            }));
+            availability.start();
+        }
         {
             // A refused request (ext_session_lock_v1.finished) leaves the
             // session locked without a prompt unless the shell asks again:
@@ -675,6 +690,38 @@ impl LockUi {
         self.applying.set(was_applying);
     }
 
+    /// unlockDialog.js `_updateUserSwitchVisibility`, on every screen.
+    fn other_user_visible(&self) -> bool {
+        self.user_switch.as_ref().is_some_and(|availability| {
+            crate::user_switch::other_user_visible(
+                crate::lockdown::read().entry_visibility().user_switch,
+                &availability.facts(),
+                crate::user_switch::screensaver_user_switch_enabled(),
+            )
+        })
+    }
+
+    fn sync_other_user(&self) {
+        let visible = self.other_user_visible();
+        for screen in self.screens.borrow().iter() {
+            screen.other_user.set_visible(visible);
+        }
+    }
+
+    /// unlockDialog.js `_otherUserClicked`: libgdm's
+    /// `goto_login_session_sync`, then the prompt is cancelled. The rule
+    /// is re-read first, so a stale button cannot bypass it. The session
+    /// stays locked.
+    fn other_user_clicked(self: &Rc<Self>) {
+        if !self.other_user_visible() {
+            eprintln!("tuna-shell-gtk: switch user is not available");
+            self.sync_other_user();
+            return;
+        }
+        crate::user_switch::goto_login_session();
+        self.cancel_prompt();
+    }
+
     fn prompt_up(&self) -> bool {
         self.screens
             .borrow()
@@ -876,6 +923,48 @@ impl LockUi {
         overlay.set_child(Some(&curtain));
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
+        // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
+        // RTL), one button's size in from both edges (UnlockDialogLayout),
+        // faded with the prompt and reachable only while the prompt is the
+        // page shown.
+        let other_user = gtk::Button::from_icon_name(crate::user_switch::OTHER_USER_ICON);
+        other_user.add_css_class("login-dialog-button");
+        other_user.add_css_class("switch-user-button");
+        other_user.update_property(&[gtk::accessible::Property::Label(
+            crate::user_switch::OTHER_USER_LABEL,
+        )]);
+        other_user.set_tooltip_text(Some(crate::user_switch::OTHER_USER_LABEL));
+        other_user.set_halign(gtk::Align::End);
+        other_user.set_valign(gtk::Align::End);
+        other_user.set_visible(self.other_user_visible());
+        other_user.set_opacity(0.0);
+        other_user.set_can_target(false);
+        other_user.set_can_focus(false);
+        {
+            let (_, natural) = other_user.preferred_size();
+            other_user.set_margin_end(natural.width());
+            other_user.set_margin_bottom(natural.height());
+        }
+        {
+            let (button, curtain) = (other_user.downgrade(), curtain.clone());
+            prompt.connect_opacity_notify(move |prompt| {
+                if let Some(button) = button.upgrade() {
+                    let shown = curtain.active() == Page::Prompt && prompt.opacity() > 0.0;
+                    button.set_opacity(prompt.opacity());
+                    button.set_can_target(shown);
+                    button.set_can_focus(shown);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            other_user.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.other_user_clicked();
+                }
+            });
+        }
+        overlay.add_overlay(&other_user);
         // GNOME's NotificationsBox: the bottom of the column under the
         // clock and the prompt, raising them when it is taller.
         let notifications = NotificationsBox::new();
@@ -1360,6 +1449,7 @@ impl LockUi {
             message_wiggle,
             _hint: hint_fade,
             notifications,
+            other_user,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);

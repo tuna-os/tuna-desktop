@@ -938,6 +938,70 @@ pub fn hotplug_layouts(
     layouts
 }
 
+/// Mutter's lid policy: while the lid is closed a built-in panel (eDP,
+/// LVDS, DSI; `meta_monitor_is_laptop_panel`, and the proof-only
+/// `TUNA_PROOF_BUILTIN_CONNECTOR` as everywhere else) is left out of the monitor
+/// set a configuration is chosen for
+/// (`meta_create_monitors_config_key_for_current_state`) and switched
+/// off, unless no other monitor is connected, in which case the panel
+/// stays as it was. Returns the connectors to configure and the panels
+/// to switch off, each in connector order.
+pub fn lid_split(
+    connectors: &[StartupConnector],
+    lid_closed: bool,
+) -> (Vec<StartupConnector>, Vec<String>) {
+    let builtin = |c: &StartupConnector| crate::orientation::is_builtin_panel(&c.name);
+    if !lid_closed || connectors.iter().all(builtin) {
+        return (connectors.to_vec(), Vec::new());
+    }
+    let (closed, open): (Vec<_>, Vec<_>) = connectors.iter().cloned().partition(builtin);
+    (open, closed.into_iter().map(|c| c.name).collect())
+}
+
+/// The layout for the connected monitors as the lid leaves them
+/// (Mutter's `meta_monitor_manager_ensure_configured` after
+/// `lid-is-closed` changes or a hotplug): [`hotplug_layouts`] for the
+/// monitors [`lid_split`] keeps, looked up in the store by exactly that
+/// set (`load_exact`), with every closed panel switched off.
+pub fn lid_aware_layouts(
+    load_exact: impl Fn(&[String]) -> Option<MonitorsConfig>,
+    existing: &[&MonitorsConfig],
+    connectors: &[StartupConnector],
+    primary: Option<&str>,
+    fallback_scale: f64,
+    lid_closed: bool,
+) -> Vec<OutputLayout> {
+    let (active, closed) = lid_split(connectors, lid_closed);
+    let names: Vec<String> = active.iter().map(|c| c.name.clone()).collect();
+    let stored = load_exact(&names);
+    let mut layouts = hotplug_layouts(stored.as_ref(), existing, &active, primary, fallback_scale);
+    with_closed_panels_off(&mut layouts, &closed);
+    layouts
+}
+
+/// Switch off the `closed` panels in `layouts`, which leave them out.
+pub fn with_closed_panels_off(layouts: &mut Vec<OutputLayout>, closed: &[String]) {
+    for name in closed {
+        layouts.retain(|l| &l.connector != name);
+        layouts.push(OutputLayout {
+            connector: name.clone(),
+            enabled: None,
+        });
+    }
+}
+
+/// A configuration as Mutter keys it while the lid is closed:
+/// `meta_monitors_config_new` does not list a closed laptop panel among
+/// the disabled monitors, so the configuration covers the other
+/// monitors only and is never mistaken, once the lid opens, for one
+/// that switched the panel off on purpose.
+pub fn without_closed_panels(mut config: MonitorsConfig, closed: &[String]) -> MonitorsConfig {
+    config
+        .disabled
+        .retain(|spec| !closed.contains(&spec.connector));
+    config
+}
+
 /// Mutter's current configuration and its history
 /// (`MetaMonitorConfigManager`), plus the pending confirmation of a
 /// persistent change (`persistent_timeout_id`).
@@ -2009,5 +2073,131 @@ mod tests {
         assert!(linear
             .iter()
             .all(|l| l.enabled.as_ref().unwrap().scale == 1.0));
+    }
+
+    /// Mutter's lid policy: a closed laptop panel leaves the monitor set
+    /// and is switched off while another monitor is connected; alone, it
+    /// stays lit.
+    #[test]
+    fn closed_lid_switches_the_panel_off_only_beside_another_monitor() {
+        let all = startup_connectors();
+        let names = |c: &[StartupConnector]| c.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let (active, closed) = lid_split(&all, true);
+        assert_eq!(names(&active), ["HDMI-A-1", "DP-1"]);
+        assert_eq!(closed, ["eDP-1"]);
+        // Open lid: nothing changes.
+        let (active, closed) = lid_split(&all, false);
+        assert_eq!(names(&active), names(&all));
+        assert!(closed.is_empty());
+        // The panel alone stays lit with the lid closed (logind, not the
+        // compositor, decides whether that suspends).
+        let (active, closed) = lid_split(&all[..1], true);
+        assert_eq!(names(&active), ["eDP-1"]);
+        assert!(closed.is_empty());
+        // Every built-in connector type counts as the panel.
+        let mut panels = all.clone();
+        panels[1].name = "LVDS-1".into();
+        panels[2].name = "DSI-1".into();
+        assert_eq!(lid_split(&panels, true).1, Vec::<String>::new());
+        panels.push(StartupConnector {
+            name: "DP-2".into(),
+            ..all[2].clone()
+        });
+        assert_eq!(lid_split(&panels, true).1, ["eDP-1", "LVDS-1", "DSI-1"]);
+    }
+
+    #[test]
+    fn closed_lid_layouts_configure_the_external_monitors_alone() {
+        let all = startup_connectors();
+        let lit = |id: &str, x: i32, primary: bool| Some((id.to_owned(), (x, 0), primary, None));
+        // Docked, nothing stored: the external monitor alone, at the
+        // origin and primary even though the panel was primary.
+        let current = stored(
+            vec![
+                stored_logical(0, true, &[("eDP-1", None)]),
+                stored_logical(1920, false, &[("HDMI-A-1", None)]),
+            ],
+            &[],
+        );
+        let docked = &all[..2];
+        let layouts = lid_aware_layouts(|_| None, &[&current], docked, Some("eDP-1"), 1.0, true);
+        assert_eq!(
+            summary(&layouts),
+            [
+                ("HDMI-A-1".to_owned(), lit("1920x1080@60.000", 0, true)),
+                ("eDP-1".to_owned(), None),
+            ]
+        );
+        // The store is asked for exactly the monitors left on, and its
+        // configuration for them wins.
+        let kept = stored(
+            vec![stored_logical(
+                0,
+                true,
+                &[("HDMI-A-1", Some(mode(1280, 1024, 75.025)))],
+            )],
+            &[],
+        );
+        let asked = std::cell::RefCell::new(Vec::new());
+        let layouts = lid_aware_layouts(
+            |names| {
+                asked.borrow_mut().push(names.to_vec());
+                Some(kept.clone())
+            },
+            &[&current],
+            docked,
+            Some("eDP-1"),
+            1.0,
+            true,
+        );
+        assert_eq!(asked.into_inner(), [vec!["HDMI-A-1".to_owned()]]);
+        assert_eq!(
+            summary(&layouts),
+            [
+                ("HDMI-A-1".to_owned(), lit("1280x1024@75.025", 0, true)),
+                ("eDP-1".to_owned(), None),
+            ]
+        );
+        // What the session records while closed covers the external
+        // monitor only, so opening the lid does not mistake it for a
+        // configuration that switched the panel off on purpose: the one
+        // in use before the lid closed returns.
+        let live_closed = stored(
+            vec![stored_logical(0, true, &[("HDMI-A-1", None)])],
+            &["eDP-1"],
+        );
+        let recorded = without_closed_panels(live_closed, &["eDP-1".to_owned()]);
+        assert_eq!(recorded.connectors(), ["HDMI-A-1"]);
+        let reopened = lid_aware_layouts(
+            |_| None,
+            &[&recorded, &current],
+            docked,
+            Some("HDMI-A-1"),
+            1.0,
+            false,
+        );
+        assert_eq!(
+            summary(&reopened),
+            [
+                ("eDP-1".to_owned(), lit("1920x1080@60.000", 0, true)),
+                ("HDMI-A-1".to_owned(), lit("1920x1080@60.000", 1920, false)),
+            ]
+        );
+        // Without the stripping the closed configuration would match the
+        // reopened set and keep the panel dark.
+        let unstripped = stored(
+            vec![stored_logical(0, true, &[("HDMI-A-1", None)])],
+            &["eDP-1"],
+        );
+        assert_eq!(
+            summary(&hotplug_layouts(None, &[&unstripped], docked, None, 1.0))[0],
+            ("eDP-1".to_owned(), None)
+        );
+        // Undocked with the lid closed: the panel stays lit.
+        let alone = lid_aware_layouts(|_| None, &[], &all[..1], Some("eDP-1"), 1.0, true);
+        assert_eq!(
+            summary(&alone),
+            [("eDP-1".to_owned(), lit("1920x1080@60.000", 0, true))]
+        );
     }
 }

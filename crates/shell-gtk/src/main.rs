@@ -1213,6 +1213,7 @@ fn qs_round(icon: &str, label: &str) -> gtk::Button {
 /// The panel's status icons that quick-settings services drive.
 struct PanelIcons {
     mic: gtk::Image,
+    camera: gtk::Image,
     network: gtk::Image,
     location: gtk::Image,
     dnd: gtk::Image,
@@ -1932,6 +1933,7 @@ fn quick_settings_popover(
         power_header: power_menu_ui.header_icon.clone(),
         power_items,
         panel_mic: icons.mic,
+        panel_camera: icons.camera,
         mic,
         mic_mute,
         mic_row: mic_row.clone(),
@@ -2428,6 +2430,10 @@ fn build(app: &adw::Application) {
     indicators.append(&remote_access.recording);
     let panel_mic = status_icon("microphone-sensitivity-medium-symbolic", false);
     panel_mic.update_property(&[gtk::accessible::Property::Label("Microphone in use")]);
+    // GNOME 51 status/camera.js: shown while an app holds a camera.
+    let panel_camera = status_icon("camera-web-symbolic", false);
+    panel_camera.update_property(&[gtk::accessible::Property::Label("Camera in use")]);
+    panel_camera.add_css_class("privacy-indicator");
     let panel_network = status_icon("network-wired-symbolic", false);
     let panel_location = status_icon("location-services-active-symbolic", false);
     panel_location.update_property(&[gtk::accessible::Property::Label("Location in use")]);
@@ -2634,6 +2640,7 @@ fn build(app: &adw::Application) {
         &brightness_controller,
         PanelIcons {
             mic: panel_mic,
+            camera: panel_camera,
             network: panel_network,
             location: panel_location,
             dnd: panel_dnd,

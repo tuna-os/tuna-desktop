@@ -1,0 +1,33 @@
+# Tuna Desktop hosting GNOME Initial Setup's session (#1430). GDM starts the
+# gnome-initial-setup session on a system with no account; its drop-in
+# requires this unit in place of org.gnome.Shell@initial-setup.service once
+# an image installs share/initial-setup/gnome-initial-setup.conf. The
+# compositor runs the login screen's restrictions with no supervised
+# client: gnome-session starts gnome-initial-setup.service itself, and the
+# account-creating gnome-initial-setup user gets no shell, launcher or
+# overview, as GNOME Shell's initial-setup mode gives it none. Mirrors
+# tuna-greeter.service.
+[Unit]
+Description=Tuna Desktop for GNOME Initial Setup
+OnFailure=gnome-session-shutdown.target
+OnFailureJobMode=replace-irreversibly
+CollectMode=inactive-or-failed
+RefuseManualStart=on
+RefuseManualStop=on
+
+After=gnome-session-manager.target
+
+Requisite=gnome-session-initialized.target
+PartOf=gnome-session-initialized.target
+Before=gnome-session-initialized.target
+
+AssertEnvironment=XDG_SESSION_TYPE=wayland
+
+[Service]
+Slice=session.slice
+Type=simple
+ExecStart=/usr/bin/tuna-compositor --initial-setup
+ExecStopPost=-systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY
+Restart=no
+TimeoutStopSec=5
+OOMScoreAdjust=-1000

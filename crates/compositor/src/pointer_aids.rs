@@ -262,6 +262,12 @@ impl PointerAids {
         out
     }
 
+    /// Whether a gesture's direction is being read: the pointer shows
+    /// GNOME's crosshair meanwhile.
+    pub fn gesture_active(&self) -> bool {
+        self.gesture.is_some()
+    }
+
     /// When [`poll`](Self::poll) next has a timeout to run, on the clock
     /// its `now` is read from (#503).
     pub fn next_deadline(&self) -> Option<u64> {
@@ -700,6 +706,25 @@ mod tests {
         assert_eq!(clicks(&out, &[]), vec![(BUTTON_PRIMARY, false)]);
         assert!(aids.reset_ownership(1200).is_empty());
         assert!(aids.active(), "hover click stays on for the new epoch");
+    }
+
+    /// #1203: the crosshair shows exactly while the gesture is read.
+    #[test]
+    fn the_gesture_is_active_only_between_its_timeout_start_and_end() {
+        let gesture = Settings {
+            dwell_gesture: true,
+            ..window_mode()
+        };
+        let inputs = [(motion(100.0, 100.0, 0), 0)];
+        let mut aids = dwell(gesture.clone());
+        run(&mut aids, &inputs, 300);
+        assert!(!aids.gesture_active(), "still in the dwell");
+        let mut aids = dwell(gesture.clone());
+        run(&mut aids, &inputs, 800);
+        assert!(aids.gesture_active(), "reading the direction");
+        let mut aids = dwell(gesture);
+        run(&mut aids, &inputs, 2500);
+        assert!(!aids.gesture_active(), "the gesture ended");
     }
 
     #[test]

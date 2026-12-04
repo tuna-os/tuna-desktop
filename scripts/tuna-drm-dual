@@ -45,6 +45,14 @@ the compositor's state document:
                     Left then Escape cancels without a capture and the next
                     Enter captures A (P-SY-10, gnome-shell 51 screenshot.js
                     `_rebuildMonitorBins`, `_moveFocus`)
+  D-LID-DOCKED      with A as the built-in panel (the proof-only
+                    TUNA_PROOF_BUILTIN_CONNECTOR) and a uinput lid switch,
+                    closing the lid turns A's CRTC off in the kernel and
+                    leaves B alone at the origin as the primary; opening it
+                    relights A with the layout from before (#1363's
+                    daily-driver cutline, Mutter's lid-is-closed). A root
+                    handle-lid-switch block inhibitor keeps logind from
+                    suspending the runner meanwhile.
 Each assertion line ("<ID> pass|fail <detail>") is appended to FILE
 (default DIR/assertions.txt), which the parity ledger reads with
 drm-smoke's. Needs root (sudo) for modprobe, configfs, seatd, uinput and
@@ -71,6 +79,7 @@ INSTANCE = "tuna-dual"
 APP_PREFIX = "org.tuna.DrmDual."
 MOUSE = "Tuna dual mouse"
 KEYBOARD = "Tuna dual keyboard"
+LID = "Tuna dual lid switch"
 CLIENT_SIZE = (360, 240)
 # A client painted in one colour the desktop never shows, so a capture
 # tells which monitor it holds (D-SCREENSHOT-KEYS-MULTI).
@@ -161,13 +170,16 @@ def seat_worker():
     """uinput keyboard and relative mouse (root): one command per stdin
     line, each answered with `ok`: `tap KEY[+KEY...]` (pressed in order,
     released in reverse), `press KEY`, `release KEY`, `move DX DY`,
-    `button BTN 1|0`."""
+    `button BTN 1|0`, `lid 1|0` (a laptop lid switch, closed / open)."""
     from evdev import UInput, ecodes as e
     keyboard = UInput({e.EV_KEY: list(range(e.KEY_ESC, e.KEY_MICMUTE + 1))},
                       name=KEYBOARD, bustype=e.BUS_VIRTUAL)
     mouse = UInput({e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
                     e.EV_REL: [e.REL_X, e.REL_Y]},
                    name=MOUSE, bustype=e.BUS_VIRTUAL)
+    # Created open; logind watches it too, so D-LID-DOCKED closes it only
+    # under a handle-lid-switch inhibitor.
+    lid = UInput({e.EV_SW: [e.SW_LID]}, name=LID, bustype=e.BUS_HOST)
 
     def key(code, value):
         keyboard.write(e.EV_KEY, code, value)
@@ -193,6 +205,10 @@ def seat_worker():
                 mouse.write(e.EV_REL, e.REL_Y, int(words[2]))
                 mouse.syn()
                 time.sleep(0.02)
+            elif words[0] == "lid":
+                lid.write(e.EV_SW, e.SW_LID, int(words[1]))
+                lid.syn()
+                time.sleep(0.03)
             elif words[0] == "button":
                 mouse.write(e.EV_KEY, getattr(e, words[1]), int(words[2]))
                 mouse.syn()
@@ -205,6 +221,7 @@ def seat_worker():
         print("ok", flush=True)
     keyboard.close()
     mouse.close()
+    lid.close()
 
 
 def sudo_sh(script):
@@ -335,6 +352,9 @@ def run(args):
     vkms = Vkms()
     system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
     seatd = seat = compositor = None
+    # D-LID-DOCKED's logind inhibitor (root), released after the seat's
+    # lid switch is gone.
+    lid_inhibitor = None
     dbus_pid = None
     state_path = out / "state.json"
     current = {"log": None, "card": None}
@@ -405,7 +425,7 @@ def run(args):
     def gsettings(*words):
         subprocess.run(["gsettings", "set", *words], env=env, check=True)
 
-    def start_session(name):
+    def start_session(name, extra_env=None):
         nonlocal compositor
         if state_path.exists():
             state_path.unlink()
@@ -413,7 +433,8 @@ def run(args):
                              "--socket", f"tuna-dual-{name}",
                              "--shell-bin", str(ROOT / "target/debug/tuna-shell-gtk")],
                             f"compositor-{name}",
-                            env | {"TUNA_DRM_DEVICE": current["card"], "TUNA_COMPOSITOR_STATE": str(state_path)})
+                            env | {"TUNA_DRM_DEVICE": current["card"], "TUNA_COMPOSITOR_STATE": str(state_path)}
+                            | (extra_env or {}))
         current["log"] = out / f"compositor-{name}.log"
         current["socket"] = f"tuna-dual-{name}"
         wait_for(f"{name}: the GTK shell's panel",
@@ -968,6 +989,45 @@ def run(args):
                f"{A} at 1 ({wa}x{ha}), {B} at 2 ({lb}x{lhb} logical, {wm}x{hm}): Print and C mapped one overlay "
                f"per monitor; with the pointer on {B}, Enter saved {A} {first}; Right Right Enter saved {B} "
                f"{right}; reopened, Enter kept {B} {kept}; Left Escape saved nothing and Enter then saved {A} {left}")
+
+        # D-LID-DOCKED: Mutter's lid-is-closed with A as the laptop panel.
+        gate[0] = "D-LID-DOCKED"
+        for stored in (saved, config / "monitors.xml"):
+            if stored.exists():
+                shutil.move(stored, out / f"before-lid-{stored.parent.name}-{stored.name}")
+        logind = subprocess.run(["systemctl", "is-active", "--quiet", "systemd-logind"]).returncode == 0
+        lid_inhibitor = subprocess.Popen(
+            ["sudo", "systemd-inhibit", "--what=handle-lid-switch", "--mode=block", "--who=tuna-drm-dual",
+             "--why=emulated lid switch", "sleep", "infinity"],
+            stdout=subprocess.DEVNULL, stderr=(out / "lid-inhibitor.log").open("w"))
+        if logind:
+            wait_for("logind lists the handle-lid-switch inhibitor",
+                     lambda: lid_inhibitor.poll() is None and "tuna-drm-dual" in subprocess.run(
+                         ["systemd-inhibit", "--list", "--no-pager"], capture_output=True, text=True).stdout, 10)
+        start_session("lid", {"TUNA_PROOF_BUILTIN_CONNECTOR": A})
+        wb, hb = modes[B][1], modes[B][2]
+        side_by_side = {A: [0, 0, wa, ha], B: [wa, 0, wb, hb]}
+        wait_state("lid open", lambda s: dual.check_outputs(s, side_by_side))
+        try:
+            send("lid 1")
+            wait_state("lid closed", lambda s: dual.check_outputs(s, {B: [0, 0, wb, hb]})
+                       + ([] if dual.outputs(s).get(B, {}).get("primary") else [f"{B} is not the primary"])
+                       + dual.check_display_config(s, {A: (None, None), B: ([0, 0], None)}))
+            wait_kernel("lid-closed", lambda k: dual.check_disabled(k, A, [B]))
+        finally:
+            send("lid 0")
+        wait_state("lid reopened", lambda s: dual.check_outputs(s, side_by_side)
+                   + ([] if dual.outputs(s).get(A, {}).get("primary") else [f"{A} is not the primary again"]))
+        wait_kernel("lid-reopened", lambda k: dual.check_extended(k, {A: size, B: f"{wb}x{hb}"}))
+        logged = current["log"].read_text()
+        for line in ("tuna-compositor: drm: lid closed", "tuna-compositor: drm: lid opened"):
+            if line not in logged:
+                raise GateFailure(f"the compositor never logged {line!r}")
+        stop_session()
+        record("D-LID-DOCKED", True,
+               f"{A} as the built-in panel beside {B}: the uinput lid switch closed turned {A}'s CRTC off in the "
+               f"kernel with {B} alone at the origin as primary; opened, {A} relit at the origin with {B} at {wa}, "
+               f"as before; logind {'held off by a handle-lid-switch inhibitor' if logind else 'not running'}")
     except GateFailure as error:
         record(gate[0], False, str(error))
     except Exception as error:  # noqa: BLE001 - the harness failure is the gate's
@@ -981,6 +1041,12 @@ def run(args):
                 seat.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 subprocess.run(["sudo", "kill", str(seat.pid)])
+        if lid_inhibitor is not None and lid_inhibitor.poll() is None:
+            subprocess.run(["sudo", "kill", str(lid_inhibitor.pid)])
+            try:
+                lid_inhibitor.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                subprocess.run(["sudo", "kill", "-9", str(lid_inhibitor.pid)])
         for process in reversed(processes):
             if process is seatd or process.poll() is not None:
                 continue

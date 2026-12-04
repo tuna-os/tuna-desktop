@@ -6,7 +6,7 @@
 
 ## Product decision
 
-Build a new desktop session with a familiar GNOME-inspired overview, panel, quick settings, applications, notifications, workspaces, lock screen, and accessibility behavior. It is an independent desktop, not a drop-in GNOME Shell rewrite. It launches existing GTK/libadwaita applications and does not load existing GNOME Shell extensions, implement private Mutter APIs, or claim GNOME upstream status without agreement.
+Build a slop reimplementation of GNOME Shell with a familiar GNOME-inspired overview, panel, quick settings, applications, notifications, workspaces, lock screen, and accessibility behavior. Scope is the shell only (compositor + shell UI): it launches existing GTK/libadwaita applications unchanged and does not reimplement them. It does not load existing GNOME Shell extensions, implement private Mutter APIs, or claim GNOME upstream status without agreement.
 
 The parity target is a named, pinned GNOME release and configuration on the same hardware. GNOME-required window behavior remains part of that target; alternative or scrollable tiling modes and third-party extensions are optional capabilities.
 

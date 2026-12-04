@@ -166,6 +166,10 @@ impl Runtime {
         let result = self.apply_monitors(&config);
         match &result {
             Ok(()) => {
+                // Keyed as Mutter keys it with the lid closed: a closed
+                // panel is not among the disabled monitors.
+                #[cfg(feature = "drm")]
+                let config = display_config::without_closed_panels(config, &self.closed_panels());
                 if let Some(generation) = self.display_configs.applied(config, method) {
                     self.request_display_confirmation(generation);
                 }
@@ -277,11 +281,62 @@ impl Runtime {
             changes.added.join(", "),
             changes.removed.join(", ")
         );
+        self.configure_connected(live);
+    }
+
+    /// Mutter's `lid-is-closed` changed (#1363's daily-driver cutline):
+    /// with another monitor connected, closing the lid switches the
+    /// laptop panel off and the remaining monitors are configured as a
+    /// hotplug configures them; opening it brings the panel back as it
+    /// was. Runs once per input dispatch, so a lid switch re-added in
+    /// the same dispatch as its initial closed state does not flicker.
+    /// While the session is away nothing changes; the devices libinput
+    /// re-adds on activation dispatch again and catch up.
+    #[cfg(feature = "drm")]
+    pub(super) fn on_lid_maybe_changed(&mut self) {
+        let Backend::Drm(drm) = &self.backend else {
+            return;
+        };
+        if !drm.active || drm.lid_closed() == self.lid_applied {
+            return;
+        }
+        eprintln!(
+            "tuna-compositor: drm: lid {}",
+            if drm.lid_closed() { "closed" } else { "opened" }
+        );
+        let live = self.display_state().live_config();
+        self.configure_connected(live);
+    }
+
+    /// The laptop panels a closed lid switches off now
+    /// ([`display_config::lid_split`]).
+    #[cfg(feature = "drm")]
+    pub(super) fn closed_panels(&self) -> Vec<String> {
+        match &self.backend {
+            Backend::Drm(drm) => {
+                display_config::lid_split(&drm.startup_connectors(), drm.lid_closed()).1
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Configure the connected monitors as
+    /// `meta_monitor_manager_ensure_configured` does (stored, then the
+    /// current or previous configuration that covers them, then linear),
+    /// leaving a closed laptop panel off beside another monitor; then
+    /// wl_outputs, windows and DisplayConfig follow.
+    #[cfg(feature = "drm")]
+    fn configure_connected(&mut self, live: MonitorsConfig) {
         self.display_configs.ensure_current(live);
+        let primary = self.state.primary_output_name();
+        let Backend::Drm(drm) = &mut self.backend else {
+            return;
+        };
+        let lid_closed = drm.lid_closed();
+        self.lid_applied = lid_closed;
         let connectors = drm.startup_connectors();
+        let (_, closed) = display_config::lid_split(&connectors, lid_closed);
         if !connectors.is_empty() {
-            let names: Vec<String> = connectors.iter().map(|c| c.name.clone()).collect();
-            let stored = crate::monitors::load_exact(&names);
             let existing: Vec<&MonitorsConfig> = [
                 self.display_configs.current(),
                 self.display_configs.previous(),
@@ -289,23 +344,24 @@ impl Runtime {
             .into_iter()
             .flatten()
             .collect();
-            let primary = self.state.primary_output_name();
             let fallback = crate::drm::fallback_scale();
-            let layouts = display_config::hotplug_layouts(
-                stored.as_ref(),
+            let layouts = display_config::lid_aware_layouts(
+                crate::monitors::load_exact,
                 &existing,
                 &connectors,
                 primary.as_deref(),
                 fallback,
+                lid_closed,
             );
             if let Err(error) = drm.apply_layout(&layouts) {
                 eprintln!("tuna-compositor: drm: hotplug configuration not applied: {error}");
-                let linear = display_config::hotplug_layouts(
-                    None,
+                let linear = display_config::lid_aware_layouts(
+                    |_| None,
                     &[],
                     &connectors,
                     primary.as_deref(),
                     fallback,
+                    lid_closed,
                 );
                 if let Err(error) = drm.apply_layout(&linear) {
                     eprintln!("tuna-compositor: drm: linear configuration not applied: {error}");
@@ -321,7 +377,8 @@ impl Runtime {
         }
         self.on_display_hotplug_orientation();
         let live = self.display_state().live_config();
-        self.display_configs.configured(live);
+        self.display_configs
+            .configured(display_config::without_closed_panels(live, &closed));
         self.publish_display_state();
     }
 

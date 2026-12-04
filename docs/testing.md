@@ -342,6 +342,7 @@ survives it), G-DND-WINDOW-SWITCH (a drag resting on the target window's
 preview activates and raises it no sooner than 750 ms after the last motion,
 and the drop lands in it), G-DND-ACTIVITIES (resting on the Activities button
 opens the overview no sooner than 250 ms after the last motion),
+G-DND-ACTIVITIES-CLOSE (the same rest closes an overview that is showing),
 G-DND-CANCEL-RETURNS and G-DND-DROP-RETURNS (a workspace activated by
 hovering a thumbnail is left for the starting workspace, the overview
 closing, when Escape cancels the drag or the button is released). Elapsed
@@ -1182,6 +1183,14 @@ old behaviour produces:
   shapes: one overlay over either monitor only, and a Screen capture that
   is the primary's frame whatever Right selected, B in logical pixels, or
   the whole desktop.
+- `D-LID-DOCKED` (P-SY-02): with A as the built-in panel
+  (`TUNA_PROOF_BUILTIN_CONNECTOR`) and a uinput lid switch, closing the
+  lid turns A's CRTC off in the kernel and leaves B alone at the origin
+  as the primary; opening it relights A with B to its right again, as
+  Mutter does on `lid-is-closed`. The leg holds a root logind
+  `handle-lid-switch` block inhibitor first (always honoured, unlike
+  `LidSwitchIgnoreInhibited`'s high-level locks) and refuses to close the
+  lid unless logind lists it, so the runner is never suspended.
 
 On a kernel without vkms configfs the leg fails with the running kernel
 named; `scripts/tuna-drm-smoke` alone still runs there.

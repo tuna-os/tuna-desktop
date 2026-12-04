@@ -11,5 +11,13 @@ latest unyanked release, carries `XdgActivationState::create_external_token`
 (`EventSource` + manual `dispatch_new_events`). wayland-protocols
 0.32.13 vendors the XML we build against (xdg-shell v7, ext-session-lock
 v1, drm-syncobj v1), so protocol facts come from the crate source, not
-search snippets. Revisit only if 0.7.x is yanked or a later release
-changes the winit/calloop API.
+search snippets.
+
+Amended 2026-11-13 (tuna-desktop#1047, see ADR 0001): keep the vendored
+0.7.0 fork in `third-party/smithay` and keep extending it. Do not track
+Smithay git master. Build new work such as colour management and HDR
+(#341) as isolated patches, one `*-PATCH.diff` per feature, described in
+`ROOST-PATCH.md`. Re-check trigger: re-evaluate when Smithay publishes a
+release newer than 0.7.0 on crates.io, or when upstream merges colour
+management. Then rebase onto the release and drop the patches it absorbs.
+This replaces the earlier "revisit only if 0.7.x is yanked" condition.

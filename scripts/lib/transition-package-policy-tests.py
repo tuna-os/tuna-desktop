@@ -32,6 +32,8 @@ BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host',
         'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
 GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
+INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
+INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
@@ -131,6 +133,8 @@ int main(int argc, char **argv) {
                            ('usr/lib/systemd/user/tuna-session.target', '[Unit]\nDescription=Fixture session\n'),
                            (GREETER_UNIT, (ROOT / 'share/systemd/user/tuna-greeter.service').read_text()),
                            (GREETER_DROP_IN, (ROOT / 'share/greeter/gnome-login.session.conf').read_text()),
+                           (INITIAL_SETUP_UNIT, (ROOT / 'share/systemd/user/tuna-initial-setup.service').read_text()),
+                           (INITIAL_SETUP_DROP_IN, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
@@ -262,6 +266,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         # as checked in, nothing under GDM's gnome-login drop-in directory.
         for name, source in ((GREETER_UNIT, 'share/systemd/user/tuna-greeter.service'),
                              (GREETER_DROP_IN, 'share/greeter/gnome-login.session.conf'),
+                             (INITIAL_SETUP_UNIT, 'share/systemd/user/tuna-initial-setup.service'),
+                             (INITIAL_SETUP_DROP_IN, 'share/initial-setup/gnome-initial-setup.conf'),
                              (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml')):
             item, body = data[name]
             self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
@@ -282,6 +288,18 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         self.reject(data=replace(self.data, GREETER_UNIT, member(GREETER_UNIT,
                     '[Service]\nExecStart=/usr/bin/gnome-shell --mode=gdm\n')),
                     reason='tuna-greeter.service does not start the greeter compositor')
+
+    def test_initial_setup_unit_must_start_the_initial_setup_compositor(self):
+        # #1430: never GNOME Shell, and never the full Tuna shell, for the
+        # account-creating gnome-initial-setup user.
+        self.reject(data=replace(self.data, INITIAL_SETUP_UNIT, member(INITIAL_SETUP_UNIT,
+                    '[Service]\nExecStart=/usr/bin/tuna-compositor\n')),
+                    reason='tuna-initial-setup.service does not start the initial-setup compositor')
+
+    def test_package_never_enables_initial_setup_itself(self):
+        active = 'usr/lib/systemd/user/gnome-session@gnome-initial-setup.target.d/gnome-initial-setup.conf'
+        self.reject(data=self.data + [member(active, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text())],
+                    reason='the package must not install an active gnome-initial-setup drop-in')
 
     def test_package_never_enables_the_login_screen_itself(self):
         active = 'usr/lib/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf'

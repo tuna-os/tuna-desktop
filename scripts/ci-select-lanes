@@ -145,6 +145,11 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
+    # The closed-lid configuration (a laptop panel switched off beside
+    # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
+    # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
+    ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
+    ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -245,6 +250,7 @@ OWNED = [
     # these proofs on its frozen minimize build, against the distilled
     # capture.
     ("scripts/tuna-minimize-ci-proof", ["gtk-shell"]),
+    ("scripts/tuna-initial-setup-proof", ["gtk-shell"]),
     ("scripts/tuna-minimize-proof", ["gtk-shell"]),
     ("scripts/tuna-motion-pairing-proof", ["gtk-shell"]),
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),

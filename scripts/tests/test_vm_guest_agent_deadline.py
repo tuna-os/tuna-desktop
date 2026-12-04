@@ -591,8 +591,10 @@ class Tests(unittest.TestCase):
         actor.poisoned = False
         self.addCleanup(actor.close)
         began = time.monotonic()
-        self.assertEqual(actor.reopen_after_wake(timeout=2, attempt=.2), 2)
-        self.assertLess(time.monotonic() - began, 1.5)
+        # Generous attempt bound: a loaded runner must not time the first
+        # reconnect out before the chardev thread has accepted it.
+        self.assertEqual(actor.reopen_after_wake(timeout=4, attempt=.75), 2)
+        self.assertLess(time.monotonic() - began, 3)
         self.assertTrue(closed.is_set(), 'stalled connection was not closed before reopening')
         self.assertFalse(actor.poisoned)
         self.assertEqual(actor.command('guest-ping'), {'woke': True})

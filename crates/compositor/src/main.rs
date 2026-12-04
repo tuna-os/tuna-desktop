@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use tuna_compositor::eprintln;
 use tuna_compositor::runtime::{run, BackendChoice, NestedSession, RunStats};
 
-/// `tuna-compositor [--socket NAME] [--width W] [--height H] [--shell-bin PATH] [--xwayland] [--greeter]`.
+/// `tuna-compositor [--socket NAME] [--width W] [--height H] [--shell-bin PATH] [--xwayland] [--greeter] [--initial-setup]`.
 /// X11 compatibility is on when `Xwayland` is installed (`TUNA_XWAYLAND=0`
 /// turns it off, `--xwayland` or `TUNA_XWAYLAND=1` forces it).
 ///
@@ -32,7 +32,7 @@ fn release_version() -> &'static str {
 const HELP: &str = "\
 tuna-compositor: nested Tuna Desktop session (001 developer preview)
 
-Usage: tuna-compositor [--backend auto|winit|drm] [--socket NAME] [--width W] [--height H] [--shell-bin PATH] [--xwayland] [--startup-overview] [--screen-reader] [--greeter]
+Usage: tuna-compositor [--backend auto|winit|drm] [--socket NAME] [--width W] [--height H] [--shell-bin PATH] [--xwayland] [--startup-overview] [--screen-reader] [--greeter] [--initial-setup]
 
 Starts one isolated nested Wayland session on a private
 socket (default tuna-nested-<pid>) and drives it until the
@@ -54,6 +54,10 @@ screen-reader-enabled is set.
 session: the supervised client is tuna-greeter
 (TUNA_GREETER_BIN, else the sibling, else PATH), with
 no lock screen, overview or Tuna session target.
+--initial-setup hosts GNOME Initial Setup's session: the
+login screen's restrictions and no supervised client, so
+the gnome-initial-setup user gets no shell, launcher or
+overview; gnome-session starts gnome-initial-setup.
 ";
 
 /// Apply the command line to `session`. `Some` ends the process at once
@@ -100,6 +104,10 @@ fn parse_args(
             }
             "--greeter" => {
                 session.greeter = true;
+            }
+            "--initial-setup" => {
+                session.greeter = true;
+                session.initial_setup = true;
             }
             "--backend" => match args.next().as_deref().and_then(BackendChoice::parse) {
                 Some(choice) => session.backend = choice,
@@ -253,10 +261,42 @@ mod cli_tests {
     }
 
     #[test]
+    fn initial_setup_flag_restricts_like_the_login_screen_without_a_client() {
+        let (plain, _) = parse(&["--greeter"]);
+        assert!(
+            !plain.initial_setup,
+            "the login screen supervises tuna-greeter"
+        );
+        let (setup, code) = parse(&[
+            "--backend",
+            "winit",
+            "--initial-setup",
+            "--startup-overview",
+        ]);
+        assert_eq!(code, None, "--initial-setup runs the session");
+        assert!(setup.initial_setup);
+        assert!(setup.greeter, "the login screen's restrictions apply");
+        assert!(
+            !upgrades_user_settings(&setup),
+            "gnome-initial-setup's settings are not upgraded"
+        );
+        assert!(!tuna_compositor::runtime::session_locks(setup.greeter));
+        assert!(!tuna_compositor::runtime::session_has_overview(
+            setup.greeter
+        ));
+        assert!(!tuna_compositor::runtime::startup_overview(
+            setup.startup_overview,
+            setup.greeter
+        ));
+        assert_eq!(parse(&["--initial-setup=yes"]).1, Some(ExitCode::FAILURE));
+    }
+
+    #[test]
     fn help_documents_greeter_mode() {
         assert_eq!(parse(&["--help"]).1, Some(ExitCode::SUCCESS));
         let usage = HELP.lines().find(|l| l.starts_with("Usage:")).unwrap();
-        assert!(usage.ends_with(" [--greeter]"), "{usage}");
+        assert!(usage.ends_with(" [--greeter] [--initial-setup]"), "{usage}");
+        assert!(HELP.contains("\n--initial-setup hosts GNOME Initial Setup's session: the\n"));
         assert!(HELP.contains("\n--greeter runs GDM's login screen instead of a user\n"));
         assert!(HELP.contains("\nno lock screen, overview or Tuna session target.\n"));
     }

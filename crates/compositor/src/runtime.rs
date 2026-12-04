@@ -358,6 +358,12 @@ pub struct NestedSession {
     /// GNOME Shell's `gdm` session mode has none. Outputs, input and
     /// accessibility are the same as in a user session.
     pub greeter: bool,
+    /// GNOME Initial Setup's session (#1430): the login screen's
+    /// restrictions (set with `greeter`) and no supervised client at all.
+    /// gnome-session starts gnome-initial-setup itself, as GNOME Shell's
+    /// `initial-setup` mode hosts it; the account-creating
+    /// `gnome-initial-setup` user gets no shell, launcher or overview.
+    pub initial_setup: bool,
 }
 
 /// Which display backend a session runs on.
@@ -422,6 +428,7 @@ impl NestedSession {
             startup_overview: false,
             screen_reader: false,
             greeter: false,
+            initial_setup: false,
         }
     }
 
@@ -979,6 +986,12 @@ pub struct Runtime {
     /// source in `launch`).
     #[cfg(feature = "drm")]
     strip_release_held: Option<ManagerInput>,
+    /// The lid state the display configuration was last chosen for.
+    #[cfg(feature = "drm")]
+    lid_applied: bool,
+    /// A lid check is queued for the end of the input dispatch.
+    #[cfg(feature = "drm")]
+    lid_check_queued: bool,
     /// Explicit-sync acquire points holding commits (#364).
     #[cfg(feature = "drm")]
     acquire_waits: crate::explicit_sync::AcquireWaits,
@@ -1429,6 +1442,17 @@ impl Runtime {
                             rt.on_tablet_input(event);
                         }
                         rt.pad_osd_tick();
+                        // The lid's display configuration, once the
+                        // dispatch's switch events have all arrived.
+                        if !rt.lid_check_queued
+                            && matches!(&rt.backend, Backend::Drm(drm) if drm.lid_closed() != rt.lid_applied)
+                        {
+                            rt.lid_check_queued = true;
+                            rt.loop_handle.insert_idle(|rt| {
+                                rt.lid_check_queued = false;
+                                rt.on_lid_maybe_changed();
+                            });
+                        }
                         // Touch mode follows hotplug and the tablet-mode
                         // switch; Mutter's managed panel follows it.
                         rt.sync_orientation_seat();
@@ -1509,16 +1533,20 @@ impl Runtime {
             )
             .map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let shell_policy = RestartPolicy::default();
-        let mut shell = ShellDriver::new(
-            shell_policy,
-            if session.greeter {
-                resolve_greeter_bin(session.shell_bin.as_deref())
-            } else {
-                resolve_shell_bin(session.shell_bin.as_deref())
-            },
-            session.socket_name.clone(),
-            control_path,
-        );
+        let mut shell = if session.initial_setup {
+            ShellDriver::without_client(shell_policy)
+        } else {
+            ShellDriver::new(
+                shell_policy,
+                if session.greeter {
+                    resolve_greeter_bin(session.shell_bin.as_deref())
+                } else {
+                    resolve_shell_bin(session.shell_bin.as_deref())
+                },
+                session.socket_name.clone(),
+                control_path,
+            )
+        };
         let overlay = Overlay::new(shell_policy.max_attempts);
 
         let backend = match backend {
@@ -1867,6 +1895,10 @@ impl Runtime {
             frame_owed: false,
             #[cfg(feature = "drm")]
             strip_release_held: None,
+            #[cfg(feature = "drm")]
+            lid_applied: false,
+            #[cfg(feature = "drm")]
+            lid_check_queued: false,
             #[cfg(feature = "drm")]
             acquire_waits: Default::default(),
             #[cfg(feature = "xwayland")]
@@ -3950,7 +3982,9 @@ impl Runtime {
                     }
                     self.control.set_overview(false);
                 }
-                DndAction::CloseOverview => self.control.set_overview(false),
+                DndAction::CloseOverview | DndAction::ToggleClose => {
+                    self.control.set_overview(false)
+                }
             }
         }
     }
@@ -4757,7 +4791,8 @@ impl Runtime {
                 self.manager.grab_cursor(),
                 self.state.pointer_focused(),
             )
-            .busy(busy);
+            .busy(busy)
+            .gesture(self.input_aids.gesture_active());
             (what, self.manager.pointer_pos())
         });
         let (renderer, size, view, output_name) = match &mut self.backend {
@@ -7456,6 +7491,7 @@ impl Runtime {
                 self.state.pointer_focused(),
             )
             .busy(busy)
+            .gesture(self.input_aids.gesture_active())
         } else {
             crate::cursor::Pointer::Hidden
         };

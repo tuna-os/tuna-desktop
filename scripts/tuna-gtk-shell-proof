@@ -248,6 +248,10 @@
 #                  frame drops its shadow and niri's focus ring shows
 #   G-X11-ICONIC a minimized X11 window is WM_STATE IconicState with
 #                  _NET_WM_STATE_HIDDEN, and NormalState without once restored
+#   G-X11-PING   an X11 window listing _NET_WM_PING is pinged on pointer
+#                  motion: answering it shows no close dialog; held with
+#                  SIGSTOP past check-alive-timeout it gets GNOME's "not
+#                  responding" dialog, which goes once it answers again
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
 #                  in the overview's preview and in the window's screenshot
@@ -513,6 +517,7 @@
 #                  and raises that window, where the drop lands
 #   G-DND-ACTIVITIES the drag resting 250 ms on the Activities button
 #                  opens the overview
+#   G-DND-ACTIVITIES-CLOSE the same rest closes an overview that is showing
 #   G-DND-CANCEL-RETURNS / G-DND-DROP-RETURNS a workspace switched by
 #                  hovering a thumbnail returns to the starting workspace,
 #                  the overview closing, when the drag is cancelled
@@ -2165,6 +2170,52 @@ x11_iconic_gate() {
     pass G-X11-ICONIC "Super+H, Hide and the client's own iconify make an X11 window IconicState with _NET_WM_STATE_HIDDEN; the overview and Alt+Tab make it NormalState without"
 }
 
+# G-X11-PING (#1035): Mutter's alive check for an X11 window
+# (meta_window_x11_ping). A GTK 3 window on X11 lists _NET_WM_PING and
+# answers from its main loop. Pointer motion over a window pings it; past
+# check-alive-timeout (GNOME's 5 s) without an answer the shell's close
+# dialog (layer tuna-close-dialog) covers it, and an answer hides it.
+x11_ping_move() {
+    ping_xy="$(jq -r ".windows[] | select(.id == $ping_id) | .rect | \"\(.[0] + .[2] / 2 + $1 | floor) \(.[1] + .[3] / 2 | floor)\"" "$CSTATE")"
+    xdotool mousemove --window "$WID" "${ping_xy% *}" "${ping_xy#* }"
+}
+x11_ping_gate() {
+    ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
+    DISPLAY="$x11_display" GDK_BACKEND=x11 "$PY" "$ROOT/scripts/lib/tuna-x11-ping-probe.py" \
+        >"$ARTIFACTS/x11-ping-probe.log" 2>&1 &
+    PING_PID=$!
+    cstate ".focused != null and (.focused as \$f | $ping_before | index(\$f) == null)" "X11 ping probe focused" ||
+        fail G-X11-PING "the X11 ping probe never took focus"
+    ping_id="$(jq -r .focused "$CSTATE")"
+    jq -e ".windows[] | select(.id == $ping_id) | .x11_window_id != null" "$CSTATE" >/dev/null ||
+        fail G-X11-PING "the ping probe is not an X11 window"
+    # Responsive: motion over it for longer than the timeout; every ping
+    # is answered and no dialog shows.
+    for step in 0 1 2 3 4 5 6 7; do
+        x11_ping_move "$((step * 3))"
+        sleep 1
+    done
+    jq -e 'all(.layers[]; .namespace != "tuna-close-dialog")' "$CSTATE" >/dev/null ||
+        fail G-X11-PING "a close dialog showed for an X11 window that answers its pings"
+    # Hung: SIGSTOP holds the client, so the next ping goes unanswered.
+    kill -STOP "$PING_PID"
+    x11_ping_move 5
+    sleep 1
+    x11_ping_move 9
+    if ! cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "close dialog for the hung X11 window" 20; then
+        kill -CONT "$PING_PID" 2>/dev/null || true
+        fail G-X11-PING "no close dialog for an X11 window that stopped answering _NET_WM_PING"
+    fi
+    kill -CONT "$PING_PID"
+    x11_ping_move 2
+    cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "the X11 window answered again" 20 ||
+        fail G-X11-PING "the close dialog stayed after the X11 window answered its ping"
+    kill "$PING_PID" 2>/dev/null || true
+    cstate "all(.windows[]; .id != $ping_id)" "the ping probe closed" ||
+        fail G-X11-PING "the X11 ping probe did not close"
+    pass G-X11-PING "an X11 window listing _NET_WM_PING answered every motion ping for 8 s with no dialog; held with SIGSTOP it got the close dialog, which went once it answered again"
+}
+
 # The globals a client finds (P-SY-06, #89): wayland-info against this
 # session, compared with GNOME 51's capture. In the full proof this runs
 # after G-GL-WINDOW, so the renderer has reported its dmabuf formats.
@@ -2776,6 +2827,7 @@ if [ "$X11_ICONIC_ONLY" = 1 ]; then
     cstate '.x11_display != null' "xwayland" 30 || fail G-X11-ICONIC "XWayland display never advertised"
     x11_display="$(jq -r '.x11_display' "$CSTATE")"
     x11_iconic_gate
+    x11_ping_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     exit 0
 fi
@@ -6639,6 +6691,7 @@ EOF
     kill "$XEV_PID" 2>/dev/null || true
     pass G-X11-INPUT-FOCUS "X input focus is the focused X11 window $xev_window"
     x11_iconic_gate
+    x11_ping_gate
     # Server-side frames for X11 windows (P-WM-10, #1034). They close their
     # own probes and restore button-layout, so the tray gate after them
     # starts from the same session.

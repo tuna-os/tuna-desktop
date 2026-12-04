@@ -461,6 +461,8 @@ pub(super) type Protocols = Vec<WMProtocol>;
 pub(super) enum WMProtocol {
     TakeFocus,
     DeleteWindow,
+    /// `_NET_WM_PING` (EWMH): the client answers pings (Roost #1035).
+    Ping,
 }
 
 /// https://x.org/releases/X11R7.6/doc/xorg-docs/specs/ICCCM/icccm.html#input_focus
@@ -1882,6 +1884,7 @@ impl X11Surface {
             .filter_map(|atom| match atom {
                 x if x == self.atoms.WM_TAKE_FOCUS => Some(WMProtocol::TakeFocus),
                 x if x == self.atoms.WM_DELETE_WINDOW => Some(WMProtocol::DeleteWindow),
+                x if x == self.atoms._NET_WM_PING => Some(WMProtocol::Ping),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -2015,6 +2018,41 @@ impl X11Surface {
         } else {
             conn.destroy_window(self.window)?;
         }
+        conn.flush()
+    }
+
+    /// Whether the client lists `_NET_WM_PING` in `WM_PROTOCOLS`, so it
+    /// answers [`ping`](Self::ping) (Mutter pings only such windows).
+    pub fn supports_ping(&self) -> bool {
+        self.state.lock().unwrap().protocols.contains(&WMProtocol::Ping)
+    }
+
+    /// Send `_NET_WM_PING` with `timestamp` (EWMH; Mutter's
+    /// `meta_window_x11_ping`). The client's reply reaches
+    /// [`XwmHandler::ping_reply`](super::XwmHandler::ping_reply). Returns
+    /// false, sending nothing, when the window does not support pings.
+    pub fn ping(&self, timestamp: u32) -> Result<bool, ConnectionError> {
+        if !self.supports_ping() {
+            return Ok(false);
+        }
+        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+        let event = ClientMessageEvent::new(
+            32,
+            self.window,
+            self.atoms.WM_PROTOCOLS,
+            [self.atoms._NET_WM_PING, timestamp, self.window, 0, 0],
+        );
+        conn.send_event(false, self.window, EventMask::NO_EVENT, event)?;
+        conn.flush()?;
+        Ok(true)
+    }
+
+    /// `XKillClient` on this window's client: the X server closes its
+    /// connection (Mutter's `meta_window_x11_kill` fallback when the
+    /// client's pid is unknown).
+    pub fn kill_client(&self) -> Result<(), ConnectionError> {
+        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+        conn.kill_client(self.window)?;
         conn.flush()
     }
 

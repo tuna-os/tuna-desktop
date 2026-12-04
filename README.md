@@ -1,11 +1,13 @@
 # Tuna Desktop
 
-Tuna Desktop is a Wayland desktop session for
-[TunaOS](https://github.com/tuna-os/tunaOS). A Rust compositor built on
+Tuna Desktop is a slop reimplementation of GNOME Shell for
+[TunaOS](https://github.com/tuna-os/tunaOS): the shell only, not the apps.
+A Rust compositor built on
 [Smithay](https://github.com/Smithay/smithay) supervises a GTK4/libadwaita
 shell: overview, app grid and search, quick settings, notifications,
-calendar, lock screen, portals and accessibility. The goal is to do
-everything GNOME 51 does and respond faster at the same CPU and memory
+calendar, lock screen, portals and accessibility. Apps are stock GNOME/GTK
+apps run unchanged; Tuna does not reimplement them. The goal is to do
+everything GNOME 51's shell does and respond faster at the same CPU and memory
 cost. It is an independent implementation, not a GNOME Shell fork: it does
 not run GNOME Shell extensions or use private Mutter APIs. The project was
 formerly named **Roost**; [packaging/README.md](packaging/README.md#upgrading-from-the-former-name)

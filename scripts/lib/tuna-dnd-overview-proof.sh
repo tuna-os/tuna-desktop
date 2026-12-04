@@ -205,6 +205,21 @@ dnd_overview_proof() {
     cstate '.client_dnd_active and .overview_progress == 1' "open under the drag" ||
         fail G-DND-ACTIVITIES "the overview did not settle open under the drag"
     pass G-DND-ACTIVITIES "a real drag resting ${dnd_waited} ms (GNOME: 250) on the Activities button opens the overview"
+    # With the overview showing, the same rest closes it (`panel.js`
+    # `handleDragOver` toggles); the pointer leaves and returns first, as a
+    # motion restarts the wait.
+    dnd_glide $((WIDTH / 2)) $((HEIGHT / 2))
+    dnd_glide 40 10
+    cstate '.overview_open | not' "button closed" 10 ||
+        fail G-DND-ACTIVITIES-CLOSE "a drag resting on the Activities button did not close the showing overview"
+    dnd_waited="$(dnd_elapsed_ms)"
+    [ "$dnd_waited" -ge 250 ] ||
+        fail G-DND-ACTIVITIES-CLOSE "the button closed the overview after ${dnd_waited} ms, before GNOME's 250 ms"
+    pass G-DND-ACTIVITIES-CLOSE "a real drag resting ${dnd_waited} ms (GNOME: 250) on the Activities button closes an overview that is showing"
+    dnd_glide $((WIDTH / 2)) $((HEIGHT / 2))
+    dnd_glide 40 10
+    cstate '.overview_open and .overview_progress == 1' "button reopened" 10 ||
+        fail G-DND-ACTIVITIES "the button did not reopen the overview for the thumbnail step"
     dnd_thumb="$(dnd_centre ".thumbnails[] | select(.workspace == $dnd_home + 1) | .rect")"
     [ -n "$dnd_thumb" ] || fail G-DND-CANCEL-RETURNS "the overview shows no thumbnail of the next workspace"
     # shellcheck disable=SC2086

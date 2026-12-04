@@ -260,6 +260,8 @@ format. Architecture decisions are recorded there, not in other documents.
   portal identity under one UID. Proposed.
 - [0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) — lock/auth and
   capture grant lifecycle. Proposed.
+- [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
+  panel applet contract. Proposed.
 
 ## Releases
 

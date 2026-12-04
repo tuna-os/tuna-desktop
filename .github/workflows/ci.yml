@@ -695,7 +695,8 @@ jobs:
           clean: false
       - run: scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
-      # D-WORKSPACE-SLIDE-MULTI, D-SCALE-MIXED, D-SCREENSHOT-KEYS-MULTI:
+      # D-WORKSPACE-SLIDE-MULTI, D-SCALE-MIXED, D-SCREENSHOT-KEYS-MULTI,
+      # D-LID-DOCKED:
       # two connectors of a vkms configfs device; the lines join drm-smoke's
       # assertions.txt, the parity ledger's input.
       - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
@@ -1043,8 +1044,11 @@ jobs:
     # 55 min under load on 2026-11-19, so the job deadline cancelled the
     # bounded (10 min) gtk-shell-binaries upload after every proof had
     # passed (jobs 135256429116, 135256345607, 135256405746, 135256365256).
-    # Leave room for both uploads' own step timeouts.
-    timeout-minutes: 80
+    # Leave room for both uploads' own step timeouts. By 2026-12-02 green
+    # main runs took 77 min (run 46802984341), and the Initial Setup proof
+    # (#1431) pushed main past 80 min in the overview journey step (run
+    # 46903265797). Merge-group runs skip this lane, so the queue missed it.
+    timeout-minutes: 100
     env:
       TUNA_CI_CHECKED_SHA: ${{ needs.check.outputs.tested_sha }}
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -1376,6 +1380,11 @@ jobs:
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
+      # G-INITIAL-SETUP (#1430): tuna-compositor --initial-setup hosts GNOME
+      # Initial Setup's session with no supervised client. Its own
+      # assertions file: the walkthrough's assertions.txt is sealed by hash.
+      - name: Prove GNOME Initial Setup's restricted session
+        run: /usr/bin/python3 scripts/tuna-initial-setup-proof --artifacts gtk-shell-artifacts/initial-setup
       - name: Prove real colour screenshot and PipeWire consumers
         if: ${{ !cancelled() }}
         run: |
@@ -3030,6 +3039,7 @@ jobs:
             --assertions ledger-in/gtk-shell/motion-pairing/assertions.txt \
             --assertions ledger-in/gtk-shell/modal-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/window-lifecycle/assertions.txt \
+            --assertions ledger-in/gtk-shell/initial-setup/assertions.txt \
             --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt \
             --assertions ledger-in/gtk-shell/osk/assertions.txt \
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \

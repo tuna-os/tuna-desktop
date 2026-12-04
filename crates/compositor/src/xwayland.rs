@@ -478,6 +478,9 @@ pub enum X11ManagerEvent {
     /// ICCCM `WM_CHANGE_STATE` to IconicState: Mutter minimizes
     /// (`window-x11.c`); NormalState is not a restore request there.
     Minimize(u32),
+    /// An X11 client answered `_NET_WM_PING` (X11 window id): Mutter's
+    /// `meta_display_pong_for_serial` for an X11 window (#1035).
+    Pong(u32),
     /// An X11 client rang the bell (`XkbBellNotify`): the X window it
     /// named, if any, and the X server time.
     Bell { window: Option<u32>, time: u32 },
@@ -842,6 +845,10 @@ mod handlers {
                 // form (unminimize_request): a client restores by mapping.
                 fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
                     push($state(self), X11ManagerEvent::Minimize(window.window_id()));
+                }
+
+                fn ping_reply(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32) {
+                    push($state(self), X11ManagerEvent::Pong(window.window_id()));
                 }
 
                 fn demands_attention_request(
