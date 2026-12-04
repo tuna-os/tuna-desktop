@@ -943,6 +943,8 @@ pub struct OverviewUi {
     open: bool,
     /// Open on the app grid once the overview opens (ShowApplications).
     want_apps: std::cell::Cell<bool>,
+    /// The session's first overview has played GNOME's startup animation.
+    startup_played: std::cell::Cell<bool>,
     /// GNOME's app folder dialog.
     folder_dialog: Rc<crate::folder_dialog::FolderDialog>,
     /// Docks on the other outputs (`multi-monitor`), by connector.
@@ -1230,6 +1232,10 @@ impl OverviewUi {
             dash_dnd,
             open: false,
             want_apps: std::cell::Cell::new(false),
+            // Absent when the session starts on the desktop: the login
+            // animation belongs to the startup overview alone, not to the
+            // first overview opened by hand.
+            startup_played: std::cell::Cell::new(!crate::startup_animation::session_startup()),
             mirrors: RefCell::new(Vec::new()),
             dock_outputs: RefCell::new(Vec::new()),
             app: app.clone(),
