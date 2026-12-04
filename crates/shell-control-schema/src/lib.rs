@@ -3064,11 +3064,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_65() {
+    fn current_version_is_0_66() {
         assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 66));
         // A 0.64 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 66).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 67).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
