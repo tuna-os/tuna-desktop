@@ -844,6 +844,76 @@ pub fn grid_step(
     }
 }
 
+/// One step of keyboard navigation through the search's app results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultsStep {
+    /// Focus the result at this index.
+    Tile(usize),
+    /// Back to the search entry, cursor at the end.
+    Entry,
+    /// Swallow the key: nowhere to go.
+    Stay,
+    /// Not navigation: GTK (or typing back into the entry) handles it.
+    Pass,
+}
+
+/// Where `key` takes the keyboard among `count` app results: from the
+/// entry (`in_entry`) or the result at `current`. `at_end` says whether
+/// the entry's cursor sits at the end of its text with nothing selected,
+/// which is when GNOME lets the forward arrow leave the entry.
+pub fn results_step(
+    current: Option<usize>,
+    count: usize,
+    in_entry: bool,
+    rtl: bool,
+    key: gtk::gdk::Key,
+    at_end: impl FnOnce() -> bool,
+) -> ResultsStep {
+    use gtk::gdk::Key;
+    if count == 0 {
+        return ResultsStep::Pass;
+    }
+    let (next, back) = if rtl {
+        ([Key::Left, Key::KP_Left], [Key::Right, Key::KP_Right])
+    } else {
+        ([Key::Right, Key::KP_Right], [Key::Left, Key::KP_Left])
+    };
+    let tab = matches!(key, Key::Tab | Key::KP_Tab);
+    if in_entry {
+        return if tab
+            || matches!(key, Key::Down | Key::KP_Down)
+            || (next.contains(&key) && at_end())
+        {
+            ResultsStep::Tile(0)
+        } else {
+            ResultsStep::Pass
+        };
+    }
+    let Some(index) = current else {
+        return ResultsStep::Pass;
+    };
+    if tab || next.contains(&key) {
+        if index + 1 < count {
+            ResultsStep::Tile(index + 1)
+        } else if tab {
+            // On past the apps, to the provider results.
+            ResultsStep::Pass
+        } else {
+            ResultsStep::Stay
+        }
+    } else if back.contains(&key) || key == Key::ISO_Left_Tab {
+        if index > 0 {
+            ResultsStep::Tile(index - 1)
+        } else {
+            ResultsStep::Entry
+        }
+    } else if matches!(key, Key::Up | Key::KP_Up) {
+        ResultsStep::Entry
+    } else {
+        ResultsStep::Pass
+    }
+}
+
 /// A key that types text: GNOME's search entry intercepts it from
 /// anywhere in the overview and starts a search with it. Space stays
 /// with the focused tile or preview, which it activates.
@@ -1143,7 +1213,7 @@ impl OverviewUi {
         // overviewControls.js `vfunc_navigate_focus`): with no search
         // running, Tab or Down moves into the window picker's previews or
         // the app grid, Shift+Tab to their last item. A running search
-        // keeps GTK's own Tab through its results.
+        // walks its app results instead (`_onKeyPress`, `navigateFocus`).
         {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1153,10 +1223,11 @@ impl OverviewUi {
                 let Some(ui) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                if ui.borrow().search_active.get()
-                    || state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK)
-                {
+                if state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK) {
                     return glib::Propagation::Proceed;
+                }
+                if ui.borrow().search_active.get() {
+                    return Self::results_key(&ui, key, state);
                 }
                 let backward = match key {
                     Key::Tab | Key::KP_Tab | Key::Down | Key::KP_Down => false,
@@ -1242,6 +1313,89 @@ impl OverviewUi {
                 glib::Propagation::Proceed
             });
             me.dash.add_controller(keys);
+        }
+    }
+
+    /// A key in the search surface while a search runs. GNOME moves from
+    /// the entry into the results on Tab, Down, or Right with the cursor
+    /// at the end of the text; in the results the arrows and Tab walk the
+    /// app tiles, Up or Left off the first goes back to the entry, typing
+    /// goes back to the entry with the text, and Enter or Space activates
+    /// the focused tile (GTK's own button activation).
+    fn results_key(
+        ui: &Rc<RefCell<Self>>,
+        key: gtk::gdk::Key,
+        state: gtk::gdk::ModifierType,
+    ) -> glib::Propagation {
+        use glib::Propagation::{Proceed, Stop};
+        use gtk::gdk::Key;
+        let me = ui.borrow();
+        if !me.results.is_visible() {
+            return Proceed;
+        }
+        let mut tiles = Vec::new();
+        let mut child = me.results.first_child();
+        while let Some(tile) = child {
+            child = tile.next_sibling();
+            if tile.is_visible() {
+                tiles.push(tile);
+            }
+        }
+        if tiles.is_empty() {
+            return Proceed;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(&me.search);
+        let within = |widget: &gtk::Widget| {
+            focus
+                .as_ref()
+                .is_some_and(|f| f == widget || f.is_ancestor(widget))
+        };
+        let entry: gtk::Widget = me.entry.clone().upcast();
+        let rtl = me.entry.direction() == gtk::TextDirection::Rtl;
+        let current = tiles.iter().position(within);
+        let in_entry = current.is_none() && within(&entry);
+        let step = results_step(current, tiles.len(), in_entry, rtl, key, || {
+            let text = me.entry.text();
+            me.entry.selection_bounds().is_none()
+                && me.entry.position() == text.chars().count() as i32
+        });
+        match step {
+            ResultsStep::Tile(index) => {
+                me.search.set_focus_visible(true);
+                tiles[index].grab_focus();
+                Stop
+            }
+            ResultsStep::Entry => {
+                me.entry.grab_focus();
+                me.entry.set_position(-1);
+                Stop
+            }
+            ResultsStep::Stay => Stop,
+            ResultsStep::Pass => {
+                if current.is_none() {
+                    return Proceed;
+                }
+                // Typing on a focused result goes back to the entry, as
+                // GNOME's entry takes text typed anywhere in the overview.
+                let typed = typed_text(key, state);
+                if typed.is_none() && !matches!(key, Key::BackSpace) {
+                    return Proceed;
+                }
+                let mut text = me.entry.text().to_string();
+                match typed {
+                    Some(c) => text.push(c),
+                    None => {
+                        text.pop();
+                    }
+                }
+                me.entry.grab_focus();
+                drop(me);
+                // Setting the text rebuilds the results, which borrows.
+                let entry = ui.borrow().entry.clone();
+                entry.set_text(&text);
+                entry.set_position(-1);
+                Stop
+            }
         }
     }
 
@@ -4243,6 +4397,40 @@ mod keynav_tests {
         assert_eq!(step((0, 0), Key::ISO_Left_Tab), GridStep::Search);
         // Keys the grid leaves alone.
         assert_eq!(step((0, 0), Key::Return), GridStep::Stay);
+    }
+
+    #[test]
+    fn the_forward_keys_move_from_the_entry_into_the_results() {
+        use super::{results_step, ResultsStep};
+        let from_entry = |key, at_end| results_step(None, 3, true, false, key, || at_end);
+        assert_eq!(from_entry(Key::Tab, false), ResultsStep::Tile(0));
+        assert_eq!(from_entry(Key::Down, false), ResultsStep::Tile(0));
+        assert_eq!(from_entry(Key::Right, true), ResultsStep::Tile(0));
+        // Right mid-text still moves the cursor.
+        assert_eq!(from_entry(Key::Right, false), ResultsStep::Pass);
+        assert_eq!(from_entry(Key::Left, true), ResultsStep::Pass);
+        assert_eq!(from_entry(Key::Return, true), ResultsStep::Pass);
+        // Right-to-left text runs forward on Left.
+        assert_eq!(
+            results_step(None, 3, true, true, Key::Left, || true),
+            ResultsStep::Tile(0)
+        );
+    }
+
+    #[test]
+    fn the_arrows_walk_the_results_and_leave_for_the_entry() {
+        use super::{results_step, ResultsStep};
+        let at = |i, key| results_step(Some(i), 3, false, false, key, || true);
+        assert_eq!(at(0, Key::Right), ResultsStep::Tile(1));
+        assert_eq!(at(1, Key::Tab), ResultsStep::Tile(2));
+        assert_eq!(at(2, Key::Right), ResultsStep::Stay);
+        assert_eq!(at(2, Key::Tab), ResultsStep::Pass);
+        assert_eq!(at(2, Key::Left), ResultsStep::Tile(1));
+        assert_eq!(at(1, Key::ISO_Left_Tab), ResultsStep::Tile(0));
+        assert_eq!(at(0, Key::Left), ResultsStep::Entry);
+        assert_eq!(at(2, Key::Up), ResultsStep::Entry);
+        assert_eq!(at(1, Key::Return), ResultsStep::Pass);
+        assert_eq!(at(1, Key::Down), ResultsStep::Pass);
     }
 
     #[test]

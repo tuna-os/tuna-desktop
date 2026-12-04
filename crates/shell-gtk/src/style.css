@@ -801,8 +801,16 @@ popover.dash-label-popover > contents {
   background-color: #323238;
 }
 
-.tuna-overview-search .overview-results .overview-app.selected {
+.tuna-overview-search .overview-results .overview-app.selected,
+.tuna-overview-search .overview-results .overview-app:focus {
   background-color: #35353b;
+  outline: none;
+}
+
+/* Once the keyboard is in the results the highlight follows the focus
+   (search.js drops the default result's highlight, highlightDefault). */
+.tuna-overview-search .overview-results:focus-within .overview-app.selected:not(:focus):not(:hover) {
+  background-color: transparent;
 }
 
 .overview-app {
