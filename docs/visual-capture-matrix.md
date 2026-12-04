@@ -160,6 +160,7 @@ state records its state observation next to its stills and clips.
 | P-SY-13 | InputCapture portal backend | `nonvisual` | No adequate capture | D-Bus and EIS behaviour; capture is wired on the DRM input path only |
 | P-SY-14 | Thunderbolt authorisation notices | `unsupported-in-nested` | No adequate capture | needs boltd and a Thunderbolt device or an emulated one (ADR 0008) |
 | P-ST-12 | Captive-portal sign-in | `unproven` | No adequate capture | notification and helper launch need NetworkManager reporting a portal |
+| P-ST-13 | Camera-in-use privacy indicator | `unproven` | No adequate capture | unit-tested only (`audio_state` camera_in_use); no capture state drives a fake camera stream yet |
 | P-IN-07 | Busy cursor while a launch is pending | `unproven` | No adequate capture | the wait cursor is cargo-tested over theme cursors; no capture state films a pending launch's cursor yet |
 | P-WM-12 | Auto-maximize and edge resistance | `unproven` | No adequate capture | first-map maximize, pointer and keyboard move resistance are cargo-tested; no capture state films a large first map or a move held at an edge yet |
 | P-WM-13 | App refused focus demands attention | `unproven` | No adequate capture | window flag and "is ready" banner are cargo-tested and proof-gated (G-WINDOW-ATTENTION); no capture state films the flagged window or its banner yet |
