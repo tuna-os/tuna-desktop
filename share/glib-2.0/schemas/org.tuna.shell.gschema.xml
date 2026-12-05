@@ -45,6 +45,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.search" path="/org/tuna/shell/search/">
+    <key name="fuzzy-app-search" type="b">
+      <default>false</default>
+      <summary>Fuzzy application search</summary>
+      <description>
+        Also find applications whose name or keywords contain the typed
+        characters in order (for example "fx" finds Firefox), ranked after
+        GNOME's own matches, as the Fuzzy Application Search extension
+        does. Off by default: GNOME Shell 51 matches substrings only.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.caffeine" path="/org/tuna/shell/caffeine/">
     <!-- Keys mirror the Caffeine extension's (org.gnome.shell.extensions.caffeine)
          names and types, so a Dakota user's values copy over 1:1. -->
