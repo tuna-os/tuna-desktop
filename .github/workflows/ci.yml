@@ -1501,6 +1501,8 @@ jobs:
       # On-screen keyboard (#349): real clicks into a GTK entry and on the
       # shell's keys (found in its AT-SPI tree), the client's text read
       # back, and the lock screen's own keyboard unlocking through PAM.
+      # G-OSK-AUTOCAP and G-OSK-WORD-DELETE (#1201) type into a GTK entry
+      # that asks for sentence capitals and hold its Backspace key.
       # Independent of the proofs above, so it runs (and gates) even when
       # one of them already failed the job.
       - if: ${{ !cancelled() }}

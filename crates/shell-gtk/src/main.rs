@@ -296,6 +296,8 @@ enum OskUpdate {
     State(Option<tuna_shell_control::TextFieldFocus>, bool, bool),
     /// The input-panel OFF request (0.62).
     HidePanel,
+    /// The shift level from the field's surrounding text (0.66).
+    AutoShift(Option<bool>),
 }
 
 /// One compositor request for the tablet OSDs (wire 0.45).
@@ -404,6 +406,7 @@ fn drain(
                 touch_auto,
             } => out.osk.push(OskUpdate::State(focus, show, touch_auto)),
             Handled::HideInputPanel => out.osk.push(OskUpdate::HidePanel),
+            Handled::OskAutoShift(shift) => out.osk.push(OskUpdate::AutoShift(shift)),
             Handled::OskGesture(phase) => out.osk_gestures.push(phase),
             Handled::PointerTimeout {
                 kind,
@@ -4366,6 +4369,7 @@ fn build(app: &adw::Application) {
                             osk.update(focus, show, touch_auto);
                         }
                         OskUpdate::HidePanel => osk.hide_panel(),
+                        OskUpdate::AutoShift(shift) => osk.auto_shift(shift),
                     }
                 }
                 for phase in osk_gestures {

@@ -711,6 +711,16 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Send the on-screen keyboard's Shift decision from the focused
+    /// field's surrounding text (#1201). Peers older than 0.66 cannot
+    /// decode it and receive nothing.
+    pub fn send_osk_auto_shift(&mut self, shift: Option<bool>) -> Result<(), ControlError> {
+        if self.peer_minor < 66 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::OskAutoShift { shift })
+    }
+
     /// Send mutter's seat touch-mode (#502), which picks the unlock
     /// dialog's hint. Peers older than 0.46 cannot decode it and
     /// receive nothing.
@@ -948,6 +958,17 @@ impl<'a> Session<'a> {
                     self.conn.write_frame(&Message::Error {
                         kind: ErrorKind::UnknownCommand,
                         message: "on-screen keyboard input requires negotiated minor 43".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                if matches!(input, tuna_shell_control::OskInput::Delete { .. })
+                    && self.peer_minor < 66
+                {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "on-screen keyboard delete requires negotiated minor 66".into(),
                     })?;
                     return Ok(Handled::ErrorSent {
                         kind: ErrorKind::UnknownCommand,
@@ -1513,6 +1534,7 @@ impl<'a> Session<'a> {
             | Message::DwellClickType { .. }
             | Message::OnScreenKeyboard { .. }
             | Message::HideInputPanel
+            | Message::OskAutoShift { .. }
             | Message::WindowNearPanel { .. }
             | Message::WindowAttention { .. }
             | Message::PointerTimeout { .. }
@@ -1586,6 +1608,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
         Message::HideInputPanel => "HideInputPanel",
+        Message::OskAutoShift { .. } => "OskAutoShift",
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2053,6 +2076,11 @@ pub struct ControlHub {
     /// and the value every live session holds (#349).
     osk: OskBroadcast,
     osk_sent: Option<OskBroadcast>,
+    /// The focused field's revision and the keyboard's Shift decision
+    /// from its surrounding text, and what every live session holds
+    /// (#1201).
+    osk_shift: (u64, Option<bool>),
+    osk_shift_sent: (u64, Option<bool>),
     /// Mutter's seat touch-mode as last set by the runtime, and the
     /// value every live session holds (#502).
     touch_mode: bool,
@@ -2170,6 +2198,9 @@ impl ControlHub {
             // No focus and no auto-show is what a shell assumes before
             // any message: only a change is owed.
             osk_sent: Some(OskBroadcast::default()),
+            // No decision is what a shell assumes before any message.
+            osk_shift: (0, None),
+            osk_shift_sent: (0, None),
             // No touch-mode is what a shell assumes before any message.
             touch_mode: false,
             touch_mode_sent: Some(false),
@@ -2357,6 +2388,7 @@ impl ControlHub {
             || self.outputs != self.outputs_sent
             || !self.switcher_queue.is_empty()
             || self.osk_sent != Some(self.osk)
+            || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
             || self.attention != self.attention_sent
@@ -2427,6 +2459,13 @@ impl ControlHub {
         self.osk.focus = focus;
         self.osk.touch_auto = touch_auto;
         self.osk.panel = panel.or(self.osk.panel).filter(|_| focus.is_some());
+    }
+
+    /// Refresh the on-screen keyboard's Shift decision for the focused
+    /// field at `revision` (#1201); the next [`poll`](Self::poll) sends
+    /// it once per revision, and a `None` only to clear a decision.
+    pub fn set_osk_auto_shift(&mut self, revision: u64, shift: Option<bool>) {
+        self.osk_shift = (revision, shift);
     }
 
     /// Refresh mutter's seat touch-mode (#502); the next
@@ -2985,6 +3024,21 @@ impl ControlHub {
                 self.osk_sent = Some(self.osk);
             }
         }
+        // After the update it belongs to; each revision once, and no
+        // decision twice in a row.
+        if self.osk_shift != self.osk_shift_sent {
+            let mut all_sent = true;
+            if self.osk_shift.1.is_some() || self.osk_shift_sent.1.is_some() {
+                for session in &mut self.sessions {
+                    if session.send_osk_auto_shift(self.osk_shift.1).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.osk_shift_sent = self.osk_shift;
+            }
+        }
         if self.touch_mode_sent != Some(self.touch_mode) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3164,6 +3218,9 @@ impl ControlHub {
                 };
                 if osk != OskBroadcast::default() {
                     let _ = session.send_on_screen_keyboard(osk);
+                }
+                if self.osk_shift.1.is_some() {
+                    let _ = session.send_osk_auto_shift(self.osk_shift.1);
                 }
                 if self.touch_mode {
                     let _ = session.send_seat_touch_mode(true);

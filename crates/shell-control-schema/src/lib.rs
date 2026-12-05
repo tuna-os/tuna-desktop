@@ -279,9 +279,15 @@ impl ProtocolVersion {
     /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
     /// xkb-model`) to InputSettings (#346). Positional postcard peers must
     /// ship together.
+    /// `0.66` appends GNOME's on-screen keyboard surrounding-text features
+    /// (#1201): compositor-to-shell `OskAutoShift` (the Shift decision of
+    /// `_updateLevelFromHints` for an auto-capitalised field, never the
+    /// text) and the `OskInput::Delete` variant (`toggleDelete`: the
+    /// compositor deletes character by character, then word by word).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 65,
+        minor: 66,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -703,6 +709,13 @@ pub enum OskInput {
     /// `keyvalPress` / `keyvalRelease`: one keysym (Return, BackSpace)
     /// pressed or released through the active layout.
     Keyval { keysym: u32, pressed: bool },
+    /// Since 0.66: `toggleDelete(enabled)`, the delete key going down
+    /// (`true`) or up. The compositor deletes from the focused field's
+    /// surrounding text as GNOME does: one character, and while held one
+    /// more after each text update and a 50 ms pause, then whole words
+    /// after 50 deletions. Without input-method focus, during preedit,
+    /// in a terminal or without surrounding text it holds BackSpace.
+    Delete { enabled: bool },
 }
 
 /// Bytes one [`OskInput::Commit`] may carry (an emoji ZWJ sequence fits).
@@ -1389,6 +1402,18 @@ pub enum Message {
         demands_attention: bool,
         urgent: bool,
     },
+    /// Since 0.66: the shift level GNOME's on-screen keyboard picks from
+    /// the focused field's surrounding text (`_updateLevelFromHints`,
+    /// #1201): `Some(true)` at the start of a sentence (or of a word in a
+    /// `titlecase` field), `Some(false)` elsewhere, `None` when the field
+    /// does not ask for `auto_capitalization` or `titlecase`, or is a
+    /// password, PIN, email, URL or terminal field. Only the decision
+    /// leaves the compositor, never the text. Sent after each change to
+    /// the field (text, cursor or content type), so the keyboard looks
+    /// again as GNOME's does when the cursor moves; follows the
+    /// `OnScreenKeyboard` update it belongs to. Sent only to peers
+    /// advertising minor >= 66.
+    OskAutoShift { shift: Option<bool> },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2601,6 +2626,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         | Message::PointerTimeout { .. }
         | Message::OnScreenKeyboard { .. }
         | Message::HideInputPanel
+        | Message::OskAutoShift { .. }
         | Message::WindowNearPanel { .. }
         | Message::WindowAttention { .. }
         | Message::ShortcutConsent { .. }
@@ -3028,11 +3054,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_65() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 65));
-        // A 0.64 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 66).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_66() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 66));
+        // A 0.65 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 65).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 67).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4886,5 +4912,47 @@ mod input_panel_wire_tests {
         // The variant tag, the varint window id, then both flags.
         assert_eq!(&frame[4..], &[near + 1, 0xac, 0x02, 1, 0]);
         assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn osk_auto_shift_and_delete_follow_0_65_and_round_trip() {
+        let attention = encode_frame(&Message::WindowAttention {
+            window: 1,
+            demands_attention: false,
+            urgent: false,
+        })[4];
+        for (shift, body) in [
+            (None, vec![0]),
+            (Some(false), vec![1, 0]),
+            (Some(true), vec![1, 1]),
+        ] {
+            let message = Message::OskAutoShift { shift };
+            let frame = encode_frame(&message);
+            // The variant tag, then the option: never any text.
+            let mut expected = vec![attention + 1];
+            expected.extend(body);
+            assert_eq!(&frame[4..], &expected[..]);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+        // `Delete` is OskInput's third variant, after `Keyval`.
+        let mut buffer = [0_u8; 16];
+        let keyval = postcard::to_slice(
+            &OskInput::Keyval {
+                keysym: 0,
+                pressed: false,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        for enabled in [true, false] {
+            let input = OskInput::Delete { enabled };
+            let bytes = postcard::to_slice(&input, &mut buffer).unwrap().to_vec();
+            assert_eq!(bytes, vec![keyval + 1, u8::from(enabled)]);
+            let command = Message::Command {
+                id: 9,
+                kind: CommandKind::OskInput { input },
+            };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
     }
 }
