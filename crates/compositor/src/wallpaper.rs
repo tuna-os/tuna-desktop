@@ -688,7 +688,12 @@ impl WatchWaiter {
     }
 }
 
-type ImageCache = std::sync::Mutex<Vec<(FileIdentity, std::sync::Arc<image::RgbaImage>)>>;
+type ImageCache = std::sync::Mutex<
+    Vec<(
+        FileIdentity,
+        std::sync::Arc<tuna_wallpaper::background::Picture>,
+    )>,
+>;
 
 type PlacedKey = (FileIdentity, tuna_background::Placement, Geometry);
 type PlacementCache = std::sync::Mutex<
@@ -1960,7 +1965,7 @@ fn load_animation_wallpaper(
                 .iter()
                 .all(|(path, id)| FileIdentity::for_path(path) == *id)
     };
-    let decode = |path: &PathBuf| -> Option<std::sync::Arc<image::RgbaImage>> {
+    let decode = |path: &PathBuf| -> Option<std::sync::Arc<tuna_wallpaper::background::Picture>> {
         let identity = references.iter().find(|(p, _)| p == path)?.1.as_ref()?;
         if let Some(found) = caches
             .images
@@ -1972,20 +1977,21 @@ fn load_animation_wallpaper(
         {
             return Some(found);
         }
-        let image = std::sync::Arc::new(
-            tuna_wallpaper::decode(&read_identity(identity, MAX_SOURCE_BYTES)?)?.to_rgba8(),
-        );
+        let image = std::sync::Arc::new(tuna_wallpaper::decode_picture(&read_identity(
+            identity,
+            MAX_SOURCE_BYTES,
+        )?)?);
         let mut slots = caches.images.lock().ok()?;
         let mut bytes = slots
             .iter()
-            .map(|(_, image)| image.as_raw().len())
+            .map(|(_, image)| image.pixels.as_raw().len())
             .sum::<usize>();
-        if image.as_raw().len() <= 64 * 1024 * 1024 {
+        if image.pixels.as_raw().len() <= 64 * 1024 * 1024 {
             while !slots.is_empty()
                 && (slots.len() >= MAX_WALLPAPER_SLOTS
-                    || bytes + image.as_raw().len() > 64 * 1024 * 1024)
+                    || bytes + image.pixels.as_raw().len() > 64 * 1024 * 1024)
             {
-                bytes -= slots.remove(0).1.as_raw().len();
+                bytes -= slots.remove(0).1.pixels.as_raw().len();
             }
             slots.push((identity.clone(), image.clone()));
         }
@@ -1993,12 +1999,21 @@ fn load_animation_wallpaper(
     };
     let from = decode(&sample.from);
     let to = sample.to.as_ref().and_then(decode);
+    for (path, picture) in [(Some(&sample.from), &from), (sample.to.as_ref(), &to)] {
+        if let (Some(path), None) = (path, picture) {
+            // Otherwise only the background colour shows, logged "decoded".
+            eprintln!(
+                "tuna-compositor: wallpaper picture {} unreadable; showing the background colour",
+                path.display()
+            );
+        }
+    }
     let progress = if sample.to.is_some() {
         sample.progress
     } else {
         0.0
     };
-    let placed = |path: &PathBuf, image: Option<&image::RgbaImage>| {
+    let placed = |path: &PathBuf, image: Option<&tuna_wallpaper::background::Picture>| {
         let image = image?;
         let identity = references.iter().find(|(p, _)| p == path)?.1.clone()?;
         let key = (identity, settings.placement, geometry);
@@ -2100,15 +2115,21 @@ fn load_static_wallpaper(
         }
     }
     let mut raster = true;
+    let has_source = expected.is_some();
     let image = if let Some(expected) = expected {
         let bytes = read_identity(&expected, MAX_SOURCE_BYTES)?;
         // A native SVG render also depends on the installed loader and
         // fonts, which this source-file key does not identify.
         raster = tuna_wallpaper::is_raster(&bytes);
-        tuna_wallpaper::decode(&bytes).map(|im| im.to_rgba8())
+        tuna_wallpaper::decode_picture(&bytes)
     } else {
         None
     };
+    if has_source && image.is_none() {
+        eprintln!(
+            "tuna-compositor: wallpaper picture {uri} unreadable; showing the background colour"
+        );
+    }
     let pixels = tuna_wallpaper::background::render(image.as_ref(), settings, geometry)?;
     if FileIdentity::for_uri(uri) != original_identity {
         return None;
@@ -3920,7 +3941,10 @@ mod tests {
             .sample(100.0, [8, 8])
             .unwrap();
         let caches = BackgroundCaches::default();
-        caches.images.lock().unwrap().push((stale.clone(), red));
+        caches.images.lock().unwrap().push((
+            stale.clone(),
+            std::sync::Arc::new(tuna_wallpaper::background::Picture::from((*red).clone())),
+        ));
         assert!(load_animation_wallpaper(
             &uri,
             observed.identity.clone(),

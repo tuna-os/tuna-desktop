@@ -114,6 +114,9 @@
 #              uinput keyboard), with no further input: the slowed exit
 #              draws its own frames past the input's linger, settles and
 #              stops repainting, and the scanout is the settled desktop
+#   D-WALLPAPER-GNOME-XML the same KMS session given Bluefin's settings live
+#              (picture-uri/-dark a timed XML slideshow over 6300x2700 ICC
+#              JPEG XL): the scanout becomes its day picture, not the colour
 # All-format DMA-BUF YUV sampling and live capture run after this script in
 # scripts/tuna-color-yuv-proof (surfaceless/Xvfb llvmpipe maps the DMA-heap
 # dma-bufs itself), not through this incompatible imported-GEM fixture.
@@ -2822,6 +2825,73 @@ print(f"the {width}x{height} scanout below the bar is {share:.3%} the desktop's 
 PY
 )" || fail D-OVERVIEW-EXIT "$scanout_report (overview-exit-scanout.rgb)"
 pass D-OVERVIEW-EXIT "Escape from the startup overview with no further input: $exit_report; $scanout_report"
+
+# D-WALLPAPER-GNOME-XML: the same KMS session, given Bluefin's settings
+# live: picture-uri and picture-uri-dark both a timed XML slideshow over
+# 6300x2700 JPEG XL with an embedded ICC profile (December's shape), on a
+# magenta primary colour. Below the bar the scanout must become the XML's
+# current picture at the real output mode, never the colour fallback
+# (himachal on ohio:stable, 2026-12-04: a flat primary colour).
+xml_dir="$ARTIFACTS/gnome-xml-wallpaper"
+mkdir -p "$xml_dir"
+cp "$ROOT/crates/wallpaper/tests/fixtures/bluefin-shaped-day.jxl" "$xml_dir/day.jxl"
+cp "$ROOT/crates/wallpaper/tests/fixtures/bluefin-shaped-night.jxl" "$xml_dir/night.jxl"
+# One hour into the 8 h day <static>.
+python3 "$ROOT/scripts/lib/tuna-bluefin-xml.py" "$xml_dir/12-bluefin.xml" \
+    "$xml_dir/day.jxl" "$xml_dir/night.jxl" 3600 28800.0 7200.0 43200.0
+xml_uri="file://$xml_dir/12-bluefin.xml"
+gsettings set org.gnome.desktop.background primary-color '#ff00ff'
+gsettings set org.gnome.desktop.background picture-options zoom
+gsettings set org.gnome.desktop.background picture-uri "$xml_uri"
+gsettings set org.gnome.desktop.background picture-uri-dark "$xml_uri"
+wallpaper_scanout="$ARTIFACTS/wallpaper-xml-scanout.rgb"
+end=$(($(date +%s) + 60))
+while :; do
+    rm -f "$wallpaper_scanout"
+    for format in bgra bgr0; do
+        sudo ffmpeg -loglevel error -y -device "$CARD" -f kmsgrab -i - -frames:v 1 \
+            -vf "hwdownload,format=$format,format=rgb24" -f rawvideo "$wallpaper_scanout" \
+            2>>"$ARTIFACTS/wallpaper-xml-kmsgrab.log" && break
+    done
+    if wallpaper_report="$(python3 - "$wallpaper_scanout" "$EXIT_OUTPUT" <<'PY'
+import sys
+
+
+def check(ok, failure):
+    if not ok:
+        print(failure)
+        sys.exit(1)
+
+
+data = open(sys.argv[1], "rb").read()
+width, height = map(int, sys.argv[2].split("x"))
+check(len(data) == width * height * 3, f"kmsgrab read {len(data)} bytes for {width}x{height}")
+below = data[40 * width * 3:]
+pixels = len(below) // 3
+want = (42, 127, 212)
+near = sum(
+    1
+    for i in range(0, len(below), 3 * 97)
+    if all(abs(below[i + c] - want[c]) <= 6 for c in range(3))
+)
+sampled = len(range(0, len(below), 3 * 97))
+magenta = sum(
+    1 for i in range(0, len(below), 3 * 97) if below[i] > 200 and below[i + 1] < 60 and below[i + 2] > 200
+)
+check(near / sampled >= 0.99,
+      f"{near / sampled:.2%} of the {width}x{height} scanout below the bar is the XML's day picture "
+      f"{want} ({magenta / sampled:.2%} the magenta colour fallback)")
+print(f"the {width}x{height} scanout below the bar is {near / sampled:.2%} the XML's 6300x2700 JPEG XL day picture")
+PY
+)"; then
+        break
+    fi
+    [ "$(date +%s)" -ge "$end" ] && fail D-WALLPAPER-GNOME-XML "$wallpaper_report (wallpaper-xml-scanout.rgb)"
+    sleep 1
+done
+! grep -q 'wallpaper picture .* unreadable' "$EXIT_LOG" ||
+    fail D-WALLPAPER-GNOME-XML "the compositor reported an unreadable picture: $(grep -m1 'wallpaper picture .* unreadable' "$EXIT_LOG")"
+pass D-WALLPAPER-GNOME-XML "Bluefin-shaped picture-uri/-dark XML slideshow on KMS: $wallpaper_report"
 
 exec 7>&-
 wait "$KEYBOARD_EMU_PID" 2>/dev/null || true

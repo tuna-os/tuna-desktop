@@ -60,14 +60,101 @@ pub fn admit_dimensions(w: u32, h: u32) -> Option<usize> {
     Some(bytes)
 }
 
+/// Source admission. GNOME decodes a wallpaper at its full size and
+/// scales it, so real wallpapers are far larger than the retained
+/// budget: Bluefin's monthly pictures are 6300x2700 (68 MB as RGBA8,
+/// 4% over [`MAX_DECODED_BYTES`]), GNOME's own are 4096x4096 and
+/// camera pictures are 6000x4000. A source is admitted up to 8K UHD's
+/// pixel count (33.2 MP) on sides of at most 16384, decoded on its
+/// bounded worker, and then shrunk to the retained budget
+/// ([`fit_retained`]) before anything keeps it. Header dimensions gate
+/// the decode before any pixel allocation.
+pub const MAX_SOURCE_SIDE: u32 = 16384;
+pub const MAX_SOURCE_PIXELS: u64 = 7680 * 4320;
+/// jxl-oxide's tracked working set per source pixel (planes of f32
+/// samples): measured 20-29 bytes on Bluefin's pictures and up to 38
+/// on GNOME 51's Display P3 Adwaita, so 48 bounds the decoder's tracked
+/// allocations for any admitted source.
+const JXL_WORK_BYTES_PER_PIXEL: u64 = 48;
+/// The `image` decoders' allocation bound: an admitted source at up to
+/// 16-bit RGBA.
+const IMAGE_WORK_BYTES_PER_PIXEL: u64 = 8;
+
+/// Admit source dimensions for a transient decode. Pure and total.
+pub fn admit_source(w: u32, h: u32) -> Option<u64> {
+    if w == 0 || h == 0 || w > MAX_SOURCE_SIDE || h > MAX_SOURCE_SIDE {
+        return None;
+    }
+    let pixels = u64::from(w) * u64::from(h);
+    (pixels <= MAX_SOURCE_PIXELS).then_some(pixels)
+}
+
+/// The largest size with `w`:`h`'s aspect that [`admit_dimensions`]
+/// admits: `(w, h)` itself when it already fits. Pure and total.
+pub fn retained_size(w: u32, h: u32) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if admit_dimensions(w, h).is_some() {
+        return Some((w, h));
+    }
+    let (fw, fh) = (f64::from(w), f64::from(h));
+    let budget = (MAX_DECODED_BYTES / 4) as f64;
+    let scale = (f64::from(MAX_DECODED_WIDTH) / fw)
+        .min(f64::from(MAX_DECODED_HEIGHT) / fh)
+        .min((budget / (fw * fh)).sqrt())
+        .min(1.0);
+    let mut size = (
+        ((fw * scale).floor() as u32).max(1),
+        ((fh * scale).floor() as u32).max(1),
+    );
+    // Floating-point rounding may leave one row or column over budget.
+    while admit_dimensions(size.0, size.1).is_none() {
+        if size.0 <= 1 && size.1 <= 1 {
+            return None;
+        }
+        size = ((size.0 - 1).max(1), (size.1 - 1).max(1));
+    }
+    Some(size)
+}
+
+/// Shrink a decoded source to the retained budget, keeping its aspect
+/// (box-filtered), and return it with its intrinsic size, which
+/// placement keeps using ([`background::Picture`]). Every image
+/// [`decode`] returns passes through here, so a returned image always
+/// admits its own RGBA conversion.
+fn fit_retained(image: image::DynamicImage) -> Option<(image::DynamicImage, [u32; 2])> {
+    let (w, h) = image.dimensions();
+    let (rw, rh) = retained_size(w, h)?;
+    if (rw, rh) == (w, h) {
+        return Some((image, [w, h]));
+    }
+    let image = image.thumbnail_exact(rw, rh);
+    admit_dimensions(image.width(), image.height())?;
+    Some((image, [w, h]))
+}
+
+/// Serializes decodes of sources larger than the retained budget, so
+/// concurrent wallpaper workers (outputs, slideshow keyframes, the lock
+/// picture) hold at most one large transient working set at a time.
+static LARGE_DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn large_decode_guard(pixels: u64) -> Option<std::sync::MutexGuard<'static, ()>> {
+    (pixels * 4 > MAX_DECODED_BYTES as u64).then(|| {
+        LARGE_DECODE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    })
+}
+
 fn strict_limits() -> image::Limits {
     // `Limits` is #[non_exhaustive] in image 0.25.10: struct-literal
     // construction is E0639 outside the crate, so start from the
     // default (512 MiB max_alloc, no dimension caps) and assign.
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DECODED_WIDTH);
-    limits.max_image_height = Some(MAX_DECODED_HEIGHT);
-    limits.max_alloc = Some(MAX_DECODED_BYTES as u64);
+    limits.max_image_width = Some(MAX_SOURCE_SIDE);
+    limits.max_image_height = Some(MAX_SOURCE_SIDE);
+    limits.max_alloc = Some(MAX_SOURCE_PIXELS * IMAGE_WORK_BYTES_PER_PIXEL);
     limits
 }
 
@@ -86,77 +173,120 @@ pub fn decode_cover_argb(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(argb)
 }
 
-/// Whether a raster codec (JPEG XL or one `image` recognizes by its
-/// signature) owns `bytes`. Everything else goes to the native SVG
-/// loader, whose output also depends on installed loaders and fonts:
-/// only raster decodes may be persisted under a source-file key.
+/// Whether an in-process raster codec (JPEG XL, or a format `image`
+/// recognizes by its signature AND can read in this build) owns
+/// `bytes`. Everything else, SVG and also AVIF/HEIF (which `image`
+/// recognizes but this build cannot read), goes to the native GNOME
+/// loader helper ([`svg`]), whose output also depends on installed
+/// loaders and fonts: only raster decodes may be persisted under a
+/// source-file key.
 pub fn is_raster(bytes: &[u8]) -> bool {
-    is_jxl(bytes) || image::guess_format(bytes).is_ok()
+    // `ImageFormat::reading_enabled` claims AVIF whenever the encoder-only
+    // `avif` feature is on, so ask for an actual decoder instead: only an
+    // unsupported format leaves this process.
+    is_jxl(bytes)
+        || image::guess_format(bytes).is_ok()
+            && !matches!(
+                image::ImageReader::new(std::io::Cursor::new(bytes))
+                    .with_guessed_format()
+                    .map(|reader| reader.into_decoder()),
+                Ok(Err(image::ImageError::Unsupported(_)))
+            )
 }
 
 /// Decode any format `image` reads, plus JPEG XL (gnome-backgrounds'
-/// adwaita-l.jxl and adwaita-d.jxl) and, for content no raster codec
-/// recognizes, SVG/SVGZ through the isolated GNOME loader helper
-/// ([`svg`]). Header dimensions gate the raster decode (strict reader
-/// limits reject oversized headers before any pixel allocation); the
-/// decoded dimensions are re-verified afterwards because decoder limit
-/// support is best-effort, so a returned image always admits its own
-/// RGBA conversion.
+/// adwaita-l.jxl and adwaita-d.jxl, Bluefin's monthly pictures) and,
+/// for content no in-process codec reads, SVG/SVGZ/AVIF/HEIF through
+/// the isolated GNOME loader helper ([`svg`]). Source header
+/// dimensions gate the raster decode ([`admit_source`]; strict reader
+/// limits reject oversized headers before any pixel allocation), and
+/// the decoded picture is then shrunk to the retained budget
+/// ([`fit_retained`]), so a returned image always admits its own RGBA
+/// conversion.
 pub fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
+    decode_sized(bytes).map(|(image, _)| image)
+}
+
+/// [`decode`] as a [`background::Picture`]: RGBA pixels within the
+/// retained budget, placed at the source's intrinsic size.
+pub fn decode_picture(bytes: &[u8]) -> Option<background::Picture> {
+    let (image, intrinsic) = decode_sized(bytes)?;
+    Some(background::Picture {
+        pixels: image.to_rgba8(),
+        intrinsic,
+    })
+}
+
+fn decode_sized(bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
     if is_jxl(bytes) {
         return decode_jxl(bytes);
     }
     if !is_raster(bytes) {
         // The native loader accepts declarations/comments, UTF BOMs and
-        // SVGZ, so no prefix recognizer here: let it reject non-SVG input.
+        // SVGZ, so no prefix recognizer here: let it reject non-images.
         return svg::decode(bytes);
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
     reader.limits(strict_limits());
     let decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
     let (w, h) = decoder.dimensions();
-    admit_dimensions(w, h)?;
+    let _guard = large_decode_guard(admit_source(w, h)?);
     let image = image::DynamicImage::from_decoder(decoder).ok()?;
     let (w, h) = image.dimensions();
-    admit_dimensions(w, h)?;
-    Some(image)
+    admit_source(w, h)?;
+    fit_retained(image)
 }
 
 /// Decode JPEG XL converted to sRGB, as GNOME (mutter's colour
 /// management) shows it: GNOME 51's Adwaita wallpapers are Display P3,
-/// and read as sRGB unconverted their blues come out dull. The
-/// header size gates the render, an allocation tracker caps the
-/// decoder's working memory, and the stream dimensions gate the
-/// frame buffer with checked arithmetic.
-fn decode_jxl(bytes: &[u8]) -> Option<image::DynamicImage> {
-    let mut jxl = jxl_oxide::JxlImage::builder()
-        .alloc_tracker(jxl_oxide::AllocTracker::with_limit(MAX_DECODED_BYTES))
+/// and read as sRGB unconverted their blues come out dull. A picture
+/// that carries an ICC profile (Bluefin's are GIMP-exported with
+/// "GIMP built-in sRGB") needs a colour management system for that
+/// conversion, so jxl-oxide gets moxcms; without one the render fails
+/// with `CmsNotAvailable`. The header size gates the render, an
+/// allocation tracker caps the decoder's working memory, and the
+/// stream dimensions gate the frame buffer with checked arithmetic.
+fn decode_jxl(bytes: &[u8]) -> Option<(image::DynamicImage, [u32; 2])> {
+    let jxl = jxl_oxide::JxlImage::builder()
         .read(std::io::Cursor::new(bytes))
         .ok()?;
     let size = &jxl.image_header().size;
-    admit_dimensions(size.width, size.height)?;
+    let pixels = admit_source(size.width, size.height)?;
+    drop(jxl);
+    let _guard = large_decode_guard(pixels);
+    // Re-open with the tracker sized to this source: the header alone
+    // costs nothing, and a fixed cap either rejects real wallpapers or
+    // overcommits for small ones.
+    let work = usize::try_from(pixels * JXL_WORK_BYTES_PER_PIXEL).ok()?;
+    let mut jxl = jxl_oxide::JxlImage::builder()
+        .alloc_tracker(jxl_oxide::AllocTracker::with_limit(work))
+        .read(std::io::Cursor::new(bytes))
+        .ok()?;
+    jxl.set_cms(jxl_oxide::Moxcms);
     jxl.request_color_encoding(jxl_oxide::EnumColourEncoding::srgb(
         jxl_oxide::RenderingIntent::Relative,
     ));
     let render = jxl.render_frame(0).ok()?;
     let mut stream = render.stream();
     let (w, h, c) = (stream.width(), stream.height(), stream.channels());
+    admit_source(w, h)?;
+    if !(1..=4).contains(&c) {
+        return None;
+    }
     let buf_len = (w as usize)
         .checked_mul(h as usize)?
         .checked_mul(c as usize)?;
-    if buf_len > MAX_DECODED_BYTES {
-        return None;
-    }
-    admit_dimensions(w, h)?;
     let mut buf = vec![0u8; buf_len];
     stream.write_to_buffer(&mut buf);
-    match c {
+    drop(render);
+    let image = match c {
         1 => image::GrayImage::from_raw(w, h, buf).map(image::DynamicImage::ImageLuma8),
         2 => image::GrayAlphaImage::from_raw(w, h, buf).map(image::DynamicImage::ImageLumaA8),
         3 => image::RgbImage::from_raw(w, h, buf).map(image::DynamicImage::ImageRgb8),
         4 => image::RgbaImage::from_raw(w, h, buf).map(image::DynamicImage::ImageRgba8),
         _ => None,
-    }
+    }?;
+    fit_retained(image)
 }
 
 /// JPEG XL signatures: the bare codestream, or the ISO BMFF container.
@@ -568,9 +698,93 @@ mod tests {
         // reject on the header alone, never attempt it.
         let huge = png_with_declared_size(100_000, 100_000);
         assert!(decode(&huge).is_none());
-        // Over-budget but smaller declarations reject the same way.
-        let big = png_with_declared_size(7680, 4320);
+        // Beyond the source admission (8K UHD's pixel count, sides of
+        // at most 16384) rejects the same way.
+        let big = png_with_declared_size(8000, 8000);
         assert!(decode(&big).is_none());
+        let tall = png_with_declared_size(16, 16385);
+        assert!(decode(&tall).is_none());
+    }
+
+    #[test]
+    fn source_admission_and_retained_size_keep_aspect_within_budget() {
+        assert!(admit_source(0, 1).is_none());
+        assert!(admit_source(16385, 1).is_none());
+        assert!(admit_source(7680, 4321).is_none());
+        assert_eq!(admit_source(7680, 4320), Some(7680 * 4320));
+        assert_eq!(admit_source(16384, 2025), Some(16384 * 2025));
+        // Fitting pictures keep their size: GNOME's 4096x4096 exactly fits.
+        assert_eq!(retained_size(4096, 4096), Some((4096, 4096)));
+        assert_eq!(retained_size(1920, 1200), Some((1920, 1200)));
+        // Bluefin's 6300x2700, a 24 MP photo, 8K UHD and a panorama
+        // shrink into the budget with their aspect.
+        for (w, h) in [(6300, 2700), (6000, 4000), (7680, 4320), (16384, 2025)] {
+            let (rw, rh) = retained_size(w, h).unwrap();
+            assert!(admit_dimensions(rw, rh).is_some(), "{w}x{h} -> {rw}x{rh}");
+            let aspect = f64::from(w) / f64::from(h);
+            assert!((f64::from(rw) / f64::from(rh) - aspect).abs() / aspect < 0.002);
+            // Nearly all of the budget is used.
+            assert!(rw as usize * rh as usize * 4 > MAX_DECODED_BYTES * 99 / 100 || rw == 7680);
+        }
+        assert_eq!(retained_size(0, 5), None);
+    }
+
+    #[test]
+    fn large_png_decodes_shrunk_and_keeps_its_intrinsic_size() {
+        // 6300x2700 RGBA is 68 MB, 4% over the retained budget: before
+        // source admission it decoded to nothing (#wallpaper-xml).
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(6300, 2700, image::Rgb([42, 127, 212]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let picture = decode_picture(&png).expect("a 6300x2700 PNG must decode");
+        assert_eq!(picture.intrinsic, [6300, 2700]);
+        assert_eq!(
+            picture.pixels.dimensions(),
+            retained_size(6300, 2700).unwrap()
+        );
+        assert_eq!(picture.pixels.get_pixel(100, 100).0, [42, 127, 212, 255]);
+    }
+
+    /// Bluefin's monthly pictures, in shape: 6300x2700 JPEG XL. The day
+    /// fixture is modular (lossless) with an embedded ICC profile, the
+    /// public-domain "GIMP built-in sRGB" byte for byte, as December's
+    /// 12-bluefin-day.jxl is; the night one is lossy XYB sRGB, as June's
+    /// 06-bluefin-day.jxl is. Solid colours, encoded by ffmpeg's libjxl.
+    #[test]
+    fn bluefin_shaped_jpeg_xl_decodes_with_its_icc_profile() {
+        let day = include_bytes!("../tests/fixtures/bluefin-shaped-day.jxl");
+        let night = include_bytes!("../tests/fixtures/bluefin-shaped-night.jxl");
+        let cases: [(&[u8], [u8; 3]); 2] =
+            [(&day[..], [42, 127, 212]), (&night[..], [212, 106, 42])];
+        for (bytes, rgb) in cases {
+            let picture = decode_picture(bytes).expect("Bluefin-shaped JPEG XL must decode");
+            assert_eq!(picture.intrinsic, [6300, 2700]);
+            assert_eq!(
+                picture.pixels.dimensions(),
+                retained_size(6300, 2700).unwrap()
+            );
+            let centre = picture.pixels.get_pixel(3000, 1300).0;
+            for channel in 0..3 {
+                assert!(
+                    (i16::from(centre[channel]) - i16::from(rgb[channel])).abs() <= 2,
+                    "{centre:?} is not {rgb:?}"
+                );
+            }
+            assert_eq!(centre[3], 255);
+            assert!(is_raster(bytes));
+        }
+    }
+
+    #[test]
+    fn formats_no_in_process_codec_reads_go_to_the_native_loader() {
+        // AVIF: `image` recognizes the signature, but this build has only
+        // its encoder, so the bytes belong to the native (Glycin) loader.
+        let avif = b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf";
+        assert!(image::guess_format(avif).is_ok());
+        assert!(!is_raster(avif));
+        assert!(!is_raster(b"<svg xmlns='http://www.w3.org/2000/svg'/>"));
+        assert!(is_raster(&png_with_declared_size(4, 4)));
     }
 
     #[test]

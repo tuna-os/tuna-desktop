@@ -35,6 +35,9 @@
 #   gates (G-CAL-OPEN, G-CAL-EVENTS, G-CAL-PREFS, G-CAL-LAUNCH,
 #   G-DATEMENU-WORLD-CLOCKS, G-DATEMENU-WEATHER), its accessibility golden
 #   and G-SHELL-STABLE only.
+#   --wallpaper-only runs panel readiness, G-WALLPAPER-GNOME-XML (Bluefin's
+#   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint)
+#   and G-SHELL-STABLE only.
 #   --search-leak-only runs panel readiness, G-SEARCH-LEAK (50 searches with
 #   results leave shm mappings and descriptors where they were, #1084) and
 #   G-SHELL-STABLE only.
@@ -359,6 +362,9 @@
 #                  the shell maps, then nothing animates
 #   G-WALLPAPER-CROSSFADE a new background crossfades over 1000 ms, then
 #                  nothing animates; instant with animations off
+#   G-WALLPAPER-GNOME-XML Bluefin-shaped picture-uri/-uri-dark XML slideshows
+#                  over 6300x2700 ICC JPEG XL (static phases and the overlay
+#                  transition), 5652x3000 SVG and large PNG/JPEG/WebP paint
 #   G-HOT-CORNER-RIPPLES the hot corner plays GNOME's ripples, none under
 #                  Reduced Motion or with animations off
 #   G-MONITOR-TRANSITION a monitor change fades the old screen out, none
@@ -675,6 +681,7 @@ GRID_HOVER_ONLY=0
 KEYBOARD_ROUTES_ONLY=0
 X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
+WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
@@ -728,6 +735,7 @@ while [ $# -gt 0 ]; do
         --grid-hover-only) GRID_HOVER_ONLY=1; only_mode "$1" no-examples; shift ;;
         --keyboard-routes-only) KEYBOARD_ROUTES_ONLY=1; only_mode "$1" no-media-source; shift ;;
         --x11-frames-only) X11_FRAMES_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
+        --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -3027,6 +3035,112 @@ if [ "$PANEL_DASH_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+# G-WALLPAPER-GNOME-XML: GNOME-standard wallpaper settings as users carry
+# them over from Bluefin/Utah, with production-sized pictures. Bluefin sets
+# picture-uri AND picture-uri-dark to a month's timed XML slideshow
+# (<static>/<transition type="overlay">) over 6300x2700 JPEG XL, December's
+# with an embedded ICC profile; November's are 5652x3000 SVGs. Each is just
+# over the 64 MiB retained budget, so they rendered only the primary-color
+# fallback (himachal, 2026-12-04). The primary colour is magenta here, so a
+# failed picture can never pass for a picture.
+gnome_xml_wallpaper_gate() {
+    xml_dir="$ARTIFACTS/gnome-xml-wallpaper"
+    mkdir -p "$xml_dir"
+    cp "$ROOT/crates/wallpaper/tests/fixtures/bluefin-shaped-day.jxl" "$xml_dir/day.jxl"
+    cp "$ROOT/crates/wallpaper/tests/fixtures/bluefin-shaped-night.jxl" "$xml_dir/night.jxl"
+    xml_before_primary=$(gsettings get org.gnome.desktop.background primary-color)
+    xml_before_shading=$(gsettings get org.gnome.desktop.background color-shading-type)
+    xml_before_scheme=$(gsettings get org.gnome.desktop.interface color-scheme)
+    xml_before_uri=$(gsettings get org.gnome.desktop.background picture-uri)
+    xml_before_dark=$(gsettings get org.gnome.desktop.background picture-uri-dark)
+    xml_before_options=$(gsettings get org.gnome.desktop.background picture-options)
+    # Bluefin's month files in structure; the start time places "now" in
+    # a chosen phase (offset seconds into the 24 h cycle).
+    write_bluefin_xml() { "$PY" "$ROOT/scripts/lib/tuna-bluefin-xml.py" "$@"; }
+    file_uri() { "$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$1"; }
+    # Wait until bottom-left desktop pixels are within $5 of r g b.
+    wallpaper_near() { # label r g b tolerance
+        end=$(($(date +%s) + 45))
+        while :; do
+            scrot -o "$ARTIFACTS/01e-gnome-xml-$1.png" >/dev/null
+            near_rgb=$(px "$ARTIFACTS/01e-gnome-xml-$1.png" 10 $((HEIGHT - 10)))
+            read -r near_r near_g near_b near_extra <<RGB
+$near_rgb
+RGB
+            if [ -n "$near_b" ] && [ -z "$near_extra" ] &&
+                [ $((near_r > $2 ? near_r - $2 : $2 - near_r)) -le "$5" ] &&
+                [ $((near_g > $3 ? near_g - $3 : $3 - near_g)) -le "$5" ] &&
+                [ $((near_b > $4 ? near_b - $4 : $4 - near_b)) -le "$5" ]; then
+                return 0
+            fi
+            [ "$(date +%s)" -ge "$end" ] && return 1
+            sleep 0.5
+        done
+    }
+    day="$xml_dir/day.jxl"
+    night="$xml_dir/night.jxl"
+    # Light: one hour into the 8 h day <static>. Dark: one hour into the
+    # 12 h night <static>. Transition: half way through the 2 h overlay.
+    write_bluefin_xml "$xml_dir/light.xml" "$day" "$night" 3600 28800.0 7200.0 43200.0
+    write_bluefin_xml "$xml_dir/dark.xml" "$day" "$night" 43200 28800.0 7200.0 43200.0
+    write_bluefin_xml "$xml_dir/overlay.xml" "$day" "$night" 32400 28800.0 7200.0 43200.0
+    gsettings set org.gnome.desktop.background primary-color '#ff00ff'
+    gsettings set org.gnome.desktop.background color-shading-type solid
+    gsettings set org.gnome.desktop.background picture-options zoom
+    gsettings set org.gnome.desktop.interface color-scheme default
+    gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/light.xml")"
+    gsettings set org.gnome.desktop.background picture-uri-dark "$(file_uri "$xml_dir/dark.xml")"
+    wallpaper_near light-day 42 127 212 4 ||
+        fail G-WALLPAPER-GNOME-XML "the light XML's 6300x2700 ICC JPEG XL day picture did not paint (magenta is the colour fallback): $near_rgb"
+    gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+    wallpaper_near dark-night 212 106 42 4 ||
+        fail G-WALLPAPER-GNOME-XML "picture-uri-dark's XML night picture did not paint under prefer-dark: $near_rgb"
+    gsettings set org.gnome.desktop.interface color-scheme default
+    gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/overlay.xml")"
+    # Day (42,127,212) half-way to night (212,106,42); the sample refreshes
+    # every 113 s of a 7200 s overlay, so progress stays within 0.5 +- 0.03.
+    wallpaper_near overlay-midpoint 127 116 127 10 ||
+        fail G-WALLPAPER-GNOME-XML "the day-to-night <transition type=\"overlay\"> did not blend both pictures half way: $near_rgb"
+    # November: two 5652x3000 SVG <static> pictures (no transitions).
+    for svg_colour in day:30,160,90 night:90,40,160; do
+        name=${svg_colour%%:*}
+        rgb=${svg_colour#*:}
+        printf '<svg xmlns="http://www.w3.org/2000/svg" width="5652" height="3000"><rect width="5652" height="3000" fill="rgb(%s)"/></svg>\n' "$rgb" >"$xml_dir/$name.svg"
+    done
+    write_bluefin_xml "$xml_dir/november.xml" "$xml_dir/day.svg" "$xml_dir/night.svg" 3600 37800.0 0 48600.0
+    gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/november.xml")"
+    wallpaper_near november-svg 30 160 90 4 ||
+        fail G-WALLPAPER-GNOME-XML "the XML's 5652x3000 SVG picture did not paint: $near_rgb"
+    # Plain large pictures in the other GNOME formats, set directly.
+    for format in png jpg webp; do
+        ffmpeg -loglevel error -y -f lavfi -i color=c=0x2a7fd4:s=6300x2700 -frames:v 1 -threads 1 "$xml_dir/large.$format"
+        gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/large.$format")"
+        wallpaper_near "large-$format" 42 127 212 6 ||
+            fail G-WALLPAPER-GNOME-XML "a 6300x2700 $format picture did not paint: $near_rgb"
+        # The next format must repaint from the colour, not this picture.
+        gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/november.xml")"
+        wallpaper_near "between-$format" 30 160 90 4 ||
+            fail G-WALLPAPER-GNOME-XML "the SVG slideshow did not return after the $format picture: $near_rgb"
+    done
+    gsettings set org.gnome.desktop.background primary-color "$xml_before_primary"
+    gsettings set org.gnome.desktop.background color-shading-type "$xml_before_shading"
+    gsettings set org.gnome.desktop.interface color-scheme "$xml_before_scheme"
+    gsettings set org.gnome.desktop.background picture-uri "$xml_before_uri"
+    gsettings set org.gnome.desktop.background picture-uri-dark "$xml_before_dark"
+    gsettings set org.gnome.desktop.background picture-options "$xml_before_options"
+    sleep 1
+    pass G-WALLPAPER-GNOME-XML "Bluefin-shaped light/dark XML slideshows over 6300x2700 ICC JPEG XL (static and overlay transition), 5652x3000 SVG and large PNG/JPEG/WebP pictures paint, never the colour fallback"
+}
+if [ "$WALLPAPER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "wallpaper desktop ready" ||
+        fail G-WALLPAPER-GNOME-XML "desktop never became ready"
+    # The startup cover must be gone before frames are read.
+    sleep 3
+    gnome_xml_wallpaper_gate
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$DATEMENU_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "date menu desktop ready" ||
         fail G-CAL-OPEN "desktop never became ready"
@@ -3166,6 +3280,10 @@ gsettings set org.gnome.desktop.background picture-uri-dark "$wallpaper_before_d
 gsettings set org.gnome.desktop.background picture-options "$wallpaper_before_options"
 sleep 1
 pass G-WALLPAPER-URI "spaces, Unicode and literal percent escapes identify the actual selected wallpaper pixels"
+
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    gnome_xml_wallpaper_gate
+fi
 
 # The comparison slice runs old binaries that publish no damage bounds.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
