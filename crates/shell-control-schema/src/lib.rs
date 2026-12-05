@@ -277,11 +277,14 @@ impl ProtocolVersion {
     /// "“%s” is ready" notification (`windowAttentionHandler.js`).
     /// Positional postcard peers must ship together.
     /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
-    /// xkb-model`) to InputSettings (#346). Positional postcard peers must
-    /// ship together.
+    /// xkb-model`) to InputSettings (#346). `0.66` appends GNOME's switch-monitor popup (#1195): the
+    /// shell-to-compositor `SwitchMonitor` command and the
+    /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
+    /// panel present, switch configuration in effect). Positional
+    /// postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 65,
+        minor: 66,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -603,6 +606,25 @@ pub enum CommandKind {
     /// while the session is unlocked (`_wakeUpScreen` returns unless the
     /// shield is active).
     WakeUpScreen,
+    /// Since 0.66: the switch-monitor popup's choice
+    /// (`MonitorManager.switch_config`, gnome-shell 51
+    /// `switchMonitor.js _finish`): the compositor builds and applies
+    /// mutter's layout for it as a temporary display configuration.
+    /// Denied while locked or when the monitors cannot be switched.
+    SwitchMonitor { config: MonitorSwitchConfig },
+}
+
+/// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonitorSwitchConfig {
+    /// `ALL_MIRROR`: every monitor shows the same picture.
+    AllMirror,
+    /// `ALL_LINEAR`: every monitor side by side.
+    AllLinear,
+    /// `EXTERNAL`: only the external monitors, side by side.
+    External,
+    /// `BUILTIN`: only the built-in panel.
+    Builtin,
 }
 
 /// Since 0.54: what a remote access grant is: the subclass of mutter 51's
@@ -1388,6 +1410,19 @@ pub enum Message {
         window: WindowId,
         demands_attention: bool,
         urgent: bool,
+    },
+    /// Since 0.66: what GNOME's switch-monitor popup (`switchMonitor.js`)
+    /// reads from mutter's monitor manager: `can_switch`
+    /// (`meta_monitor_manager_can_switch_config`: more than one available
+    /// monitor), `has_builtin` (`has_builtin_panel`, which adds External
+    /// Only and Built-in Only) and `current` (`get_switch_config`: the
+    /// switch configuration in effect, `None` for any other). Sent on
+    /// connect and whenever it changes, only to peers advertising minor
+    /// >= 66.
+    MonitorSwitch {
+        can_switch: bool,
+        has_builtin: bool,
+        current: Option<MonitorSwitchConfig>,
     },
 }
 
@@ -2728,6 +2763,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             return Err(DecodeError::Malformed(postcard::Error::SerdeDeCustom));
         }
         Message::OskGesture { .. } => {}
+        Message::MonitorSwitch { .. } => {}
     }
     Ok(())
 }
@@ -3028,11 +3064,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_65() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 65));
+    fn current_version_is_0_66() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 66));
         // A 0.64 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 66).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 67).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4886,5 +4922,59 @@ mod input_panel_wire_tests {
         // The variant tag, the varint window id, then both flags.
         assert_eq!(&frame[4..], &[near + 1, 0xac, 0x02, 1, 0]);
         assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+}
+
+#[cfg(test)]
+mod monitor_switch_wire_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_switch_follows_the_close_dialog_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let attention = tag(postcard::to_slice(
+            &Message::WindowAttention {
+                window: 1,
+                demands_attention: false,
+                urgent: false,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let state = Message::MonitorSwitch {
+            can_switch: true,
+            has_builtin: true,
+            current: Some(MonitorSwitchConfig::External),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&state, &mut buffer).unwrap()),
+            attention + 1
+        );
+        let wake = tag(postcard::to_slice(&CommandKind::WakeUpScreen, &mut buffer).unwrap());
+        for config in [
+            MonitorSwitchConfig::AllMirror,
+            MonitorSwitchConfig::AllLinear,
+            MonitorSwitchConfig::External,
+            MonitorSwitchConfig::Builtin,
+        ] {
+            let kind = CommandKind::SwitchMonitor { config };
+            assert_eq!(
+                tag(postcard::to_slice(&kind, &mut buffer).unwrap()),
+                wake + 1
+            );
+            let command = Message::Command { id: 3, kind };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
+        for message in [
+            state,
+            Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 }
