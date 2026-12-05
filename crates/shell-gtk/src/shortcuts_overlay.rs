@@ -1273,7 +1273,11 @@ impl ShortcutsOverlay {
                     row.add_suffix(&chord);
                 }
             }
-            row.upcast_ref::<gtk::Widget>().update_property(&[
+            // AdwActionRow is described by its (empty) subtitle label, and
+            // GTK prefers that relation over the description property.
+            let widget = row.upcast_ref::<gtk::Widget>();
+            widget.reset_relation(gtk::AccessibleRelation::DescribedBy);
+            widget.update_property(&[
                 gtk::accessible::Property::Label(&entry.title),
                 gtk::accessible::Property::Description(&entry.spoken()),
             ]);
