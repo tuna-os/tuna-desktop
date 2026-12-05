@@ -45,6 +45,9 @@
 #   window presenting itself without focus demands attention and gets
 #   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
 #   it, #1185) and G-SHELL-STABLE only.
+#   --clipboard-only runs panel readiness, G-CLIPBOARD-PERSIST (text and an
+#   image copied in a real GTK app stay pasteable in another after the first
+#   is killed or closes, #1207) and G-SHELL-STABLE only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -678,6 +681,7 @@ DATEMENU_ONLY=0
 SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+CLIPBOARD_ONLY=0
 DND_OVERVIEW_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
@@ -732,6 +736,7 @@ while [ $# -gt 0 ]; do
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1259,6 +1264,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
+. "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 
 folder_dnd_proof() {
 # GNOME's folder edits by drag: one app onto another makes a folder of
@@ -2895,6 +2901,16 @@ if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     window_attention_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$CLIPBOARD_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "clipboard desktop ready" ||
+        fail G-CLIPBOARD-PERSIST "desktop never became ready"
+    # Let the startup cover settle before the first window.
+    sleep 3
+    clipboard_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -12139,6 +12155,11 @@ sleep 1
 # the hot corner and the Activities button, activate a window preview after
 # 750 ms, and return to the starting workspace on cancel and drop.
 dnd_overview_proof
+sleep 1
+
+# GNOME keeps a copy after its app quits (#1207): real GTK apps copy text
+# and an image, quit, and a second app pastes both.
+clipboard_proof
 sleep 1
 
 # Direct callers may not bypass capture consent by calling Shell interfaces.
