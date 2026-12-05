@@ -152,6 +152,26 @@ reason = """The compositor stays authoritative while the shell is slow or gone (
 the greeter and the frames client are separate processes reached over the control protocol,
 and GTK, GdkPixbuf and Pango never load in it (ADR 0006)."""
 
+# --- Extension API ------------------------------------------------------------
+
+[[rule]]
+name = "extension-api"
+crates = ["tuna-extension"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The extension API (manifest, capabilities, broker, supervisor policy and SDK) is linked
+by the shell and by every extension (docs/extensions.md). It stays toolkit-free and never names
+the shell-control wire, so an extension can link it without reaching the compositor's protocol,
+a display server or the shell's toolkit."""
+
+[[rule]]
+name = "extension-ports"
+crates = ["tuna-extension-ports"]
+forbid = ["@wayland", "@gtk", "@pixbuf", "@wire", "@media", "@kms", "@x11", "@processes",
+          "tuna-shell-host", "tuna-auth-prompt", "tuna-osk"]
+reason = """Ported extensions are ordinary extension processes: they reach the shell only through
+the extension API, and their own services through GIO (GSettings, D-Bus) or local sockets. No
+display connection, toolkit or shell-control wire."""
+
 # --- Clients ----------------------------------------------------------------------
 
 [[rule]]
@@ -183,7 +203,7 @@ name = "processes-are-leaves"
 crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
-          "tuna-greeter", "tuna-osk", "tuna-x11-frames"]
+          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""
