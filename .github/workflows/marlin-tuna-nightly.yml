@@ -64,11 +64,46 @@ jobs:
           sudo podman pull "ghcr.io/tuna-os/marlin@$digest"
           test "$(sudo podman image inspect "ghcr.io/tuna-os/marlin@$digest" --format '{{.Digest}}')" = "$digest"
           echo "$digest" | tee /mnt/vm/published-digest
-          sudo podman build -f packaging/marlin/vm-lane/Containerfile.published \
+          # The image is qualified with the harness (fixture, lane and soak
+          # scripts) of the release tag it ships, or the commit
+          # packaging/marlin/vm-lane/published-harness names for it, not with
+          # main's. Main's
+          # lane asserts features merged after that release, so it fails
+          # every published image until the next release is packaged: #1170
+          # (2026-11-16) and #915 (2026-11-28) turned the nightly red on
+          # 1.0.0beta.3 without any change to the image. ci.yml's marlin-vm
+          # lanes run main's harness against the source-built image.
+          # packaging/arch/PKGBUILD release builds fetch tag v${_semver};
+          # pkgver drops the semver's first '-' (1.0.0-beta.2 -> 1.0.0beta.2).
+          package=$(sudo podman run --rm --entrypoint pacman "ghcr.io/tuna-os/marlin@$digest" -Q tuna-desktop)
+          version=${package#tuna-desktop }
+          version=${version%-*}
+          [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([a-z].*)?$ ]] || { echo "unrecognised package: $package" >&2; exit 1; }
+          tag="v${BASH_REMATCH[1]}${BASH_REMATCH[2]:+-${BASH_REMATCH[2]}}"
+          git fetch --no-tags --depth=1 origin "+refs/tags/$tag:refs/tags/$tag" \
+            || { echo "no release tag $tag for $package" >&2; exit 1; }
+          harness_ref="refs/tags/$tag^{commit}"
+          # The payload ships the release tag's source; a harness pin changes
+          # only which scripts qualify it, never the payload's revision.
+          git rev-parse "$harness_ref" | tee /mnt/vm/source-commit
+          # packaging/marlin/vm-lane/published-harness names a later main
+          # commit for a release whose tag cannot qualify the published image.
+          pin=$(awk -v v="${package#tuna-desktop }" '$1 == v { print $2 }' packaging/marlin/vm-lane/published-harness)
+          if [ -n "$pin" ]; then
+            [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "bad harness pin: $pin" >&2; exit 1; }
+            git fetch --no-tags --depth=1 origin "$pin"
+            harness_ref=$pin
+            echo "harness pinned to $pin for $package"
+          fi
+          git worktree add --detach release-harness "$harness_ref"
+          echo "$tag" | tee /mnt/vm/harness-tag
+          git -C release-harness rev-parse HEAD | tee /mnt/vm/harness-commit
+          sudo podman build -f release-harness/packaging/marlin/vm-lane/Containerfile.published \
             --build-arg "BASE_IMAGE=ghcr.io/tuna-os/marlin@$digest" \
-            -t localhost/marlin-tuna-published-fixtures:ci .
+            -t localhost/marlin-tuna-published-fixtures:ci release-harness
           sudo podman run --rm --entrypoint cat localhost/marlin-tuna-published-fixtures:ci \
             /usr/share/tuna-vm/shipped-package.txt | tee /mnt/vm/shipped-package
+          test "$(cat /mnt/vm/shipped-package)" = "$package"
           sudo podman image inspect localhost/marlin-tuna-published-fixtures:ci --format '{{.Id}}' | tee /mnt/vm/fixture-image-id
       - name: Install published flavor fixture to the existing raw-disk profile
         id: disk
@@ -89,13 +124,15 @@ jobs:
           sudo podman rmi -a -f >/dev/null 2>&1 || true
       - name: Real shipped GDM PAM login, semantic tour and lifecycle
         run: >-
-          scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-artifacts
+          release-harness/scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-artifacts
           --boots 5 --published --require-kvm --tour
           --meta "published_image=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/published-digest)"
           --meta "fixture_image_id=$(cat /mnt/vm/fixture-image-id)"
           --meta "shipped_tuna_package=$(cat /mnt/vm/shipped-package)"
           --meta "run_id=${{ github.run_id }}"
           --meta "harness_commit=${{ github.sha }}"
+          --meta "release_harness_tag=$(cat /mnt/vm/harness-tag)"
+          --meta "release_harness_commit=$(cat /mnt/vm/harness-commit)"
       - name: Bounded soak on a fresh pristine boot (memory and frame pacing; not the 24-hour qualification)
         id: soak
         if: ${{ !cancelled() && steps.disk.outcome == 'success' }}
@@ -107,26 +144,24 @@ jobs:
           SOAK_SECONDS: ${{ github.event_name == 'pull_request' && '900' || '3000' }}
           SOAK_WARMUP: ${{ github.event_name == 'pull_request' && '300' || '600' }}
         run: |
-          # The deployment record: packaging/arch/PKGBUILD release builds fetch
-          # tag v${_semver}, and pkgver drops the semver's first '-'
-          # (1.0.0-beta.2 -> 1.0.0beta.2).
-          package=$(cat /mnt/vm/shipped-package)
-          version=${package#tuna-desktop }
-          version=${version%-*}
-          [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([a-z].*)?$ ]] || { echo "unrecognised package: $package" >&2; exit 1; }
-          tag="v${BASH_REMATCH[1]}${BASH_REMATCH[2]:+-${BASH_REMATCH[2]}}"
-          refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
-          revision=$(awk -v ref="refs/tags/$tag^{}" '$2 == ref { print $1 }' <<< "$refs")
-          [ -n "$revision" ] || revision=$(awk -v ref="refs/tags/$tag" '$2 == ref { print $1 }' <<< "$refs")
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "no release tag $tag for $package" >&2; exit 1; }
-          scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-soak --published --require-kvm \
+          # The shipped payload's source commit (the release tag's) and the
+          # harness commit come from the resolve step; they differ when a
+          # harness pin is in effect.
+          revision=$(cat /mnt/vm/source-commit)
+          harness_commit=$(cat /mnt/vm/harness-commit)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "no shipped source commit" >&2; exit 1; }
+          [[ "$harness_commit" =~ ^[0-9a-f]{40}$ ]] || { echo "no release harness commit" >&2; exit 1; }
+          release-harness/scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-soak --published --require-kvm \
             --soak "$SOAK_SECONDS" --soak-warmup "$SOAK_WARMUP" --soak-revision "$revision" \
             --meta "published_image=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/published-digest)" \
             --meta "fixture_image_id=$(cat /mnt/vm/fixture-image-id)" \
-            --meta "shipped_tuna_package=$package" \
-            --meta "soak_source_tag=$tag" \
+            --meta "shipped_tuna_package=$(cat /mnt/vm/shipped-package)" \
+            --meta "soak_source_tag=$(cat /mnt/vm/harness-tag)" \
             --meta "run_id=${{ github.run_id }}" \
-            --meta "harness_commit=${{ github.sha }}"
+            --meta "harness_commit=${{ github.sha }}" \
+            --meta "release_harness_tag=$(cat /mnt/vm/harness-tag)" \
+            --meta "release_harness_commit=$harness_commit" \
+            --meta "shipped_source_commit=$revision"
       - name: Publish per-check results for the digest under test
         if: always()
         env:
@@ -135,7 +170,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import importlib.machinery, importlib.util, json, os, pathlib
-          loader = importlib.machinery.SourceFileLoader('published_vm_lane', 'scripts/tuna-vm-lane')
+          # The receipt helpers come from the same release harness as the
+          # boots; main's copy stands in only when the resolve step failed.
+          lane_path = 'release-harness/scripts/tuna-vm-lane'
+          if not pathlib.Path(lane_path).exists():
+              lane_path = 'scripts/tuna-vm-lane'
+          loader = importlib.machinery.SourceFileLoader('published_vm_lane', lane_path)
           spec = importlib.util.spec_from_loader(loader.name, loader)
           lane = importlib.util.module_from_spec(spec)
           loader.exec_module(lane)
@@ -143,6 +183,10 @@ jobs:
           out.mkdir(exist_ok=True)
           digest_path = pathlib.Path('/mnt/vm/published-digest')
           digest = digest_path.read_text().strip() if digest_path.exists() else None
+          def recorded(name):
+              path = pathlib.Path('/mnt/vm') / name
+              return path.read_text().strip() if path.exists() else None
+          harness_tag, harness_commit = recorded('harness-tag'), recorded('harness-commit')
           # assertions.txt is the gate across all pristine boots; the final
           # boot's manifest carries what each check actually observed.
           checks = {}
@@ -188,6 +232,8 @@ jobs:
               'run_id': os.environ['RUN_ID'], 'run_url': os.environ['RUN_URL'],
               'published_image': f'ghcr.io/tuna-os/marlin@{digest}' if digest else None,
               'published_image_digest': digest,
+              'release_harness_tag': harness_tag,
+              'release_harness_commit': harness_commit,
               'checks': checks,
               **lane.qualification_receipt(True),
               'qualification_mode': 'strict' if strict_repeat else 'unqualified',
@@ -199,7 +245,8 @@ jobs:
           if not checks or not all(c['pass'] for c in checks.values()):
               (out / 'failure.json').write_text(json.dumps({**results, 'journal_excerpt': excerpt[-80:]}, indent=2))
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f"## Published Marlin Tuna qualification\n\nImage: `ghcr.io/tuna-os/marlin@{digest}`\n\n")
+              summary.write(f"## Published Marlin Tuna qualification\n\nImage: `ghcr.io/tuna-os/marlin@{digest}`\n\n"
+                            f"Harness: release tag `{harness_tag}` (`{harness_commit}`)\n\n")
               summary.write('| Check | Result | Detail |\n|---|---|---|\n')
               for name, check in checks.items():
                   detail = check['detail'].replace('|', '\\|')
