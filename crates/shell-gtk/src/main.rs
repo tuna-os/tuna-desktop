@@ -4205,6 +4205,7 @@ fn build(app: &adw::Application) {
         let sync: Rc<dyn Fn(Drained)> = {
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
+            let switcher_was_open = Rc::new(Cell::new(false));
             let input_sources = input_sources.clone();
             let shell_rc = shell_rc.clone();
             let (osd_ui, pad_osd_ui, pad_osd_service) =
@@ -4259,6 +4260,14 @@ fn build(app: &adw::Application) {
                 }
                 if let Some(control) = shell.control.as_ref() {
                     switcher_ui.sync(control.model());
+                    // Alt+Tab dismisses the workspace popup as it opens
+                    // (windowManager.js:1733).
+                    let open = control.model().is_switcher_open();
+                    if open && !switcher_was_open.replace(true) {
+                        workspace_popup.dismiss();
+                    } else if !open {
+                        switcher_was_open.set(false);
+                    }
                 }
                 // The switcher's window thumbnails: the compositor draws the
                 // windows into the frames, sent whenever they move.
