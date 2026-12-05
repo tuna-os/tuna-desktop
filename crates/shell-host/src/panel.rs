@@ -290,6 +290,11 @@ pub struct ShellHost {
     /// handlers on the slow tick so no script code runs on the event
     /// path itself.
     pending_presses: Vec<String>,
+    /// Whether the slow tick touches the user's session bus and the
+    /// shared GSettings/dconf connection. Always true in production;
+    /// tests that drive the tick turn it off so `cargo test` never
+    /// takes names on, or reads from, a developer's live session.
+    session_bus: bool,
     /// D-Bus edge behind the indicator host.
     watcher: WatcherBus,
     /// D-Bus edge behind the notification center.
@@ -973,6 +978,7 @@ impl ShellHost {
             extensions: ExtensionHost::new(extension_dir().unwrap_or_default()),
             ext_seen: std::collections::HashMap::new(),
             pending_presses: Vec::new(),
+            session_bus: true,
             watcher: WatcherBus::new(),
             notifications,
             lockdown: LockdownBus::new(),
@@ -1769,15 +1775,22 @@ impl ShellHost {
             .tiles_refreshed
             .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2));
         if due {
-            self.tiles.ensure_radio();
-            self.tiles.ensure_sound();
-            self.tiles.refresh();
+            if self.session_bus {
+                self.tiles.ensure_radio();
+                self.tiles.ensure_sound();
+                self.tiles.refresh();
+            } else {
+                self.tiles
+                    .refresh_with(&crate::settings::MapBackend::default());
+            }
             self.tiles_refreshed = Some(now);
             self.publish_wallpaper();
             self.sync_icon_theme();
-            self.poll_indicators();
-            self.poll_notifications();
-            self.poll_lockdown();
+            if self.session_bus {
+                self.poll_indicators();
+                self.poll_notifications();
+                self.poll_lockdown();
+            }
             // Extension scripts run here, off the paint and event
             // paths: the drive reloads changed scripts and refreshes
             // cached outputs, queued presses drain into handlers,
@@ -4480,11 +4493,14 @@ mod tests {
         /// dir (and the favorites file) alive for the test body.
         fn test_host() -> (ShellHost, tempfile::TempDir) {
             let dir = tempfile::tempdir().expect("tempdir");
-            let host = ShellHost::new(
+            let mut host = ShellHost::new(
                 PanelConfig::default(),
                 AppProvider::new(Vec::new()),
                 Favorites::load(dir.path().join(crate::favorites::FAVORITES_FILE)),
             );
+            // The slow tick must not reach the developer's session bus
+            // or dconf (#1291).
+            host.session_bus = false;
             (host, dir)
         }
 
