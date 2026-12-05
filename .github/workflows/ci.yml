@@ -2315,7 +2315,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
         run: |
