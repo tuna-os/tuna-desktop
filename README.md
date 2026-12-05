@@ -62,6 +62,15 @@ tested on virtual KMS in CI; physical GPU qualification is still open.
   signed one publishes use one of the routes below
   ([details](docs/install.md#test-drive-in-a-vm-one-command)).
 
+- **On other distros** (packaging from #1365; none is published yet, so
+  build from this checkout):
+
+  | Distro | Command |
+  |---|---|
+  | Nix | `nix run github:tuna-os/tuna-desktop#nested` (flake, untested in CI) |
+  | Fedora 45 | `rpmbuild -ba packaging/copr/tuna-desktop.spec` (COPR spec) |
+  | Arch | `TUNA_LOCAL_SRC="$PWD" makepkg -f --dir packaging/arch` (AUR: planned) |
+
 - **Installed**: [docs/install.md](docs/install.md) covers the TunaOS image,
   the Debian-format package, building from source and logging in through
   GDM.
