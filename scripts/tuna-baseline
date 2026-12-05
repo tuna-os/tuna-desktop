@@ -45,6 +45,10 @@ def log(msg):
     print(f"tuna-baseline: {msg}", flush=True)
 
 
+# QMP qcodes for the punctuation the typed commands below need.
+QCODE_PUNCT = {"-": "minus", ".": "dot", "/": "slash"}
+
+
 class Qmp:
     def __init__(self, path, *, timeout=None):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -88,6 +92,8 @@ class Qmp:
         for ch in text:
             if ch == " ":
                 self.keys("spc")
+            elif ch in QCODE_PUNCT:
+                self.keys(QCODE_PUNCT[ch])
             else:
                 self.keys(ch.lower())
 
@@ -262,10 +268,22 @@ def main():
         stages.append(record(qmp, out, scratch, "B-CAL-OPEN",
                              lambda: qmp.click(WIDTH // 2, 12)))
         stages.append(record(qmp, out, scratch, "B-CAL-CLOSE", lambda: qmp.keys("esc")))
-        # Capture the lock promptly (a long wait blanks the display),
-        # then wake it so the unlock screen is recorded too.
-        stages.append(record(qmp, out, scratch, "B-LOCK", lambda: qmp.keys("meta_l", "l"), 2))
-        stages.append(record(qmp, out, scratch, "B-LOCK-WAKE", lambda: qmp.keys("shift"), 3))
+        # Notification banner: the Alt+F2 run dialog starts notify-send
+        # in the live session (no guest agent, only QMP keys), so the
+        # banner frame is the real GNOME one. Capture while it is up.
+        def send_banner():
+            qmp.keys("alt", "f2")
+            time.sleep(1.5)
+            qmp.type_text("notify-send tuna-baseline banner-probe")
+            qmp.keys("ret")
+        stages.append(record(qmp, out, scratch, "B-BANNER", send_banner, 3))
+        # Lock: capture within a second, before the display blanks (a
+        # blanked VGA frame reads "Display output is not active"), then
+        # wake with a key press, which lifts the curtain to the unlock
+        # prompt. B-LOCK-WAKE must show that prompt, not the desktop.
+        stages.append(record(qmp, out, scratch, "B-LOCK", lambda: qmp.keys("meta_l", "l"), 1))
+        stages.append(record(qmp, out, scratch, "B-LOCK-WAKE",
+                             lambda: (qmp.keys("shift"), time.sleep(0.5), qmp.keys("spc")), 2))
         qmp.cmd("quit")
     finally:
         try:
