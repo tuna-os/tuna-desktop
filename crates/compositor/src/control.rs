@@ -2368,6 +2368,14 @@ impl ControlHub {
         (owed || self.pending_count() > 0).then_some(RETRY)
     }
 
+    /// When the windows' activation tokens are due for reissue
+    /// ([`TOKEN_REISSUE`]), so an idle loop wakes for it (#1542). `None`
+    /// with no window or no shell session: nothing holds a token then.
+    pub fn token_deadline(&self, model: &StateModel) -> Option<std::time::Instant> {
+        (!self.sessions.is_empty() && model.windows().next().is_some())
+            .then(|| self.tokens_reissued + TOKEN_REISSUE)
+    }
+
     /// Accepted peers still waiting for their handshake round.
     pub fn pending_count(&self) -> usize {
         self.pending.len() + self.fresh.len()
@@ -3393,6 +3401,15 @@ mod readiness_tests {
         assert_eq!(wakes, 2, "accepted peer must wake for its Hello");
         hub.poll(&mut model);
         assert_eq!(hub.sessions.len(), 1);
+        // #1542: the token reissue is a deadline only while a window
+        // holds a token for the shell.
+        assert_eq!(hub.token_deadline(&model), None);
+        let mut windowed = StateModel::new();
+        windowed.insert("a", None, 0);
+        let due = hub
+            .token_deadline(&windowed)
+            .expect("a window's token is due");
+        assert!(due <= std::time::Instant::now() + TOKEN_REISSUE);
         event_loop
             .dispatch(Some(Duration::ZERO), &mut wakes)
             .unwrap();

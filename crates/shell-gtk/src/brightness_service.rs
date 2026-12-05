@@ -6,7 +6,6 @@ use glib::variant::ToVariant;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 const NAME: &str = "org.gnome.Shell.Brightness";
 const PATH: &str = "/org/gnome/Shell/Brightness";
@@ -28,6 +27,32 @@ pub struct Controller {
     available: Cell<bool>,
     idle_requested: Cell<Option<f64>>,
     settings: RefCell<Option<gio::Settings>>,
+    /// One `actual_brightness` watch per device the model tracks (#1542):
+    /// the kernel's backlight core `sysfs_notify`s that attribute on every
+    /// change, logind's writes and firmware hotkeys alike, so an external
+    /// change is observed without polling. No backlight, no wakeups.
+    watches: RefCell<Vec<Watch>>,
+    /// A refresh is queued on the main loop (coalesces bursts).
+    refresh_queued: Cell<bool>,
+}
+/// An open `actual_brightness` and its priority-data source.
+struct Watch {
+    path: PathBuf,
+    /// Held so the descriptor outlives its source.
+    _file: Rc<std::fs::File>,
+    source: Option<glib::SourceId>,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // A source whose descriptor stopped reading already ended itself.
+        if let Some(source) = self
+            .source
+            .take()
+            .and_then(|id| glib::MainContext::default().find_source_by_id(&id))
+        {
+            source.destroy();
+        }
+    }
 }
 impl Controller {
     fn output_inventory(&self) -> Result<Vec<tuna_output::NativeOutputInfo>, String> {
@@ -44,6 +69,9 @@ impl Controller {
             .output_inventory()
             .and_then(|outputs| brightness::inventory(&self.root, &outputs));
         let valid = devices.is_ok();
+        if let Ok(devices) = &devices {
+            self.watch(devices.iter().map(|d| d.path.join("actual_brightness")));
+        }
         let changed = match devices {
             Ok(devices) => self.model.borrow_mut().refresh(devices),
             Err(e) => {
@@ -93,6 +121,69 @@ impl Controller {
                     );
                 }
             }
+        }
+    }
+    /// Re-read the inventory on the main loop soon, once however often
+    /// this is called before it runs: the outputs changed, or a watched
+    /// backlight did.
+    pub fn refresh_soon(self: &Rc<Self>) {
+        if self.refresh_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(service) = weak.upgrade() {
+                service.refresh_queued.set(false);
+                service.refresh();
+            }
+        });
+    }
+    /// Keep exactly one watch per `actual_brightness` in `paths`.
+    fn watch(self: &Rc<Self>, paths: impl Iterator<Item = PathBuf>) {
+        let wanted: Vec<PathBuf> = paths.collect();
+        let mut watches = self.watches.borrow_mut();
+        if watches.len() == wanted.len() && watches.iter().zip(&wanted).all(|(w, p)| &w.path == p) {
+            return;
+        }
+        watches.retain(|w| wanted.contains(&w.path));
+        for path in wanted {
+            if watches.iter().any(|w| w.path == path) {
+                continue;
+            }
+            // Opening arms the notification: kernfs reports a change made
+            // after the open as PRI|ERR until the attribute is read again.
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let file = Rc::new(file);
+            use std::os::fd::AsRawFd;
+            let (weak, reader) = (Rc::downgrade(self), file.clone());
+            let source = crate::fd_watch::add_local(
+                file.as_raw_fd(),
+                glib::IOCondition::PRI | glib::IOCondition::ERR,
+                move |_, _| {
+                    // Reading the attribute from its start consumes this
+                    // notification; the inventory read is separate.
+                    use std::os::unix::fs::FileExt;
+                    let readable = reader.read_at(&mut [0u8; 64], 0).is_ok();
+                    let Some(service) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    service.refresh_soon();
+                    // Unreadable once the device went away: the refresh
+                    // decides what to watch now.
+                    if readable {
+                        glib::ControlFlow::Continue
+                    } else {
+                        glib::ControlFlow::Break
+                    }
+                },
+            );
+            watches.push(Watch {
+                path,
+                _file: file,
+                source: Some(source),
+            });
         }
     }
     pub fn has_output(self: &Rc<Self>, output: Option<&str>) -> bool {
@@ -368,6 +459,8 @@ pub fn start(
         available: Cell::new(false),
         idle_requested: Cell::new(None),
         settings: RefCell::new(None),
+        watches: RefCell::new(Vec::new()),
+        refresh_queued: Cell::new(false),
     });
     let weak = Rc::downgrade(&service);
     gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
@@ -461,13 +554,8 @@ pub fn start(
         |_, _| {},
         |_, _| {},
     );
-    let weak = Rc::downgrade(&service);
-    glib::timeout_add_local(Duration::from_millis(500), move || {
-        let Some(service) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        service.refresh();
-        glib::ControlFlow::Continue
-    });
+    // No timer: the inventory is read again when the outputs change
+    // (`refresh_soon` from the control pump), when a watched backlight
+    // changes, and before every request and property read.
     service
 }
