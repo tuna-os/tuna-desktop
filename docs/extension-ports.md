@@ -48,10 +48,24 @@ its port is written from a description of its behaviour alone.
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | planned |
 | Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
 
-Ported extensions keep Dakota's defaults. Tuna extensions are on by
-default exactly where the GNOME extension was: GSConnect, Custom Command
-Menu and BudsLink. Built-ins are always present, as the GNOME ones were
-enabled.
+**Defaults.** Tuna follows GNOME's defaults, and Ohio follows Dakota's
+(owner rule).
+
+- Tuna Desktop enables no Tuna extension, because GNOME enables no
+  extension.
+- Each built-in that GNOME doesn't have is off until an image or the
+  user turns it on:
+  - Caffeine's toggle (`org.tuna.shell.caffeine show-toggle`);
+  - fuzzy search (`org.tuna.shell.search fuzzy-app-search`);
+  - Bazaar's store pages (`org.tuna.shell.app-menu flatpak-store-pages`);
+  - Gradia's actions (`org.tuna.shell.screenshot gradia-integration`).
+- The audio hider and renamer do nothing until a device is listed.
+- Ohio's image (tuna-os/ohio `files/tuna-extensions/`) turns on exactly
+  the equivalents of Dakota's default set:
+  - GSConnect, Custom Command Menu and BudsLink, as Tuna extensions;
+  - Caffeine, fuzzy search, Bazaar and Gradia, as built-ins.
+- Image defaults are never taken for the user's choice. The shell
+  imports GNOME's `enabled-extensions` only when the user set it.
 
 ### Why some likely extensions are built-ins
 
