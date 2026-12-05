@@ -1,0 +1,107 @@
+# Sourced by tuna-gtk-shell-proof: the --blur-apps-only slice, Blur my
+# Shell's applications blur (org.tuna.shell.blur-my-shell.applications at
+# the extension's dconf path; docs/dock-and-blur.md). A maximized window
+# of one-pixel stripes lies under a 15%-white translucent window that asks
+# for no blur region, as Blueshell (Ghostty with a background opacity)
+# does. Frames are blur-apps-<step>.png.
+#   G-BLUR-APPS-OFF   GNOME 51's default: the shell blur off, the stripes
+#                     show sharp through the translucent window
+#   G-BLUR-APPS       org.tuna.shell.blur enabled live: the compositor
+#                     blurs behind the whole Blueshell window (its stripes
+#                     smooth out) and nowhere beside it
+#   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
+#                     enable-all blurs it, the blacklist wins over that
+
+# Before the shell starts: Tuna's schema beside the proof's fixtures.
+blur_apps_setup() {
+    mkdir -p "$ARTIFACTS/schemas"
+    cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
+    glib-compile-schemas --strict "$ARTIFACTS/schemas" ||
+        fail G-BLUR-APPS-OFF "org.tuna.shell.gschema.xml does not compile"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+    export GSETTINGS_SCHEMA_DIR
+    gsettings reset-recursively org.tuna.shell.blur
+    gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
+}
+
+BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
+
+# blur_apps_steps STEP: the mean step between neighbouring pixels inside
+# the translucent window (away from its edges) and beside it, in frame
+# STEP. One-pixel stripes step by about 255 (about 217 through the 15%
+# white), blurred they smooth out.
+blur_apps_steps() {
+    scrot -o "$ARTIFACTS/blur-apps-$1.png" >/dev/null
+    snapshot_state "$CSTATE" "$ARTIFACTS/blur-apps-$1.json"
+    "$PY" - "$ARTIFACTS/blur-apps-$1.png" "$(jq -c "[$BLUR_APP | .rect] | first" "$ARTIFACTS/blur-apps-$1.json")" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("L")
+x, y, w, h = json.loads(sys.argv[2])
+inset = 40
+def step(x0, y0, x1, y1):
+    steps = [abs(image.getpixel((px + 1, py)) - image.getpixel((px, py)))
+             for py in range(y0, y1, 4) for px in range(x0, x1 - 1)]
+    return sum(steps) / len(steps)
+inside = step(x + inset, y + inset, x + w - inset, y + h - inset)
+beside = step(max(0, x - 3 * inset), y + inset, x - inset, y + h - inset)
+print(f"{inside:.1f} {beside:.1f}")
+PY
+}
+
+# blur_apps_expect GATE STEP blurred|sharp: the frame's verdict.
+blur_apps_expect() {
+    sleep 1
+    blur_apps_seen="$(blur_apps_steps "$2")" || fail "$1" "could not sample the $2 frame"
+    # shellcheck disable=SC2086
+    set -- "$1" "$2" "$3" $blur_apps_seen
+    case "$3" in
+        blurred) "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 16 and float(sys.argv[2]) > 128 else 1)' "$4" "$5" ||
+            fail "$1" "$2: mean step $4 inside the window (want < 16, blurred), $5 beside it (want > 128)" ;;
+        sharp) "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 128 and float(sys.argv[2]) > 128 else 1)' "$4" "$5" ||
+            fail "$1" "$2: mean step $4 inside the window (want > 128, sharp), $5 beside it" ;;
+    esac
+    blur_apps_last="$4 inside, $5 beside"
+}
+
+blur_apps_gates() {
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-blur-app-window.py" stripes \
+        >"$ARTIFACTS/blur-apps-stripes.log" 2>&1 &
+    blur_apps_stripes=$!
+    cstate '.windows | any(.app_id == "org.tuna.BlurProbe.Stripes")' "stripes window" ||
+        fail G-BLUR-APPS-OFF "the stripes window never mapped"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-blur-app-window.py" translucent org.tunaos.blueshell \
+        >"$ARTIFACTS/blur-apps-blueshell.log" 2>&1 &
+    blur_apps_window=$!
+    cstate "[$BLUR_APP] | length == 1" "Blueshell window" ||
+        fail G-BLUR-APPS-OFF "the translucent window never mapped"
+    cstate ".focused == ([$BLUR_APP | .id] | first) and ($BLUR_APP | .blur_region == null)" "translucent window on top, no region of its own" ||
+        fail G-BLUR-APPS-OFF "the translucent window is not focused, or asked for a region itself"
+    jq -e "$BLUR_APP | .blur_behind == false" "$CSTATE" >/dev/null ||
+        fail G-BLUR-APPS-OFF "the window is blurred behind with the shell blur off"
+    blur_apps_expect G-BLUR-APPS-OFF off sharp
+    pass G-BLUR-APPS-OFF "with org.tuna.shell.blur unset nothing is blurred behind the translucent Blueshell window ($blur_apps_last)"
+
+    gsettings set org.tuna.shell.blur enabled true
+    cstate "$BLUR_APP | .blur_behind" "Blueshell blurred behind" ||
+        fail G-BLUR-APPS "enabling the shell blur did not blur behind Blueshell"
+    blur_apps_expect G-BLUR-APPS on blurred
+    pass G-BLUR-APPS "enabled live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last)"
+
+    gsettings set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
+    cstate "$BLUR_APP | .blur_behind == false" "out of the whitelist" ||
+        fail G-BLUR-APPS-LIST "a window off the whitelist stayed blurred"
+    blur_apps_expect G-BLUR-APPS-LIST unlisted sharp
+    gsettings set org.tuna.shell.blur-my-shell.applications enable-all true
+    cstate "$BLUR_APP | .blur_behind" "enable-all" ||
+        fail G-BLUR-APPS-LIST "enable-all did not blur the window"
+    blur_apps_expect G-BLUR-APPS-LIST all blurred
+    gsettings set org.tuna.shell.blur-my-shell.applications blacklist "['Blueshell']"
+    cstate "$BLUR_APP | .blur_behind == false" "blacklisted" ||
+        fail G-BLUR-APPS-LIST "the blacklist did not win over enable-all"
+    blur_apps_expect G-BLUR-APPS-LIST blacklisted sharp
+    gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
+    gsettings reset org.tuna.shell.blur enabled
+    kill "$blur_apps_window" "$blur_apps_stripes" 2>/dev/null || true
+    pass G-BLUR-APPS-LIST "off the whitelist the window is sharp, enable-all blurs it and the blacklist entry 'Blueshell' (its id's last part) wins over that"
+}

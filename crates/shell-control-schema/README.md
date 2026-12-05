@@ -111,6 +111,10 @@ before decoding.
   maximized, fullscreen }` (peers >=67 only) says which windows on the
   active workspace intersect the shell's dock surface on `output`, for
   Dash to Dock's intellihide modes, on change and in each handshake.
+- Blur behind whole windows (0.68): `CommandKind::SetBlurWindows { apps,
+  all, except }` names the windows the compositor blurs behind though
+  their clients ask for no region (Blur my Shell's applications), matched
+  on the app id or its last dot-separated part.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

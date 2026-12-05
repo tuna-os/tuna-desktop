@@ -922,6 +922,8 @@ pub struct Runtime {
     /// Dock dock unmaps, and intellihide keeps watching that rectangle
     /// so the dock comes back once windows leave it.
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
+    /// Which windows the shell asked to blur behind as a whole.
+    blur_policy: crate::background_effect::WindowBlurPolicy,
     display: Display<State>,
     state: State,
     backend: Backend,
@@ -1853,6 +1855,7 @@ impl Runtime {
         let mut runtime = Runtime {
             layer_reserved: (0, 0, 0, 0),
             dock_rects: Default::default(),
+            blur_policy: Default::default(),
             display,
             state,
             backend,
@@ -3344,6 +3347,9 @@ impl Runtime {
                     }),
                     // The committed ext-background-effect blur region,
                     // surface-local, as the client sent it (null: none).
+                    // Blurred behind as a whole at the shell's request
+                    // (Blur my Shell's applications).
+                    "blur_behind": self.blur_policy.blurs(app_of(w.id).as_deref()),
                     "blur_region": self.manager.surface_of(w.id)
                         .and_then(|s| crate::background_effect::blur_region(&s))
                         .map(|rects| rects.iter()
@@ -6439,6 +6445,13 @@ impl Runtime {
         if let Some(click) = outcome.dwell_click {
             self.set_dwell_click_type(click);
         }
+        if let Some(policy) = outcome.blur_windows {
+            eprintln!(
+                "tuna-compositor: blur behind windows: apps {:?} all {} except {:?}",
+                policy.apps, policy.all, policy.except
+            );
+            self.blur_policy = policy;
+        }
         if let Some((grayscale, fade)) = outcome.wellbeing_effects {
             self.wellbeing_effects.set(
                 grayscale,
@@ -6840,6 +6853,11 @@ impl Runtime {
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_dock_overlap();
+        let blurred = self.manager.blurred_windows(&self.blur_policy);
+        self.state
+            .protocols
+            .background_effects
+            .set_blurred_windows(blurred);
         self.publish_window_attention();
         if !idle
             || arrived

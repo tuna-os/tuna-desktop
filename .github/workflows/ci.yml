@@ -1461,6 +1461,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --dock-only --artifacts gtk-shell-artifacts/dock
+      # Blur my Shell's applications blur (docs/dock-and-blur.md): with the
+      # shell blur on, the compositor blurs behind the whole window of a
+      # whitelisted app (Blueshell) that asks for no blur region itself.
+      - name: Blur behind application windows
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -2796,6 +2805,7 @@ jobs:
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
           --assertions ledger-in/gtk-shell/dock/assertions.txt
+          --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
           --assertions ledger-in/gtk-shell/protocols/assertions.txt

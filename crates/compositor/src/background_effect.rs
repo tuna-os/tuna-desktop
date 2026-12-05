@@ -45,6 +45,40 @@ pub(crate) struct BackgroundEffects {
     surfaces: Vec<Weak<WlSurface>>,
     managers: Vec<Weak<ExtBackgroundEffectManagerV1>>,
     blur_supported: bool,
+    /// Windows blurred behind as a whole though their clients asked for
+    /// nothing (Blur my Shell's applications, [`WindowBlurPolicy`]): each
+    /// toplevel surface with its window frame, surface-local.
+    windows: Vec<(Weak<WlSurface>, Rectangle<i32, Logical>)>,
+}
+
+/// Which windows to blur behind as a whole (the shell's
+/// `SetBlurWindows`, Blur my Shell's `applications` component).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowBlurPolicy {
+    pub apps: Vec<String>,
+    pub all: bool,
+    pub except: Vec<String>,
+}
+
+/// Whether `app_id` is `name`: the whole id or its last dot-separated
+/// part, case-insensitively (Blur my Shell lists X11 window classes, such
+/// as `Ghostty` for `com.mitchellh.ghostty`).
+fn names(app_id: &str, name: &str) -> bool {
+    let last = app_id.rsplit('.').next().unwrap_or(app_id);
+    app_id.eq_ignore_ascii_case(name) || last.eq_ignore_ascii_case(name)
+}
+
+impl WindowBlurPolicy {
+    /// Whether a window of `app_id` is blurred behind.
+    pub fn blurs(&self, app_id: Option<&str>) -> bool {
+        let Some(app_id) = app_id.filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if self.except.iter().any(|name| names(app_id, name)) {
+            return false;
+        }
+        self.all || self.apps.iter().any(|name| names(app_id, name))
+    }
 }
 
 /// A committed blur region, as the renderer reads it.
@@ -69,7 +103,21 @@ impl BackgroundEffects {
             surfaces: Vec::new(),
             managers: Vec::new(),
             blur_supported: false,
+            windows: Vec::new(),
         }
+    }
+
+    /// The windows blurred behind as a whole now: toplevel surfaces with
+    /// their window frames, surface-local. A surface with its own
+    /// committed region keeps that instead.
+    pub(crate) fn set_blurred_windows(
+        &mut self,
+        windows: Vec<(WlSurface, Rectangle<i32, Logical>)>,
+    ) {
+        self.windows = windows
+            .into_iter()
+            .map(|(surface, frame)| (surface.downgrade(), frame))
+            .collect();
     }
 
     /// Re-admit after a scene format/context change; revoke on draw failure.
@@ -105,17 +153,23 @@ impl BackgroundEffects {
         if !self.blur_supported {
             return Vec::new();
         }
-        self.surfaces
+        let requested = self
+            .surfaces
             .iter()
             .filter_map(|weak| weak.upgrade().ok())
             .filter_map(|surface| {
-                let (rects, size, marker) = with_states(&surface, |states| {
-                    let rects = states
-                        .cached_state
-                        .get::<BlurRegionState>()
-                        .current()
-                        .region
-                        .clone()?;
+                let rects = blur_region(&surface)?;
+                Some((surface, rects))
+            });
+        let windows = self
+            .windows
+            .iter()
+            .filter_map(|(weak, frame)| Some((weak.upgrade().ok()?, vec![*frame])))
+            .filter(|(surface, _)| blur_region(surface).is_none());
+        requested
+            .chain(windows)
+            .filter_map(|(surface, rects)| {
+                let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
                         .get::<RendererSurfaceStateUserData>()?
@@ -128,7 +182,7 @@ impl BackgroundEffects {
                         .get_or_insert_threadsafe(|| BlurMarker(Id::new()))
                         .0
                         .clone();
-                    Some((rects, size, marker))
+                    Some((size, marker))
                 })?;
                 let rects = clip(&rects, size);
                 if rects.is_empty() {
@@ -369,6 +423,29 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for State {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn window_blur_names_an_app_by_id_or_last_part_and_never_an_exception() {
+        use super::WindowBlurPolicy;
+        let policy = WindowBlurPolicy {
+            apps: vec!["org.tunaos.blueshell".into(), "Ghostty".into()],
+            all: false,
+            except: vec!["Plank".into()],
+        };
+        assert!(policy.blurs(Some("org.tunaos.blueshell")));
+        assert!(policy.blurs(Some("com.mitchellh.ghostty")));
+        assert!(!policy.blurs(Some("org.gnome.Nautilus")));
+        assert!(!policy.blurs(None));
+        assert!(!policy.blurs(Some("")));
+        let all = WindowBlurPolicy {
+            all: true,
+            ..policy.clone()
+        };
+        assert!(all.blurs(Some("org.gnome.Nautilus")));
+        assert!(!all.blurs(Some("net.launchpad.plank")));
+        assert!(!WindowBlurPolicy::default().blurs(Some("org.tunaos.blueshell")));
+    }
+
     use super::*;
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {

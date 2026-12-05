@@ -1887,6 +1887,31 @@ impl WindowManager {
         })
     }
 
+    /// The windows `policy` blurs behind as a whole (Blur my Shell's
+    /// applications): each toplevel surface with its window frame,
+    /// surface-local, so client-side shadows stay unblurred.
+    pub fn blurred_windows(
+        &self,
+        policy: &crate::background_effect::WindowBlurPolicy,
+    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+        if *policy == crate::background_effect::WindowBlurPolicy::default() {
+            return Vec::new();
+        }
+        self.windows
+            .iter()
+            .filter_map(|(id, window)| {
+                let app = self.model.window(*id).and_then(|e| e.app_id.clone());
+                if !policy.blurs(app.as_deref()) {
+                    return None;
+                }
+                let surface = window.surface.wl_surface()?.into_owned();
+                let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                let loc = window.geometry.loc - origin;
+                Some((surface, Rectangle::new(loc, window.geometry.size)))
+            })
+            .collect()
+    }
+
     /// Which normal windows and dialogs shown on the active workspace
     /// reach the shell's dock at `dock` on the output at `output` (Dash
     /// to Dock's intellihide, `intellihide.js`): frames intersecting the

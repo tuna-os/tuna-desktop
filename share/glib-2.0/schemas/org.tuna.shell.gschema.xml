@@ -60,6 +60,39 @@
       </description>
     </key>
   </schema>
+  <!-- Blur my Shell's applications component, at the extension's dconf
+       path with its key names and types: windows the compositor blurs
+       behind as a whole. Read only while org.tuna.shell.blur is on (or
+       blur-my-shell@aunetx is enabled). docs/dock-and-blur.md. -->
+  <schema id="org.tuna.shell.blur-my-shell.applications" path="/org/gnome/shell/extensions/blur-my-shell/applications/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur behind application windows</summary>
+      <description>
+        Blur behind the windows of the apps in whitelist (or every app with
+        enable-all), so a translucent window, such as a terminal with a
+        background opacity, shows its backdrop blurred. On by default in
+        Tuna (Blur my Shell's is off): the shell blur itself is off by
+        default. Apps that ask for a blur region themselves keep theirs.
+      </description>
+    </key>
+    <key name="enable-all" type="b">
+      <default>false</default>
+      <summary>Blur behind every window</summary>
+    </key>
+    <key name="whitelist" type="as">
+      <default>['org.tunaos.blueshell', 'com.mitchellh.ghostty']</default>
+      <summary>Apps blurred behind</summary>
+      <description>
+        App ids, or their last part, matched case-insensitively:
+        "Ghostty" names com.mitchellh.ghostty.
+      </description>
+    </key>
+    <key name="blacklist" type="as">
+      <default>['Plank', 'Conky']</default>
+      <summary>Apps never blurred behind, even with enable-all</summary>
+    </key>
+  </schema>
   <!-- Tuna's built-in Dash to Dock. Every key but "enabled" is the
        extension's own (name, type, nicks and default), at the
        extension's dconf path, so its users' settings carry over:

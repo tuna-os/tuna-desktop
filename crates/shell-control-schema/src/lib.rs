@@ -284,9 +284,12 @@ impl ProtocolVersion {
     /// appends compositor-to-shell `DockOverlap`: which windows reach the
     /// shell's dock on one output, for Dash to Dock's intellihide.
     /// Positional postcard peers must ship together.
+    /// `0.68` appends the shell-to-compositor `SetBlurWindows` command:
+    /// the windows blurred behind as a whole (Blur my Shell's
+    /// applications). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 67,
+        minor: 68,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -608,7 +611,23 @@ pub enum CommandKind {
     /// while the session is unlocked (`_wakeUpScreen` returns unless the
     /// shield is active).
     WakeUpScreen,
+    /// Since 0.68: which windows the compositor blurs behind as a whole,
+    /// though their clients ask for no blur region (Blur my Shell's
+    /// `applications` component): windows whose app id is in `apps`, or
+    /// every window with `all`, but never one in `except`. Matching is
+    /// case-insensitive on the whole app id or its last dot-separated
+    /// part. A window with its own ext-background-effect region keeps it.
+    /// Empty `apps` without `all` blurs no window. At most
+    /// [`MAX_BLUR_APPS`] names each.
+    SetBlurWindows {
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    },
 }
+
+/// The longest [`CommandKind::SetBlurWindows`] lists.
+pub const MAX_BLUR_APPS: usize = 64;
 
 /// Since 0.54: what a remote access grant is: the subclass of mutter 51's
 /// `MetaRemoteAccessHandle` its session announces.
@@ -2536,6 +2555,22 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             ));
         }
         Message::Command {
+            kind: CommandKind::SetBlurWindows { apps, except, .. },
+            ..
+        } => {
+            for list in [apps, except] {
+                if list.len() > MAX_BLUR_APPS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: list.len(),
+                        max: MAX_BLUR_APPS,
+                    });
+                }
+                for name in list {
+                    check_title(name)?;
+                }
+            }
+        }
+        Message::Command {
             kind: CommandKind::SetSwitcherThumbnails { thumbnails },
             ..
         } if thumbnails.len() > MAX_SWITCHER_THUMBNAILS => {
@@ -3051,11 +3086,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_67() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 67));
+    fn current_version_is_0_68() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 68));
         // A 0.64 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 68).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 69).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4943,5 +4978,30 @@ mod input_panel_wire_tests {
             fullscreen: false,
         };
         assert!(decode_frame(&encode_frame(&message)).is_err());
+    }
+
+    #[test]
+    fn set_blur_windows_follows_wake_up_screen_and_is_bounded() {
+        let mut buffer = [0u8; 256];
+        let wake = postcard::to_slice(&CommandKind::WakeUpScreen, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetBlurWindows {
+            apps: vec!["org.tunaos.blueshell".into()],
+            all: false,
+            except: vec!["Plank".into()],
+        };
+        let mut buffer = [0u8; 256];
+        let bytes = postcard::to_slice(&kind, &mut buffer).unwrap();
+        assert_eq!(bytes[0], wake + 1);
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let too_many = Message::Command {
+            id: 4,
+            kind: CommandKind::SetBlurWindows {
+                apps: vec!["a".into(); MAX_BLUR_APPS + 1],
+                all: false,
+                except: Vec::new(),
+            },
+        };
+        assert!(decode_frame(&encode_frame(&too_many)).is_err());
     }
 }

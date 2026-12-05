@@ -382,6 +382,16 @@ menu's gates alone, the same functions the full GTK proof calls
 wall clock's next minute to see the world clocks tick. The Weather card is
 fed from `TUNA_WEATHER_FIXTURE`, so the slice needs no network.
 
+`scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts DIR` maps a
+window of one-pixel stripes and over it a 15%-white translucent window
+under Blueshell's app id that asks for no blur region, then measures the
+mean step between neighbouring pixels inside and beside it
+(`scripts/lib/tuna-blur-apps-proof.sh`): G-BLUR-APPS-OFF (sharp with the
+shell blur off), G-BLUR-APPS (blurred, under 16, once
+`org.tuna.shell.blur enabled` is set, and sharp beside it),
+G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
+sharp again when blacklisted).
+
 `scripts/tuna-gtk-shell-proof --dock-only --artifacts DIR` runs Tuna's
 built-in Dash to Dock gates (`scripts/lib/tuna-dock-proof.sh`,
 [dock-and-blur.md](dock-and-blur.md)), each step a live `gsettings` change

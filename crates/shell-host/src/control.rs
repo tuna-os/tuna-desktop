@@ -679,6 +679,22 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Name the windows the compositor blurs behind as a whole (Blur my
+    /// Shell's applications). Returns the request id.
+    pub fn set_blur_windows(
+        &mut self,
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurWindows { apps, all, except },
+        })?;
+        Ok(id)
+    }
+
     /// Send the wellbeing grayscale/fade pair in one protocol command.
     pub fn set_wellbeing_effects(
         &mut self,

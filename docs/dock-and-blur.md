@@ -140,8 +140,18 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `popup blur-quick-settings` | `quick-settings` |
 | `sigma`, `brightness`, pipelines | Not read: the compositor blurs with Mutter's radius, and each part keeps a tint that holds white text at 4.5:1 over a white wallpaper |
 | `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51. The overview's backdrop is the compositor's flat #222226 under the previews, and the app folder dialog is opaque |
-| `applications blur`, `whitelist`, `enable-all`, `blacklist` | Not yet: only apps that request a blur region (ext-background-effect-v1, GTK 4.24's `backdrop-filter`) get one. An opt-in list for others, such as terminals with a translucent background, needs a compositor-side region for whole windows |
+| `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). Tuna's defaults differ: `blur` is on (the shell blur itself is off by default) and `whitelist` holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
 | `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
+
+The shell sends the windows to blur behind with `SetBlurWindows`
+(control protocol 0.68); the compositor gives each matching toplevel a
+blur region covering its window frame (`WindowManager::blurred_windows`,
+`BackgroundEffects::set_blurred_windows`), drawn like any client's.
+High contrast turns it off with the rest of the blur.
+
+`scripts/tuna-gtk-shell-proof --blur-apps-only` (CI: gtk-shell, "Blur
+behind application windows"; frames `blur-apps-*.png`): G-BLUR-APPS-OFF,
+G-BLUR-APPS, G-BLUR-APPS-LIST.
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.

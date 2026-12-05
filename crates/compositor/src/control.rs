@@ -359,6 +359,7 @@ pub struct Session<'a> {
     /// Latest `SetInputSettings` from the shell, drained by the hub.
     input_settings: Option<tuna_shell_control::InputSettings>,
     wellbeing_effects: Option<(bool, bool)>,
+    blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -487,6 +488,7 @@ impl<'a> Session<'a> {
             auth_cancel: false,
             input_settings: None,
             wellbeing_effects: None,
+            blur_windows: None,
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -1006,6 +1008,18 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SetScreenReader { enabled },
             } => {
                 self.screen_reader = Some(enabled);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurWindows { apps, all, except },
+            } => {
+                self.blur_windows =
+                    Some(crate::background_effect::WindowBlurPolicy { apps, all, except });
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1820,6 +1834,7 @@ fn apply_command(
         | CommandKind::SwitchInputSource { .. }
         | CommandKind::SetWindowIconGeometries { .. }
         | CommandKind::SetWellbeingEffects { .. }
+        | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1877,6 +1892,8 @@ pub struct PollOutcome {
     /// GNOME input settings the shell sent, if any.
     pub input_settings: Option<tuna_shell_control::InputSettings>,
     pub wellbeing_effects: Option<(bool, bool)>,
+    /// Which windows to blur behind as a whole, when the shell changed it.
+    pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -2903,6 +2920,9 @@ impl ControlHub {
                     }
                     if let Some(effects) = session.wellbeing_effects.take() {
                         outcome.wellbeing_effects = Some(effects);
+                    }
+                    if let Some(policy) = session.blur_windows.take() {
+                        outcome.blur_windows = Some(policy);
                     }
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);
