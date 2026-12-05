@@ -108,6 +108,8 @@ and plans under `.spektacular/` are historical records, not current state
   (`scripts/tuna-visual-capture --check-matrix`).
 - [walkthrough-template.md](walkthrough-template.md) — the template
   `scripts/tuna-capture --render-walkthrough` fills.
+- [site.md](site.md): how `scripts/tuna-site` builds the GitHub Pages
+  site from CI artifacts and committed media, and how it is deployed.
 
 ## Parity and v1 qualification
 
@@ -137,6 +139,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [niri-parity.md](niri-parity.md) — scroll mode compared with niri.
 - [window-minimize-qualification.md](window-minimize-qualification.md) —
   minimize and restore against GNOME Shell 51.
+- [greeter.md](greeter.md): the Tuna greeter that replaces GDM's GNOME
+  Shell login screen, its proof, and the parity checklist against GDM 51.
 
 ## Feature notes
 
