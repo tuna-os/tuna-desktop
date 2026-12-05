@@ -1540,6 +1540,10 @@ impl WindowManager {
                 {
                     self.transient_parent(*id)
                 }
+                // X11 modal role: a dialog the compositor attached to its
+                // managed X11 parent (the same relation modal_target uses).
+                #[cfg(feature = "xwayland")]
+                WindowSurface::X11(_) if w.x11_parent.is_some() => self.transient_parent(*id),
                 _ => None,
             })
             .collect();
