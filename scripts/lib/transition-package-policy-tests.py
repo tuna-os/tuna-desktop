@@ -35,6 +35,7 @@ GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
 INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
 INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
+SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -136,6 +137,7 @@ int main(int argc, char **argv) {
                            (INITIAL_SETUP_UNIT, (ROOT / 'share/systemd/user/tuna-initial-setup.service').read_text()),
                            (INITIAL_SETUP_DROP_IN, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
+                           (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64
@@ -268,7 +270,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (GREETER_DROP_IN, 'share/greeter/gnome-login.session.conf'),
                              (INITIAL_SETUP_UNIT, 'share/systemd/user/tuna-initial-setup.service'),
                              (INITIAL_SETUP_DROP_IN, 'share/initial-setup/gnome-initial-setup.conf'),
-                             (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml')):
+                             (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
+                             (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml')):
             item, body = data[name]
             self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
             self.assertEqual(body, (ROOT / source).read_bytes())
