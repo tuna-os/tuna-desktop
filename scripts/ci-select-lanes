@@ -152,6 +152,9 @@ CODE_OWNED = [
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
+    # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
+    # proven only in orca-speech.
+    ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.

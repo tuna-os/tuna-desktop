@@ -22,8 +22,8 @@
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
 #   G-GRID-ON-DEMAND and G-SHELL-STABLE only.
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
-#   route gates (G-PANEL-MENU-KEYS, G-QS-MENU-KEY, G-NOTIFICATION-KEYS,
-#   G-SCREENSHOT-CTRL-C) only.
+#   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
+#   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
 #   --x11-frames-only runs panel readiness, the P-WM-10 X11 frame gates
 #   (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD,
 #   G-X11-FRAME-RECOVERY), G-SCROLL-X11 (P-WM-07: a framed X11 strip
@@ -121,6 +121,8 @@
 #                   them; dragging one out of the folder dialog removes it
 #   G-APP-GRID-PAGES enough apps page the grid: indicators and arrows show,
 #                   and Next Page turns to the second page
+#   G-APP-GRID-HOME-END Home and End on a focused app icon turn the grid
+#                   to its first and last page (appDisplay.js)
 #   G-GRID-PAGE-ANIM a page switch eases over GNOME's 300 ms (each frame's
 #                   frame-clock sample on its out-cubic, the page dots
 #                   following) and the arrows fade over 200 ms; with
@@ -450,7 +452,13 @@
 #                  Activities takes focus, Tab walks to the clock and
 #                  the system menu, Enter opens quick settings, Escape
 #                  unwinds and returns focus to the client; the
-#                  backward chord starts on the last control
+#                  backward chord picks the Top Bar too, from its first
+#                  control (ctrlAltTab.js `focusGroup`)
+#   G-CTRL-ALT-TAB GNOME's CtrlAltTabPopup: held Ctrl+Alt+Tab lists the
+#                  focus groups (Windows, Top Bar; in the overview Top
+#                  Bar, Dash, Apps, Windows, Search), Tab/Shift+Tab and
+#                  Left/Right step, releasing Alt moves the keyboard into
+#                  the group, Escape changes nothing (ctrlAltTab.js)
 #   G-PANEL-MENU-KEYS Down on a focused panel button opens its menu with
 #                  focus inside; Left/Right at an open menu's edge switch
 #                  to the neighbouring panel menu (popupMenu.js, panelMenu.js)
@@ -2855,6 +2863,8 @@ if [ "$KEYBOARD_ROUTES_ONLY" = 1 ]; then
         fail G-PANEL-MENU-KEYS "desktop never became ready"
     sleep 2
     keyboard_panel_menu_proof
+    keyboard_ctrl_alt_tab_proof
+    keyboard_grid_home_end_proof
     keyboard_notification_proof
     keyboard_screenshot_proof
     exit 0
@@ -10468,8 +10478,8 @@ xdotool key shift+ctrl+alt+Tab
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-backward.json" 20 ||
     fail G-PANEL-FOCUS "accessibility dump failed"
-focused "$ARTIFACTS/a11y-panel-backward.json" "System" ||
-    fail G-PANEL-FOCUS "the backward chord did not focus the last control"
+focused "$ARTIFACTS/a11y-panel-backward.json" "Activities" ||
+    fail G-PANEL-FOCUS "the backward chord did not focus the Top Bar's first control"
 xdotool key Escape
 sleep 1
 xdotool key super+v
@@ -10482,6 +10492,8 @@ xdotool key Escape
 sleep 1
 pass G-PANEL-FOCUS "Ctrl+Alt+Tab walks the bar, Enter opens menus, Escape unwinds and returns focus"
 keyboard_panel_menu_proof
+keyboard_ctrl_alt_tab_proof
+keyboard_grid_home_end_proof
 # Both directions are rebound, then walk every overview state.
 gsettings set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
 gsettings set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"

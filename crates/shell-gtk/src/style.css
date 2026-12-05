@@ -1085,6 +1085,12 @@ window.tuna-switcher {
   min-height: 96px;
 }
 
+/* GNOME 51's CtrlAltTabPopup (ctrlAltTab.js): the switcher list with
+   square items, each group's 96px symbolic icon over its name. */
+.tuna-switcher .ctrl-alt-tab-switcher {
+  padding: 12px;
+}
+
 /* GNOME's ThumbnailSwitcher: the same list, 2px around each frame,
    6px to the title; frames 256px wide with 8px corners. */
 .tuna-switcher .thumbnail-switcher {

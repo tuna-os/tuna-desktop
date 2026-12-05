@@ -111,6 +111,7 @@ mod bt_menu;
 mod calendar;
 mod captive_portal;
 mod close_dialog;
+mod ctrl_alt_tab;
 mod dash_motion;
 mod display_change;
 mod events;
@@ -840,22 +841,14 @@ fn assert_panel_hold(window: &gtk::ApplicationWindow, held: &Rc<Cell<bool>>) {
     held.set(true);
 }
 
-/// Ctrl+Alt+Tab (`switch-panels`): the panel takes exclusive keyboard
-/// and the first (forward) or last (backward) control takes GTK focus.
-fn focus_panel(
-    window: &gtk::ApplicationWindow,
-    activities: &gtk::Button,
-    system: &gtk::MenuButton,
-    held: &Rc<Cell<bool>>,
-    backward: bool,
-) {
+/// Ctrl+Alt+Tab's Top Bar group (`switch-panels`): the panel takes
+/// exclusive keyboard and its first control takes GTK focus, in either
+/// direction (ctrlAltTab.js `focusGroup` navigates TAB_FORWARD).
+fn focus_panel(window: &gtk::ApplicationWindow, activities: &gtk::Button, held: &Rc<Cell<bool>>) {
     assert_panel_hold(window, held);
     window.present();
     window.set_focus_visible(true);
-    match panel_focus::focus_end(backward) {
-        panel_focus::FocusEnd::First => activities.grab_focus(),
-        panel_focus::FocusEnd::Last => system.grab_focus(),
-    };
+    activities.grab_focus();
 }
 
 fn render_pills(shell: &mut Shell) {
@@ -3415,6 +3408,40 @@ fn build(app: &adw::Application) {
     };
     lock_ui.set_osk(osk.clone());
 
+    // GNOME's Ctrl+Alt+Tab popup (ctrlAltTab.js): its chosen group takes
+    // the keyboard.
+    let ctrl_alt_tab = ctrl_alt_tab::CtrlAltTab::new(app.upcast_ref());
+    {
+        let (shell, overview_ui) = (shell.clone(), overview_ui.clone());
+        let (panel_window, activities, held) =
+            (window.clone(), activities.clone(), panel_held.clone());
+        ctrl_alt_tab.set_choose(Rc::new(move |group| {
+            use ctrl_alt_tab::Group;
+            if group == Group::TopBar {
+                focus_panel(&panel_window, &activities, &held);
+                return;
+            }
+            // Every other group takes the keyboard from the bar.
+            if held.get() {
+                release_panel_focus(&panel_window, &held);
+            }
+            if group == Group::Windows {
+                // `focus_default_window`: the focused window keeps the
+                // keyboard; with none, the most recent one takes it.
+                let mut shell = shell.borrow_mut();
+                if let Some(control) = shell.control.as_mut() {
+                    let model = control.model();
+                    let unfocused = !model.windows().iter().any(|w| w.active);
+                    if let Some(id) = model.mru_order().first().copied().filter(|_| unfocused) {
+                        let _ = control.activate_window(id);
+                    }
+                }
+            } else {
+                overview::OverviewUi::focus_group(&overview_ui, group);
+            }
+        }));
+    }
+
     // GNOME Shell's own keybindings (org.gnome.shell.keybindings).
     {
         // The accelerator that fired, for the input-source popup's
@@ -3434,8 +3461,8 @@ fn build(app: &adw::Application) {
             let brightness_controller = brightness_controller.clone();
             let workspace_popup_keys = workspace_popup.clone();
             let run_dialog = run_dialog.clone();
-            let (panel_window_keys, activities_keys, panel_held_keys) =
-                (window.clone(), activities.clone(), panel_held.clone());
+            let (panel_window_keys, panel_held_keys) = (window.clone(), panel_held.clone());
+            let ctrl_alt_tab_keys = ctrl_alt_tab.clone();
             Rc::new(move |action, mode| {
                 use keybindings::Action;
                 // Ctrl+Alt+Tab owns the keyboard while held: a session
@@ -3514,12 +3541,25 @@ fn build(app: &adw::Application) {
                     Action::ToggleMessageTray => toggle(&clock),
                     Action::ToggleQuickSettings => toggle(&system),
                     Action::FocusPanel { backward } => {
-                        focus_panel(
-                            &panel_window_keys,
-                            &activities_keys,
-                            &system,
-                            &panel_held_keys,
+                        // GNOME's CtrlAltTabPopup over the focus groups
+                        // on screen; its choice moves the keyboard.
+                        let monitor_width = gtk::gdk::Display::default()
+                            .and_then(|d| d.monitors().item(0))
+                            .and_downcast::<gtk::gdk::Monitor>()
+                            .map_or(1280, |m| m.geometry().width());
+                        let scene = ctrl_alt_tab::Scene {
+                            overview: overview::OverviewUi::is_open(&overview_ui),
+                            panel: panel_window_keys.is_mapped(),
+                            search_x: overview::OverviewUi::search_entry_x(
+                                &overview_ui,
+                                monitor_width,
+                            ),
+                        };
+                        let accelerator = fired_accelerator.borrow().clone();
+                        ctrl_alt_tab_keys.popup(
+                            ctrl_alt_tab::groups(scene),
                             backward,
+                            &accelerator,
                         );
                     }
                     Action::SwitchToApplication(n) => {
