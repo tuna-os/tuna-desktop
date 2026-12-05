@@ -1,0 +1,217 @@
+#!/usr/bin/python3
+"""Offline tests of the GNOME vs Tuna benchmark (scripts/bench-vs-gnome,
+scripts/himachal-bench.sh): process grouping, phase deltas, powertop and
+report parsing. No VM, root or desktop needed."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+wl = load("bench_workload", "bench_workload.py")
+
+
+def proc(pid, name, group, cpu, vol=0, invol=0, start=1):
+    return {"pid": pid, "name": name, "group": group, "cpu": cpu, "utime": cpu, "stime": 0,
+            "vol": vol, "invol": invol, "start": start, "alive": True, "args": name}
+
+
+def snap(t, procs, smaps=None, busy=0, total=0, intr=0, ctxt=0, avail=4 << 20):
+    return {"t": t, "procs": {(p["pid"], p["start"]): p for p in procs},
+            "smaps": smaps or {}, "energy": None, "battery_wh": None,
+            "cpu": {"busy": busy, "total": total, "intr": intr, "ctxt": ctxt},
+            "mem": {"MemTotal": 8 << 20, "MemAvailable": avail}}
+
+
+class Grouping(unittest.TestCase):
+    def test_gnome(self):
+        self.assertEqual(wl.classify("gnome-shell", "/usr/bin/gnome-shell", "gnome"), "desktop")
+        self.assertEqual(wl.classify("Xwayland", "Xwayland :0", "gnome"), "desktop")
+        self.assertEqual(wl.classify("gjs", "gjs -m /usr/share/gnome-shell/org.gnome.Shell.Notifications", "gnome"),
+                         "desktop")
+        self.assertEqual(wl.classify("gnome-session-binary", "", "gnome"), "session-manager")
+        self.assertEqual(wl.classify("ibus-daemon", "", "gnome"), "ibus")
+        self.assertIsNone(wl.classify("nautilus", "", "gnome"))
+        # Another desktop's names never count.
+        self.assertIsNone(wl.classify("tuna-compositor", "", "gnome"))
+
+    def test_tuna(self):
+        for name in ("tuna-compositor", "tuna-shell-gtk", "tuna-ibus-bridge", "tuna-shell-host",
+                     "tuna-x11-frames", "Xwayland"):
+            self.assertEqual(wl.classify(name, "", "tuna"), "desktop", name)
+        self.assertEqual(wl.classify("tuna-session", "", "tuna"), "session-manager")
+        self.assertIsNone(wl.classify("tuna-greeter", "", "tuna"))
+        self.assertIsNone(wl.classify("gnome-shell", "", "tuna"))
+
+
+class Deltas(unittest.TestCase):
+    def test_new_and_exited_processes(self):
+        hz = wl.HZ
+        a = snap(0, [proc(1, "gnome-shell", "desktop", 100, vol=10), proc(2, "Xwayland", "desktop", 50, vol=4)])
+        # 2 exited after its last sample at 60; 3 started from zero.
+        b_procs = [proc(1, "gnome-shell", "desktop", 100 + 2 * hz, vol=40),
+                   proc(2, "Xwayland", "desktop", 50 + hz, vol=8), proc(3, "Xwayland", "desktop", hz, vol=6),
+                   proc(4, "nautilus", None, 9 * hz, vol=1000)]
+        b_procs[1]["alive"] = False
+        b = snap(10_000_000, b_procs)
+        d = wl.group_delta(a, b, "desktop", 10.0)
+        self.assertAlmostEqual(d["cpu_s"], 4.0, places=2)
+        self.assertEqual(d["voluntary_ctx"], 30 + 4 + 6)
+        self.assertEqual(d["wakeups"], 40)
+        self.assertAlmostEqual(d["wakeups_per_s"], 4.0)
+
+    def test_summary_memory_and_system(self):
+        a = snap(0, [proc(1, "tuna-compositor", "desktop", 0)], busy=0, total=0, intr=0, ctxt=0)
+        b = snap(5_000_000, [proc(1, "tuna-compositor", "desktop", 10), proc(5, "nautilus", None, 3)],
+                 smaps={(1, 1): {"pss": 2048, "rss": 4096, "uss": 1024, "swap_pss": 0},
+                        (5, 1): {"pss": 1024, "rss": 2048, "uss": 512, "swap_pss": 0}},
+                 busy=200, total=400, intr=500, ctxt=1000)
+        rows = [{"phase": "idle1", "desktop_pss_kib": 4096, "mem_available_kib": 3 << 20}]
+        s = wl.summarise("idle1", a, b, rows, {}, None)
+        self.assertEqual(s["desktop"]["pss_mib"], 2.0)
+        self.assertEqual(s["desktop"]["pss_mib_max"], 4.0)
+        self.assertEqual(s["session"]["pss_mib"], 3.0)
+        self.assertEqual(s["system"]["cpu_util_pct"], 50.0)
+        self.assertEqual(s["system"]["interrupts_per_s"], 100.0)
+        self.assertEqual(s["system"]["mem_available_mib_min"], 3072.0)
+
+
+class Powertop(unittest.TestCase):
+    def test_summary_and_desktop_rows(self):
+        csv = """____________________________________________________________________
+ * *  *   Top 10 Power Consumers   *  *  *
+Summary: 812.3 wakeups/second,  0.0 GPU ops/seconds, 0.0 VFS ops/sec and 2.6% CPU use
+ * *  *   Overview of Software Power Consumers   *  *  *
+Usage;Wakeups/s;GPU ops/s;Disk IO/s;GFX Wakeups/s;Category;Description;PW Estimate
+  2.0 ms/s; 10.5; 0.0; 0.0; 0.0;Process;/usr/bin/gnome-shell; 0 mW
+  1.0 ms/s;  2.0; 0.0; 0.0; 0.0;Process;Xwayland :0 -rootless; 0 mW
+  1.0 ms/s;  7.0; 0.0; 0.0; 0.0;Process;/usr/libexec/gnome-shell-calendar-server-x; 0 mW
+  1.0 ms/s; 99.0; 0.0; 0.0; 0.0;Interrupt;[7] sched(softirq); 0 mW
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
+            f.write(csv)
+        try:
+            out = wl.powertop_summary(f.name, ["gnome-shell", "Xwayland"])
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(out["system_wakeups_per_s"], 812.3)
+        self.assertEqual(out["desktop_wakeups_per_s"], 12.5)
+
+    def test_powertop_2_16_comma_csv(self):
+        csv = """PowerTOP
+System: , 73.1  wakeup/s
+CPU: ,  1.4%  usage
+
+# Top 10 Power Consumers
+
+Usage,Events/s,Category,Description
+  0.7%,  6.0,Process,[PID 1989] python3 /var/tmp/bench_workload.py --user bench
+
+# Overview of Software Power Consumers
+
+Usage,Wakeups/s,GPU ops/s,Disk IO/s,GFX Wakeups/s,Category,Description
+460.4 us/s,  3.5,  0.0,  0.0,  0.0,Process,[PID 1200] /usr/bin/gnome-shell
+200.0 us/s,  1.0,  0.0,  0.0,  0.0,Process,[PID 1300] /usr/bin/Xwayland :0 -rootless -listenfd 4, extra
+209.3 us/s, 10.6,,,,Timer,hrtimer_wakeup
+
+# Device Power Report
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
+            f.write(csv)
+        try:
+            out = wl.powertop_summary(f.name, ["gnome-shell", "Xwayland"])
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(out["system_wakeups_per_s"], 73.1)
+        self.assertEqual(out["desktop_wakeups_per_s"], 4.5)
+
+
+class PageFlips(unittest.TestCase):
+    def test_flips_per_transition_from_the_trace(self):
+        traced = Path(tempfile.mkdtemp())
+        (traced / "events/drm/drm_vblank_event_delivered").mkdir(parents=True)
+        flips = wl.Flips.__new__(wl.Flips)
+        flips.root = traced
+        trace = traced / "trace"
+        line = "  tuna-compositor-1 [000] ..... 1.0: drm_vblank_event_delivered: file=x, crtc=0, seq=1\n"
+        per_step = [17, 16, 0]
+        trace.write_text("")
+
+        class Ctx:
+            pass
+        ctx = Ctx()
+        ctx.flips = flips
+
+        def step(i):
+            if i >= len(per_step):
+                return False
+            trace.write_text(trace.read_text() + line * per_step[i])
+            return True
+        counts = wl.flips_per_transition(ctx, step)
+        self.assertEqual(counts, [17, 16, 0])
+        stats = wl.flip_stats(counts)
+        self.assertEqual(stats["flips_per_transition_median"], 16)
+        self.assertEqual(stats["flips_per_transition_max"], 17)
+        # Without tracefs nothing is counted and nothing is claimed.
+        flips.root = None
+        self.assertEqual(wl.flips_per_transition(ctx, lambda i: i < 2), [None, None])
+        self.assertEqual(wl.flip_stats([None, None]), {})
+
+
+class LiveProc(unittest.TestCase):
+    def test_reads_own_process(self):
+        st = wl.proc_stat(os.getpid())
+        self.assertGreaterEqual(st["utime"] + st["stime"], 0)
+        m = wl.smaps(os.getpid())
+        self.assertGreater(m["pss"], 0)
+        self.assertGreaterEqual(m["rss"], m["uss"])
+        self.assertIn("busy", wl.cpu_totals())
+        self.assertIn("MemAvailable", wl.meminfo())
+        vol, invol = wl.thread_switches(os.getpid())
+        self.assertGreater(vol + invol, 0)
+
+
+class Report(unittest.TestCase):
+    def test_median_and_spread(self):
+        def summary(label, pss, cpu, complete=True):
+            phases = [{"name": p, "seconds": 10,
+                       "desktop": {"pss_mib": pss, "rss_mib": pss * 2, "uss_mib": pss / 2, "pss_mib_max": pss + 1,
+                                   "cpu_s": cpu, "wakeups_per_s": 5.0, "ctx_per_s": 9.0},
+                       "session": {"pss_mib": 900}, "system": {"cpu_busy_s": 3.0, "mem_used_mib": 1500,
+                                                               "interrupts_per_s": 400.0},
+                       "workload": {"mapped": 10, "windows": 10,
+                                    "powertop": {"system_wakeups_per_s": 812.0, "desktop_wakeups_per_s": 12.5}}} for p in wl.PHASES]
+            return {"label": label, "complete": complete, "startup": {"startup_s": 4.2}, "phases": phases,
+                    "settle": {"seconds": 130}, "meta": {"kernel": "6.18"}}
+        with tempfile.TemporaryDirectory() as d:
+            for i, (label, pss, cpu) in enumerate([("ohio", 100, 1.0), ("ohio", 110, 2.0), ("ohio", 120, 3.0),
+                                                   ("dakota", 300, 5.0)]):
+                run = Path(d) / f"{label}-{i}"
+                run.mkdir()
+                (run / "summary.json").write_text(json.dumps(summary(label, pss, cpu)))
+            bad = Path(d) / "ohio-x"
+            bad.mkdir()
+            (bad / "summary.json").write_text(json.dumps(summary("ohio", 1, 1, complete=False)))
+            out = subprocess.run([sys.executable, str(HERE / "bench_report.py"), d], capture_output=True, text=True,
+                                 check=True).stdout
+        self.assertIn("| Ohio Tuna | 3 | 4.20 (4.20–4.20) | 110.0 (100.0–120.0)", out)
+        self.assertIn("Dakota GNOME (default extensions) | 1 |", out)
+        self.assertIn("ohio-x: incomplete", out)
+        self.assertLess(out.index("Dakota GNOME"), out.index("Ohio Tuna"))
+
+
+if __name__ == "__main__":
+    unittest.main()
