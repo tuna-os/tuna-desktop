@@ -172,6 +172,7 @@ mod screensaver;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
+mod search_nav;
 mod services;
 mod shell_dbus;
 mod shortcut_consent;

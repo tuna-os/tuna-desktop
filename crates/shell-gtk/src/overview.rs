@@ -716,6 +716,8 @@ pub struct OverviewUi {
     public_diagnostic: RefCell<Option<crate::public_search_diagnostic::Capture>>,
     /// First provider hit, for Enter when no app matches.
     first_remote_hit: Rc<RefCell<Option<(providers::Remote, String)>>>,
+    /// GNOME's default result and the keys' way through the results.
+    selection: Rc<crate::search_nav::Selection>,
     dash: gtk::ApplicationWindow,
     dash_row: gtk::Box,
     /// Holds the dash's width to its tiles' (`fit_dash`).
@@ -983,6 +985,10 @@ impl OverviewUi {
         );
         dash_dnd.accept_drops_on_row();
         let menus = AppMenus::new(actions.clone(), favorites.clone(), switcheroo);
+        let selection = Rc::new(crate::search_nav::Selection::new(
+            vec![results.clone().upcast(), provider_box.clone().upcast()],
+            search.clone().upcast(),
+        ));
         let ui = Rc::new(RefCell::new(Self {
             search,
             entry,
@@ -993,6 +999,7 @@ impl OverviewUi {
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
             first_remote_hit: Rc::new(RefCell::new(None)),
+            selection,
             dash,
             dash_row,
             dash_scroll,
@@ -1118,6 +1125,12 @@ impl OverviewUi {
         {
             let ui = ui.clone();
             me.entry.connect_activate(move |entry| {
+                // `activateDefault`: the default result, as a click.
+                let default = ui.borrow().selection.default_result();
+                if let Some(button) = default.and_downcast::<gtk::Button>() {
+                    button.emit_clicked();
+                    return;
+                }
                 let first = {
                     let me = ui.borrow();
                     let apps = me.apps.get();
@@ -1139,11 +1152,21 @@ impl OverviewUi {
                 }
             });
         }
+        // `highlightDefault`: the default result is selected while the
+        // entry holds the keys (searchController.js key-focus-in/out).
+        {
+            let focus = gtk::EventControllerFocus::new();
+            let selection = me.selection.clone();
+            focus.connect_enter(move |_| selection.highlight(true));
+            let selection = me.selection.clone();
+            focus.connect_leave(move |_| selection.highlight(false));
+            me.entry.add_controller(focus);
+        }
         // GNOME's focus chain out of the search entry (searchController.js,
         // overviewControls.js `vfunc_navigate_focus`): with no search
         // running, Tab or Down moves into the window picker's previews or
         // the app grid, Shift+Tab to their last item. A running search
-        // keeps GTK's own Tab through its results.
+        // moves the keys through its results (`search_keys`).
         {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1153,9 +1176,10 @@ impl OverviewUi {
                 let Some(ui) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                if ui.borrow().search_active.get()
-                    || state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK)
-                {
+                if ui.borrow().search_active.get() {
+                    return ui.borrow().search_keys(key, state);
+                }
+                if state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK) {
                     return glib::Propagation::Proceed;
                 }
                 let backward = match key {
@@ -1450,6 +1474,71 @@ impl OverviewUi {
         }
     }
 
+    /// A key while a search runs, as GNOME 51 takes it. From the entry
+    /// (searchController.js `_onKeyPress`): Tab, Shift+Tab, Down, and the
+    /// next arrow with the cursor at the end of the text move the focus
+    /// into the results (search.js `navigateFocus`), Escape clears the
+    /// search (`reset`); the entry keeps every other key. On a result
+    /// (St's focus manager on the results, the entry's input interceptor
+    /// and the stage's Escape): the arrows move the focus without
+    /// wrapping, Tab and Shift+Tab past either end go back to the entry
+    /// (the focus trap), typing goes to the entry, Escape clears.
+    fn search_keys(&self, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> glib::Propagation {
+        use crate::search_nav::{entry_passes, key_direction};
+        use gtk::gdk::{Key, ModifierType as M};
+        if state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        if key == Key::Escape {
+            self.entry.set_text("");
+            self.entry.grab_focus();
+            return glib::Propagation::Stop;
+        }
+        let direction = key_direction(key);
+        let Some(focused) = self.selection.focused_result() else {
+            // The entry (or nothing) has the keys.
+            let rtl = self.entry.direction() == gtk::TextDirection::Rtl;
+            let at_end = self.entry.position() == self.entry.text().chars().count() as i32;
+            if let Some(direction) = direction.filter(|d| entry_passes(*d, at_end, rtl)) {
+                self.selection.navigate(None, direction, false);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        };
+        if let Some(direction) = direction {
+            let tab = matches!(
+                direction,
+                crate::search_nav::Direction::TabForward
+                    | crate::search_nav::Direction::TabBackward
+            );
+            if self
+                .selection
+                .navigate(Some(&focused), direction, false)
+                .is_none()
+                && tab
+            {
+                self.entry.grab_focus();
+                self.entry.set_position(-1);
+            }
+            return glib::Propagation::Stop;
+        }
+        let typed = typed_text(key, state);
+        if typed.is_some() || key == Key::BackSpace {
+            self.entry.grab_focus();
+            let mut text = self.entry.text().to_string();
+            match typed {
+                Some(c) => text.push(c),
+                None => {
+                    text.pop();
+                }
+            }
+            self.entry.set_text(&text);
+            self.entry.set_position(-1);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    }
+
     fn show_results(&self, query: &str) {
         let active = !query.trim().is_empty();
         if self.search_active.replace(active) != active {
@@ -1460,14 +1549,12 @@ impl OverviewUi {
         }
         let apps = self.apps.get();
         let hits = crate::logic::rank_apps(apps.apps(), query, MAX_RESULTS);
-        for (i, hit) in hits.iter().enumerate() {
+        for hit in &hits {
             let button = app_button(hit, 96, true);
-            // GNOME's 145px result tile; the first is Enter's target.
+            // GNOME's 145px result tile; the first is the default
+            // (`search_nav::Selection`), Enter's target.
             fit_tile_label(&button);
             button.set_size_request(145, 145);
-            if i == 0 {
-                button.add_css_class("selected");
-            }
             // Enter finds its tile by the app it shows.
             button.set_widget_name(&hit.app_id);
             connect_app_activation(&button, self.actions.clone(), (*hit).clone(), || {});
@@ -1490,6 +1577,7 @@ impl OverviewUi {
             );
         }
         self.search_providers(query);
+        self.selection.refresh();
     }
 
     /// Ask every provider, in order; each fills its own section when it
@@ -1520,6 +1608,7 @@ impl OverviewUi {
             let app = providers::provider_app(&self.apps.get(), &remote.info.desktop_id).cloned();
             let actions = self.actions.clone();
             let first = self.first_remote_hit.clone();
+            let selection = self.selection.clone();
             remote.search(terms.clone(), &cancel, move |metas| {
                 if metas.is_empty() {
                     return;
@@ -1527,6 +1616,7 @@ impl OverviewUi {
                 fill_section(&section2, &remote2, app.as_ref(), &metas, &terms2, actions);
                 section2.set_visible(true);
                 box2.set_visible(true);
+                selection.refresh();
                 let mut first = first.borrow_mut();
                 if first.is_none() {
                     *first = Some((remote2.clone(), metas[0].id.clone()));

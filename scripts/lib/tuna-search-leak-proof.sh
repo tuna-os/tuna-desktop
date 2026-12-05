@@ -19,7 +19,8 @@ sl_search_height() {
 }
 
 # One search that shows results, then closed: Super, the query, wait for
-# the search surface to grow past its entry-only height, Escape.
+# the search surface to grow past its entry-only height, Escape (which
+# clears the search, as GNOME's does, #1516), Escape.
 sl_search_cycle() {
     xdotool key Super_L
     cstate '.overview_open and .overview_progress == 1' "overview open" 10 ||
@@ -33,7 +34,9 @@ sl_search_cycle() {
         fail G-SEARCH-LEAK "search $1 showed no results (search surface stayed $sl_entry_height high)"
     SL_RESULT_HEIGHT="$(sl_search_height)"
     xdotool key Escape
-    cstate '.overview_open | not' "closed" 3 || xdotool key Escape
+    cstate '(.overview_open | not) or (.overview_search | not)' "search cleared" 5 ||
+        fail G-SEARCH-LEAK "Escape neither cleared search $1 nor closed the overview"
+    jq -e '.overview_open | not' "$CSTATE" >/dev/null 2>&1 || xdotool key Escape
     cstate '(.overview_open | not) and .overview_progress == 0 and (.overview_search | not)' "overview closed" 10 ||
         fail G-SEARCH-LEAK "overview stayed open (search $1)"
 }
