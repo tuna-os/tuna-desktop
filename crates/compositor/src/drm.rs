@@ -2008,6 +2008,46 @@ impl DrmBackend {
                     time: (event.time() / 1000) as u32,
                 }]
             }
+            // Touchpad pinches and holds (P-IN-02): GNOME 51's shell
+            // takes none of them, so every finger count reaches the
+            // client under the pointer (meta-wayland-pointer.c:999-1005).
+            InputEvent::GesturePinchBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                vec![ManagerInput::PinchBegin {
+                    fingers: event.fingers(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                use smithay::backend::input::GesturePinchUpdateEvent;
+                vec![ManagerInput::PinchUpdate {
+                    delta: event.delta(),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                vec![ManagerInput::PinchEnd {
+                    cancelled: event.cancelled(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                vec![ManagerInput::HoldBegin {
+                    fingers: event.fingers(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                vec![ManagerInput::HoldEnd {
+                    cancelled: event.cancelled(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
             // Drawing tablets (P-IN-05): queued for the window manager.
             // Wrap the event, never `into_tablet_tool_event`: input 0.9
             // builds the enum from the raw pointer and then drops (and

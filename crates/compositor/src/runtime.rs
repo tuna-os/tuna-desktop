@@ -10495,6 +10495,11 @@ fn input_time(input: &ManagerInput) -> u64 {
         | ManagerInput::SwipeBegin { time, .. }
         | ManagerInput::SwipeUpdate { time, .. }
         | ManagerInput::SwipeEnd { time, .. }
+        | ManagerInput::PinchBegin { time, .. }
+        | ManagerInput::PinchUpdate { time, .. }
+        | ManagerInput::PinchEnd { time, .. }
+        | ManagerInput::HoldBegin { time, .. }
+        | ManagerInput::HoldEnd { time, .. }
         | ManagerInput::TouchDown { time, .. }
         | ManagerInput::TouchMotion { time, .. }
         | ManagerInput::TouchUp { time, .. }

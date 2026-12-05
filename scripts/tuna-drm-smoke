@@ -110,6 +110,10 @@
 #              reverses the gestures, and under reduced motion the held
 #              swipe follows and eases while with animations off it lands
 #              at once
+#   D-TOUCHPAD-PINCH-HOLD the same clickpad's resting fingers (a hold)
+#              and two- and three-finger pinches reach the GTK 4 client
+#              with their finger count and scale, and the shell takes
+#              neither (Mutter 51's pointer-gestures forwarding)
 #   D-OVERVIEW-EXIT Escape from the overview a session starts in (a
 #              uinput keyboard), with no further input: the slowed exit
 #              draws its own frames past the input's linger, settles and
@@ -2595,8 +2599,8 @@ at_rest 1 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "four fingers up did not settle op
 tp swipe 4 0 25 300
 at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "four fingers down did not close the overview"
 client_mark=0
-client "r['event'].startswith('touchpad-')" 1 &&
-    fail D-TOUCHPAD-SWIPE "a shell swipe reached the client: $(grep touchpad- "$CLIENT_LOG" | head -2)"
+client "r['event'] == 'touchpad-swipe'" 1 &&
+    fail D-TOUCHPAD-SWIPE "a shell swipe reached the client: $(grep touchpad-swipe "$CLIENT_LOG" | head -2)"
 pass D-TOUCHPAD-SWIPE "four-finger swipes open and close the overview; no three- or four-finger swipe reached the client"
 
 # Natural scrolling off reverses scrolling and every gesture
@@ -2657,6 +2661,33 @@ at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "with animations off the overview 
 gsettings set org.gnome.desktop.interface enable-animations true
 state '.motion_policy == "full"' || fail D-TOUCHPAD-SWIPE "could not restore animations"
 pass D-TOUCHPAD-SWIPE "reduced motion: held swipe followed and the release eased; animations off: followed, landed at once"
+
+# GNOME 51's shell takes no pinch or hold (its swipe trackers read only
+# TOUCHPAD_SWIPE); Mutter forwards both to the client under the pointer
+# at every finger count (meta-wayland-pointer.c:999-1005). Fingers that
+# rest past libinput's hold timeout make a hold, which ends on lifting;
+# fingers that spread make a pinch. The pointer still rests on the
+# fullscreen client from the first one-finger move.
+mark
+tp down 2
+tp hold 400
+tp up
+client "r['event'] == 'touchpad-hold' and r['phase'] == 'begin' and r['fingers'] == 2" ||
+    fail D-TOUCHPAD-PINCH-HOLD "two resting fingers did not reach the client as a hold: $(tail -3 "$CLIENT_LOG")"
+client "r['event'] == 'touchpad-hold' and r['phase'] == 'end'" ||
+    fail D-TOUCHPAD-PINCH-HOLD "the hold did not end on lifting: $(tail -3 "$CLIENT_LOG")"
+for fingers in 2 3; do
+    mark
+    tp pinch "$fingers" 15 300
+    client "r['event'] == 'touchpad-pinch' and r['phase'] == 'begin' and r['fingers'] == $fingers" ||
+        fail D-TOUCHPAD-PINCH-HOLD "a $fingers-finger pinch did not reach the client: $(tail -3 "$CLIENT_LOG")"
+    client "r['event'] == 'touchpad-pinch' and r['phase'] == 'update' and r.get('scale', 0) > 1.2" ||
+        fail D-TOUCHPAD-PINCH-HOLD "the $fingers-finger pinch did not grow its scale: $(grep touchpad-pinch "$CLIENT_LOG" | tail -2)"
+    client "r['event'] == 'touchpad-pinch' and r['phase'] == 'end'" ||
+        fail D-TOUCHPAD-PINCH-HOLD "the $fingers-finger pinch did not end: $(tail -3 "$CLIENT_LOG")"
+    at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-PINCH-HOLD "a $fingers-finger pinch moved the shell"
+done
+pass D-TOUCHPAD-PINCH-HOLD "two resting fingers reached the GTK client as a hold; two- and three-finger pinches reached it with their scale; the shell took neither"
 
 kill "$TOUCHPAD_CLIENT_PID" 2>/dev/null || true
 TOUCHPAD_CLIENT_PID=""

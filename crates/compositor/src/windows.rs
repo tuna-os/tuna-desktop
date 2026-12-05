@@ -6160,6 +6160,13 @@ impl WindowManager {
             ManagerInput::TouchUp { slot, time } => self.touch_up(state, slot, time),
             ManagerInput::TouchFrame { .. } => self.touch_frame(state),
             ManagerInput::TouchCancel { .. } => self.cancel_touch(state),
+            // GNOME's lock screen is the shell's own and takes no pinch
+            // or hold, so no client hears them while locked.
+            ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. } => {}
             _ => {}
         }
     }
@@ -8652,6 +8659,40 @@ pub enum ManagerInput {
         cancelled: bool,
         time: u32,
     },
+    /// Touchpad pinch gesture phases, any finger count. GNOME 51's shell
+    /// takes no pinch (its swipe trackers read only TOUCHPAD_SWIPE), so
+    /// Mutter hands every pinch to the client under the pointer through
+    /// pointer-gestures (meta-wayland-pointer.c:999-1001,
+    /// meta-wayland-pointer-gesture-pinch.c).
+    PinchBegin {
+        fingers: u32,
+        time: u32,
+    },
+    PinchUpdate {
+        /// Motion of the fingers' centre since the last update.
+        delta: Point<f64, Logical>,
+        /// Scale against the begin (1.0 = unchanged).
+        scale: f64,
+        /// Degrees clockwise since the last update.
+        rotation: f64,
+        time: u32,
+    },
+    PinchEnd {
+        cancelled: bool,
+        time: u32,
+    },
+    /// Touchpad hold gesture phases (fingers resting without motion).
+    /// The client under the pointer receives them, as from Mutter
+    /// (meta-wayland-pointer-gesture-hold.c); GTK stops kinetic
+    /// scrolling on a hold begin.
+    HoldBegin {
+        fingers: u32,
+        time: u32,
+    },
+    HoldEnd {
+        cancelled: bool,
+        time: u32,
+    },
     /// Touchscreen contacts (P-DS-04, #345), in logical coordinates:
     /// delivered as `wl_touch` to the surface under each point when it
     /// began, never as pointer events (Mutter emulates no pointer for
@@ -9227,6 +9268,11 @@ impl TriggerState {
             | ManagerInput::SwipeBegin { .. }
             | ManagerInput::SwipeUpdate { .. }
             | ManagerInput::SwipeEnd { .. }
+            | ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. }
             | ManagerInput::TouchMotion { .. }
             | ManagerInput::TouchUp { .. }
             | ManagerInput::TouchFrame { .. }
@@ -9603,6 +9649,11 @@ impl WindowManager {
                     pointer.frame(state);
                 }
             }
+            ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. } => self.pointer_gesture(state, input),
             ManagerInput::TouchDown { slot, pos, time } => self.touch_down(state, slot, pos, time),
             ManagerInput::TouchMotion { slot, pos, time } => {
                 self.touch_motion(state, slot, pos, time)
@@ -9611,6 +9662,71 @@ impl WindowManager {
             ManagerInput::TouchFrame { .. } => self.touch_frame(state),
             ManagerInput::TouchCancel { .. } => self.cancel_touch(state),
         }
+    }
+
+    /// A touchpad pinch or hold phase for the client under the pointer
+    /// (pointer-gestures), as Mutter forwards them
+    /// (meta-wayland-pointer.c:999-1005). Smithay sends the active
+    /// gesture's cancelled end when the pointer leaves the surface, as
+    /// Mutter's `meta_wayland_pointer_client_maybe_cancel_gesture` does.
+    fn pointer_gesture(&mut self, state: &mut State, input: ManagerInput) {
+        use smithay::input::pointer::{
+            GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+            GesturePinchEndEvent, GesturePinchUpdateEvent,
+        };
+        let Some(pointer) = self.pointer.clone() else {
+            return;
+        };
+        match input {
+            ManagerInput::PinchBegin { fingers, time } => pointer.gesture_pinch_begin(
+                state,
+                &GesturePinchBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    fingers,
+                },
+            ),
+            ManagerInput::PinchUpdate {
+                delta,
+                scale,
+                rotation,
+                time,
+            } => pointer.gesture_pinch_update(
+                state,
+                &GesturePinchUpdateEvent {
+                    time,
+                    delta,
+                    scale,
+                    rotation,
+                },
+            ),
+            ManagerInput::PinchEnd { cancelled, time } => pointer.gesture_pinch_end(
+                state,
+                &GesturePinchEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    cancelled,
+                },
+            ),
+            ManagerInput::HoldBegin { fingers, time } => pointer.gesture_hold_begin(
+                state,
+                &GestureHoldBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    fingers,
+                },
+            ),
+            ManagerInput::HoldEnd { cancelled, time } => pointer.gesture_hold_end(
+                state,
+                &GestureHoldEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    cancelled,
+                },
+            ),
+            _ => return,
+        }
+        pointer.frame(state);
     }
 
     /// A key while the focused window inhibits shortcuts

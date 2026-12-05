@@ -1005,7 +1005,8 @@ emulates a Synaptics TM3053-004 clickpad as the kernel's rmi4 driver
 creates it (`scripts/lib/tuna-uinput-touchpad.py`, the capabilities of
 libinput's `litest-device-synaptics-rmi4.c`). The kernel timestamps its
 finger motion and libinput classifies it as a touchpad and turns it into
-pointer motion, two-finger scrolling and `LIBINPUT_EVENT_GESTURE_SWIPE_*`.
+pointer motion, two-finger scrolling, `LIBINPUT_EVENT_GESTURE_SWIPE_*`,
+pinches and holds.
 The phase then checks GNOME 51's swipe trackers against the compositor
 state: up and down open and close the overview, which follows the held
 fingers; left and right switch workspace; a slow half swipe settles
@@ -1017,11 +1018,14 @@ compiled in when the host lacks it), a sideways swipe scrolls the
 workspaces under the fingers and a fast flick settles two or more on;
 four fingers are the shell's too; scrolling, and no swipe, reaches a GTK
 4 client; turning natural-scroll off reverses the gestures; and the
-swipe follows under reduced motion and with animations off. The emulator
-also runs on its own and reads
-commands (`down N`, `move DX DY MS`, `hold MS`, `up`, `swipe N DX DY MS
-[PAUSE]`, `scroll`, `tap`, `click`) on stdin, in millimetres and
-milliseconds. Other phases can import `create_touchpad()` from it.
+swipe follows under reduced motion and with animations off.
+`D-TOUCHPAD-PINCH-HOLD` uses the same session: two resting fingers reach
+the GTK 4 client as a hold, and two- and three-finger pinches reach it
+with their finger count and a growing scale. The shell takes neither, as
+in GNOME 51. The emulator also runs on its own and reads commands
+(`down N`, `move DX DY MS`, `spread D MS`, `hold MS`, `up`,
+`swipe N DX DY MS [PAUSE]`, `scroll`, `pinch N D MS`, `tap`, `click`)
+on stdin, in millimetres and milliseconds. Other phases can import `create_touchpad()` from it.
 
 `D-POINTER-SETTINGS` retains its uinput mouse, trackball, pointing stick and
 touchpad across a native compositor restart, then reads every device's
