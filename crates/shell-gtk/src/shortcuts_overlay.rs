@@ -363,10 +363,6 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::BrightnessDownMonitor => s(C::Media, "Decrease this monitor's brightness"),
         Action::BrightnessCycle => s(C::Media, "Cycle screen brightness"),
         Action::BrightnessCycleMonitor => s(C::Media, "Cycle this monitor's brightness"),
-        // A binding added since: listed under its own name until it gets
-        // a description here.
-        #[allow(unreachable_patterns)]
-        other => s(C::Windows, &format!("{other:?}")),
     }
 }
 
