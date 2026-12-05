@@ -1,0 +1,12 @@
+# GSConnect's shell half (docs/extension-ports.md): a Quick Settings
+# toggle and device menu over the GSConnect daemon, which keeps its own
+# settings (org.gnome.Shell.Extensions.GSConnect).
+id = "org.tuna.extensions.GSConnect"
+name = "GSConnect"
+description = "Connect your phone: battery, ring, ping, browse files and share from Quick Settings"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-gsconnect"
+api = 1
+capabilities = ["add-quick-settings-toggle", "send-notification"]
+license = "GPL-2.0-or-later"
+url = "https://github.com/GSConnect/gnome-shell-extension-gsconnect"
+gnome-uuid = ["gsconnect@andyholmes.github.io"]

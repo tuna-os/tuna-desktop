@@ -38,7 +38,7 @@ its port is written from a description of its behaviour alone.
 | Dash to Dock (`dash-to-dock@micxgx.gmail.com`) | on | GPL-2.0 | Covered elsewhere: native dock | Owned by the dock stream | other stream |
 | Fuzzy Application Search (`fuzzy-application-search@mkhl.codeberg.page`) | on | 0BSD | Built-in: app search ranking in `crates/shell-host/src/apps.rs` | No settings | planned |
 | Gradia (`gradia-integration@alexandervanhee.github.io`) | on | GPL-3.0 | Built-in: the screenshot UI's "Open in Gradia" and "Extract Text" | `org.gnome.shell.extensions.gradia-companion` keys that still apply, read in place | planned |
-| GSConnect (`gsconnect@andyholmes.github.io`) | on | GPL-2.0+ | Tuna extension: Quick Settings toggle and device menu over the GSConnect daemon | `org.gnome.Shell.Extensions.GSConnect` is the daemon's own schema: unchanged | planned |
+| GSConnect (`gsconnect@andyholmes.github.io`) | on | GPL-2.0+ | Tuna extension: Quick Settings toggle and device menu over the GSConnect daemon | `org.gnome.Shell.Extensions.GSConnect` is the daemon's own schema: unchanged | `tuna-ext-gsconnect` |
 | Custom Command Menu (`custom-command-list@storageb.github.com`) | on | GPL-3.0 | Tuna extension: a top-bar menu | `org.gnome.shell.extensions.custom-command-list`, read in place | planned |
 | BudsLink Companion (`BudsLink-Companion@maniacx.github.com`) | on | GPL-3.0 | Tuna extension: battery indicator and controls over the BudsLink app's D-Bus API | `org.gnome.shell.extensions.BudsLink-Companion`, read in place | planned |
 | Tiling Shell (`tilingshell@ferrarodomenico.com`) | on | GPL-3.0 | Covered elsewhere: Tuna's tiling and scroll (strip) mode | Not mapped (different model) | other stream |
@@ -199,6 +199,10 @@ Clipboard sync needs the shell-side
 `org.gnome.Shell.Extensions.GSConnect.Clipboard` service. That service
 needs clipboard access no extension gets, so clipboard sync is not
 offered.
+
+Implemented as `tuna-ext-gsconnect` (`crates/extension-ports/src/gsconnect.rs`).
+On by default, as in Dakota. Ohio ships the daemon without GNOME Shell
+(tuna-os/ohio `elements/tuna/gsconnect.bst`).
 
 ### Custom Command Menu (Tuna extension)
 
