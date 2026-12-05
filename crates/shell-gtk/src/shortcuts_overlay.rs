@@ -1,0 +1,1531 @@
+//! Tuna's desktop-wide keyboard shortcuts overlay (Super+?): every
+//! shortcut the session honors as it is bound right now, in the shape of
+//! an app's Ctrl+? shortcuts window, for the whole desktop.
+//!
+//! The content is live: each open reads the same GSettings the shell
+//! grabs from (`org.gnome.shell.keybindings`,
+//! `org.gnome.desktop.wm.keybindings`, `org.gnome.mutter.keybindings`,
+//! `org.gnome.settings-daemon.plugins.media-keys` and its custom
+//! shortcuts, Tuna's `org.tuna.shell.keybindings`) through
+//! [`keybindings::bindings`] and [`keybindings::switcher_keys`], so a
+//! rebound key shows its new chord, and an open overlay rebuilds when
+//! any of them changes. Dakota's and Bluefin's overrides are dconf and
+//! schema-override defaults of those same keys, so they show as set. The
+//! compositor's own chords (scroll mode, Super+Shift+T) and the touch
+//! gestures are listed beside them.
+//!
+//! The layout follows ChromeOS's shortcut viewer, drawn natively with
+//! libadwaita: categories in a sidebar on the left, a search over the
+//! action descriptions, each chord drawn as key caps like GTK's
+//! `GtkShortcutLabel`, and a row of modifier caps: holding Super, Ctrl,
+//! Alt or Shift (or toggling its cap) highlights the shortcuts that use
+//! it. Every row is a labelled accessible row whose description speaks
+//! the chord, so Orca reads "Maximize window, Super+Up". Escape or the
+//! overlay's own key closes it. The surface asks for no output, and the
+//! compositor opens [`NAMESPACE`] on the current monitor (the pointer's,
+//! else the focused window's).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::gio;
+use gtk4::prelude::*;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use tuna_shell_control::{
+    SwitcherKeyKind, MODE_NORMAL, MODE_OVERVIEW, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT,
+};
+
+use crate::keybindings::{self, Action, Binding, Target};
+
+/// Tuna's own shell keybindings.
+pub const SCHEMA: &str = "org.tuna.shell.keybindings";
+/// The overlay's key in [`SCHEMA`].
+pub const KEY: &str = "show-keyboard-shortcuts";
+/// [`KEY`]'s default, used too when the schema is not installed.
+pub const DEFAULT_ACCELERATOR: &str = "<Super>question";
+/// The layer-shell namespace (the compositor places it on the current
+/// monitor).
+pub const NAMESPACE: &str = "tuna-shortcuts";
+/// The window title and its accessible name.
+pub const TITLE: &str = "Keyboard Shortcuts";
+
+const MUTTER_SCHEMA: &str = "org.gnome.mutter";
+const CUSTOM_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
+
+/// A sidebar category (ChromeOS's left column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Category {
+    Popular,
+    Windows,
+    Workspaces,
+    Overview,
+    Tiling,
+    System,
+    Media,
+    Custom,
+}
+
+impl Category {
+    pub const ALL: [Category; 8] = [
+        Category::Popular,
+        Category::Windows,
+        Category::Workspaces,
+        Category::Overview,
+        Category::Tiling,
+        Category::System,
+        Category::Media,
+        Category::Custom,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Category::Popular => "Popular",
+            Category::Windows => "Windows",
+            Category::Workspaces => "Workspaces",
+            Category::Overview => "Overview & Apps",
+            Category::Tiling => "Tiling & Scroll Mode",
+            Category::System => "System",
+            Category::Media => "Media & Hardware Keys",
+            Category::Custom => "Custom Shortcuts",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Category::Popular => "starred-symbolic",
+            Category::Windows => "focus-windows-symbolic",
+            Category::Workspaces => "view-paged-symbolic",
+            Category::Overview => "view-app-grid-symbolic",
+            Category::Tiling => "view-dual-symbolic",
+            Category::System => "emblem-system-symbolic",
+            Category::Media => "audio-volume-high-symbolic",
+            Category::Custom => "preferences-desktop-keyboard-shortcuts-symbolic",
+        }
+    }
+}
+
+/// One shortcut row: an action, every chord bound to it and its touch
+/// gestures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub category: Category,
+    pub title: String,
+    /// Mutter accelerator strings, as bound.
+    pub accels: Vec<String>,
+    pub gestures: Vec<&'static str>,
+    /// Only in scroll mode (the compositor's strip chords).
+    pub scroll_mode: bool,
+    /// Also listed under [`Category::Popular`].
+    pub popular: bool,
+}
+
+impl Entry {
+    fn new(category: Category, title: impl Into<String>) -> Self {
+        Self {
+            category,
+            title: title.into(),
+            accels: Vec::new(),
+            gestures: Vec::new(),
+            scroll_mode: false,
+            popular: false,
+        }
+    }
+
+    /// Whether `held` (MOD_* bits, nonzero) are all in one of its chords.
+    pub fn uses(&self, held: u32) -> bool {
+        held != 0
+            && self
+                .accels
+                .iter()
+                .filter_map(|a| crate::shell_dbus::parse_accelerator(a))
+                .any(|(_, mods)| mods & held == held)
+    }
+
+    /// Whether the search `query` finds it: its description, its keys
+    /// or its gestures, ignoring case.
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        let words = query.split_whitespace().collect::<Vec<_>>();
+        let haystack = format!(
+            "{} {} {}",
+            self.title,
+            self.accels
+                .iter()
+                .filter_map(|a| key_caps(a))
+                .map(|caps| caps.join("+"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            self.gestures.join(" ")
+        )
+        .to_lowercase();
+        words.iter().all(|w| haystack.contains(w))
+    }
+
+    /// What a screen reader says after the title: every chord, then the
+    /// gestures ("Super+Up or Alt+F10; gesture: …").
+    pub fn spoken(&self) -> String {
+        let chords: Vec<String> = self
+            .accels
+            .iter()
+            .filter_map(|a| key_caps(a))
+            .map(|caps| caps.join("+"))
+            .collect();
+        let mut out = chords.join(" or ");
+        for gesture in &self.gestures {
+            if !out.is_empty() {
+                out.push_str("; ");
+            }
+            out.push_str("gesture: ");
+            out.push_str(gesture);
+        }
+        if self.scroll_mode {
+            out.push_str(" (scroll mode)");
+        }
+        out
+    }
+}
+
+/// The key caps of a Mutter accelerator, modifiers first in GNOME's
+/// order: `<Shift><Super>Page_Up` is Super, Shift, Page Up.
+pub fn key_caps(accelerator: &str) -> Option<Vec<String>> {
+    let (_, mods) = crate::shell_dbus::parse_accelerator(accelerator)?;
+    let key = accelerator.rsplit('>').next()?.trim();
+    let mut caps: Vec<String> = [
+        (MOD_LOGO, "Super"),
+        (MOD_CTRL, "Ctrl"),
+        (MOD_ALT, "Alt"),
+        (MOD_SHIFT, "Shift"),
+    ]
+    .iter()
+    .filter(|(bit, _)| mods & bit != 0)
+    .map(|(_, name)| (*name).to_owned())
+    .collect();
+    caps.push(key_label(key));
+    Some(caps)
+}
+
+/// A key's cap text: printable keys as their character (`question` is
+/// "?"), arrows as arrows, hardware keys by what they do.
+pub fn key_label(name: &str) -> String {
+    let named = match name {
+        "Above_Tab" => "`",
+        "space" => "Space",
+        "Return" | "KP_Enter" | "ISO_Enter" => "Enter",
+        "Escape" => "Esc",
+        "BackSpace" => "Backspace",
+        "Delete" => "Delete",
+        "Insert" => "Insert",
+        "Tab" => "Tab",
+        "Page_Up" | "Prior" => "Page Up",
+        "Page_Down" | "Next" => "Page Down",
+        "Home" => "Home",
+        "End" => "End",
+        "Print" => "Print",
+        "Up" => "↑",
+        "Down" => "↓",
+        "Left" => "←",
+        "Right" => "→",
+        "Super_L" | "Super_R" => "Super",
+        "XF86AudioRaiseVolume" => "Volume Up",
+        "XF86AudioLowerVolume" => "Volume Down",
+        "XF86AudioMute" => "Mute",
+        "XF86AudioMicMute" => "Mic Mute",
+        "XF86AudioPlay" => "Play",
+        "XF86AudioPause" => "Pause",
+        "XF86AudioStop" => "Stop",
+        "XF86AudioNext" => "Next Track",
+        "XF86AudioPrev" => "Previous Track",
+        "XF86MonBrightnessUp" => "Brightness Up",
+        "XF86MonBrightnessDown" => "Brightness Down",
+        "XF86MonBrightnessCycle" => "Brightness Cycle",
+        "XF86KbdBrightnessUp" => "Keyboard Light Up",
+        "XF86KbdBrightnessDown" => "Keyboard Light Down",
+        "XF86WWW" => "Browser",
+        "XF86PowerOff" => "Power",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.to_owned();
+    }
+    if let Some(rest) = name.strip_prefix("XF86") {
+        // XF86TouchpadToggle -> "Touchpad Toggle".
+        let mut out = String::new();
+        for (i, c) in rest.chars().enumerate() {
+            if i > 0 && c.is_uppercase() {
+                out.push(' ');
+            }
+            out.push(c);
+        }
+        return out;
+    }
+    if name.len() > 1 && name.starts_with('F') && name[1..].chars().all(|c| c.is_ascii_digit()) {
+        return name.to_owned();
+    }
+    if let Some(c) = gtk::gdk::Key::from_name(name)
+        .and_then(|k| k.to_unicode())
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+    {
+        return c.to_uppercase().collect();
+    }
+    name.replace('_', " ")
+}
+
+/// What a shell or window-manager binding is, where it goes, and whether
+/// it is one of the popular few.
+fn describe(action: Action) -> (Category, String, bool) {
+    use Category as C;
+    let s = |c: Category, t: &str| (c, t.to_owned(), false);
+    let p = |c: Category, t: &str| (c, t.to_owned(), true);
+    match action {
+        Action::Maximize => p(C::Windows, "Maximize window"),
+        Action::Unmaximize => s(C::Windows, "Restore window"),
+        Action::ToggleMaximized => s(C::Windows, "Toggle maximization state"),
+        Action::Minimize => p(C::Windows, "Hide window"),
+        Action::Close => p(C::Windows, "Close window"),
+        Action::WindowMenu => s(C::Windows, "Activate the window menu"),
+        Action::BeginMove => s(C::Windows, "Move window"),
+        Action::BeginResize => s(C::Windows, "Resize window"),
+        Action::ToggleAbove => s(C::Windows, "Toggle window always on top"),
+        Action::ToggleSticky => s(C::Windows, "Toggle window on all workspaces"),
+        Action::TileLeft => p(C::Windows, "View split on left"),
+        Action::TileRight => p(C::Windows, "View split on right"),
+        Action::Workspace(target) => match target {
+            Target::First => s(C::Workspaces, "Switch to workspace 1"),
+            Target::Last => s(C::Workspaces, "Switch to last workspace"),
+            Target::Left => p(C::Workspaces, "Move to workspace on the left"),
+            Target::Right => p(C::Workspaces, "Move to workspace on the right"),
+            Target::Index(i) => (
+                C::Workspaces,
+                format!("Switch to workspace {}", i + 1),
+                false,
+            ),
+        },
+        Action::MoveToWorkspace(target) => match target {
+            Target::First => s(C::Workspaces, "Move window to workspace 1"),
+            Target::Last => s(C::Workspaces, "Move window to last workspace"),
+            Target::Left => s(C::Workspaces, "Move window one workspace to the left"),
+            Target::Right => s(C::Workspaces, "Move window one workspace to the right"),
+            Target::Index(i) => (
+                C::Workspaces,
+                format!("Move window to workspace {}", i + 1),
+                false,
+            ),
+        },
+        Action::ToggleOverview => p(C::Overview, "Show the overview"),
+        Action::ToggleApplicationView => p(C::Overview, "Show all apps"),
+        Action::RunDialog => s(C::Overview, "Show the run command prompt"),
+        Action::SwitchToApplication(n) => {
+            (C::Overview, format!("Switch to app {n} in the dash"), false)
+        }
+        Action::OpenNewWindow(n) => (
+            C::Overview,
+            format!("Open a new window of app {n} in the dash"),
+            false,
+        ),
+        Action::ToggleMessageTray => p(C::Overview, "Show the notification list"),
+        Action::ToggleQuickSettings => s(C::Overview, "Open the quick settings menu"),
+        Action::FocusActiveNotification => s(C::Overview, "Focus the active notification"),
+        Action::ShiftOverviewUp => s(C::Overview, "Move up through the overview"),
+        Action::ShiftOverviewDown => s(C::Overview, "Move down through the overview"),
+        Action::FocusPanel { backward: false } => s(C::Overview, "Switch system controls"),
+        Action::FocusPanel { backward: true } => s(C::Overview, "Switch system controls backward"),
+        Action::ShowKeyboardShortcuts => p(C::Overview, "Show keyboard shortcuts"),
+        Action::LockScreen => p(C::System, "Lock screen"),
+        Action::ShowScreenshotUi => p(C::System, "Take a screenshot interactively"),
+        Action::ShowScreenRecordingUi => s(C::System, "Record a screencast interactively"),
+        Action::Screenshot => s(C::System, "Take a screenshot"),
+        Action::ScreenshotWindow => s(C::System, "Take a screenshot of a window"),
+        Action::ToggleScreenReader => s(C::System, "Turn the screen reader on or off"),
+        Action::ToggleMagnifier => s(C::System, "Turn zoom on or off"),
+        Action::MagnifierZoom { zoom_in: true } => s(C::System, "Zoom in"),
+        Action::MagnifierZoom { zoom_in: false } => s(C::System, "Zoom out"),
+        Action::NextInputSource => p(C::System, "Switch to next input source"),
+        Action::PreviousInputSource => s(C::System, "Switch to previous input source"),
+        Action::VolumeUp { precise: false } => s(C::Media, "Volume up"),
+        Action::VolumeUp { precise: true } => s(C::Media, "Volume up by a small step"),
+        Action::VolumeDown { precise: false } => s(C::Media, "Volume down"),
+        Action::VolumeDown { precise: true } => s(C::Media, "Volume down by a small step"),
+        Action::VolumeMute => s(C::Media, "Mute or unmute the volume"),
+        Action::VolumeUpQuiet => s(C::Media, "Volume up without the sound"),
+        Action::VolumeDownQuiet => s(C::Media, "Volume down without the sound"),
+        Action::VolumeMuteQuiet => s(C::Media, "Mute or unmute without the sound"),
+        Action::MicrophoneMute => s(C::Media, "Mute or unmute the microphone"),
+        Action::BrightnessUp => s(C::Media, "Increase screen brightness"),
+        Action::BrightnessDown => s(C::Media, "Decrease screen brightness"),
+        Action::BrightnessUpMonitor => s(C::Media, "Increase this monitor's brightness"),
+        Action::BrightnessDownMonitor => s(C::Media, "Decrease this monitor's brightness"),
+        Action::BrightnessCycle => s(C::Media, "Cycle screen brightness"),
+        Action::BrightnessCycleMonitor => s(C::Media, "Cycle this monitor's brightness"),
+        // A binding added since: listed under its own name until it gets
+        // a description here.
+        #[allow(unreachable_patterns)]
+        other => s(C::Windows, &format!("{other:?}")),
+    }
+}
+
+fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
+    use SwitcherKeyKind as K;
+    match kind {
+        K::Applications => ("Switch applications", true),
+        K::ApplicationsBackward => ("Switch applications backward", false),
+        K::Group => ("Switch windows of an application", false),
+        K::GroupBackward => ("Switch windows of an application backward", false),
+        K::Windows => ("Switch windows", false),
+        K::WindowsBackward => ("Switch windows backward", false),
+        K::CycleWindows => ("Switch windows directly", false),
+        K::CycleWindowsBackward => ("Switch windows directly backward", false),
+        K::CycleGroup => ("Switch windows of an app directly", false),
+        K::CycleGroupBackward => ("Switch windows of an app directly backward", false),
+    }
+}
+
+/// The compositor's own scroll-mode chords
+/// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
+/// active only once Super+Shift+T switched the session to scroll mode,
+/// except that toggle itself.
+const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+    (
+        "Switch between floating and scroll mode",
+        "<Super><Shift>t",
+        false,
+    ),
+    ("Focus the column on the left", "<Super>Left", true),
+    ("Focus the column on the right", "<Super>Right", true),
+    ("Move the column left", "<Super><Shift>Left", true),
+    ("Move the column right", "<Super><Shift>Right", true),
+    ("Focus the window above in the column", "<Super>Up", true),
+    ("Focus the window below in the column", "<Super>Down", true),
+    ("Move the window up in the column", "<Super><Shift>Up", true),
+    (
+        "Move the window down in the column",
+        "<Super><Shift>Down",
+        true,
+    ),
+    ("Cycle the column width", "<Super>r", true),
+    ("Cycle the column width backward", "<Super><Shift>r", true),
+    (
+        "Move the window into or out of the column on the left",
+        "<Super>bracketleft",
+        true,
+    ),
+    (
+        "Move the window into or out of the column on the right",
+        "<Super>bracketright",
+        true,
+    ),
+    (
+        "Take the next column's top window into this column",
+        "<Super>comma",
+        true,
+    ),
+    ("Move the column's bottom window out", "<Super>period", true),
+];
+
+/// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
+/// `(category, title, gesture)`: the title merges with a keyboard row of
+/// the same action.
+const GESTURES: [(Category, &str, &str); 4] = [
+    (
+        Category::Overview,
+        "Show the overview",
+        "Three-finger swipe up",
+    ),
+    (
+        Category::Workspaces,
+        "Move to workspace on the left",
+        "Three-finger swipe sideways",
+    ),
+    (
+        Category::Workspaces,
+        "Move to workspace on the right",
+        "Three-finger swipe sideways",
+    ),
+    (
+        Category::System,
+        "Show the on-screen keyboard",
+        "Swipe up from the bottom edge of a touchscreen",
+    ),
+];
+
+/// The media-keys schema keys Tuna lists through [`keybindings::bindings`]
+/// already (the rest of gnome-settings-daemon's keys come from its
+/// schema's summaries).
+const LISTED_MEDIA_KEYS: [&str; 14] = [
+    "screensaver",
+    "volume-up",
+    "volume-down",
+    "volume-mute",
+    "mic-mute",
+    "volume-up-quiet",
+    "volume-down-quiet",
+    "volume-mute-quiet",
+    "volume-up-precise",
+    "volume-down-precise",
+    "magnifier",
+    "screenreader",
+    "magnifier-zoom-in",
+    "magnifier-zoom-out",
+];
+
+/// One more gnome-settings-daemon media key: `(key, summary, accels)`.
+pub type MediaKey = (String, String, Vec<String>);
+
+/// gnome-settings-daemon's other bound keys (launchers, playback, power),
+/// one row per key: a `-static` key folds into its key, those Tuna
+/// already lists and `custom-keybindings` are left out. Accessibility
+/// and launcher keys go to System, the rest to Media.
+pub fn media_extras(keys: Vec<MediaKey>) -> Vec<Entry> {
+    let mut out: Vec<(String, Entry)> = Vec::new();
+    for (key, summary, accels) in keys {
+        let base = key.strip_suffix("-static").unwrap_or(&key).to_owned();
+        if base == "custom-keybindings" || LISTED_MEDIA_KEYS.contains(&base.as_str()) {
+            continue;
+        }
+        let accels: Vec<String> = accels.into_iter().filter(|a| !a.is_empty()).collect();
+        let system = [
+            "on-screen-keyboard",
+            "increase-text-size",
+            "decrease-text-size",
+            "toggle-contrast",
+            "calculator",
+            "control-center",
+            "email",
+            "help",
+            "home",
+            "search",
+            "www",
+            "terminal",
+            "logout",
+            "screensaver",
+        ]
+        .contains(&base.as_str());
+        let category = if system {
+            Category::System
+        } else {
+            Category::Media
+        };
+        match out.iter_mut().find(|(k, _)| *k == base) {
+            Some((_, entry)) => {
+                for a in accels {
+                    if !entry.accels.contains(&a) {
+                        entry.accels.push(a);
+                    }
+                }
+                if key == base && !summary.is_empty() {
+                    entry.title = summary;
+                }
+            }
+            None => {
+                let mut entry = Entry::new(
+                    category,
+                    if summary.is_empty() {
+                        base.clone()
+                    } else {
+                        summary
+                    },
+                );
+                entry.accels = accels;
+                out.push((base, entry));
+            }
+        }
+    }
+    out.into_iter()
+        .map(|(_, e)| e)
+        .filter(|e| !e.accels.is_empty())
+        .collect()
+}
+
+/// One custom shortcut (Settings > Keyboard > Custom Shortcuts):
+/// `(name, binding, command)`.
+pub type Custom = (String, String, String);
+
+/// Everything the overlay lists.
+#[derive(Debug, Default)]
+pub struct Sources {
+    pub bindings: Vec<Binding>,
+    pub switcher: Vec<(String, SwitcherKeyKind)>,
+    /// `org.gnome.mutter overlay-key`, alone it shows the overview.
+    pub overlay_key: Option<String>,
+    pub media: Vec<MediaKey>,
+    pub custom: Vec<Custom>,
+}
+
+/// Every row, in category order, rows of one action merged.
+pub fn entries(sources: &Sources) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut add = |mut entry: Entry| {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|e| e.category == entry.category && e.title == entry.title)
+        {
+            for a in entry.accels.drain(..) {
+                if !existing.accels.contains(&a) {
+                    existing.accels.push(a);
+                }
+            }
+            for g in entry.gestures.drain(..) {
+                if !existing.gestures.contains(&g) {
+                    existing.gestures.push(g);
+                }
+            }
+            existing.popular |= entry.popular;
+            existing.scroll_mode &= entry.scroll_mode;
+        } else {
+            out.push(entry);
+        }
+    };
+    if let Some(key) = sources.overlay_key.as_deref().filter(|k| !k.is_empty()) {
+        let mut entry = Entry::new(Category::Overview, "Show the overview");
+        entry.accels.push(key.to_owned());
+        entry.popular = true;
+        add(entry);
+    }
+    for binding in &sources.bindings {
+        let (category, title, popular) = describe(binding.action);
+        let mut entry = Entry::new(category, title);
+        entry.accels.push(binding.accelerator.clone());
+        entry.popular = popular;
+        add(entry);
+    }
+    for (accel, kind) in &sources.switcher {
+        let (title, popular) = describe_switcher(*kind);
+        let mut entry = Entry::new(Category::Windows, title);
+        entry.accels.push(accel.clone());
+        entry.popular = popular;
+        add(entry);
+    }
+    for (title, accel, scroll) in SCROLL_CHORDS {
+        let mut entry = Entry::new(Category::Tiling, title);
+        entry.accels.push(accel.to_owned());
+        entry.scroll_mode = scroll;
+        add(entry);
+    }
+    for (category, title, gesture) in GESTURES {
+        let mut entry = Entry::new(category, title);
+        entry.gestures.push(gesture);
+        add(entry);
+    }
+    for entry in media_extras(sources.media.clone()) {
+        add(entry);
+    }
+    for (name, binding, command) in &sources.custom {
+        if binding.is_empty() {
+            continue;
+        }
+        let title = if name.trim().is_empty() {
+            command.clone()
+        } else {
+            name.clone()
+        };
+        let mut entry = Entry::new(Category::Custom, title);
+        entry.accels.push(binding.clone());
+        add(entry);
+    }
+    out.sort_by_key(|e| e.category);
+    out
+}
+
+/// The rows a view shows: a category (Popular gathers the popular rows
+/// of every category), or with a search, every row it finds.
+pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a Entry> {
+    if !query.trim().is_empty() {
+        return all.iter().filter(|e| e.matches(query)).collect();
+    }
+    all.iter()
+        .filter(|e| {
+            if category == Category::Popular {
+                e.popular
+            } else {
+                e.category == category
+            }
+        })
+        .collect()
+}
+
+/// The overlay's own bindings: [`KEY`] from [`SCHEMA`] when installed,
+/// else [`DEFAULT_ACCELERATOR`].
+pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
+    let accels: Vec<String> = match settings.filter(|s| {
+        s.settings_schema()
+            .is_some_and(|schema| schema.has_key(KEY))
+    }) {
+        Some(s) => s.strv(KEY).iter().map(|a| a.to_string()).collect(),
+        None => vec![DEFAULT_ACCELERATOR.to_owned()],
+    };
+    accels
+        .into_iter()
+        .filter(|a| !a.is_empty())
+        .map(|accelerator| Binding {
+            action: Action::ShowKeyboardShortcuts,
+            accelerator,
+            modes: MODE_NORMAL | MODE_OVERVIEW,
+            flags: 0,
+        })
+        .collect()
+}
+
+/// A schema's settings when installed.
+fn schema(id: &str) -> Option<gio::Settings> {
+    let source = gio::SettingsSchemaSource::default()?;
+    source.lookup(id, true)?;
+    Some(gio::Settings::new(id))
+}
+
+/// [`SCHEMA`]'s settings when installed.
+pub fn settings() -> Option<gio::Settings> {
+    schema(SCHEMA)
+}
+
+/// The GSettings the overlay reads, held for change notification.
+struct Watched {
+    shell: Option<gio::Settings>,
+    wm: Option<gio::Settings>,
+    mutter_keys: Option<gio::Settings>,
+    media: Option<gio::Settings>,
+    own: Option<gio::Settings>,
+    mutter: Option<gio::Settings>,
+}
+
+impl Watched {
+    fn new() -> Self {
+        Self {
+            shell: keybindings::settings(),
+            wm: keybindings::wm_settings(),
+            mutter_keys: keybindings::mutter_settings(),
+            media: keybindings::media_settings(),
+            own: settings(),
+            mutter: schema(MUTTER_SCHEMA),
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &gio::Settings> {
+        [
+            &self.shell,
+            &self.wm,
+            &self.mutter_keys,
+            &self.media,
+            &self.own,
+            &self.mutter,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Read every source now.
+    fn read(&self) -> Sources {
+        // gsd's keys too: the overlay lists them whoever grabs them.
+        let mut bindings = keybindings::bindings(
+            self.shell.as_ref(),
+            self.wm.as_ref(),
+            self.mutter_keys.as_ref(),
+            self.media.as_ref(),
+            false,
+        );
+        bindings.extend(own_bindings(self.own.as_ref()));
+        let overlay_key = match self.mutter.as_ref() {
+            Some(m)
+                if m.settings_schema()
+                    .is_some_and(|s| s.has_key("overlay-key")) =>
+            {
+                Some(m.string("overlay-key").to_string())
+            }
+            _ => Some("Super_L".to_owned()),
+        };
+        let mut media = Vec::new();
+        let mut custom = Vec::new();
+        if let Some(settings) = self.media.as_ref() {
+            if let Some(schema) = settings.settings_schema() {
+                for key in schema.list_keys() {
+                    let schema_key = schema.key(&key);
+                    if schema_key.value_type().as_str() != "as" {
+                        continue;
+                    }
+                    let summary = schema_key
+                        .summary()
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
+                    let accels = settings.strv(&key).iter().map(|a| a.to_string()).collect();
+                    media.push((key.to_string(), summary, accels));
+                }
+                if schema.has_key("custom-keybindings") {
+                    custom = custom_shortcuts(settings);
+                }
+            }
+        }
+        Sources {
+            bindings,
+            switcher: keybindings::switcher_keys(self.wm.as_ref()),
+            overlay_key,
+            media,
+            custom,
+        }
+    }
+}
+
+/// The custom shortcuts' relocatable settings, in the list's order.
+fn custom_shortcuts(media: &gio::Settings) -> Vec<Custom> {
+    let Some(source) = gio::SettingsSchemaSource::default() else {
+        return Vec::new();
+    };
+    let Some(schema) = source.lookup(CUSTOM_SCHEMA, true) else {
+        return Vec::new();
+    };
+    media
+        .strv("custom-keybindings")
+        .iter()
+        .filter(|path| path.starts_with('/') && path.ends_with('/'))
+        .map(|path| {
+            let s = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, Some(path));
+            (
+                s.string("name").to_string(),
+                s.string("binding").to_string(),
+                s.string("command").to_string(),
+            )
+        })
+        .collect()
+}
+
+const CSS: &str = "
+.tuna-shortcuts {
+  background-color: @dialog_bg_color;
+  color: @dialog_fg_color;
+  border-radius: 15px;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.5);
+  font-family: \"Adwaita Sans\", \"Cantarell\", sans-serif;
+  font-size: 11pt;
+}
+.tuna-shortcuts .tuna-shortcuts-header { padding: 12px 18px; }
+.tuna-shortcuts .tuna-shortcuts-sidebar { background: transparent; padding: 6px; }
+.tuna-shortcuts .tuna-shortcuts-results { padding: 12px 18px 18px 18px; }
+.tuna-shortcuts .tuna-shortcuts-modifiers { padding: 0 18px 12px 18px; }
+.tuna-keycap {
+  min-width: 20px;
+  min-height: 24px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.1);
+  box-shadow: inset 0 -2px alpha(currentColor, 0.15);
+  font-size: smaller;
+  font-weight: bold;
+}
+.tuna-shortcut-row.uses-held .tuna-keycap {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  box-shadow: inset 0 -2px alpha(black, 0.2);
+}
+.tuna-shortcut-row.held-dimmed { opacity: 0.45; }
+.tuna-modifier-cap:checked .tuna-keycap,
+.tuna-modifier-cap.held .tuna-keycap {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+.tuna-modifier-cap { padding: 2px; min-height: 0; min-width: 0; }
+.tuna-gesture-chip {
+  padding: 1px 8px;
+  border-radius: 99px;
+  background-color: alpha(currentColor, 0.07);
+  font-size: smaller;
+}
+.tuna-scroll-tag {
+  padding: 1px 8px;
+  border-radius: 99px;
+  background-color: alpha(@accent_bg_color, 0.25);
+  font-size: smaller;
+}
+";
+
+/// A chord's caps, side by side.
+fn chord_widget(accel: &str) -> Option<gtk::Box> {
+    let caps = key_caps(accel)?;
+    let chord = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    chord.set_valign(gtk::Align::Center);
+    for cap in caps {
+        let label = gtk::Label::new(Some(&cap));
+        label.add_css_class("tuna-keycap");
+        chord.append(&label);
+    }
+    Some(chord)
+}
+
+const MODIFIERS: [(u32, &str); 4] = [
+    (MOD_LOGO, "Super"),
+    (MOD_CTRL, "Ctrl"),
+    (MOD_ALT, "Alt"),
+    (MOD_SHIFT, "Shift"),
+];
+
+fn mods_from_state(state: gtk::gdk::ModifierType) -> u32 {
+    use gtk::gdk::ModifierType as M;
+    let mut bits = 0;
+    if state.contains(M::SUPER_MASK) {
+        bits |= MOD_LOGO;
+    }
+    if state.contains(M::CONTROL_MASK) {
+        bits |= MOD_CTRL;
+    }
+    if state.contains(M::ALT_MASK) {
+        bits |= MOD_ALT;
+    }
+    if state.contains(M::SHIFT_MASK) {
+        bits |= MOD_SHIFT;
+    }
+    bits
+}
+
+/// The overlay.
+pub struct ShortcutsOverlay {
+    window: gtk::Window,
+    fade: crate::transient::ModalFade,
+    search: gtk::SearchEntry,
+    sidebar: gtk::ListBox,
+    results: gtk::Box,
+    modifier_caps: Vec<(u32, gtk::ToggleButton)>,
+    watched: Watched,
+    entries: RefCell<Vec<Entry>>,
+    rows: RefCell<Vec<(adw::ActionRow, Entry)>>,
+    category: Cell<Category>,
+    /// Modifiers physically held in the overlay.
+    held: Cell<u32>,
+}
+
+impl ShortcutsOverlay {
+    pub fn new(app: &gtk::Application) -> Rc<Self> {
+        if let Some(display) = gtk::gdk::Display::default() {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(CSS);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+        let window = gtk::Window::new();
+        window.set_application(Some(app));
+        window.set_title(Some(TITLE));
+        // The ModalDialog vignette behind it, as the run dialog has.
+        window.add_css_class("tuna-end-session");
+        window.add_css_class("tuna-shortcuts-window");
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace(Some(NAMESPACE));
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            window.set_anchor(edge, true);
+        }
+        window.set_exclusive_zone(-1);
+        window.set_keyboard_mode(KeyboardMode::Exclusive);
+
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("tuna-shortcuts");
+        card.set_halign(gtk::Align::Center);
+        card.set_valign(gtk::Align::Center);
+        card.set_size_request(860, 580);
+        card.set_overflow(gtk::Overflow::Hidden);
+        card.set_accessible_role(gtk::AccessibleRole::Dialog);
+        card.update_property(&[gtk::accessible::Property::Label(TITLE)]);
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        header.add_css_class("tuna-shortcuts-header");
+        let title = gtk::Label::new(Some(TITLE));
+        title.add_css_class("title-2");
+        title.set_hexpand(true);
+        title.set_xalign(0.0);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search shortcuts"));
+        search.set_width_chars(28);
+        search.update_property(&[gtk::accessible::Property::Label("Search shortcuts")]);
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("circular");
+        close.add_css_class("flat");
+        close.set_valign(gtk::Align::Center);
+        close.set_tooltip_text(Some("Close"));
+        close.update_property(&[gtk::accessible::Property::Label("Close")]);
+        header.append(&title);
+        header.append(&search);
+        header.append(&close);
+        card.append(&header);
+
+        // ChromeOS's keyboard view, reduced to the modifiers: held or
+        // toggled, a cap lights the shortcuts that use it.
+        let modifiers = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        modifiers.add_css_class("tuna-shortcuts-modifiers");
+        let hint = gtk::Label::new(Some("Hold or select a modifier to see its shortcuts"));
+        hint.add_css_class("dim-label");
+        hint.set_xalign(0.0);
+        hint.set_hexpand(true);
+        modifiers.append(&hint);
+        let mut modifier_caps = Vec::new();
+        for (bit, name) in MODIFIERS {
+            let cap = gtk::Label::new(Some(name));
+            cap.add_css_class("tuna-keycap");
+            let toggle = gtk::ToggleButton::new();
+            toggle.set_child(Some(&cap));
+            toggle.add_css_class("flat");
+            toggle.add_css_class("tuna-modifier-cap");
+            toggle.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Show shortcuts using {name}"
+            ))]);
+            modifiers.append(&toggle);
+            modifier_caps.push((bit, toggle));
+        }
+        card.append(&modifiers);
+        card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.set_vexpand(true);
+        let sidebar = gtk::ListBox::new();
+        sidebar.add_css_class("navigation-sidebar");
+        sidebar.add_css_class("tuna-shortcuts-sidebar");
+        sidebar.set_selection_mode(gtk::SelectionMode::Browse);
+        sidebar.update_property(&[gtk::accessible::Property::Label("Categories")]);
+        for category in Category::ALL {
+            let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row_box.set_margin_top(6);
+            row_box.set_margin_bottom(6);
+            row_box.set_margin_start(6);
+            row_box.set_margin_end(6);
+            row_box.append(&gtk::Image::from_icon_name(category.icon()));
+            let label = gtk::Label::new(Some(category.title()));
+            label.set_xalign(0.0);
+            row_box.append(&label);
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&row_box));
+            row.update_property(&[gtk::accessible::Property::Label(category.title())]);
+            sidebar.append(&row);
+        }
+        let sidebar_scroll = gtk::ScrolledWindow::new();
+        sidebar_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        sidebar_scroll.set_child(Some(&sidebar));
+        sidebar_scroll.set_size_request(230, -1);
+        body.append(&sidebar_scroll);
+        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        let results = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        results.add_css_class("tuna-shortcuts-results");
+        let results_scroll = gtk::ScrolledWindow::new();
+        results_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        results_scroll.set_hexpand(true);
+        results_scroll.set_child(Some(&results));
+        body.append(&results_scroll);
+        card.append(&body);
+        window.set_child(Some(&card));
+
+        let ui = Rc::new(Self {
+            fade: crate::transient::ModalFade::new(&window),
+            window,
+            search,
+            sidebar,
+            results,
+            modifier_caps,
+            watched: Watched::new(),
+            entries: RefCell::new(Vec::new()),
+            rows: RefCell::new(Vec::new()),
+            category: Cell::new(Category::Popular),
+            held: Cell::new(0),
+        });
+        ui.connect();
+        ui
+    }
+
+    fn connect(self: &Rc<Self>) {
+        // Typing anywhere searches (GtkShortcutsWindow's key capture).
+        self.search.set_key_capture_widget(Some(&self.window));
+        {
+            let weak = Rc::downgrade(self);
+            self.search.connect_search_changed(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.render();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            self.sidebar.connect_row_selected(move |_, row| {
+                let (Some(ui), Some(row)) = (weak.upgrade(), row) else {
+                    return;
+                };
+                if let Some(category) = usize::try_from(row.index())
+                    .ok()
+                    .and_then(|i| Category::ALL.get(i))
+                {
+                    if ui.category.replace(*category) != *category {
+                        ui.render();
+                    }
+                }
+            });
+        }
+        for (_, toggle) in &self.modifier_caps {
+            let weak = Rc::downgrade(self);
+            toggle.connect_toggled(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.highlight();
+                }
+            });
+        }
+        if let Some(close) = self
+            .window
+            .child()
+            .and_then(|card| card.first_child())
+            .and_then(|header| header.last_child())
+            .and_downcast::<gtk::Button>()
+        {
+            let weak = Rc::downgrade(self);
+            close.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.close();
+                }
+            });
+        }
+        // Escape and the overlay's own key close it; held modifiers
+        // light their shortcuts.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let weak = Rc::downgrade(self);
+            keys.connect_key_pressed(move |_, key, _, state| {
+                let Some(ui) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if key == gtk::gdk::Key::Escape || ui.is_own_key(key, state) {
+                    ui.close();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            keys.connect_modifiers(move |_, state| {
+                if let Some(ui) = weak.upgrade() {
+                    let held = mods_from_state(state);
+                    if ui.held.replace(held) != held {
+                        ui.highlight();
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        self.window.add_controller(keys);
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_close_request(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.close();
+                }
+                glib::Propagation::Stop
+            });
+        }
+        // Live: a rebinding while open shows at once.
+        for settings in self.watched.all() {
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(None, move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.window.is_visible() {
+                        ui.reload();
+                    }
+                }
+            });
+        }
+    }
+
+    /// Whether this press is one of the overlay's own chords (its key,
+    /// Shift aside: `<Super>question` is typed with Shift).
+    fn is_own_key(&self, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
+        let pressed = mods_from_state(state) & !MOD_SHIFT;
+        let keyval = gtk::glib::translate::IntoGlib::into_glib(key.to_lower());
+        own_bindings(self.watched.own.as_ref()).iter().any(|b| {
+            crate::shell_dbus::parse_accelerator(&b.accelerator)
+                .is_some_and(|(sym, mods)| sym == keyval && mods & !MOD_SHIFT == pressed)
+        })
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    /// Open, or close when open (the overlay's key toggles it).
+    pub fn toggle(&self) {
+        if self.is_open() {
+            self.close();
+        } else {
+            self.open();
+        }
+    }
+
+    pub fn open(&self) {
+        self.search.set_text("");
+        self.held.set(0);
+        for (_, toggle) in &self.modifier_caps {
+            toggle.set_active(false);
+        }
+        self.category.set(Category::Popular);
+        if let Some(row) = self.sidebar.row_at_index(0) {
+            self.sidebar.select_row(Some(&row));
+        }
+        self.reload();
+        self.fade.present();
+        self.search.grab_focus();
+        eprintln!(
+            "tuna-shell-gtk: keyboard shortcuts overlay open: {} shortcuts",
+            self.entries.borrow().len()
+        );
+    }
+
+    pub fn close(&self) {
+        self.fade.hide();
+    }
+
+    fn reload(&self) {
+        *self.entries.borrow_mut() = entries(&self.watched.read());
+        self.render();
+    }
+
+    /// Rebuild the result list for the category or search.
+    fn render(&self) {
+        while let Some(child) = self.results.first_child() {
+            self.results.remove(&child);
+        }
+        let query = self.search.text().to_string();
+        let entries = self.entries.borrow();
+        let shown = visible(&entries, self.category.get(), &query);
+        let mut rows = Vec::new();
+        if shown.is_empty() {
+            let empty = adw::StatusPage::builder()
+                .icon_name("edit-find-symbolic")
+                .title("No Results Found")
+                .description("Try a different search")
+                .vexpand(true)
+                .build();
+            self.results.append(&empty);
+        }
+        let searching = !query.trim().is_empty();
+        let mut groups: Vec<(Category, gtk::ListBox)> = Vec::new();
+        for entry in shown {
+            // A search groups its finds by category; a category is one list.
+            let heading = if searching {
+                entry.category
+            } else {
+                self.category.get()
+            };
+            let list = match groups.iter().find(|(c, _)| *c == heading) {
+                Some((_, list)) => list.clone(),
+                None => {
+                    let title = gtk::Label::new(Some(heading.title()));
+                    title.add_css_class("heading");
+                    title.set_xalign(0.0);
+                    if groups.is_empty() {
+                        title.set_margin_top(0);
+                    } else {
+                        title.set_margin_top(12);
+                    }
+                    self.results.append(&title);
+                    if heading == Category::Tiling {
+                        let note = gtk::Label::new(Some(
+                            "Super+Shift+T switches the session between floating windows and \
+                             scroll mode's strip of columns; the marked shortcuts work in \
+                             scroll mode.",
+                        ));
+                        note.add_css_class("dim-label");
+                        note.set_wrap(true);
+                        note.set_xalign(0.0);
+                        self.results.append(&note);
+                    }
+                    let list = gtk::ListBox::new();
+                    list.add_css_class("boxed-list");
+                    list.set_selection_mode(gtk::SelectionMode::None);
+                    list.update_property(&[gtk::accessible::Property::Label(heading.title())]);
+                    self.results.append(&list);
+                    groups.push((heading, list.clone()));
+                    list
+                }
+            };
+            let row = adw::ActionRow::builder().title(&entry.title).build();
+            row.add_css_class("tuna-shortcut-row");
+            if entry.scroll_mode {
+                let tag = gtk::Label::new(Some("Scroll mode"));
+                tag.add_css_class("tuna-scroll-tag");
+                tag.set_valign(gtk::Align::Center);
+                row.add_suffix(&tag);
+            }
+            for gesture in &entry.gestures {
+                let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                chip.add_css_class("tuna-gesture-chip");
+                chip.set_valign(gtk::Align::Center);
+                chip.append(&gtk::Image::from_icon_name("input-touchpad-symbolic"));
+                chip.append(&gtk::Label::new(Some(gesture)));
+                row.add_suffix(&chip);
+            }
+            for (i, accel) in entry.accels.iter().enumerate() {
+                if i > 0 {
+                    let or = gtk::Label::new(Some("or"));
+                    or.add_css_class("dim-label");
+                    row.add_suffix(&or);
+                }
+                if let Some(chord) = chord_widget(accel) {
+                    row.add_suffix(&chord);
+                }
+            }
+            row.upcast_ref::<gtk::Widget>().update_property(&[
+                gtk::accessible::Property::Label(&entry.title),
+                gtk::accessible::Property::Description(&entry.spoken()),
+            ]);
+            list.append(&row);
+            rows.push((row, entry.clone()));
+        }
+        *self.rows.borrow_mut() = rows;
+        self.highlight();
+    }
+
+    /// Light the rows that use the held or selected modifiers, dim the rest.
+    fn highlight(&self) {
+        let mut mods = self.held.get();
+        for (bit, toggle) in &self.modifier_caps {
+            if toggle.is_active() {
+                mods |= bit;
+            }
+            if self.held.get() & bit != 0 {
+                toggle.add_css_class("held");
+            } else {
+                toggle.remove_css_class("held");
+            }
+        }
+        for (row, entry) in self.rows.borrow().iter() {
+            let uses = entry.uses(mods);
+            if uses {
+                row.add_css_class("uses-held");
+            } else {
+                row.remove_css_class("uses-held");
+            }
+            if mods != 0 && !uses {
+                row.add_css_class("held-dimmed");
+            } else {
+                row.remove_css_class("held-dimmed");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(action: Action, accelerator: &str) -> Binding {
+        Binding {
+            action,
+            accelerator: accelerator.to_owned(),
+            modes: MODE_NORMAL,
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn chords_become_key_caps_modifiers_first() {
+        assert_eq!(key_caps("<Super>question").unwrap(), ["Super", "?"]);
+        assert_eq!(
+            key_caps("<Shift><Super>Page_Up").unwrap(),
+            ["Super", "Shift", "Page Up"]
+        );
+        assert_eq!(key_caps("<Control><Alt>t").unwrap(), ["Ctrl", "Alt", "T"]);
+        assert_eq!(key_caps("<Super>Left").unwrap(), ["Super", "←"]);
+        assert_eq!(key_caps("<Alt>F10").unwrap(), ["Alt", "F10"]);
+        assert_eq!(key_caps("XF86AudioRaiseVolume").unwrap(), ["Volume Up"]);
+        assert_eq!(key_caps("XF86TouchpadToggle").unwrap(), ["Touchpad Toggle"]);
+        assert_eq!(key_caps("<Super>bracketleft").unwrap(), ["Super", "["]);
+        assert_eq!(key_caps("Super_L").unwrap(), ["Super"]);
+        assert!(key_caps("<Bogus>x").is_none());
+        assert!(key_caps("").is_none());
+    }
+
+    #[test]
+    fn the_overlay_key_defaults_to_super_question_and_follows_the_schema() {
+        let own = own_bindings(None);
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].accelerator, "<Super>question");
+        assert_eq!(own[0].action, Action::ShowKeyboardShortcuts);
+        assert_eq!(own[0].modes, MODE_NORMAL | MODE_OVERVIEW);
+        // The shipped schema carries the same default.
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        assert!(xml.contains(
+            r#"<schema id="org.tuna.shell.keybindings" path="/org/tuna/shell/keybindings/">"#
+        ));
+        assert!(xml.contains(r#"<key name="show-keyboard-shortcuts" type="as">"#));
+        assert!(xml.contains("<default>['&lt;Super&gt;question']</default>"));
+    }
+
+    #[test]
+    fn super_question_is_free_in_gnome_51_and_dakota() {
+        // Every GNOME 51 default the shell grabs, the switcher's and the
+        // compositor's own chords: none is Super+? (Super+Shift+/).
+        let mut all: Vec<String> = keybindings::bindings(None, None, None, None, false)
+            .into_iter()
+            .map(|b| b.accelerator)
+            .collect();
+        all.extend(keybindings::switcher_keys(None).into_iter().map(|(a, _)| a));
+        all.extend(SCROLL_CHORDS.iter().map(|(_, a, _)| (*a).to_owned()));
+        // Bluefin's and Dakota's custom shortcuts and wm overrides
+        // (projectbluefin/common 02-bluefin-keybindings,
+        // zz0-bluefin-modifications, ohio 06-dakota-keybindings).
+        all.extend(
+            [
+                "<Control><Alt>t",
+                "<Control><Alt>Return",
+                "<Control><Shift>Escape",
+                "<Control><Alt>BackSpace",
+                "<Super>e",
+                "<Super><Shift>Return",
+                "<Super>d",
+                "<Super>Tab",
+                "<Shift><Super>Tab",
+            ]
+            .map(str::to_owned),
+        );
+        let ours = crate::shell_dbus::parse_accelerator(DEFAULT_ACCELERATOR).unwrap();
+        let slash = crate::shell_dbus::parse_accelerator("<Super><Shift>slash").unwrap();
+        for accel in &all {
+            // Mutter's Above_Tab is the key above Tab, never `/`.
+            let accel = accel.replace("Above_Tab", "grave");
+            let theirs = crate::shell_dbus::parse_accelerator(&accel).unwrap();
+            assert_ne!(theirs, ours, "{accel}");
+            assert_ne!(theirs, slash, "{accel}");
+        }
+    }
+
+    #[test]
+    fn rows_merge_per_action_and_follow_rebinding() {
+        let sources = Sources {
+            bindings: vec![
+                binding(Action::Maximize, "<Super>F9"),
+                binding(Action::Unmaximize, "<Super>Down"),
+                binding(Action::Unmaximize, "<Alt>F5"),
+                binding(Action::ShowKeyboardShortcuts, "<Super>question"),
+            ],
+            switcher: vec![("<Alt>Tab".into(), SwitcherKeyKind::Applications)],
+            overlay_key: Some("Super_L".into()),
+            media: vec![],
+            custom: vec![
+                (
+                    "Terminal".into(),
+                    "<Control><Alt>t".into(),
+                    "xdg-terminal-exec".into(),
+                ),
+                ("Unbound".into(), String::new(), "true".into()),
+            ],
+        };
+        let all = entries(&sources);
+        let find = |title: &str| all.iter().find(|e| e.title == title).unwrap();
+        assert_eq!(find("Maximize window").accels, ["<Super>F9"]);
+        assert_eq!(find("Restore window").accels, ["<Super>Down", "<Alt>F5"]);
+        assert_eq!(find("Restore window").spoken(), "Super+↓ or Alt+F5");
+        // The overlay key and the gesture share the overview's row.
+        let overview = find("Show the overview");
+        assert_eq!(overview.accels, ["Super_L"]);
+        assert_eq!(overview.gestures, ["Three-finger swipe up"]);
+        assert!(overview.popular);
+        assert_eq!(find("Terminal").category, Category::Custom);
+        assert!(!all.iter().any(|e| e.title == "Unbound"));
+        assert!(find("Cycle the column width").scroll_mode);
+        assert!(!find("Switch between floating and scroll mode").scroll_mode);
+        assert_eq!(find("Switch applications").category, Category::Windows);
+        // Category order: Popular's rows come from every category.
+        let categories: Vec<Category> = all.iter().map(|e| e.category).collect();
+        let mut sorted = categories.clone();
+        sorted.sort();
+        assert_eq!(categories, sorted);
+        let popular = visible(&all, Category::Popular, "");
+        assert!(popular.iter().any(|e| e.title == "Show keyboard shortcuts"));
+        assert!(popular.iter().any(|e| e.title == "Maximize window"));
+        assert!(!popular.iter().any(|e| e.title == "Restore window"));
+    }
+
+    #[test]
+    fn search_matches_descriptions_keys_and_gestures_across_categories() {
+        let all = entries(&Sources {
+            bindings: vec![
+                binding(Action::Maximize, "<Super>Up"),
+                binding(Action::LockScreen, "<Super>l"),
+            ],
+            ..Sources::default()
+        });
+        let titles = |q: &str| -> Vec<String> {
+            visible(&all, Category::Media, q)
+                .iter()
+                .map(|e| e.title.clone())
+                .collect()
+        };
+        assert_eq!(titles("MAXIMIZE"), ["Maximize window"]);
+        assert_eq!(titles("lock screen"), ["Lock screen"]);
+        assert!(titles("super+l").contains(&"Lock screen".to_owned()));
+        assert!(titles("swipe")
+            .iter()
+            .any(|t| t == "Move to workspace on the left"));
+        assert!(titles("no such thing").is_empty());
+        // No search: only the selected category.
+        assert!(visible(&all, Category::Media, "").is_empty());
+    }
+
+    #[test]
+    fn a_held_modifier_lights_the_shortcuts_that_use_it() {
+        let mut e = Entry::new(Category::Windows, "x");
+        e.accels = vec!["<Super>Up".into(), "<Alt>F10".into()];
+        assert!(e.uses(MOD_LOGO));
+        assert!(e.uses(MOD_ALT));
+        assert!(!e.uses(MOD_CTRL));
+        assert!(!e.uses(MOD_LOGO | MOD_ALT));
+        assert!(!e.uses(0));
+        let mut chord = Entry::new(Category::Windows, "y");
+        chord.accels = vec!["<Super><Shift>Page_Up".into()];
+        assert!(chord.uses(MOD_LOGO | MOD_SHIFT));
+    }
+
+    #[test]
+    fn gsd_keys_fold_their_static_twin_and_skip_what_tuna_lists() {
+        let extras = media_extras(vec![
+            ("play".into(), "Play (or play/pause)".into(), vec![]),
+            (
+                "play-static".into(),
+                "Play (or play/pause)".into(),
+                vec!["XF86AudioPlay".into(), String::new()],
+            ),
+            ("calculator".into(), "Launch calculator".into(), vec![]),
+            (
+                "calculator-static".into(),
+                "Launch calculator".into(),
+                vec!["XF86Calculator".into()],
+            ),
+            (
+                "volume-up".into(),
+                "Volume up".into(),
+                vec!["<Super>F12".into()],
+            ),
+            (
+                "custom-keybindings".into(),
+                String::new(),
+                vec!["/x/".into()],
+            ),
+            ("email".into(), "Launch email client".into(), vec![]),
+        ]);
+        assert_eq!(extras.len(), 2);
+        assert_eq!(extras[0].title, "Play (or play/pause)");
+        assert_eq!(extras[0].accels, ["XF86AudioPlay"]);
+        assert_eq!(extras[0].category, Category::Media);
+        assert_eq!(extras[1].title, "Launch calculator");
+        assert_eq!(extras[1].category, Category::System);
+    }
+
+    #[test]
+    fn every_action_and_category_has_words() {
+        for category in Category::ALL {
+            assert!(!category.title().is_empty());
+        }
+        let all = keybindings::bindings(None, None, None, None, false);
+        for b in all.iter().chain(own_bindings(None).iter()) {
+            let (_, title, _) = describe(b.action);
+            assert_ne!(title, format!("{:?}", b.action), "no description");
+        }
+    }
+}

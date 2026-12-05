@@ -45,6 +45,7 @@ for path in \
     usr/lib/systemd/user/tuna-initial-setup.service \
     usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
+    usr/share/gnome-control-center/keybindings/50-tuna-shell.xml \
     usr/libexec/tuna-geoclue-agent-policy \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do

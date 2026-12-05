@@ -45,4 +45,16 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.keybindings" path="/org/tuna/shell/keybindings/">
+    <key name="show-keyboard-shortcuts" type="as">
+      <default>['&lt;Super&gt;question']</default>
+      <summary>Show keyboard shortcuts</summary>
+      <description>
+        Show the desktop's keyboard shortcuts: every binding the shell and
+        the compositor honor, as currently set, with the touch gestures
+        and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
+        free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+  </schema>
 </schemalist>
