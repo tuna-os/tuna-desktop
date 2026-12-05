@@ -183,6 +183,10 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
+    # they drive.
+    ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-gtk-notify-*.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),

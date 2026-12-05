@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_host::intake::NotificationBus;
+use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::notification_policy::{GioPolicyStore, LockSource};
 use tuna_shell_host::notifications::{
     Notification, NotificationAction, NotificationCenter, Urgency,
@@ -539,10 +539,17 @@ pub struct NotifyUi {
     policy_watch: RefCell<Option<HashMap<String, gio::Settings>>>,
     /// A policy change is waiting for its idle.
     policy_idle: Cell<bool>,
+    /// Runs after an `org.gtk.Notifications` action.
+    gtk_activated: RefCell<Option<GtkActivated>>,
 }
 
 /// Told when Do Not Disturb turns on or off.
 type DndListener = Box<dyn Fn(bool)>;
+
+/// After an `org.gtk.Notifications` notification's action: the app id,
+/// and whether to open the app (GNOME's `source.open()`). The shell then
+/// hides the overview and closes the calendar, as GNOME does.
+type GtkActivated = Rc<dyn Fn(&str, bool)>;
 
 /// Sets the banner on screen expanded or not; the second argument
 /// animates it.
@@ -606,6 +613,24 @@ fn card(n: &Notification) -> Card {
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
     content.add_css_class("message-content");
+    content.set_hexpand(true);
+    // The notification's own icon beside its text (messageList.js
+    // Message `_icon`): 48px, or a symbolic one 16px on a round tint.
+    let image = source_icon(n.image()).map(|gicon| {
+        let image = gtk::Image::from_gicon(&gicon);
+        image.add_css_class("message-icon");
+        image.set_valign(gtk::Align::Start);
+        let symbolic = gicon
+            .downcast_ref::<gio::ThemedIcon>()
+            .is_some_and(|t| t.names().iter().any(|n| n.ends_with("-symbolic")));
+        if symbolic {
+            image.add_css_class("message-themed-icon");
+            image.set_pixel_size(16);
+        } else {
+            image.set_pixel_size(48);
+        }
+        image
+    });
     let summary = gtk::Label::new(Some(n.summary()));
     summary.add_css_class("message-title");
     summary.set_xalign(0.0);
@@ -623,7 +648,16 @@ fn card(n: &Notification) -> Card {
         content.append(&body);
         body
     });
-    card.append(&content);
+    match image {
+        Some(image) => {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            row.add_css_class("message-box");
+            row.append(&image);
+            row.append(&content);
+            card.append(&row);
+        }
+        None => card.append(&content),
+    }
     card.update_property(&[gtk::accessible::Property::Label(n.summary())]);
     if !n.body().is_empty() {
         card.update_property(&[gtk::accessible::Property::Description(n.body())]);
@@ -748,6 +782,23 @@ impl NotifyUi {
         bus.on_change(move || {
             let _ = wake.try_send(());
         });
+        // An app a notification activates gets an activation token, as
+        // GNOME's `global.create_app_launch_context()` mints one.
+        // GNOME's `context.get_startup_notify_id(app.get_app_info(), [])`.
+        // GLib before 2.82 refuses no app info, and gio 0.22 has no
+        // `DesktopAppInfo`: the token needs only some app info.
+        bus.activation_tokens(Box::new(|app_id: &str| {
+            let info = gio::AppInfo::create_from_commandline(
+                "true",
+                Some(app_id),
+                gio::AppInfoCreateFlags::NONE,
+            )
+            .ok()?;
+            gtk::gdk::Display::default()?
+                .app_launch_context()
+                .startup_notify_id(Some(&info), &[])
+                .map(String::from)
+        }));
 
         let banner_window = gtk::ApplicationWindow::new(app);
         banner_window.add_css_class("tuna-banners");
@@ -844,6 +895,7 @@ impl NotifyUi {
             policy_idle: Cell::new(false),
             media_hooks: RefCell::new(None),
             media_rows: RefCell::default(),
+            gtk_activated: RefCell::new(None),
         });
         {
             let weak = Rc::downgrade(&ui);
@@ -1000,6 +1052,23 @@ impl NotifyUi {
     /// holds (GNOME's `notification.destroy()`).
     pub fn remove_notification(self: &Rc<Self>, id: u64) {
         self.remove(&[id]);
+    }
+
+    /// What runs after an `org.gtk.Notifications` notification's action
+    /// or default activation: open the app when asked, hide the overview
+    /// and close the calendar.
+    pub fn on_gtk_activated(&self, f: GtkActivated) {
+        *self.gtk_activated.borrow_mut() = Some(f);
+    }
+
+    /// Follow up a bus invocation that reached an app's notification.
+    fn gtk_followup(&self, invoked: &Invoked) {
+        if let Invoked::Gtk { app_id, open_app } = invoked {
+            let hook = self.gtk_activated.borrow().clone();
+            if let Some(hook) = hook {
+                hook(app_id, *open_app);
+            }
+        }
     }
 
     /// Register a local callback for one shell-own (notice, action key).
@@ -1615,8 +1684,10 @@ impl NotifyUi {
                     // sibling key captured before the press can fire
                     // afterwards. Unregistered notices behave exactly
                     // as before.
-                    if me.bus.borrow().invoke_action(id as u32, &key).is_ok() {
+                    let invoked = me.bus.borrow().invoke_action(id as u32, &key);
+                    if let Ok(invoked) = invoked {
                         me.dispatch_local_action(id, &key);
+                        me.gtk_followup(&invoked);
                     }
                     me.refresh();
                 });
@@ -1753,13 +1824,17 @@ impl NotifyUi {
             let (me, id) = (self.clone(), n.id);
             Rc::new(move || {
                 let bus = me.bus.borrow();
-                let invoked = if has_default {
-                    bus.invoke_action(id as u32, "default").is_ok()
+                let result = if has_default {
+                    bus.invoke_action(id as u32, "default").ok()
                 } else {
                     let _ = bus.dismiss_banner(id as u32, REASON_DISMISSED);
-                    false
+                    None
                 };
                 drop(bus);
+                let invoked = result.is_some();
+                if let Some(result) = &result {
+                    me.gtk_followup(result);
+                }
                 // A shell-own notice's activation runs like its buttons:
                 // only after the bus admitted the key.
                 if !(invoked && me.dispatch_local_action(id, "default")) {

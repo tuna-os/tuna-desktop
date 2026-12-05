@@ -889,6 +889,20 @@ window.tuna-banners {
   font-weight: bold;
 }
 
+/* A notification's own icon (org.gtk.Notifications' `icon`), GNOME 51's
+   .message-box .message-icon: 48px beside the text, 12px from it; a
+   symbolic one 16px on a round tint. */
+.message-box .message-icon {
+  margin: 6px 0 6px 6px;
+}
+
+.message-box .message-icon.message-themed-icon {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
 /* Notification groups, GNOME 51's NotificationMessageGroup: collapsed,
    the newest card shows in full and the next two peek out 10px and
    7px below it, 6px further in per side, in darker greys; expanded, a

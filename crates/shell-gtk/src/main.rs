@@ -2564,6 +2564,24 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    // org.gtk.Notifications (notificationDaemon.js, #1531): a notification
+    // without a default action opens its app (`source.open()`, which is
+    // `Shell.App.activate()`), and every activation hides the overview and
+    // closes the calendar.
+    {
+        let (shell, popover) = (shell.clone(), cal_popover.downgrade());
+        notify.on_gtk_activated(Rc::new(move |app_id: &str, open_app: bool| {
+            if open_app {
+                if let Some(entry) = notify::desktop_app(app_id) {
+                    activate_app(&shell, &entry);
+                }
+            }
+            overview::OverviewActions::close_overview(&ShellActions(shell.clone()));
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        }));
+    }
     // GNOME 51's media players, one MediaMessage each (js/ui/mpris.js):
     // above the calendar's notifications (messageList.js
     // `MessageView._setupMpris`, #1037) and on the lock screen
