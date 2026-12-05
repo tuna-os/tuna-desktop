@@ -816,12 +816,16 @@ pub fn power_mode_checked(profile: &str) -> bool {
 }
 
 /// Profile a Power Mode tile click switches to: back to balanced when
-/// checked, else to power saver (GNOME's quick toggle shape).
-pub fn power_mode_after_click(profile: &str) -> &'static str {
+/// checked, else to the last non-balanced profile the user chose
+/// (`org.gnome.shell last-selected-power-profile`, powerProfiles.js).
+/// An empty or unknown `last` falls back to power saver, the key's default.
+pub fn power_mode_after_click(profile: &str, last: &str) -> String {
     if power_mode_checked(profile) {
-        BALANCED
+        BALANCED.to_string()
+    } else if matches!(last, "power-saver" | "performance") {
+        last.to_string()
     } else {
-        "power-saver"
+        "power-saver".to_string()
     }
 }
 
@@ -1023,9 +1027,24 @@ mod service_tests {
         assert!(!power_mode_checked("balanced"));
         assert!(power_mode_checked("power-saver"));
         assert!(power_mode_checked("performance"));
-        assert_eq!(power_mode_after_click("balanced"), "power-saver");
-        assert_eq!(power_mode_after_click("power-saver"), "balanced");
-        assert_eq!(power_mode_after_click("performance"), "balanced");
+        assert_eq!(power_mode_after_click("balanced", ""), "power-saver");
+        assert_eq!(power_mode_after_click("balanced", "bogus"), "power-saver");
+        assert_eq!(
+            power_mode_after_click("balanced", "performance"),
+            "performance"
+        );
+        assert_eq!(
+            power_mode_after_click("balanced", "power-saver"),
+            "power-saver"
+        );
+        assert_eq!(
+            power_mode_after_click("power-saver", "performance"),
+            "balanced"
+        );
+        assert_eq!(
+            power_mode_after_click("performance", "power-saver"),
+            "balanced"
+        );
         assert_eq!(power_mode_label("power-saver"), "Power Saver");
         assert_eq!(power_mode_label("unknown"), "Balanced");
     }
