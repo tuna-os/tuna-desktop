@@ -45,6 +45,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.app-menu" path="/org/tuna/shell/app-menu/">
+    <key name="flatpak-store-pages" type="b">
+      <default>false</default>
+      <summary>Open Flatpak apps' store pages</summary>
+      <description>
+        For a Flatpak app, App Details in the app menu opens the app's page
+        in the appstream: handler (Bazaar), and an Uninstall… row opens the
+        same page, as the Bazaar Companion extension does. Off by default:
+        GNOME Shell 51's App Details asks GNOME Software.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.caffeine" path="/org/tuna/shell/caffeine/">
     <!-- Keys mirror the Caffeine extension's (org.gnome.shell.extensions.caffeine)
          names and types, so a Dakota user's values copy over 1:1. -->

@@ -12,6 +12,14 @@
 //! installed) and Quit (a running app). A separator shows only between
 //! two visible entries (`_updateSeparatorVisibility`).
 //!
+//! Flatpak apps follow Bazaar Companion
+//! (`bazaar-integration@kolunmi.github.io`, GPL-3.0-or-later), which
+//! Dakota enables by default (docs/extension-ports.md): their App Details
+//! opens `appstream:<app id>` with its default handler (Bazaar) and is
+//! offered whenever such a handler exists, even without GNOME Software,
+//! and an Uninstall… row opens the same page, where the store removes
+//! the app. The shell itself never runs `flatpak uninstall`.
+//!
 //! [`rows`] is that list; [`AppMenus`] gathers what it depends on, draws
 //! it as a popover in the panel menus' style and carries out the row
 //! chosen.
@@ -43,8 +51,12 @@ pub enum Command {
     LaunchOnGpu { discrete: bool },
     /// Pin to Dash / Unpin.
     TogglePin,
-    /// GNOME Software's details page for the app.
+    /// The app's details page: `appstream:<id>` for a Flatpak app with
+    /// an `appstream` handler, else GNOME Software's.
     Details,
+    /// Bazaar's Uninstall: the same store page, where the app is
+    /// removed.
+    Uninstall,
     /// `app.request_quit()`.
     Quit,
 }
@@ -84,6 +96,30 @@ pub struct Facts {
     pub prefers_non_default_gpu: bool,
     /// GNOME Software is installed.
     pub software: bool,
+    /// The desktop file is a Flatpak export.
+    pub flatpak: bool,
+    /// Something handles `appstream:` URIs (Bazaar, GNOME Software).
+    pub appstream_handler: bool,
+}
+
+impl Facts {
+    /// Whether App Details opens the `appstream:` page.
+    fn store_page(&self) -> bool {
+        self.flatpak && self.appstream_handler
+    }
+}
+
+/// Whether a desktop file path is a Flatpak export, as Bazaar
+/// Companion tells (`/var/lib/flatpak/exports/share/applications/`,
+/// `~/.local/share/flatpak/exports/share/applications/`, or any
+/// installation's `…/flatpak/exports/share/applications/`).
+pub fn is_flatpak_export(path: &str) -> bool {
+    path.contains("/flatpak/exports/share/applications/")
+}
+
+/// The store page for desktop id `id` (with or without `.desktop`).
+pub fn appstream_uri(id: &str) -> String {
+    format!("appstream:{}", id.strip_suffix(".desktop").unwrap_or(id))
 }
 
 /// An app icon's menu: GNOME's rows for `facts`. `AppIcon.popupMenu`
@@ -128,8 +164,11 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
         ));
     }
     all.push(Row::Separator);
-    if facts.software && facts.has_desktop_file {
+    if facts.has_desktop_file && (facts.software || facts.store_page()) {
         all.push(item("App Details", Command::Details));
+    }
+    if facts.has_desktop_file && facts.store_page() {
+        all.push(item("Uninstall…", Command::Uninstall));
     }
     all.push(Row::Separator);
     if facts.running {
@@ -315,6 +354,18 @@ impl AppMenus {
             dual_gpu: self.switcheroo.has_dual_gpu(),
             prefers_non_default_gpu: menu.prefers_non_default_gpu,
             software: tuna_shell_host::apps::desktop_file_exists(SOFTWARE),
+            // The desktop file the id resolves to, in XDG order (gio
+            // 0.22 has no `DesktopAppInfo`).
+            flatpak: subject.entry.as_ref().is_some_and(|entry| {
+                let file = desktop_id(&entry.app_id);
+                tuna_shell_host::apps::default_app_dirs()
+                    .iter()
+                    .map(|dir| dir.join(&file))
+                    .find(|path| path.is_file())
+                    .is_some_and(|path| is_flatpak_export(&path.to_string_lossy()))
+            }),
+            appstream_handler: store_pages_enabled()
+                && gio::AppInfo::default_for_uri_scheme("appstream").is_some(),
         }
     }
 
@@ -450,8 +501,13 @@ impl AppMenus {
                     self.favorites.add_at(&id, None);
                 }
             }
-            (Command::Details, Some(entry)) => {
-                open_details(&desktop_id(&entry.app_id));
+            (Command::Details | Command::Uninstall, Some(entry)) => {
+                let id = desktop_id(&entry.app_id);
+                if self.facts(subject).store_page() {
+                    open_store_page(&id);
+                } else {
+                    open_details(&id);
+                }
                 self.actions.close_overview();
             }
             (Command::Quit, _) => {
@@ -462,6 +518,15 @@ impl AppMenus {
             }
             (_, None) => {}
         }
+    }
+}
+
+/// A Flatpak app's store page (Bazaar Companion's App Details and
+/// Uninstall): `appstream:<id>` with its default handler.
+fn open_store_page(id: &str) {
+    let context = tuna_shell_host::apps::application_launch_context();
+    if let Err(e) = gio::AppInfo::launch_default_for_uri(&appstream_uri(id), Some(&context)) {
+        eprintln!("tuna-shell-gtk: App Details: {e}");
     }
 }
 
@@ -555,6 +620,17 @@ fn menu_content(
     (menu, first)
 }
 
+/// `org.tuna.shell.app-menu flatpak-store-pages`: Bazaar Companion's
+/// App Details and Uninstall for Flatpak apps (docs/extension-ports.md).
+/// Off by default, so the menu is GNOME 51's; an image such as Ohio turns
+/// it on for its Dakota heritage.
+fn store_pages_enabled() -> bool {
+    thread_local! {
+        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
+    }
+    SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("flatpak-store-pages")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +654,67 @@ mod tests {
             software: true,
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn flatpak_exports_are_told_apart() {
+        for path in [
+            "/var/lib/flatpak/exports/share/applications/org.mozilla.firefox.desktop",
+            "/home/u/.local/share/flatpak/exports/share/applications/io.github.kolunmi.Bazaar.desktop",
+            "/mnt/extra/flatpak/exports/share/applications/com.example.App.desktop",
+        ] {
+            assert!(is_flatpak_export(path), "{path}");
+        }
+        for path in [
+            "/usr/share/applications/org.gnome.Nautilus.desktop",
+            "/home/u/.local/share/applications/flatpak.desktop",
+        ] {
+            assert!(!is_flatpak_export(path), "{path}");
+        }
+        assert_eq!(
+            appstream_uri("org.mozilla.firefox.desktop"),
+            "appstream:org.mozilla.firefox"
+        );
+        assert_eq!(
+            appstream_uri("org.mozilla.firefox"),
+            "appstream:org.mozilla.firefox"
+        );
+    }
+
+    #[test]
+    fn a_flatpak_app_gets_the_store_page_and_uninstall() {
+        let flatpak = Facts {
+            software: false,
+            flatpak: true,
+            appstream_handler: true,
+            ..app()
+        };
+        assert_eq!(
+            labels(&flatpak),
+            [
+                "New Window",
+                "---",
+                "Pin to Dash",
+                "---",
+                "App Details",
+                "Uninstall…"
+            ]
+        );
+        // No appstream handler and no GNOME Software: no details at all.
+        let bare = Facts {
+            appstream_handler: false,
+            ..flatpak.clone()
+        };
+        assert_eq!(labels(&bare), ["New Window", "---", "Pin to Dash"]);
+        // A system package keeps GNOME's App Details only.
+        let system = Facts {
+            appstream_handler: true,
+            ..app()
+        };
+        assert_eq!(
+            labels(&system),
+            ["New Window", "---", "Pin to Dash", "---", "App Details"]
+        );
     }
 
     #[test]
