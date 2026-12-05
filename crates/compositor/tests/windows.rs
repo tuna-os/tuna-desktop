@@ -3237,6 +3237,38 @@ fn strip_terminal_frame_is_exact_without_another_input_or_tick() {
 }
 
 #[test]
+fn strip_relayout_configures_only_columns_that_change() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    let focused = f.manager.model().focused().unwrap();
+    assert_eq!(focused, f.id_c);
+    f.client_a.configure_sizes.clear();
+    f.client_b.configure_sizes.clear();
+    f.client_c.configure_sizes.clear();
+    // Super+R widens the focused column only: the others move, but keep
+    // their size and states, so they get no configure (#1494).
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let widened = f.manager.geometry(f.id_c).unwrap().size;
+    pump(&mut f.comp, &mut f.queue_c, &mut f.client_c, |c| {
+        c.configure_sizes.last() == Some(&(widened.w, widened.h))
+    });
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert!(
+        f.client_a.configure_sizes.is_empty() && f.client_b.configure_sizes.is_empty(),
+        "unchanged columns were configured again: {:?} {:?}",
+        f.client_a.configure_sizes,
+        f.client_b.configure_sizes
+    );
+}
+
+#[test]
 fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));

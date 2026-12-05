@@ -7812,7 +7812,7 @@ impl WindowManager {
         let ids: Vec<u64> = self.windows.keys().copied().collect();
         for id in ids {
             if self.window_layout(id) == Some(WindowLayout::Strip) {
-                self.apply_layout(state, id, WindowLayout::Strip);
+                self.apply_layout_with(state, id, WindowLayout::Strip, true);
             }
         }
         self.strip_hints = self.current_strip_hints();
@@ -8005,6 +8005,22 @@ impl WindowManager {
     /// (moving between managed layouts keeps the original restore),
     /// set the computed geometry, and advertise the new state.
     fn apply_layout(&mut self, state: &mut State, id: u64, layout: WindowLayout) -> bool {
+        self.apply_layout_with(state, id, layout, false)
+    }
+
+    /// [`apply_layout`](Self::apply_layout); `only_changes` sends a
+    /// configure only when the window's size or states differ from what
+    /// it was last told. Client requests are always answered (xdg-shell
+    /// expects a configure for each), but re-laying out the strip touches
+    /// every column on each column operation, and Mutter configures a
+    /// window only when its state changes (#1494).
+    fn apply_layout_with(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        layout: WindowLayout,
+        only_changes: bool,
+    ) -> bool {
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
@@ -8032,10 +8048,13 @@ impl WindowManager {
             window.restore = Some(window.geometry);
         }
         let old = window.geometry;
+        let only_changes = only_changes && window.layout == layout;
         window.layout = layout;
         window.geometry = area;
-        self.configure(id, self.model.focused() == Some(id));
-        eprintln!("tuna-compositor: window {id} {layout:?}");
+        self.configure_with(id, self.model.focused() == Some(id), only_changes);
+        if !only_changes || old.size != area.size {
+            eprintln!("tuna-compositor: window {id} {layout:?}");
+        }
         if layout != WindowLayout::Strip {
             self.note_size_change(id, old);
         }
