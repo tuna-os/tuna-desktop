@@ -1,0 +1,22 @@
+[package]
+name = "tuna-extension-ports"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Tuna extensions that replace Dakota's GNOME Shell extensions (docs/extension-ports.md): one binary per port"
+
+# One [[bin]] per port, installed to /usr/libexec/tuna-extensions/ with
+# its manifest in share/tuna/extensions/ (docs/extension-ports.md).
+
+[[bin]]
+name = "tuna-ext-tailscale"
+path = "src/bin/tailscale.rs"
+
+[dependencies]
+tuna-extension = { path = "../extension", version = "0.1.0" }
+serde_json.workspace = true
+glib.workspace = true
+gio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

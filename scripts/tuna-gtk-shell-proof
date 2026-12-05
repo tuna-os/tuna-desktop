@@ -608,6 +608,11 @@
 #               library, and the item leaves on exit (P-TR-01, P-A11Y-02)
 #   G-TRAY-X11  the same library item from an XWayland (GDK_BACKEND=x11)
 #               client shows and fires its menu (P-TR-01)
+#   G-EXTENSIONS an out-of-process extension (the sample) enabled through
+#               gsettings shows its indicator, reacts to a press, and
+#               supersedes a tray item while it runs: hidden, back when
+#               it crashes, hidden after the budgeted restart, back when
+#               it is disabled (docs/extensions.md)
 #   G-SWITCHER-GROUP Alt+Above_Tab shows an app's windows as thumbnails
 #               inside the output and steps through them; W closes the
 #               focused one
@@ -1424,6 +1429,15 @@ XML
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Tuna's own shell settings (extensions, blur, ...) for a source tree run;
+# an installed package ships them.
+if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions; then
+    mkdir -p "$ARTIFACTS/schemas"
+    cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+    export GSETTINGS_SCHEMA_DIR
+fi
 # Installed older Shell schemas can lack newer monitor bindings even though
 # org.gnome.shell exists. Preserve their bindings in a private fixture overlay.
 "$PY" "$ROOT/scripts/lib/tuna-keybinding-schema.py" "$ARTIFACTS/schemas"
@@ -1786,7 +1800,7 @@ fi
 if [ "$INSTALLED_PACKAGE" = 0 ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
     # tuna-x11-frames sits beside the compositor, which runs it for X11
     # windows' title bars (G-X11-FRAME).
-    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension
     if [ "$ONLY_NO_EXAMPLES" = 0 ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example icon-probe
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example shortcut-inhibit-client
@@ -3288,6 +3302,69 @@ fi
 pass G-TRAY "an AppIndicator item shows with its tooltip, fires its menu, and leaves on exit"
 xdotool key Escape
 sleep 1
+
+# Extensions (docs/extensions.md): the sample runs as its own process,
+# draws an indicator that reacts to a press, and its manifest supersedes
+# the tray probe while it runs. A crash brings the probe back at once;
+# the budgeted restart hides it again; disabling brings it back.
+EXT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+if [ ! -x "$EXT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+    echo "tuna-gtk-shell-proof: G-EXTENSIONS skipped: the package ships no sample extension"
+else
+    [ -x "$EXT_BIN" ] || fail G-EXTENSIONS "no sample extension at $EXT_BIN"
+    ext_dump() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ext.json" 20 "$@" >/dev/null 2>&1
+    }
+    # Wait until `want` (showing|hidden) holds for `name`.
+    ext_wait() {
+        for _ in $(seq 1 30); do
+            ext_dump
+            "$1" "$ARTIFACTS/a11y-ext.json" "$2" && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    cat >"$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Hello.toml" <<EXT
+id = "org.tuna.extensions.Hello"
+name = "Hello"
+description = "Proof sample"
+exec = "$EXT_BIN"
+api = 1
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "supersede-tray-items"]
+
+[[supersedes-tray-item]]
+title = "Tuna Desktop Tray Probe"
+EXT
+    "$PY" "$ROOT/scripts/lib/tuna-tray-item-stub.py" "$ARTIFACTS/ext-tray-marker" >"$ARTIFACTS/ext-tray.log" 2>&1 &
+    EXT_TRAY_PID=$!
+    ext_wait showing "Tuna Desktop Tray Probe" || fail G-EXTENSIONS "the tray probe never showed"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Hello']"
+    ext_wait showing "Hello" || fail G-EXTENSIONS "the extension's indicator never showed"
+    ext_wait hidden "Tuna Desktop Tray Probe" ||
+        fail G-EXTENSIONS "the superseded tray item stayed while the extension ran"
+    ext_dump --press "Hello" || fail G-EXTENSIONS "could not press the indicator"
+    ext_wait showing "Hello ×1" || fail G-EXTENSIONS "the press never reached the extension"
+    scrot "$ARTIFACTS/03c-extension.png" >/dev/null
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List >"$ARTIFACTS/extensions-list.txt" ||
+        fail G-EXTENSIONS "org.tuna.Shell.Extensions did not answer"
+    grep -q '"state":"running"' "$ARTIFACTS/extensions-list.txt" ||
+        fail G-EXTENSIONS "List does not report the extension running"
+    pkill -SEGV -f "^$EXT_BIN" || fail G-EXTENSIONS "no extension process to crash"
+    ext_wait showing "Tuna Desktop Tray Probe" ||
+        fail G-EXTENSIONS "the tray item did not come back when the extension crashed"
+    ext_wait showing "Hello" || fail G-EXTENSIONS "the extension did not restart after one crash"
+    ext_wait hidden "Tuna Desktop Tray Probe" ||
+        fail G-EXTENSIONS "the restarted extension did not supersede the tray item again"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ext_wait showing "Tuna Desktop Tray Probe" ||
+        fail G-EXTENSIONS "the tray item did not come back when the extension was disabled"
+    ext_wait hidden "Hello" || fail G-EXTENSIONS "the indicator stayed after disabling"
+    kill "$EXT_TRAY_PID" 2>/dev/null || true
+    rm -f "$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Hello.toml"
+    pass G-EXTENSIONS "an out-of-process extension draws, reacts, and supersedes a tray item only while it runs"
+fi
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

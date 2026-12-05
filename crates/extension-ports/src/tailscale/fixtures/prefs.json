@@ -1,0 +1,15 @@
+{
+ "ControlURL": "https://controlplane.tailscale.com",
+ "RouteAll": false,
+ "ExitNodeID": "",
+ "ExitNodeIP": "",
+ "ExitNodeAllowLANAccess": false,
+ "CorpDNS": true,
+ "RunSSH": false,
+ "WantRunning": true,
+ "LoggedOut": false,
+ "ShieldsUp": false,
+ "Hostname": "laptop",
+ "OperatorUser": "user",
+ "Config": {"UserProfile": {"ID": 1, "LoginName": "user@example.com", "DisplayName": "User"}}
+}

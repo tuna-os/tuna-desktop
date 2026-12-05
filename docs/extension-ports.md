@@ -46,7 +46,7 @@ its port is written from a description of its behaviour alone.
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | planned |
-| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
+| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | `tuna-ext-tailscale` |
 
 Ported extensions keep Dakota's defaults. Tuna extensions are on by
 default exactly where the GNOME extension was: GSConnect, Custom Command
@@ -182,6 +182,10 @@ Capabilities: `add-quick-settings-toggle`, `send-notification` and
 StatusNotifier item (`Id` `tailscale`, process `tailscale`). Hiding it
 needs no change to the systray process, and the icon returns when the
 extension is off or crashes.
+
+Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
+Off by default, as in Dakota: turn it on in Extensions. Without
+tailscaled (no socket) it shows nothing and checks again on each poll.
 
 ### GSConnect (Tuna extension)
 

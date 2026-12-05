@@ -1,0 +1,439 @@
+//! The Tailscale port's state mapping, menu and PATCH bodies, against
+//! LocalAPI JSON shaped like tailscaled 1.104's (scrubbed), and its loop
+//! against a fake LocalAPI and a real broker session.
+
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use tuna_extension::broker::{Contribution, Outcome, Session};
+use tuna_extension::protocol::{write_frame, FrameReader, MenuItemKind};
+use tuna_extension::Manifest;
+
+const STATUS: &str = include_str!("fixtures/status.json");
+const PREFS: &str = include_str!("fixtures/prefs.json");
+
+fn poll() -> Poll {
+    Poll::Ok {
+        status: serde_json::from_str(STATUS).unwrap(),
+        prefs: serde_json::from_str(PREFS).unwrap(),
+        suggested: String::new(),
+    }
+}
+
+fn with_prefs(edit: impl Fn(&mut Value)) -> Poll {
+    let mut prefs: Value = serde_json::from_str(PREFS).unwrap();
+    edit(&mut prefs);
+    Poll::Ok {
+        status: serde_json::from_str(STATUS).unwrap(),
+        prefs,
+        suggested: String::new(),
+    }
+}
+
+fn with_backend(state: &str) -> Poll {
+    let mut status: Value = serde_json::from_str(STATUS).unwrap();
+    status["BackendState"] = json!(state);
+    Poll::Ok {
+        status,
+        prefs: serde_json::from_str(PREFS).unwrap(),
+        suggested: String::new(),
+    }
+}
+
+fn toggle(view: &View) -> (String, bool, Vec<MenuItem>) {
+    match &view.request {
+        Request::SetToggle {
+            subtitle,
+            active,
+            items,
+            ..
+        } => (subtitle.clone(), *active, items.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn connected_operator_gets_a_live_toggle() {
+    let v = view(&poll(), "user").unwrap();
+    let (subtitle, active, items) = toggle(&v);
+    assert_eq!(subtitle, "Connected");
+    assert!(active);
+    assert!(!v.needs_setup);
+    assert!(items.iter().all(|i| i.sensitive));
+}
+
+#[test]
+fn states_follow_ohios_mapping() {
+    for (backend, label, setup) in [
+        ("Running", "Connected", false),
+        ("Stopped", "Disconnected", false),
+        ("Starting", "Connecting", false),
+        ("NeedsLogin", "Sign in to Tailscale", true),
+        ("NeedsMachineAuth", "Device approval required", true),
+        ("NoState", "Set up Tailscale", true),
+    ] {
+        let v = view(&with_backend(backend), "user").unwrap();
+        assert_eq!(toggle(&v).0, label, "{backend}");
+        assert_eq!(v.needs_setup, setup, "{backend}");
+        assert_eq!(toggle(&v).1, backend == "Running");
+    }
+}
+
+#[test]
+fn another_operator_is_sent_to_setup_and_rows_are_greyed() {
+    let v = view(&poll(), "someone-else").unwrap();
+    let (subtitle, _, items) = toggle(&v);
+    assert_eq!(subtitle, "Set up Tailscale");
+    assert!(v.needs_setup);
+    assert_eq!(toggle_action(&v, false), Action::Setup);
+    assert_eq!(menu_action(&v, "pref:RouteAll"), Action::Setup);
+    let setup = items.iter().find(|i| i.id == "setup").unwrap();
+    assert!(setup.sensitive, "setup stays reachable");
+    assert!(
+        !items
+            .iter()
+            .find(|i| i.id == "exit:none")
+            .unwrap()
+            .sensitive
+    );
+}
+
+#[test]
+fn missing_daemon_hides_and_errors_send_to_setup() {
+    assert!(view(&Poll::Missing, "user").is_none());
+    let v = view(&Poll::Error("HTTP 403".into()), "user").unwrap();
+    assert_eq!(toggle(&v).0, "Tailscale unavailable");
+    assert_eq!(toggle_action(&v, true), Action::Setup);
+}
+
+#[test]
+fn exit_nodes_list_own_first_then_mullvad_and_skip_offline() {
+    let v = view(&poll(), "user").unwrap();
+    let (_, _, items) = toggle(&v);
+    let exits: Vec<&str> = items
+        .iter()
+        .filter(|i| i.id.starts_with("exit:"))
+        .map(|i| i.label.as_str())
+        .collect();
+    assert_eq!(
+        exits,
+        vec![
+            "None",
+            "homeserver",
+            "ca-tor-wg-204 · Toronto",
+            "us-lax-wg-402 · Los Angeles, CA"
+        ]
+    );
+    assert!(items.iter().any(|i| i.id == "exit:none" && i.checked));
+    assert!(!items.iter().any(|i| i.label.contains("old-router")));
+    assert!(!items.iter().any(|i| i.label == "phone"));
+}
+
+#[test]
+fn current_exit_node_is_checked_named_and_kept_even_offline() {
+    let v = view(
+        &with_prefs(|p| p["ExitNodeID"] = json!("nOld0000000CNTRL")),
+        "user",
+    )
+    .unwrap();
+    let (subtitle, _, items) = toggle(&v);
+    assert_eq!(subtitle, "old-router");
+    assert_eq!(items[2].id, "exit:nOld0000000CNTRL", "current first");
+    assert!(items[2].checked);
+    // Choosing it again turns it off; another one switches.
+    assert_eq!(
+        menu_action(&v, "exit:nOld0000000CNTRL"),
+        Action::Patch(json!({"ExitNodeID": "", "ExitNodeIDSet": true}))
+    );
+    assert_eq!(
+        menu_action(&v, "exit:nHome000000CNTRL"),
+        Action::Patch(json!({"ExitNodeID": "nHome000000CNTRL", "ExitNodeIDSet": true}))
+    );
+}
+
+#[test]
+fn patch_bodies_carry_their_set_keys() {
+    let v = view(&poll(), "user").unwrap();
+    assert_eq!(
+        toggle_action(&v, false),
+        Action::Patch(json!({"WantRunning": false, "WantRunningSet": true}))
+    );
+    assert_eq!(
+        menu_action(&v, "pref:CorpDNS"),
+        Action::Patch(json!({"CorpDNS": false, "CorpDNSSet": true}))
+    );
+    assert_eq!(
+        menu_action(&v, "pref:ShieldsUp"),
+        Action::Patch(json!({"ShieldsUp": true, "ShieldsUpSet": true}))
+    );
+    assert_eq!(
+        menu_action(&v, "exit:none"),
+        Action::Patch(json!({"ExitNodeID": "", "ExitNodeIDSet": true}))
+    );
+    assert_eq!(
+        menu_action(&v, "pref:RunSSH"),
+        Action::Nothing,
+        "not offered"
+    );
+    assert_eq!(menu_action(&v, "setup"), Action::Setup);
+}
+
+/// The owner's tailnet offers ~500 Mullvad exit nodes: the menu stays
+/// within the broker's row limit and says how many it left out.
+#[test]
+fn hundreds_of_exit_nodes_are_capped() {
+    let mut status: Value = serde_json::from_str(STATUS).unwrap();
+    let peers = status["Peer"].as_object_mut().unwrap();
+    for n in 0..500 {
+        peers.insert(
+            format!("nodekey:m{n}"),
+            json!({"ID": format!("nM{n:04}CNTRL"), "HostName": format!("xx-{n:03}-wg"), "Online": true,
+                   "ExitNodeOption": true, "Tags": ["tag:mullvad-exit-node"],
+                   "Location": {"Country": format!("C{:02}", n % 60), "City": "X", "Priority": n % 7}}),
+        );
+    }
+    let v = view(
+        &Poll::Ok {
+            status,
+            prefs: serde_json::from_str(PREFS).unwrap(),
+            suggested: String::new(),
+        },
+        "user",
+    )
+    .unwrap();
+    let (_, _, items) = toggle(&v);
+    assert_eq!(items.len(), MAX_MENU_ITEMS);
+    let more = items.iter().find(|i| i.id == "more").unwrap();
+    // homeserver, Canada, USA and 60 more countries: 63 rows, 22 shown.
+    assert_eq!(more.label, "41 more in the Tailscale CLI");
+    assert!(!more.sensitive);
+    // The broker accepts the toggle as built.
+    let (mut s, now) = session();
+    let mut frame = Vec::new();
+    write_frame(&mut frame, &v.request).unwrap();
+    assert_eq!(
+        s.handle_frame(&frame[4..], now),
+        Ok(Outcome::Upsert("toggle".into()))
+    );
+}
+
+#[test]
+fn menu_shape() {
+    let (_, _, items) = toggle(&view(&poll(), "user").unwrap());
+    assert_eq!(items[0].kind, MenuItemKind::Header);
+    let prefs: Vec<&str> = items
+        .iter()
+        .filter(|i| i.id.starts_with("pref:"))
+        .map(|i| i.label.as_str())
+        .collect();
+    assert_eq!(
+        prefs,
+        [
+            "Accept Routes",
+            "Accept DNS",
+            "Allow LAN Access",
+            "Shields Up"
+        ]
+    );
+    assert_eq!(items.last().unwrap().id, "setup");
+}
+
+/// Hundreds of Mullvad servers collapse to one per country (the
+/// highest-priority one), and the daemon's suggestion comes first.
+#[test]
+fn mullvad_is_one_row_per_country_and_the_suggestion_leads() {
+    let mut status: Value = serde_json::from_str(STATUS).unwrap();
+    let peers = status["Peer"].as_object_mut().unwrap();
+    peers.insert(
+        "nodekey:06".into(),
+        json!({"ID": "nTor2000000CNTRL", "HostName": "ca-tor-wg-205", "Online": true, "ExitNodeOption": true,
+               "Tags": ["tag:mullvad-exit-node"],
+               "Location": {"Country": "Canada", "City": "Toronto", "Priority": 200}}),
+    );
+    let poll = Poll::Ok {
+        status,
+        prefs: serde_json::from_str(PREFS).unwrap(),
+        suggested: "nLax0000000CNTRL".into(),
+    };
+    let (_, _, items) = toggle(&view(&poll, "user").unwrap());
+    let exits: Vec<&str> = items
+        .iter()
+        .filter(|i| i.id.starts_with("exit:") && i.id != "exit:none")
+        .map(|i| i.label.as_str())
+        .collect();
+    assert_eq!(
+        exits,
+        vec![
+            "us-lax-wg-402 · Los Angeles, CA",
+            "homeserver",
+            "ca-tor-wg-205 · Toronto"
+        ]
+    );
+}
+
+fn manifest() -> Manifest {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../share/tuna/extensions/org.tuna.extensions.Tailscale.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    Manifest::parse(&text, &path, true).unwrap()
+}
+
+#[test]
+fn shipped_manifest_parses_and_supersedes_the_systray() {
+    let m = manifest();
+    assert_eq!(m.id, ID);
+    assert_eq!(
+        m.exec,
+        Path::new("/usr/libexec/tuna-extensions/tuna-ext-tailscale")
+    );
+    let systray = tuna_extension::tray::TrayIdentity {
+        id: "tailscale".into(),
+        title: "Connected to someone@example.com".into(),
+        processes: vec!["tailscale".into()],
+    };
+    assert!(m.supersedes_tray_items.iter().any(|r| r.matches(&systray)));
+}
+
+fn session() -> (Session, Instant) {
+    let now = Instant::now();
+    let mut s = Session::new(&manifest(), &BTreeSet::new(), now);
+    let mut hello = Vec::new();
+    write_frame(
+        &mut hello,
+        &Request::Hello {
+            api: tuna_extension::API_VERSION,
+            id: ID.into(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        s.handle_frame(&hello[4..], now),
+        Ok(Outcome::Welcome(_))
+    ));
+    (s, now)
+}
+
+/// A fake tailscaled: answers status and prefs from the fixtures (with
+/// `WantRunning` following PATCHes) and records PATCH bodies.
+fn fake_localapi(path: &Path) -> Arc<Mutex<Vec<Value>>> {
+    let listener = UnixListener::bind(path).unwrap();
+    let patches = Arc::new(Mutex::new(Vec::new()));
+    let seen = patches.clone();
+    std::thread::spawn(move || {
+        let mut prefs: Value = serde_json::from_str(PREFS).unwrap();
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let (head, body) = loop {
+                let n = conn.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break (String::new(), Vec::new());
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..end]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while raw.len() < end + 4 + len {
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    break (head, raw[end + 4..].to_vec());
+                }
+            };
+            let reply = if head.starts_with("GET /localapi/v0/status ") {
+                STATUS.to_string()
+            } else if head.starts_with("GET /localapi/v0/prefs ") {
+                prefs.to_string()
+            } else if head.starts_with("PATCH /localapi/v0/prefs ") {
+                let patch: Value = serde_json::from_slice(&body).unwrap();
+                if let Some(on) = patch.get("WantRunning") {
+                    prefs["WantRunning"] = on.clone();
+                }
+                seen.lock().unwrap().push(patch);
+                prefs.to_string()
+            } else {
+                String::new()
+            };
+            let _ = conn.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    patches
+}
+
+/// The port's loop against the fake daemon, driven by a real broker
+/// session as the shell drives it: it shows the toggle, turns a switch
+/// off into a PATCH, re-publishes the daemon's new state, and exits on
+/// shutdown.
+#[test]
+fn loop_publishes_patches_and_republishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("tailscaled.sock");
+    let patches = fake_localapi(&socket);
+    let api = LocalApi { socket };
+    let (shell, ext_end) = UnixStream::pair().unwrap();
+    let port = std::thread::spawn(move || {
+        let mut ext = Extension::over(ext_end, ID).unwrap();
+        run(&mut ext, &api, "user")
+    });
+    let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
+    let mut frames = FrameReader::new();
+    shell
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut next = || {
+        let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+        s.handle_frame(&frame, Instant::now()).unwrap()
+    };
+    let welcome = next();
+    let Outcome::Welcome(event) = welcome else {
+        panic!("{welcome:?}")
+    };
+    // `next` borrows the session; send through a clone of the socket.
+    let mut out = shell.try_clone().unwrap();
+    write_frame(&mut out, &event).unwrap();
+    assert_eq!(next(), Outcome::Upsert("toggle".into()));
+    drop(next);
+    match s.contribution("toggle") {
+        Some(Contribution::Toggle {
+            active, subtitle, ..
+        }) => {
+            assert!(*active);
+            assert_eq!(subtitle, "Connected");
+        }
+        other => panic!("{other:?}"),
+    }
+    write_frame(&mut out, &s.press("toggle", false).unwrap()).unwrap();
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    assert_eq!(
+        s.handle_frame(&frame, Instant::now()),
+        Ok(Outcome::Upsert("toggle".into()))
+    );
+    match s.contribution("toggle") {
+        Some(Contribution::Toggle { active, .. }) => assert!(!*active, "daemon's new state"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        patches.lock().unwrap().as_slice(),
+        [json!({"WantRunning": false, "WantRunningSet": true})]
+    );
+    write_frame(&mut out, &Event::Shutdown).unwrap();
+    port.join().unwrap().unwrap();
+}

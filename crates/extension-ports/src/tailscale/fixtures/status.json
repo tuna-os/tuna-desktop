@@ -1,0 +1,70 @@
+{
+ "Version": "1.104.7-t0000000000-g000000000",
+ "TUN": true,
+ "BackendState": "Running",
+ "HaveNodeKey": true,
+ "AuthURL": "",
+ "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+ "Self": {
+  "ID": "nSelf000000CNTRL",
+  "HostName": "laptop",
+  "DNSName": "laptop.example.ts.net.",
+  "OS": "linux",
+  "Online": true,
+  "ExitNode": false,
+  "ExitNodeOption": false
+ },
+ "MagicDNSSuffix": "example.ts.net",
+ "Peer": {
+  "nodekey:01": {
+   "ID": "nHome000000CNTRL",
+   "HostName": "homeserver",
+   "DNSName": "homeserver.example.ts.net.",
+   "OS": "linux",
+   "Online": true,
+   "ExitNode": false,
+   "ExitNodeOption": true,
+   "Tags": null
+  },
+  "nodekey:02": {
+   "ID": "nLax0000000CNTRL",
+   "HostName": "us-lax-wg-402",
+   "DNSName": "us-lax-wg-402.mullvad.ts.net.",
+   "OS": "",
+   "Online": true,
+   "ExitNode": false,
+   "ExitNodeOption": true,
+   "Location": {"Country": "USA", "CountryCode": "US", "City": "Los Angeles, CA", "CityCode": "LAX", "Priority": 100},
+   "Tags": ["tag:mullvad-exit-node"]
+  },
+  "nodekey:03": {
+   "ID": "nTor0000000CNTRL",
+   "HostName": "ca-tor-wg-204",
+   "DNSName": "ca-tor-wg-204.mullvad.ts.net.",
+   "OS": "",
+   "Online": true,
+   "ExitNode": false,
+   "ExitNodeOption": true,
+   "Location": {"Country": "Canada", "CountryCode": "CA", "City": "Toronto", "CityCode": "TOR", "Priority": 100},
+   "Tags": ["tag:mullvad-exit-node"]
+  },
+  "nodekey:04": {
+   "ID": "nPhone00000CNTRL",
+   "HostName": "phone",
+   "DNSName": "phone.example.ts.net.",
+   "OS": "android",
+   "Online": true,
+   "ExitNode": false,
+   "ExitNodeOption": false
+  },
+  "nodekey:05": {
+   "ID": "nOld0000000CNTRL",
+   "HostName": "old-router",
+   "DNSName": "old-router.example.ts.net.",
+   "OS": "linux",
+   "Online": false,
+   "ExitNode": false,
+   "ExitNodeOption": true
+  }
+ }
+}
