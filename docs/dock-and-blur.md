@@ -103,10 +103,45 @@ G-DOCK-POSITION, G-DOCK-ICON-SIZE (`scripts/lib/tuna-dock-proof.sh`).
 
 ## Blur
 
-The opt-in shell blur (`org.tuna.shell.blur`, `crates/shell-gtk/src/blur.rs`)
-blurs behind the top bar, the dash and quick settings; see
-[settings-map.md](settings-map.md#tuna-desktop-shell-settings). Apps that ask
-for a blur region through ext-background-effect-v1 get it from the
-compositor (`crates/compositor/src/background_blur.rs`), as GTK 4.24's
-`backdrop-filter` does. The mapping onto Blur my Shell's own keys is
-follow-up work tracked in [parity-ledger.md](parity-ledger.md) row P-EX-02.
+The shell blur (`crates/shell-gtk/src/blur.rs`) makes the top bar, the
+dash (and with it the dock) and quick settings translucent over a CSS
+`backdrop-filter`. GTK 4.24 sends that as an ext-background-effect-v1 blur
+region, and the compositor blurs behind it as Mutter 51 does
+(`crates/compositor/src/background_blur.rs`). Apps that ask for a blur
+region themselves get it the same way.
+
+### Turning it on
+
+Either of:
+
+```sh
+gsettings set org.tuna.shell.blur enabled true
+# or, as the Extensions app leaves it in GNOME Shell:
+gsettings set org.gnome.shell enabled-extensions "['blur-my-shell@aunetx']"
+```
+
+High contrast, a GTK older than 4.24 or a compositor without blur keep
+the shell opaque.
+
+### Settings
+
+Blur my Shell keeps its settings in pipelines and per-component child
+schemas whose defaults differ from Tuna's (its bar stays blurred next to
+windows, Tuna's turns opaque), so Tuna keeps its own schema,
+`org.tuna.shell.blur`, and maps the extension's keys onto it:
+
+| Blur my Shell | Tuna |
+|---|---|
+| extension enabled (`blur-my-shell@aunetx`) | `org.tuna.shell.blur enabled` (either turns it on) |
+| `panel blur` | `panel` |
+| `panel override-background-dynamically` | `panel-opaque-near-windows` (on by default in Tuna) |
+| `panel unblur-in-overview` | Always: the bar is see-through in the overview, as GNOME draws it |
+| `dash-to-dock blur` | `dash`: the overview's dash and the dock outside the overview |
+| `popup blur-quick-settings` | `quick-settings` |
+| `sigma`, `brightness`, pipelines | Not read: the compositor blurs with Mutter's radius, and each part keeps a tint that holds white text at 4.5:1 over a white wallpaper |
+| `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51. The overview's backdrop is the compositor's flat #222226 under the previews, and the app folder dialog is opaque |
+| `applications blur`, `whitelist`, `enable-all`, `blacklist` | Not yet: only apps that request a blur region (ext-background-effect-v1, GTK 4.24's `backdrop-filter`) get one. An opt-in list for others, such as terminals with a translucent background, needs a compositor-side region for whole windows |
+| `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
+
+Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
+P-EX-02.

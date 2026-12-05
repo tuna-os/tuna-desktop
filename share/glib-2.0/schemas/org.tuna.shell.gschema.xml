@@ -24,7 +24,9 @@
         and have the compositor blur what lies behind them, like the Blur
         my Shell extension. Off by default: GNOME Shell 51 draws them
         opaque. High contrast always turns the blur off, and so does a
-        compositor that offers no background blur.
+        compositor that offers no background blur. Enabling
+        blur-my-shell@aunetx in org.gnome.shell enabled-extensions turns it
+        on too.
       </description>
     </key>
     <key name="panel" type="b">

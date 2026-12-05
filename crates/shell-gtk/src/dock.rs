@@ -257,10 +257,15 @@ impl Prefs {
     }
 }
 
-/// Whether GNOME Shell's extension list enables Dash to Dock: its UUID in
-/// `enabled-extensions`, not in `disabled-extensions`, with user
-/// extensions allowed.
+/// Whether GNOME Shell's extension list enables Dash to Dock.
 fn extension_enabled(shell: Option<&gio::Settings>) -> bool {
+    shell_extension_enabled(shell, &EXTENSION_UUIDS)
+}
+
+/// Whether GNOME Shell's extension list (`org.gnome.shell`) enables one
+/// of `uuids`: in `enabled-extensions`, not in `disabled-extensions`, with
+/// user extensions allowed.
+pub fn shell_extension_enabled(shell: Option<&gio::Settings>, uuids: &[&str]) -> bool {
     let Some(shell) = shell else {
         return false;
     };
@@ -277,7 +282,7 @@ fn extension_enabled(shell: Option<&gio::Settings>) -> bool {
     if schema.has_key("disable-user-extensions") && shell.boolean("disable-user-extensions") {
         return false;
     }
-    // Only a list the user set: an image that enables Dash to Dock for its
+    // Only a list the user set: an image that enables an extension for its
     // GNOME session by default (TunaOS Marlin, Ubuntu) leaves Tuna's
     // session GNOME 51's until the user asks.
     let enabled: Vec<String> = if schema.has_key("enabled-extensions") {
@@ -289,7 +294,7 @@ fn extension_enabled(shell: Option<&gio::Settings>) -> bool {
         Vec::new()
     };
     let disabled = list("disabled-extensions");
-    EXTENSION_UUIDS
+    uuids
         .iter()
         .any(|uuid| enabled.iter().any(|e| e == uuid) && !disabled.iter().any(|d| d == uuid))
 }
