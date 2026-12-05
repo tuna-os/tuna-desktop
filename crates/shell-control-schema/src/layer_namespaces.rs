@@ -16,6 +16,12 @@ pub const PANEL_NAMESPACE: &str = "tuna-shell-panel";
 /// The shell advertises this when creating the banner/notification layer.
 pub const BANNER_NAMESPACE: &str = "tuna-shell-banner";
 
+/// GTK dash surface: the overview's dash, which stays on screen as a
+/// dock outside the overview while Dash to Dock's dock is on.
+pub const GTK_DASH_NAMESPACE: &str = "tuna-shell-dash";
+/// GTK dock edge strip: a 1 px surface along the screen edge of a hidden
+/// Dash to Dock dock, which reveals it under the pointer.
+pub const DOCK_EDGE_NAMESPACE: &str = "tuna-shell-dock-edge";
 /// Layer-shell namespace for the legacy shell's dock.
 pub const DOCK_NAMESPACE: &str = "tuna-shell-dock";
 /// Layer-shell namespace shared by both switcher frontends.

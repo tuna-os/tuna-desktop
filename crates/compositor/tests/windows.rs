@@ -1989,6 +1989,34 @@ fn a_maximized_window_reaches_the_panel_until_restored_or_minimized() {
     assert!(!f.manager.window_near_panel(panel));
 }
 
+/// Dash to Dock's intellihide (`DockOverlap`): a maximized focused
+/// window reaches a bottom dock as any window, its app's and a maximized
+/// one; a fullscreen one covers the output; minimized windows never count.
+#[test]
+fn a_maximized_or_fullscreen_window_reaches_the_dock_until_minimized() {
+    let mut f = layout_windows();
+    let output = smithay::utils::Rectangle::new((0, 0).into(), (1280, 800).into());
+    let dock = smithay::utils::Rectangle::new((400, 720).into(), (480, 80).into());
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let over = f.manager.dock_overlap(dock, output);
+    assert!(over.any && over.focused_app && over.maximized && !over.fullscreen);
+    // A dock off the work area (a 1 px strip past the output) is clear.
+    let away = smithay::utils::Rectangle::new((0, 800).into(), (1280, 1).into());
+    assert_eq!(
+        f.manager.dock_overlap(away, output),
+        tuna_compositor::control::DockOverlap::default()
+    );
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_a, true));
+    assert!(f.manager.dock_overlap(dock, output).fullscreen);
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    assert_eq!(
+        f.manager.dock_overlap(dock, output),
+        tuna_compositor::control::DockOverlap::default()
+    );
+}
+
 #[test]
 fn tile_halves_toggle_and_fullscreen_cover() {
     let mut f = layout_windows();

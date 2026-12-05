@@ -914,6 +914,14 @@ struct UnlockWorker {
 }
 
 pub struct Runtime {
+    /// What layer surfaces last reserved on the primary output, so a
+    /// fixed dock appearing, moving or going refits maximized and tiled
+    /// windows.
+    layer_reserved: (i32, i32, i32, i32),
+    /// Where each output's GTK dash surface last was: a hidden Dash to
+    /// Dock dock unmaps, and intellihide keeps watching that rectangle
+    /// so the dock comes back once windows leave it.
+    dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     display: Display<State>,
     state: State,
     backend: Backend,
@@ -1843,6 +1851,8 @@ impl Runtime {
             .transpose()
             .map_err(|error| RuntimeError::Loop(format!("state snapshot publisher: {error}")))?;
         let mut runtime = Runtime {
+            layer_reserved: (0, 0, 0, 0),
+            dock_rects: Default::default(),
             display,
             state,
             backend,
@@ -5821,6 +5831,49 @@ impl Runtime {
         self.control.set_window_near_panel(near);
     }
 
+    /// Which windows reach each GTK dash surface (`DockOverlap`), for
+    /// Dash to Dock's intellihide; and when what layer surfaces reserve
+    /// on the primary output changed (a fixed dock), maximized and tiled
+    /// windows refit to the new work area.
+    fn publish_dock_overlap(&mut self) {
+        let reserved = self.state.primary_reserved();
+        if reserved != self.layer_reserved {
+            self.layer_reserved = reserved;
+            self.manager.reapply_derived_layouts(&mut self.state);
+        }
+        let placed = crate::layer::layer_layout(&self.state);
+        for (surface, output) in self.state.gtk_dashes() {
+            let Some(output) = output else { continue };
+            let Some((_, (x, y), _)) = placed.iter().find(|(s, _, _)| *s == surface) else {
+                continue;
+            };
+            let Some(size) = crate::layer::placed_size(&self.state, &surface) else {
+                continue;
+            };
+            if size.w > 0 && size.h > 0 {
+                self.dock_rects
+                    .insert(output, Rectangle::new((*x, *y).into(), size));
+            }
+        }
+        // An output that went away takes its dock with it.
+        let outputs: Vec<String> = self
+            .state
+            .output_entries()
+            .into_iter()
+            .map(|e| e.0)
+            .collect();
+        self.dock_rects.retain(|output, _| outputs.contains(output));
+        let mut docks = std::collections::BTreeMap::new();
+        for (output, dock) in &self.dock_rects {
+            let screen = Rectangle::new(
+                self.state.loc_for_output(Some(output)).into(),
+                self.state.size_for_output(Some(output)),
+            );
+            docks.insert(output.clone(), self.manager.dock_overlap(*dock, screen));
+        }
+        self.control.set_dock_overlap(docks);
+    }
+
     /// The flagged windows' attention flags (`WindowAttention`), for
     /// gnome-shell's "“%s” is ready" notification.
     fn publish_window_attention(&mut self) {
@@ -6786,6 +6839,7 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
+        self.publish_dock_overlap();
         self.publish_window_attention();
         if !idle
             || arrived

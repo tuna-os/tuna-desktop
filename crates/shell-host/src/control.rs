@@ -188,6 +188,15 @@ pub enum Handled {
         demands_attention: bool,
         urgent: bool,
     },
+    /// Which windows reach the dock on `output` (0.67), for Dash to
+    /// Dock's intellihide.
+    DockOverlap {
+        output: String,
+        any: bool,
+        focused_app: bool,
+        maximized: bool,
+        fullscreen: bool,
+    },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
         kind: tuna_shell_control::PointerTimeoutKind,
@@ -1381,6 +1390,19 @@ impl ControlClient {
             }),
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
+            Message::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => Ok(Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            }),
             Message::WindowAttention {
                 window,
                 demands_attention,
@@ -1692,6 +1714,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::HideInputPanel => "HideInputPanel",
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
+        Message::DockOverlap { .. } => "DockOverlap",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

@@ -193,8 +193,7 @@ impl HoverLabel {
         popover.set_autohide(false);
         popover.set_can_focus(false);
         popover.set_can_target(false);
-        popover.set_position(gtk::PositionType::Top);
-        popover.set_offset(0, -LABEL_Y_OFFSET);
+        place_label(&popover, LABEL_SIDE.with(Cell::get));
         popover.set_child(Some(&label));
         popover.connect_realize(|popover| {
             if let Some(surface) = popover.surface() {
@@ -209,6 +208,29 @@ impl HoverLabel {
             opacity: Cell::new(0.0),
             ticking,
         }
+    }
+}
+
+thread_local! {
+    /// Where the hover labels open: above the dash, or beside a dock on
+    /// the left or right edge (Dash to Dock's `labelShowing` side).
+    static LABEL_SIDE: Cell<gtk::PositionType> = const { Cell::new(gtk::PositionType::Top) };
+}
+
+/// Open the hover labels on `side` of their items: `Top` for the
+/// overview's dash and a bottom dock, away from the edge otherwise.
+pub fn set_label_side(side: gtk::PositionType) {
+    LABEL_SIDE.with(|cell| cell.set(side));
+}
+
+/// GNOME's label offset, away from the item on `side`.
+fn place_label(popover: &gtk::Popover, side: gtk::PositionType) {
+    popover.set_position(side);
+    match side {
+        gtk::PositionType::Top => popover.set_offset(0, -LABEL_Y_OFFSET),
+        gtk::PositionType::Bottom => popover.set_offset(0, LABEL_Y_OFFSET),
+        gtk::PositionType::Left => popover.set_offset(-LABEL_Y_OFFSET, 0),
+        _ => popover.set_offset(LABEL_Y_OFFSET, 0),
     }
 }
 
@@ -473,7 +495,11 @@ impl DashItem {
             let label = HoverLabel::new(self, &imp.label_text.borrow());
             imp.label.replace(Some(label));
         }
-        f(imp.label.borrow().as_ref().expect("label just made"))
+        let label = imp.label.borrow();
+        let label = label.as_ref().expect("label just made");
+        // The dock may have moved to another edge since it was made.
+        place_label(&label.popover, LABEL_SIDE.with(Cell::get));
+        f(label)
     }
 
     /// `showLabel` (shown) or `hideLabel`: the label fades in above the

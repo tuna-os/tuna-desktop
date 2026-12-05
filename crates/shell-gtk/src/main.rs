@@ -113,6 +113,7 @@ mod captive_portal;
 mod close_dialog;
 mod dash_motion;
 mod display_change;
+mod dock;
 mod events;
 mod fd_watch;
 mod folder_dialog;
@@ -285,6 +286,9 @@ struct Drained {
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
     /// order (wire 0.64; GNOME's "“%s” is ready" notification).
     window_attention: Vec<(u64, bool, bool)>,
+    /// Which windows reach the dock, per output, in order (wire 0.67;
+    /// Dash to Dock's intellihide).
+    dock_overlaps: Vec<(String, dock::Overlap)>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -447,6 +451,21 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => out.dock_overlaps.push((
+                output,
+                dock::Overlap {
+                    any,
+                    focused_app,
+                    maximized,
+                    fullscreen,
+                },
+            )),
             Handled::WindowAttention {
                 window,
                 demands_attention,
@@ -4232,6 +4251,7 @@ fn build(app: &adw::Application) {
                     touch_mode,
                     window_near_panel,
                     window_attention: attention_updates,
+                    dock_overlaps,
                     osk_gestures,
                     remote_access: remote_access_update,
                 } = drained;
@@ -4488,6 +4508,9 @@ fn build(app: &adw::Application) {
                     gtk::AccessibleTristate::False
                 })]);
                 overview::OverviewUi::set_open(&overview_ui, open);
+                for (output, overlap) in dock_overlaps {
+                    overview_ui.borrow().set_dock_overlap(output, overlap);
+                }
                 // After the open state: a release that opened or closed the
                 // overview has already reached the grid.
                 for (state, settle_us) in overview_swipes {

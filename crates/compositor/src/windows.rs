@@ -1887,6 +1887,45 @@ impl WindowManager {
         })
     }
 
+    /// Which normal windows and dialogs shown on the active workspace
+    /// reach the shell's dock at `dock` on the output at `output` (Dash
+    /// to Dock's intellihide, `intellihide.js`): frames intersecting the
+    /// dock, those of the focused window's app, the maximized or
+    /// fullscreen ones, and whether a fullscreen window covers the
+    /// output. Minimized and hidden windows never count.
+    pub fn dock_overlap(
+        &self,
+        dock: Rectangle<i32, Logical>,
+        output: Rectangle<i32, Logical>,
+    ) -> crate::control::DockOverlap {
+        let app_of = |id: u64| self.model.window(id).and_then(|entry| entry.app_id.clone());
+        let focused = self.model.focused();
+        let focused_app = focused.map(|id| (id, app_of(id)));
+        let mut overlap = crate::control::DockOverlap::default();
+        for (id, _, frame) in self.visible_entries() {
+            if self.lifecycle_kind(id).is_none() {
+                continue;
+            }
+            let layout = self.windows.get(&id).map(|window| window.layout);
+            let fullscreen = layout == Some(WindowLayout::Fullscreen);
+            if fullscreen && frame.overlaps(output) {
+                overlap.fullscreen = true;
+            }
+            if !frame.overlaps(dock) {
+                continue;
+            }
+            overlap.any = true;
+            if fullscreen || layout == Some(WindowLayout::Maximized) {
+                overlap.maximized = true;
+            }
+            if let Some((focused, app)) = &focused_app {
+                let same = *focused == id || (app.is_some() && app_of(id) == *app);
+                overlap.focused_app |= same;
+            }
+        }
+        overlap
+    }
+
     /// Wayland surfaces of mapped X11 windows, managed and unmanaged,
     /// for frame production. The state's toplevel list only covers
     /// native windows, and Xwayland paces its content commits on frame
@@ -2396,6 +2435,20 @@ impl WindowManager {
         state: &State,
         target: Option<Rectangle<i32, Logical>>,
     ) -> Rectangle<i32, Logical> {
+        let primary = state
+            .outputs
+            .iter()
+            .find(|entry| entry.primary)
+            .map(|entry| Rectangle::new(entry.loc.into(), entry.size));
+        // The primary output's work area also keeps clear of a fixed
+        // dock; the others keep only the bar's strip.
+        if let (Some(output), Some(primary)) = (target, primary) {
+            if output == primary {
+                let mut work = Self::work_area(state);
+                work.loc += output.loc;
+                return work;
+            }
+        }
         target
             .map(|output| {
                 Rectangle::new(
@@ -6755,14 +6808,13 @@ impl WindowManager {
     }
 
     /// Work area a maximized window fills: the output minus the shell
-    /// panel strip ([`WORK_AREA_TOP`]).
+    /// panel strip ([`WORK_AREA_TOP`]) and whatever else layer surfaces
+    /// reserve on it with exclusive zones (a fixed Dash to Dock dock, as
+    /// Mutter's struts shrink `meta_workspace_get_work_area`).
     fn work_area(state: &State) -> Rectangle<i32, Logical> {
         let primary = state.primary_size();
         let (w, h) = (primary.w.max(0), primary.h.max(0));
-        Rectangle {
-            loc: (0, WORK_AREA_TOP).into(),
-            size: (w, (h - WORK_AREA_TOP).max(0)).into(),
-        }
+        work_area_within(w, h, state.primary_reserved())
     }
 
     /// One work-area half for tiled windows.
@@ -10199,6 +10251,22 @@ impl WindowManager {
     }
 }
 
+/// The work area of a `w` x `h` primary output whose layer surfaces other
+/// than the top bar reserve `(top, right, bottom, left)`: below the bar's
+/// strip ([`WORK_AREA_TOP`], as before any dock) and whatever reserves
+/// more at the top, never negative.
+fn work_area_within(w: i32, h: i32, reserved: (i32, i32, i32, i32)) -> Rectangle<i32, Logical> {
+    let (top, right, bottom, left) = reserved;
+    let top = (WORK_AREA_TOP + top.max(0)).min(h.max(WORK_AREA_TOP));
+    let left = left.clamp(0, w);
+    let right = right.clamp(0, w - left);
+    let bottom = bottom.clamp(0, (h - top).max(0));
+    Rectangle {
+        loc: (left, top).into(),
+        size: ((w - left - right).max(0), (h - top - bottom).max(0)).into(),
+    }
+}
+
 /// The workarea floating windows are kept wholly inside on an output at
 /// `loc` of `size`: the output minus the shell panel strip
 /// ([`WORK_AREA_TOP`]).
@@ -10593,6 +10661,39 @@ fn reaches_panel(panel: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_dock_shrinks_the_work_area_like_a_strut() {
+        let at = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        // Nothing but the bar: GNOME's work area below its strip, as
+        // before any dock, whatever the bar's own zone.
+        assert_eq!(
+            work_area_within(1280, 800, (0, 0, 0, 0)),
+            at(0, 32, 1280, 768)
+        );
+        // A bottom dock 72 px tall, a left one 74 px wide, a top one 60.
+        assert_eq!(
+            work_area_within(1280, 800, (0, 0, 72, 0)),
+            at(0, 32, 1280, 696)
+        );
+        assert_eq!(
+            work_area_within(1280, 800, (0, 0, 0, 74)),
+            at(74, 32, 1206, 768)
+        );
+        assert_eq!(
+            work_area_within(1280, 800, (0, 74, 0, 0)),
+            at(0, 32, 1206, 768)
+        );
+        assert_eq!(
+            work_area_within(1280, 800, (60, 0, 0, 0)),
+            at(0, 92, 1280, 708)
+        );
+        // Zones larger than the output never go negative.
+        assert_eq!(
+            work_area_within(100, 100, (0, 90, 900, 90)),
+            at(90, 32, 0, 0)
+        );
+    }
 
     #[test]
     fn a_window_reaches_the_panel_within_blur_my_shells_margin() {
