@@ -140,6 +140,7 @@ mod logic;
 mod magnifier_sync;
 mod media_keys;
 mod motion;
+mod mount_handler;
 mod mount_operation;
 mod mpris;
 mod network_agent;
@@ -2470,6 +2471,8 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // Apps' mount prompts (gvfs) come to the shell's dialogs.
+    mount_handler::start(app.upcast_ref());
     // gsd-media-keys asks which device an ambiguous jack plug is.
     audio_selection::start(app.upcast_ref(), {
         let shell = shell.clone();
