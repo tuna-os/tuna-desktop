@@ -11,14 +11,27 @@ accessible; otherwise explicitly recorded TCG (not a hardware-acceleration claim
 
 Guest-only prerequisites use Canonical's immutable 20261018T000000Z archive
 snapshot, adjacent to the authenticated image release, not live mirror indexes.
-APT still verifies the Ubuntu archive keyring, hashes and validity timestamps.
-`apt-get update` and the install step allow bounded fetch retries
-(Acquire::Retries=3) against transient snapshot.ubuntu.com 503s/throttling
-seen in CI (colour-native runs 46353596886/46362878272/46384884068, and the
-update-phase 503s in 46418528388 attempt 2); verification is unchanged and a
-persistent outage still fails loud after the retries. No ignored update errors.
-signed InRelease files and package identities before/after preparation. This is
-an ordinary qualification-fixture delta, not a replacement image/release claim.
+The guest reaches that snapshot only through an owned loopback relay on the
+host (QEMU user networking, 10.0.2.2), which serves a byte-exact cache of the
+snapshot's own files (--apt-cache, kept by CI in actions/cache keyed on the
+snapshot pin and guest package set). On a cache hit the guest prepares with
+no request to snapshot.ubuntu.com at all; on a miss the relay fetches each
+file once from the snapshot with generous per-file timeouts, bounded retries
+and range resume, so a slow or 503ing snapshot (colour-native 47249060890:
+37 kB/s with 503s, 1200 s timeout) costs one run's patience, not every run.
+The relay never verifies trust on the guest's behalf: the guest's unchanged
+APT still checks the Ubuntu archive keyring on the signed InRelease, the
+InRelease hashes of every index and the Packages hashes of every .deb, so a
+corrupt or substituted cache entry fails loud exactly as a bad mirror would.
+The relay additionally rejects any by-hash file whose name is not its own
+SHA256, and records every path it served with its SHA256 and origin in
+apt-relay.json. Only Packages indexes are fetched (no Translation, DEP-11 or
+command-not-found metadata, none of which apt-get install reads). `apt-get
+update` and the install step keep bounded whole-command retries. No ignored
+update errors. The apt evidence dir retains the original/fixture config, the
+signed InRelease files and package identities before/after preparation. This
+is an ordinary qualification-fixture delta, not a replacement image/release
+claim.
 
   python3 scripts/ci-hdr-vkms-guest --work-dir /ABS/new-hdr-vm \
       --artifacts /ABS/new-hdr-evidence --payload-tar /ABS/native-payload.tar \
@@ -35,10 +48,14 @@ capture qualification pass. Artifact logs/JSON/raw writeback pixels are retained
 on failure; QEMU and ephemeral private keys/overlay are removed in all cases.
 """
 import argparse
+import concurrent.futures
 import hashlib
+import http.client
+import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -46,7 +63,10 @@ import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -94,10 +114,19 @@ source.write_text(
     'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
 )
 config = Path('/etc/apt/apt.conf.d/99tuna-hdr-fixture')
+# The relay is loopback-local but may itself be waiting on a slow snapshot
+# fetch of a large file on a cache miss: wait for it rather than abort.
+# Only Packages indexes are needed to resolve/install; Translation, DEP-11
+# and command-not-found metadata were most of the slow update traffic.
 config.write_text(
     f'Dir::Etc::sourcelist "{source}";\n'
     f'Dir::Etc::sourceparts "{source_parts}";\n'
     'Acquire::Retries "0";\n'
+    'Acquire::http::Timeout "1800";\n'
+    '#clear Acquire::Languages;\n'
+    'Acquire::Languages "none";\n'
+    'Acquire::IndexTargets::deb::DEP-11::DefaultEnabled "false";\n'
+    'Acquire::IndexTargets::deb::CNF::DefaultEnabled "false";\n'
     'APT::Update::Error-Mode "any";\n'
 )
 (evidence / 'fixture-delta.json').write_text(json.dumps({
@@ -107,7 +136,10 @@ config.write_text(
     'original_apt_config': config_before,
     'fixture_sources': {str(source): source.read_text()},
     'fixture_apt_config': subprocess.check_output(['apt-config', 'dump'], text=True),
-    'snapshot_url': sys.argv[1],
+    'snapshot_url': sys.argv[2],
+    'transport_url': sys.argv[1],
+    'transport': 'Owned host loopback relay serving byte-exact files of snapshot_url '
+                 '(cached by snapshot pin; see host apt-relay.json for each path, SHA256 and origin)',
     'authentication': 'Unchanged Ubuntu archive keyring, hash and validity checks',
 }, indent=2) + '\n')
 '''
@@ -155,6 +187,302 @@ def fetch(url, path):
         shutil.copyfileobj(response, output)
 
 
+GUEST_PACKAGES = ['build-essential', 'pkg-config', 'libdrm-dev', 'kmod', 'libgbm1', 'libegl1', 'libgles2',
+                  'linux-modules-extra-' + EXPECTED_KERNEL,
+                  'libegl-mesa0', 'libgl1-mesa-dri', 'mesa-vulkan-drivers', 'libseat1', 'seatd',
+                  'pipewire', 'pipewire-bin', 'wireplumber', 'dbus-user-session', 'python3-gi',
+                  'gir1.2-glib-2.0', 'libinput10', 'libxkbcommon0', 'xwayland', 'wayland-utils']
+RELAY_PREFIX = f'/ubuntu/{APT_SNAPSHOT}/'
+SAFE_SEGMENT = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+~@:-')
+
+
+def apt_cache_key(prepare_command):
+    # Everything that decides which snapshot files the guest asks for. The
+    # snapshot is immutable, so an older key's files are still valid bytes:
+    # CI restores by prefix and the relay fetches only what is missing.
+    material = json.dumps([APT_SNAPSHOT, IMAGE_SHA256, GUEST_PACKAGES, prepare_command, GUEST_APT_SETUP])
+    family = f'colour-native-apt-{APT_SNAPSHOT}-'
+    return family, family + hashlib.sha256(material.encode()).hexdigest()[:16]
+
+
+class SnapshotRelay:
+    """Loopback HTTP relay serving the pinned snapshot from a byte-exact cache.
+
+    Not a trust anchor: the guest APT verifies every byte against the signed
+    InRelease. A miss is fetched once from APT_BASE (atomic rename, size and
+    by-hash checks); a definitive 404 is cached as absent (immutable archive).
+    The snapshot is slow per connection and APT asks one file at a time, so on
+    a miss the relay warms in parallel what APT is known to ask for next: each
+    served InRelease's amd64 Packages indexes, and the guest's own resolved
+    `apt-get install --print-uris` list (checked against its size and hash).
+    """
+
+    def __init__(self, cache_dir, attempts=10, socket_timeout=120, workers=6):
+        self.files = cache_dir / 'files'
+        self.absent = cache_dir / 'absent'
+        self.files.mkdir(parents=True, exist_ok=True)
+        self.absent.mkdir(parents=True, exist_ok=True)
+        self.attempts = attempts
+        self.socket_timeout = socket_timeout
+        self.records = {}
+        self.errors = []
+        self.warm_errors = []
+        self.lock = threading.Lock()
+        self.path_locks = {}
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        self.closing = threading.Event()
+        relay = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                relay.handle(self)
+
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.guest_url = f'http://10.0.2.2:{self.port}{RELAY_PREFIX}'
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.closing.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    @staticmethod
+    def relative(quoted):
+        relative = urllib.parse.unquote(quoted)
+        segments = relative.split('/')
+        if not relative or any(s in ('', '.', '..') or not set(s) <= SAFE_SEGMENT for s in segments):
+            return None
+        return relative
+
+    @staticmethod
+    def by_hash_sha256(relative):
+        parts = relative.split('/')
+        if len(parts) >= 3 and parts[-3] == 'by-hash' and parts[-2] == 'SHA256':
+            return parts[-1]
+        return None
+
+    @staticmethod
+    def file_hashes(path, algorithms):
+        hashes = {name: hashlib.new(name) for name in algorithms}
+        with path.open('rb') as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                for value in hashes.values():
+                    value.update(chunk)
+        return {name: value.hexdigest() for name, value in hashes.items()}
+
+    def check(self, path, relative, expected):
+        # expected: {'size': int, <hashlib name>: hex} from the guest's
+        # verified Packages index; by-hash names carry their own SHA256.
+        want = dict(expected or {})
+        name_sha = self.by_hash_sha256(relative)
+        if name_sha:
+            want['sha256'] = name_sha
+        if 'size' in want and path.stat().st_size != want['size']:
+            return f'size {path.stat().st_size} != {want["size"]}'
+        algorithms = [k for k in want if k != 'size']
+        actual = self.file_hashes(path, algorithms) if algorithms else {}
+        for name in algorithms:
+            if actual[name] != want[name]:
+                return f'{name} mismatch'
+        return None
+
+    def fetch_upstream(self, quoted, relative, target, expected):
+        url = APT_BASE + quoted
+        partial = target.with_name(target.name + '.partial')
+        not_found = 0
+        last = None
+        for attempt in range(self.attempts):
+            if self.closing.is_set():
+                break
+            if attempt:
+                self.closing.wait(min(60, 5 * 2 ** (attempt - 1)))
+                if self.closing.is_set():
+                    break
+            have = partial.stat().st_size if partial.exists() else 0
+            request = urllib.request.Request(url, headers={'Range': f'bytes={have}-'} if have else {})
+            try:
+                with urllib.request.urlopen(request, timeout=self.socket_timeout) as response:
+                    resumed = bool(have) and response.status == 206
+                    length = response.headers.get('Content-Length')
+                    total = (have if resumed else 0) + int(length) if length is not None else None
+                    with partial.open('ab' if resumed else 'wb') as output:
+                        shutil.copyfileobj(response, output, 1024 * 1024)
+                if total is not None and partial.stat().st_size != total:
+                    last = f'short read {partial.stat().st_size}/{total}'
+                    continue
+                problem = self.check(partial, relative, expected)
+                if problem:
+                    partial.unlink()
+                    last = problem
+                    continue
+                partial.rename(target)
+                return 'snapshot'
+            except urllib.error.HTTPError as error:
+                last = f'HTTP {error.code}'
+                if error.code == 416:
+                    partial.unlink(missing_ok=True)
+                elif error.code == 404:
+                    # Immutable snapshot: two definitive 404s mean absent.
+                    not_found += 1
+                    if not_found >= 2:
+                        partial.unlink(missing_ok=True)
+                        return 'absent'
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+                last = f'{type(error).__name__}: {error}'
+        raise RuntimeError(f'snapshot fetch failed after {attempt + 1} attempt(s): {url}: {last}')
+
+    def ensure(self, quoted, expected=None):
+        """Make one snapshot path present in the cache; return its record."""
+        relative = self.relative(quoted)
+        if relative is None:
+            raise ValueError(f'path outside pinned snapshot: {quoted!r}')
+        target = self.files / relative
+        absent = self.absent / relative
+        with self.lock:
+            path_lock = self.path_locks.setdefault(relative, threading.Lock())
+        with path_lock:
+            with self.lock:
+                if relative in self.records and expected is None:
+                    return relative, self.records[relative]
+            origin = 'cache'
+            if target.is_file() and self.check(target, relative, expected):
+                target.unlink()  # corrupt cached entry; refetch, never serve
+            if not target.is_file() and not absent.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                origin = self.fetch_upstream(quoted, relative, target, expected)
+                if origin == 'absent':
+                    absent.parent.mkdir(parents=True, exist_ok=True)
+                    absent.write_text('404\n')
+                    origin = 'snapshot'
+            if absent.is_file():
+                record = {'status': 404, 'origin': origin}
+            else:
+                problem = self.check(target, relative, expected)
+                if problem:
+                    raise RuntimeError(f'cached snapshot file failed its check ({problem}): {relative}')
+                record = {'status': 200, 'origin': origin, 'size': target.stat().st_size,
+                          'sha256': self.file_hashes(target, ['sha256'])['sha256']}
+            with self.lock:
+                previous = self.records.get(relative)
+                if previous:
+                    record['served'] = previous.get('served', False)
+                    if previous['origin'] == 'snapshot':
+                        record['origin'] = 'snapshot'
+                self.records[relative] = record
+            return relative, record
+
+    def warm(self, items):
+        """Fetch (quoted path, expected) items concurrently, best effort.
+
+        The snapshot 503s clusters of requests under load; a file still
+        missing after this pass is requested again by the guest's APT
+        through the relay (fresh retries per APT attempt), and a file that
+        never arrives fails that install loudly. Returns the failure count.
+        """
+        futures = [self.pool.submit(self.ensure, quoted, expected) for quoted, expected in items]
+        failures = []
+        for future in futures:
+            try:
+                future.result()
+            except (RuntimeError, OSError) as error:
+                failures.append(str(error))
+        with self.lock:
+            self.warm_errors.extend(failures)
+        return len(failures)
+
+    def warm_indexes(self, suite_dir, inrelease):
+        # Speculative, background: the amd64 Packages.xz by-hash paths this
+        # signed (by the guest) InRelease lists. A failure here is ignored;
+        # APT's own request for the same path then retries and fails loud.
+        items, in_sha256 = [], False
+        for line in inrelease.read_text(errors='replace').splitlines():
+            if not line.startswith(' '):
+                in_sha256 = line.strip() == 'SHA256:'
+                continue
+            fields = line.split()
+            if in_sha256 and len(fields) == 3 and re.fullmatch(r'[a-z]+/binary-amd64/Packages\.xz', fields[2]):
+                directory = fields[2].rsplit('/', 1)[0]
+                items.append(f'{suite_dir}/{directory}/by-hash/SHA256/{fields[0]}')
+        for quoted in items:
+            try:
+                self.pool.submit(self.ensure, quoted)
+            except RuntimeError:  # relay closing
+                return
+
+    def handle(self, request):
+        path = request.path.split('?', 1)[0]
+        if not path.startswith(RELAY_PREFIX):
+            request.send_error(400, 'outside pinned snapshot')
+            return
+        quoted = path[len(RELAY_PREFIX):]
+        try:
+            relative, record = self.ensure(quoted)
+        except ValueError:
+            request.send_error(400, 'outside pinned snapshot')
+            return
+        except (RuntimeError, OSError) as error:
+            with self.lock:
+                self.errors.append(str(error))
+            request.send_error(502, 'snapshot unavailable')
+            return
+        with self.lock:
+            record['served'] = True
+        if record['status'] == 404:
+            request.send_error(404)
+            return
+        if relative.endswith('/InRelease') and relative.startswith('dists/'):
+            self.warm_indexes(relative.rsplit('/', 1)[0], self.files / relative)
+        request.send_response(200)
+        request.send_header('Content-Length', str(record['size']))
+        request.send_header('Content-Type', 'application/octet-stream')
+        request.end_headers()
+        with (self.files / relative).open('rb') as source:
+            shutil.copyfileobj(source, request.wfile, 1024 * 1024)
+
+    def warm_print_uris(self, text):
+        # `apt-get install --print-uris -qq` lines: 'URI' name size hash, the
+        # size and hash taken from the guest's verified Packages indexes.
+        algorithms = {'SHA512': 'sha512', 'SHA256': 'sha256', 'SHA1': 'sha1', 'MD5Sum': 'md5'}
+        items = []
+        for line in text.splitlines():
+            fields = line.split()
+            if len(fields) != 4 or not fields[0].startswith("'") or not fields[0].endswith("'"):
+                raise RuntimeError(f'unexpected apt --print-uris line: {line!r}')
+            uri = fields[0][1:-1]
+            if not uri.startswith(self.guest_url):
+                raise RuntimeError(f'guest resolved a package outside the pinned snapshot: {uri}')
+            kind, _, value = fields[3].partition(':')
+            if kind not in algorithms or not value:
+                raise RuntimeError(f'unexpected apt hash field: {fields[3]!r}')
+            items.append((uri[len(self.guest_url):], {'size': int(fields[2]), algorithms[kind]: value.lower()}))
+        return {'debs': len(items), 'not_prefetched': self.warm(items)}
+
+    def summary(self):
+        with self.lock:
+            records = dict(sorted(self.records.items()))
+            errors = list(self.errors)
+            warm_errors = list(self.warm_errors)
+        return {
+            'snapshot_url': APT_BASE,
+            'guest_url': self.guest_url,
+            'served_to_guest': sum(1 for r in records.values() if r.get('served')),
+            'served_from_cache': sum(1 for r in records.values() if r['origin'] == 'cache'),
+            'fetched_from_snapshot': sum(1 for r in records.values() if r['origin'] == 'snapshot'),
+            'errors': errors,
+            'prefetch_errors': warm_errors,
+            'paths': records,
+        }
+
+
 def retained_kernel_proof(archive_path):
     # Read only named regular JSON/raw members; never extract guest paths.
     with tarfile.open(archive_path, 'r:gz') as archive:
@@ -192,8 +520,8 @@ def retained_kernel_proof(archive_path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--work-dir', required=True)
-    parser.add_argument('--artifacts', required=True)
+    parser.add_argument('--work-dir')
+    parser.add_argument('--artifacts')
     parser.add_argument('--payload-tar')
     parser.add_argument('--guest-command', default='true', help='native proof command; default runs kernel selftest only')
     parser.add_argument('--negative-command', default='"$TUNA_HDR_PROBE" identity "$CARD" "$ARTIFACTS/unsupported-identity.json"')
@@ -205,17 +533,31 @@ def main():
     parser.add_argument('--prepare-timeout', type=int, default=3600,
                         help='guest preparation budget (apt from the snapshot can crawl); the proof itself keeps --proof-timeout')
     parser.add_argument('--proof-timeout', type=int, default=1200)
+    parser.add_argument('--apt-cache', help='persistent byte-exact snapshot file cache (default: ephemeral, in --work-dir)')
+    parser.add_argument('--print-apt-cache-key', action='store_true',
+                        help='print GitHub output lines key=/family= for this snapshot pin and package set, then exit')
     args = parser.parse_args()
+    if args.print_apt_cache_key:
+        family, key = apt_cache_key(args.prepare_command)
+        print(f'family={family}\nkey={key}')
+        return 0
+    if not args.work_dir or not args.artifacts:
+        parser.error('--work-dir and --artifacts are required')
     work = Path(args.work_dir).absolute()
     artifacts = Path(args.artifacts).absolute()
     if work == artifacts or work in artifacts.parents or artifacts in work.parents:
         raise RuntimeError('work and retained artifacts must be separate, non-nested new directories')
+    apt_cache = Path(args.apt_cache).absolute() if args.apt_cache else work / 'apt-cache'
+    if args.apt_cache and (apt_cache in (work, artifacts) or work in apt_cache.parents or artifacts in apt_cache.parents
+                           or apt_cache in work.parents or apt_cache in artifacts.parents):
+        raise RuntimeError('--apt-cache must not overlap the work or artifacts directories')
     for binary in ('qemu-system-x86_64', 'qemu-img', 'cloud-localds', 'ssh', 'scp', 'ssh-keygen', 'gpg', 'tar'):
         if not shutil.which(binary):
             raise RuntimeError(f'missing host prerequisite {binary}; no packages are installed on host')
     work.mkdir(mode=0o700, parents=False, exist_ok=False)
     artifacts.mkdir(mode=0o700, parents=False, exist_ok=False)
     qemu = None
+    relay = None
     ssh = None
     ssh_ready = False
     success = False
@@ -223,6 +565,7 @@ def main():
                 'image_release': '20261017', 'signing_fingerprint': FINGERPRINT,
                 'expected_kernel': EXPECTED_KERNEL, 'emulated': True,
                 'apt_snapshot': APT_SNAPSHOT, 'apt_snapshot_url': APT_BASE,
+                'apt_cache_key': apt_cache_key(args.prepare_command)[1],
                 'native_command': args.guest_command, 'negative_command': args.negative_command,
                 'status': 'preparing'}
     try:
@@ -325,32 +668,46 @@ def main():
         if args.payload_tar:
             with Path(args.payload_tar).open('rb') as payload:
                 call([*ssh, 'tar -xf - -C /home/ubuntu/payload'], stdin=payload)
-        packages = ['build-essential', 'pkg-config', 'libdrm-dev', 'kmod', 'libgbm1', 'libegl1', 'libgles2',
-                    'linux-modules-extra-' + EXPECTED_KERNEL,
-                    'libegl-mesa0', 'libgl1-mesa-dri', 'mesa-vulkan-drivers', 'libseat1', 'seatd',
-                    'pipewire', 'pipewire-bin', 'wireplumber', 'dbus-user-session', 'python3-gi',
-                    'gir1.2-glib-2.0', 'libinput10', 'libxkbcommon0', 'xwayland', 'wayland-utils']
-        apt_setup = 'sudo python3 -c ' + shlex.quote(GUEST_APT_SETUP) + ' ' + shlex.quote(APT_BASE)
+        relay = SnapshotRelay(apt_cache)
+        guest_apt_url = relay.guest_url
+        identity['apt_guest_url'] = guest_apt_url
+        apt_setup = ('sudo python3 -c ' + shlex.quote(GUEST_APT_SETUP) + ' ' + shlex.quote(guest_apt_url) +
+                     ' ' + shlex.quote(APT_BASE))
         # Named cause: snapshot.ubuntu.com served transient 503s at ~83 kB/s
-        # during guest fetch (colour-native runs 46353596886 and later), and
-        # 46437519185 showed the update phase itself 503ing on single
-        # InRelease/c-n-f files across all in-command retries. Both the
-        # update and the install are therefore retried as whole invocations
-        # (three attempts each); a persistent outage still fails loud.
-        # Hash/keyring/validity verification is unchanged.
+        # (colour-native 46353596886, 46437519185) and later 37 kB/s with
+        # 503s until the 1200 s bound (47249060890). The guest now reaches
+        # only the host relay, which retries/resumes each snapshot file on a
+        # cache miss and needs no network on a hit. The whole-invocation
+        # update retries stay for a relay 502 (snapshot exhausted); a
+        # persistent outage still fails loud. Verification is unchanged.
         apt_update = ('sudo apt-get -o DPkg::Lock::Timeout=180 -o Acquire::Retries=3 update')
-        prepare = ('set -eu; ' + apt_setup + '; '
-                   'trap ' + shlex.quote('dpkg-query -W > /home/ubuntu/artifacts/guest-packages.tsv') + ' EXIT; '
+        packages = ' '.join(GUEST_PACKAGES)
+        record_packages = 'trap ' + shlex.quote('dpkg-query -W > /home/ubuntu/artifacts/guest-packages.tsv') + ' EXIT; '
+        resolve = ('set -eu; ' + apt_setup + '; ' + record_packages
                    + apt_update + ' || ' + apt_update + ' || ' + apt_update + '; '
                    'cp /var/lib/apt/lists/*InRelease /home/ubuntu/artifacts/apt/; '
                    'apt-get indextargets > /home/ubuntu/artifacts/apt/index-targets.txt; '
+                   'sudo apt-get -qq --print-uris install -y --no-install-recommends ' + packages +
+                   ' > /home/ubuntu/artifacts/apt/print-uris.txt')
+        prepare = ('set -eu; ' + record_packages +
                    'sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 -o Acquire::Retries=3 install -y --no-install-recommends ' +
-                   ' '.join(packages) + '; '
+                   packages + '; '
                    'cd /home/ubuntu/payload; ' + args.prepare_command + '; '
                    'python3 /home/ubuntu/hdr-source/scripts/ci-install-hdr-vkms build '
                    '--build-dir /home/ubuntu/hdr-module --header-receipt /home/ubuntu/artifacts/kernel-headers.json')
+        prepare_deadline = time.monotonic() + args.prepare_timeout
         with (artifacts / 'guest-prepare.log').open('wb') as log:
-            call([*ssh, 'bash -lc ' + shlex.quote(prepare)], stdout=log, stderr=subprocess.STDOUT, timeout=args.prepare_timeout)
+            # 1. Guest APT updates from the verified snapshot (via the relay)
+            #    and resolves the exact .debs against its own dpkg state.
+            call([*ssh, 'bash -lc ' + shlex.quote(resolve)], stdout=log, stderr=subprocess.STDOUT,
+                 timeout=max(1, prepare_deadline - time.monotonic()))
+            # 2. Host makes every resolved .deb present, concurrently, each
+            #    checked against the size/hash from the guest-verified index.
+            uris = ssh_call(ssh, 'cat /home/ubuntu/artifacts/apt/print-uris.txt', text=True, stdout=subprocess.PIPE).stdout
+            identity['apt_resolved_debs'] = relay.warm_print_uris(uris)
+            # 3. Guest installs; every byte is again APT-verified.
+            call([*ssh, 'bash -lc ' + shlex.quote(prepare)], stdout=log, stderr=subprocess.STDOUT,
+                 timeout=max(1, prepare_deadline - time.monotonic()))
         positive = ('set -eu; export ARTIFACTS=/home/ubuntu/artifacts; '
                     'cd /home/ubuntu/payload; export LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD"; '
                     'exec bash -lc ' + shlex.quote(args.guest_command))
@@ -405,6 +762,12 @@ def main():
                 except subprocess.TimeoutExpired:
                     qemu.kill()
                     qemu.wait()
+            if relay is not None:
+                relay.close()
+                relay_summary = relay.summary()
+                (artifacts / 'apt-relay.json').write_text(json.dumps(relay_summary, indent=2) + '\n')
+                identity['apt_relay'] = {k: relay_summary[k] for k in (
+                    'served_to_guest', 'served_from_cache', 'fetched_from_snapshot', 'errors')}
             # Removing this private directory removes all ephemeral SSH keys,
             # cloud-init secrets and writable guest disks. No pass until done.
             shutil.rmtree(work)
