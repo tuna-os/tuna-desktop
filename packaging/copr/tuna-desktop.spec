@@ -1,0 +1,137 @@
+# Fedora COPR spec for Tuna Desktop (#1365). Build from a release tag:
+#   rpmbuild -ba packaging/copr/tuna-desktop.spec --define 'tuna_semver 1.0.0-beta.3'
+# Needs the GNOME 51 libraries (Fedora 45 updates). The version is stamped
+# from the tag like packaging/arch/PKGBUILD, so every `--version` matches.
+%global semver %{?tuna_semver}%{!?tuna_semver:1.0.0-beta.3}
+%global rpmver %(echo %{semver} | sed 's/-/~/')
+%global debug_package %{nil}
+
+Name:           tuna-desktop
+Version:        %{rpmver}
+Release:        1%{?dist}
+Summary:        GNOME-style Wayland desktop session in Rust (v1 beta)
+License:        GPL-3.0-or-later
+URL:            https://github.com/tuna-os/tuna-desktop
+Source0:        %{url}/archive/v%{semver}/tuna-desktop-%{semver}.tar.gz
+# tuna-rename: keep-begin
+Provides:       roost = %{version}-%{release}
+# tuna-rename: keep-end
+# tuna-rename: keep-begin
+Obsoletes:      roost
+# tuna-rename: keep-end
+# tuna-rename: keep-begin
+Conflicts:      roost
+# tuna-rename: keep-end
+
+BuildRequires:  cargo
+BuildRequires:  rust
+BuildRequires:  clang-devel
+BuildRequires:  pkgconf-pkg-config
+BuildRequires:  libseat-devel
+BuildRequires:  libinput-devel
+BuildRequires:  systemd-devel
+BuildRequires:  mesa-libgbm-devel
+BuildRequires:  libdrm-devel
+BuildRequires:  libxkbcommon-devel
+BuildRequires:  libxkbcommon-x11-devel
+BuildRequires:  pipewire-devel
+BuildRequires:  fontconfig-devel
+BuildRequires:  gtk4-devel
+BuildRequires:  libadwaita-devel
+BuildRequires:  libgweather4-devel
+BuildRequires:  glib2-devel
+BuildRequires:  pam-devel
+BuildRequires:  librsvg2-devel
+BuildRequires:  libX11-devel
+BuildRequires:  libXfixes-devel
+BuildRequires:  libXi-devel
+BuildRequires:  libsecret-devel
+BuildRequires:  libcanberra-devel
+
+Requires:       python3
+Requires:       gnome-session
+Requires:       gnome-settings-daemon
+Requires:       colord
+Requires:       seatd
+Requires:       pipewire
+Recommends:     geoclue2
+Recommends:     xorg-x11-server-Xwayland
+Recommends:     xdg-desktop-portal-gnome
+Recommends:     gnome-keyring
+Suggests:       orca
+Suggests:       gdm
+
+%description
+Tuna Desktop is a GNOME-style Wayland desktop session: a Smithay
+compositor, a GTK4/libadwaita shell and a login screen, written in Rust.
+
+%prep
+%autosetup -n tuna-desktop-%{semver}
+
+%build
+export TUNA_VERSION="v%{semver}"
+cargo fetch --locked
+cargo build --frozen --release \
+    -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
+    -p tuna-x11-frames -p tuna-greeter
+
+%check
+for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    reported=$(target/release/$bin --version | awk '{print $NF}')
+    test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
+done
+
+%install
+for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
+done
+install -Dpm0644 share/wayland-sessions/tuna.desktop %{buildroot}%{_datadir}/wayland-sessions/tuna.desktop
+# tuna-rename: keep-begin
+install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_datadir}/wayland-sessions/roost.desktop
+# tuna-rename: keep-end
+install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
+install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
+install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
+install -Dpm0644 share/xdg-desktop-portal/portals/tuna.portal %{buildroot}%{_datadir}/xdg-desktop-portal/portals/tuna.portal
+install -Dpm0644 packaging/marlin/tuna-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/tuna-portals.conf
+install -Dpm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
+install -Dpm0755 packaging/marlin/tuna-geoclue-agent-policy %{buildroot}%{_libexecdir}/tuna-geoclue-agent-policy
+install -d %{buildroot}%{_datadir}/tuna-desktop/icons
+cp -a share/tuna-desktop/icons/. %{buildroot}%{_datadir}/tuna-desktop/icons/
+install -Dpm0644 share/pam.d/tuna-lock %{buildroot}%{_sysconfdir}/pam.d/tuna-lock
+install -Dpm0644 share/pam.d/tuna-lock-fingerprint %{buildroot}%{_sysconfdir}/pam.d/tuna-lock-fingerprint
+# tuna-rename: keep-begin
+install -Dpm0644 share/compat/pam.d/roost-lock %{buildroot}%{_sysconfdir}/pam.d/roost-lock
+# tuna-rename: keep-end
+install -Dpm0644 docs/nested-session.md %{buildroot}%{_docdir}/%{name}/nested-session.md
+
+%posttrans
+glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
+
+%postun
+glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
+
+%files
+%license LICENSE
+%doc %{_docdir}/%{name}/nested-session.md
+%{_bindir}/tuna-*
+%{_datadir}/wayland-sessions/tuna.desktop
+# tuna-rename: keep-begin
+%{_datadir}/wayland-sessions/roost.desktop
+# tuna-rename: keep-end
+%{_userunitdir}/tuna-session.target
+%{_userunitdir}/tuna-greeter.service
+%{_datadir}/tuna-desktop/
+%{_datadir}/xdg-desktop-portal/portals/tuna.portal
+%{_datadir}/xdg-desktop-portal/tuna-portals.conf
+%{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
+%{_libexecdir}/tuna-geoclue-agent-policy
+%config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
+%config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint
+# tuna-rename: keep-begin
+%config(noreplace) %{_sysconfdir}/pam.d/roost-lock
+# tuna-rename: keep-end
+
+%changelog
+* Tue Dec 01 2026 Tuna Desktop contributors - 1.0.0~beta.3-1
+- Initial COPR spec (#1365)

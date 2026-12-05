@@ -4,6 +4,8 @@
 |---|---|---|
 | Debian / Ubuntu `.deb` (Ubuntu 26.04) | `scripts/tuna-release` | CI `journey` job |
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
+| Fedora COPR spec | `packaging/copr/tuna-desktop.spec` | not in CI yet (#1365) |
+| Nix flake (`nix run .#nested`) | `flake.nix` | not in CI yet (#1365) |
 | Marlin preview image | `packaging/marlin/Containerfile` | CI `marlin-image` job (main) |
 
 All three stamp the version from the git tag, and every binary's
