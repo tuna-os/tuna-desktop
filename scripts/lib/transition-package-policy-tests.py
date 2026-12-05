@@ -211,7 +211,8 @@ Provides: roost
         work = self.root / 'release-builder'
         target = work / 'target/release'
         target.mkdir(parents=True)
-        for name in BINS:
+        # tuna-extensions (the Extensions window) comes with tuna-shell-gtk.
+        for name in (*BINS, 'tuna-extensions'):
             shutil.copyfile(self.elf, target / name)
         # The actual builder reads checked-in assets and cursor validation;
         # only its output, build fixtures and staging roots are disposable.
@@ -220,13 +221,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter'
+            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-shell-host -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-shell-host -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -465,7 +466,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
-        for name in BINS:
+        for name in (*BINS, 'tuna-extensions'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()

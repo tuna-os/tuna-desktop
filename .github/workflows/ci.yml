@@ -1345,7 +1345,7 @@ jobs:
         id: proof-binaries
         if: ${{ !cancelled() }}
         run: |
-          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames
+          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension
           cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
