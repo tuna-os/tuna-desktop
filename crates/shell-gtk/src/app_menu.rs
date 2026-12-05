@@ -364,7 +364,8 @@ impl AppMenus {
                     .find(|path| path.is_file())
                     .is_some_and(|path| is_flatpak_export(&path.to_string_lossy()))
             }),
-            appstream_handler: gio::AppInfo::default_for_uri_scheme("appstream").is_some(),
+            appstream_handler: store_pages_enabled()
+                && gio::AppInfo::default_for_uri_scheme("appstream").is_some(),
         }
     }
 
@@ -617,6 +618,17 @@ fn menu_content(
         }
     }
     (menu, first)
+}
+
+/// `org.tuna.shell.app-menu flatpak-store-pages`: Bazaar Companion's
+/// App Details and Uninstall for Flatpak apps (docs/extension-ports.md).
+/// Off by default, so the menu is GNOME 51's; an image such as Ohio turns
+/// it on for its Dakota heritage.
+fn store_pages_enabled() -> bool {
+    thread_local! {
+        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
+    }
+    SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("flatpak-store-pages")))
 }
 
 #[cfg(test)]
