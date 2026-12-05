@@ -1611,6 +1611,87 @@ window.tuna-window-menu .popup-separator-menu-item-separator {
   background-color: rgba(255, 255, 255, 0.1);
 }
 
+/* Tray (AppIndicator) menus: GNOME 51's popup menu (_popovers.scss) as
+   the AppIndicator extension builds it (dbusMenu.js). Flat 37px rows
+   (9px 12px padding, 6px spacing) with 12px corners, hovered or focused
+   at #535359; every row keeps the 16px ornament column
+   (.popup-ornamented-menu-item: 6px start padding) so labels line up,
+   submenu rows included; 1px separators in a 19px row; an open submenu
+   sits on #56565c with square inner corners. Without these rules the
+   rows fell back to libadwaita's raised buttons and the separators to
+   zero height (himachal, 2026-12-04). */
+popover.tuna-tray-menu .popup-menu-content {
+  min-width: 210px;
+}
+popover.tuna-tray-menu button.popup-menu-item {
+  min-height: 19px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: #ffffff;
+  font-weight: normal;
+  outline: none;
+  transition: background-color 100ms;
+}
+popover.tuna-tray-menu button.popup-menu-item.popup-ornamented-menu-item {
+  padding-left: 6px;
+}
+popover.tuna-tray-menu button.popup-menu-item:hover,
+popover.tuna-tray-menu button.popup-menu-item:focus {
+  background-color: #535359;
+}
+popover.tuna-tray-menu button.popup-menu-item:active {
+  background-color: #58585e;
+}
+popover.tuna-tray-menu button.popup-menu-item:disabled {
+  color: rgba(255, 255, 255, 0.5);
+  background: none;
+  filter: none;
+  opacity: 1;
+}
+popover.tuna-tray-menu button.popup-menu-item:disabled label {
+  color: rgba(255, 255, 255, 0.5);
+}
+popover.tuna-tray-menu .popup-menu-ornament,
+popover.tuna-tray-menu .popup-menu-icon,
+popover.tuna-tray-menu .popup-menu-arrow {
+  min-width: 16px;
+  min-height: 16px;
+  -gtk-icon-size: 16px;
+}
+popover.tuna-tray-menu .popup-separator-menu-item {
+  min-height: 19px;
+  padding: 0 12px;
+}
+popover.tuna-tray-menu .popup-separator-menu-item-separator {
+  min-height: 1px;
+  background-color: rgba(255, 255, 255, 0.1);
+}
+popover.tuna-tray-menu button.popup-submenu-menu-item.open {
+  background-color: #535359;
+  border-radius: 12px 12px 0 0;
+}
+popover.tuna-tray-menu .popup-sub-menu {
+  margin-bottom: 6px;
+  border-radius: 0 0 13px 13px;
+  background-color: #56565c;
+}
+popover.tuna-tray-menu .popup-sub-menu button.popup-menu-item {
+  border-radius: 0;
+}
+popover.tuna-tray-menu .popup-sub-menu button.popup-menu-item:hover,
+popover.tuna-tray-menu .popup-sub-menu button.popup-menu-item:focus {
+  background-color: #67676d;
+}
+popover.tuna-tray-menu .popup-sub-menu > button.popup-menu-item:last-child {
+  border-radius: 0 0 12px 12px;
+}
+popover.tuna-tray-menu .popup-sub-menu .popup-separator-menu-item {
+  margin-right: 2.5em;
+}
+
 /* GNOME 51's app menu (.app-menu, appMenu.js) in the shell's popup-menu
    style, as the window menu above: 37px items with 12px corners,
    focused or hovered at #535359, a heading as a labelled separator. */

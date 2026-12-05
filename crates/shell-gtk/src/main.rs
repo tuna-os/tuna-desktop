@@ -184,6 +184,7 @@ mod test_settings;
 mod thunderbolt;
 mod transient;
 mod tray;
+mod tray_switch;
 mod user_switch;
 mod wall_clock;
 mod weather;
@@ -2780,7 +2781,13 @@ fn build(app: &adw::Application) {
     // AppIndicator items sit right after the screen-recording indicator
     // (`addToStatusArea(id, icon, 1)` in the extension), ahead of GNOME's
     // screen-sharing indicator and the dwell-click chooser.
-    end.append(&tray_box);
+    // The tray shows only when turned on (org.tuna.shell.tray) or the
+    // user's own GNOME list enables AppIndicator; GNOME 51 has none. The
+    // watcher behind it runs either way.
+    let tray_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tray_slot.append(&tray_box);
+    tray_switch::bind(&tray_slot);
+    end.append(&tray_slot);
     end.append(&remote_access.sharing);
     end.append(&dwell_chooser.button);
     end.append(&input);

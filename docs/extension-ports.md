@@ -32,7 +32,7 @@ its port is written from a description of its behaviour alone.
 | GNOME extension (uuid) | Default | Licence | Tuna home | Settings carry-over | Tracking |
 |---|---|---|---|---|---|
 | Caffeine (`caffeine@patapon.info`) | on | GPL-2.0+ | Built-in: Quick Settings toggle and panel icon over `org.gnome.SessionManager.Inhibit` | `org.tuna.shell.caffeine`, same key names; one-time dconf import | [#1500](https://github.com/tuna-os/tuna-desktop/pull/1500) |
-| AppIndicator (`appindicatorsupport@rgcjonas.gmail.com`) | on | GPL-2.0+ | Built-in: the shell's StatusNotifier tray (`crates/shell-gtk/src/tray.rs`, ledger P-TR-01) | Nothing to carry: look-and-feel keys only | done; fixes in [#1496](https://github.com/tuna-os/tuna-desktop/pull/1496) (#1484, #1486) |
+| AppIndicator (`appindicatorsupport@rgcjonas.gmail.com`) | on | GPL-2.0+ | Built-in: the shell's StatusNotifier tray (`crates/shell-gtk/src/tray.rs`, ledger P-TR-01), off by default as in GNOME (`org.tuna.shell.tray enabled`) | Enabling the extension in the user's own GNOME list turns the tray on; look-and-feel keys are not carried | done; fixes in [#1496](https://github.com/tuna-os/tuna-desktop/pull/1496) (#1484, #1486) |
 | Bazaar Companion (`bazaar-integration@kolunmi.github.io`) | on | GPL-3.0+ | Built-in: the app menu's App Details and Uninstall | No settings | planned |
 | Blur my Shell (`blur-my-shell@aunetx`) | on | GPL-3.0 | Covered elsewhere: native blur (`org.tuna.shell.blur`, #1372) | Owned by the blur stream | other stream |
 | Dash to Dock (`dash-to-dock@micxgx.gmail.com`) | on | GPL-2.0 | Covered elsewhere: native dock | Owned by the dock stream | other stream |
@@ -140,10 +140,22 @@ With `restore-state` the inhibitor is taken again at shell start. Done in
 Hidden devices leave the Sound Output and Input menus; the active device
 stays reachable. Renamed devices show their custom name. Done in #1499.
 
-### AppIndicator (built-in, done)
+### AppIndicator (built-in)
 
 Tuna's tray follows the AppIndicator extension (ledger P-TR-01). Early
 registration and menu rendering fixes are in #1496.
+
+Stock GNOME 51 has no tray, so Tuna's is off by default. Either of these
+shows it:
+
+- `org.tuna.shell.tray enabled`, which Ohio sets as part of Dakota's
+  defaults.
+- The AppIndicator extension in the user's own GNOME
+  `enabled-extensions`. A user who had it on under GNOME keeps the tray.
+
+The StatusNotifier watcher runs either way, so items registered while
+the tray is hidden appear as soon as it is turned on
+(`crates/shell-gtk/src/tray_switch.rs`, proof G-TRAY-OFF).
 
 ### Fuzzy Application Search (built-in)
 

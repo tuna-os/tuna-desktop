@@ -153,6 +153,10 @@ package() {
         "$pkgdir/usr/lib/systemd/user/tuna-initial-setup.service"
     install -Dm0644 "$root/share/initial-setup/gnome-initial-setup.conf" \
         "$pkgdir/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf"
+    # The early tray watcher (P-TR-01): items started before the shell
+    # activate org.kde.StatusNotifierWatcher; the shell adopts them.
+    install -Dm0644 "$root/share/dbus-1/services/org.kde.StatusNotifierWatcher.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.kde.StatusNotifierWatcher.service"
     install -Dm0644 "$root/share/xdg-desktop-portal/portals/tuna.portal" \
         "$pkgdir/usr/share/xdg-desktop-portal/portals/tuna.portal"
     install -Dm0644 "$root/packaging/marlin/tuna-portals.conf" \
