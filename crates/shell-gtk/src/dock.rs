@@ -817,6 +817,16 @@ pub fn mark_running(
     }
 }
 
+/// The least opacity the dock is drawn at while fading: GTK attaches no
+/// new buffer to a window that draws nothing at all.
+const FADE_FLOOR: f64 = 0.02;
+
+/// Ease-out-quad, Clutter's `EASE_OUT_QUAD`.
+pub fn fade_curve(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * (2.0 - t)
+}
+
 /// Whether an item's app menu is open under `widget` (app_menu.rs marks
 /// its tile `menu-open`).
 fn menu_open(widget: &gtk::Widget) -> bool {
@@ -873,6 +883,8 @@ pub struct Dock {
     /// these do not count as focused (a click on the app raises it again
     /// rather than minimizing it twice).
     minimized: RefCell<Vec<u64>>,
+    /// The fade in flight: a newer one stops an older one.
+    fade_generation: Rc<Cell<u64>>,
 }
 
 impl Dock {
@@ -909,6 +921,7 @@ impl Dock {
             place_watch: RefCell::new(None),
             on_places: RefCell::new(None),
             minimized: RefCell::default(),
+            fade_generation: Rc::default(),
         });
         dock.prefs
             .set(Prefs::read(dock.settings.as_ref(), dock.shell.as_ref()));
@@ -1233,23 +1246,100 @@ impl Dock {
 
     fn apply(&self, shown: bool) {
         self.shown.set(Some(shown));
+        let animate = !self.overview.get();
         if shown {
-            self.window.present();
+            let was_visible = self.window.is_visible();
             self.edge.set_visible(false);
             self.on_edge.set(false);
+            if !was_visible {
+                // GTK attaches no buffer to a window that draws nothing:
+                // fade in from barely there.
+                self.set_opacity(FADE_FLOOR);
+            }
+            self.window.present();
+            self.fade(true, animate, |_| {});
         } else {
             let size = (self.window.width(), self.window.height());
             if size.0 > 0 && size.1 > 0 {
                 self.last_size.set(size);
             }
-            self.window.set_visible(false);
             self.on_dock.set(false);
-            self.sync_edge();
+            // Unmapped once faded out, unless it was shown again meanwhile.
+            self.fade(false, animate, |dock| {
+                if dock.shown.get() == Some(false) {
+                    dock.window.set_visible(false);
+                    dock.set_opacity(1.0);
+                    dock.sync_edge();
+                }
+            });
         }
         eprintln!(
             "tuna-shell-gtk: dock {}",
             if shown { "shown" } else { "hidden" }
         );
+    }
+
+    fn set_opacity(&self, opacity: f64) {
+        if let Some(content) = self.window.child() {
+            content.set_opacity(opacity);
+        }
+    }
+
+    /// Fade the dock in or out over `animation-time`, ease-out-quad
+    /// (Dash to Dock animates over it), from the opacity drawn now; at
+    /// once with animations off or `animate` false. A fade, so reduced
+    /// motion keeps it. `done` runs when it lands.
+    fn fade(&self, shown: bool, animate: bool, done: impl FnOnce(&Self) + 'static) {
+        let generation = self.fade_generation.get() + 1;
+        self.fade_generation.set(generation);
+        let to = if shown { 1.0 } else { 0.0 };
+        let from = self.window.child().map_or(to, |c| c.opacity());
+        let policy = crate::motion::current();
+        let ms = if animate && policy.allows_fades() {
+            f64::from(self.prefs.get().animation_ms) * f64::from(policy.slowdown_milli) / 1000.0
+        } else {
+            0.0
+        };
+        let what = if shown { "show" } else { "hide" };
+        trace(format_args!(
+            "fade {what} start from={from:.2} ms={}",
+            ms.round()
+        ));
+        if ms <= 0.0 || (from - to).abs() < 1e-3 {
+            self.set_opacity(if shown { 1.0 } else { from.max(FADE_FLOOR) });
+            trace(format_args!("fade {what} settle"));
+            done(self);
+            return;
+        }
+        let weak = self.me.clone();
+        let current = self.fade_generation.clone();
+        let start = Cell::new(None::<i64>);
+        let done = RefCell::new(Some(done));
+        self.window.add_tick_callback(move |_, _| {
+            if current.get() != generation {
+                return gtk::glib::ControlFlow::Break;
+            }
+            let Some(dock) = weak.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            // Wall time: the frame clock's time holds still between
+            // presented frames.
+            let now = gtk::glib::monotonic_time();
+            let begun = start.get().unwrap_or(now);
+            start.set(Some(begun));
+            let t = ((now - begun) as f64 / 1000.0 / ms).clamp(0.0, 1.0);
+            let opacity = (from + (to - from) * fade_curve(t)).max(FADE_FLOOR);
+            dock.set_opacity(opacity);
+            if t < 1.0 {
+                trace(format_args!("fade {what} frame opacity={opacity:.2}"));
+                return gtk::glib::ControlFlow::Continue;
+            }
+            trace(format_args!("fade {what} settle"));
+            if let Some(done) = done.borrow_mut().take() {
+                done(&dock);
+            }
+            gtk::glib::ControlFlow::Break
+        });
     }
 
     /// Map the edge strip of a hidden dock where the edge reveals it, as
@@ -1581,6 +1671,14 @@ mod tests {
             surface_origin(monitor, (400, 80), Position::Top, false),
             (2360, 32)
         );
+    }
+
+    #[test]
+    fn the_fade_eases_out_quad() {
+        assert_eq!(fade_curve(0.0), 0.0);
+        assert_eq!(fade_curve(0.5), 0.75);
+        assert_eq!(fade_curve(1.0), 1.0);
+        assert_eq!(fade_curve(3.0), 1.0);
     }
 
     #[test]

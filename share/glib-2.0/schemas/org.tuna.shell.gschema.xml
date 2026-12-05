@@ -166,7 +166,7 @@
     <key name="animation-time" type="d">
       <default>0.2</default>
       <summary>Seconds the dock takes to slide in or out</summary>
-      <description>Not read yet: Tuna shows and hides the dock at once.</description>
+      <description>Tuna fades the dock in and out over it.</description>
     </key>
     <key name="extend-height" type="b">
       <default>false</default>

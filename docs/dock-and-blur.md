@@ -62,7 +62,7 @@ Every key applies live.
 | `autohide` | A hidden dock shows when the pointer rests on its screen edge for `show-delay`, and hides `hide-delay` after the pointer leaves it. With intellihide off, the dock is hidden whenever it is not revealed |
 | `autohide-in-fullscreen` | Off (default): no dock over a fullscreen window. On: the edge reveals it there |
 | `show-delay`, `hide-delay` | Honoured, in seconds |
-| `animation-time` | Not read yet: the dock shows and hides at once, without Dash to Dock's slide |
+| `animation-time` | The dock fades in and out over it, ease-out-quad (Dash to Dock slides as it fades; Tuna fades only). Animations off make it instant; reduced motion keeps the fade; the slow-down factor stretches it |
 | `require-pressure-to-show`, `pressure-threshold` | Not read yet: the edge reveals the dock after `show-delay` without pointer-barrier pressure |
 | `extend-height` | Panel mode: the dock spans its whole edge (below the top bar on a side), square, icons from the start |
 | `height-fraction` | The longest a dock that is not extended may be, as a fraction of its edge |
@@ -114,7 +114,8 @@ focused window marked active until another takes the focus.
 "Dash to Dock dock"; frames in `gtk-shell-artifacts/dock/dock-*.png`):
 G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT,
 G-DOCK-POSITION, G-DOCK-ICON-SIZE, G-DOCK-CLICK, G-DOCK-SCROLL,
-G-DOCK-INDICATOR, G-DOCK-PLACES (`scripts/lib/tuna-dock-proof.sh`).
+G-DOCK-INDICATOR, G-DOCK-PLACES, G-DOCK-ANIMATION
+(`scripts/lib/tuna-dock-proof.sh`).
 
 ## Blur
 
