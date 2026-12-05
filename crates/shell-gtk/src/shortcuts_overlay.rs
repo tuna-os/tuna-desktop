@@ -1244,7 +1244,10 @@ impl ShortcutsOverlay {
                     list
                 }
             };
-            let row = adw::ActionRow::builder().title(&entry.title).build();
+            // Titles are markup: custom shortcut names may hold `&` or `<`.
+            let row = adw::ActionRow::builder()
+                .title(gtk::glib::markup_escape_text(&entry.title).as_str())
+                .build();
             row.add_css_class("tuna-shortcut-row");
             if entry.scroll_mode {
                 let tag = gtk::Label::new(Some("Scroll mode"));
