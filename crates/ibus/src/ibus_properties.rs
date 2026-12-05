@@ -348,7 +348,7 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ibus::text_variant;
+    use crate::text_variant;
     use glib::variant::ToVariant;
 
     fn wire_list(items: Vec<glib::Variant>) -> glib::Variant {

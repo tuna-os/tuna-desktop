@@ -123,6 +123,15 @@ forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@wire", "@media", "@kms"
 reason = """GDM's private D-Bus channel through GIO, as libgdm speaks it, shared by the greeter and
 the lock screen; it knows nothing of the display server, the toolkit or the control protocol."""
 
+[[rule]]
+name = "ibus-wire"
+crates = ["tuna-ibus"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """IBus's GVariant wire values, bus discovery and engine property model, shared by the input
+bridge and the GTK shell's panel (#751); it links GIO for the wire types and no display server,
+toolkit, shell or control protocol, so neither consumer reaches IBus through the legacy shell
+host."""
+
 # --- Decoders ----------------------------------------------------------------
 
 [[rule]]
@@ -181,7 +190,7 @@ control channel to the compositor."""
 [[rule]]
 name = "processes-are-leaves"
 crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
-          "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-wallpaper",
+          "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames"]
 forbid = ["@processes"]
