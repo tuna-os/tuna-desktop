@@ -1,0 +1,234 @@
+"""press() control matching in the data leg: a GtkMenuButton and the toggle
+button inside it share one name and resolve to the inner toggle, the one with
+an accessible action; genuinely distinct duplicates still fail.
+Helper-validator controls only.
+"""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
+import core_apps_data
+
+
+def node(name, role, path):
+    return {'name': name, 'role': role, 'path': list(path), 'showing': True, 'sensitive': True}
+
+
+class Desktop:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.pressed = []
+
+    def tree(self, actor):
+        return {'nodes': self.nodes}
+
+    def press(self, actor, name, role=None):
+        self.pressed.append((name, role))
+        return {'pressed': name}
+
+
+class MenuButtonProxy(unittest.TestCase):
+    def test_menu_button_and_its_toggle_press_the_toggle(self):
+        # Text Editor's header bar (runs 46166901130, 46173659269).
+        desktop = Desktop([node('Main Menu', 'button', [0, 2, 0, 1]),
+                           node('Main Menu', 'toggle button', [0, 2, 0, 1, 0])])
+        core_apps_data.press(desktop, {'id': 'org.gnome.TextEditor'}, 'Main Menu')
+        self.assertEqual(desktop.pressed, [('Main Menu', 'toggle button')])
+
+    def test_distinct_duplicates_still_fail(self):
+        desktop = Desktop([node('Main Menu', 'button', [0, 1]),
+                           node('Main Menu', 'button', [0, 2])])
+        with self.assertRaisesRegex(RuntimeError, 'not unique: 2'):
+            core_apps_data.press(desktop, {'id': 'org.gnome.TextEditor'}, 'Main Menu')
+        self.assertEqual(desktop.pressed, [])
+
+    def test_plain_lookups_keep_requiring_one_match(self):
+        tree = {'nodes': [node('Main Menu', 'button', [0, 1]),
+                          node('Main Menu', 'toggle button', [0, 1, 0])]}
+        with self.assertRaisesRegex(RuntimeError, 'not unique: 2'):
+            core_apps_data.unique(tree, lambda n: n['name'] == 'Main Menu', 'control Main Menu')
+
+
+class DialogTabFocus(unittest.TestCase):
+    """Run 46182010858: Display Line Numbers sat below the Preferences viewport."""
+
+    STOPS = [[0, 0, 1, 0], [0, 0, 1, 1], [0, 0, 1, 2, 0]]
+
+    def rig(self, dialog=True, lag=0):
+        desktop = Desktop([])
+        state = {'at': 0, 'shown': 0, 'pending': 0, 'keys': []}
+        names = ['Close', 'Font', 'Display Line Numbers']
+
+        def tree(actor):
+            # A lagging read still shows focus where it was before the Tab.
+            if state['pending']:
+                state['pending'] -= 1
+            else:
+                state['shown'] = state['at']
+            nodes = [dict(node('Text Editor', 'frame', [0]), focused=False)]
+            if dialog:
+                nodes.append(dict(node('Preferences', 'dialog', [0, 0, 1]), focused=False))
+                for index, (path, name) in enumerate(zip(self.STOPS, names)):
+                    nodes.append(dict(node(name, 'switch' if index == 2 else 'button', path),
+                                      focused=index == state['shown']))
+            else:
+                nodes.append(dict(node('Document', 'text', [0, 1]), focused=True))
+            return {'nodes': nodes}
+
+        def keys(*chord):
+            state['keys'].append(chord)
+            state['at'] = (state['at'] + 1) % len(self.STOPS)
+            state['pending'] = lag
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(12):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError(label)
+        desktop.tree, desktop.keys, desktop.await_state = tree, keys, await_state
+        return desktop, state
+
+    def focus(self, desktop):
+        return core_apps_data.focus_in_dialog(
+            desktop, {'id': 'org.gnome.TextEditor'}, 'Preferences', 'line-numbers',
+            lambda n: n['name'] == 'Display Line Numbers' and n['role'] == 'switch')
+
+    def test_tabs_until_the_row_has_focus(self):
+        desktop, state = self.rig()
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_a_lagging_read_never_skips_a_stop(self):
+        desktop, state = self.rig(lag=2)
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_no_tab_reaches_the_window_without_the_dialog(self):
+        desktop, state = self.rig(dialog=False)
+        with self.assertRaises(TimeoutError):
+            self.focus(desktop)
+        self.assertEqual(state['keys'], [])
+
+
+class CalendarDeleteAbort(unittest.TestCase):
+    """Run 46309595052: Calendar 51 aborted 5 s after Delete, on its focus g_assert."""
+
+    MESSAGE = ('GcalMonthViewRow:ERROR:../gnome-calendar/src/gui/views/gcal-month-view-row.c:1459:'
+               + core_apps_data.CALENDAR_DELETE_ABORT)
+
+    def run_after_delete(self, record):
+        calls = []
+        class Fake:
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == 'departed':
+                    return {'original_process_departed': True}
+                return {'ready': True, 'record': record}
+            def start(self, app_id, search_name):
+                calls.append(('start', app_id))
+                return {'id': app_id, 'pid': 2}
+        actor, evidence = core_apps_data._calendar_after_delete(Fake(), {'pid': 1}, 'calendar-local')
+        return actor, evidence, calls
+
+    def record(self, **changes):
+        value = {'exe': '/usr/bin/gnome-calendar', 'signal': 6, 'app_messages': ['**', self.MESSAGE],
+                 'coredump_message': '#5 0x55 gcal_month_view_row_focus_underlying_cell (gnome-calendar + 0x5a2d2)'}
+        value.update(changes)
+        return value
+
+    def test_the_focus_abort_starts_a_fresh_calendar(self):
+        actor, evidence, calls = self.run_after_delete(self.record())
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(calls, ['departed', 'abort-record', ('start', 'org.gnome.Calendar')])
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_any_other_departure_fails(self):
+        for changes in ({'signal': 11}, {'app_messages': ['Bail out! something else']},
+                        {'exe': '/usr/bin/gnome-contacts'}):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                self.run_after_delete(self.record(**changes))
+
+    def test_empty_coredump_still_matches(self):
+        # This image's journal carries no coredump backtraces (empty
+        # coredump_message on real runs): the crashing process's own
+        # stderr assertion plus exe and SIGABRT is the whole signature.
+        actor, evidence, calls = self.run_after_delete(self.record(coredump_message=''))
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_a_calendar_that_stays_fails(self):
+        class Alive:
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+            def guest(self, domain, operation, **arguments):
+                return {'original_process_departed': False}
+        with self.assertRaises(TimeoutError):
+            core_apps_data._calendar_after_delete(Alive(), {'pid': 1}, 'calendar-local')
+
+
+class CalendarMonitorAbort(unittest.TestCase):
+    """Run 46384884068: Calendar 51 aborted on its first search after launch."""
+
+    MESSAGE = ('GcalCalendarMonitor:ERROR:../gnome-calendar/src/core/gcal-calendar-monitor.c:898:'
+               + core_apps_data.CALENDAR_MONITOR_ABORT)
+
+    def run_after_monitor_abort(self, record):
+        calls = []
+        class Fake:
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == 'departed':
+                    return {'original_process_departed': True}
+                return {'ready': True, 'record': record}
+            def start(self, app_id, search_name):
+                calls.append(('start', app_id))
+                return {'id': app_id, 'pid': 2}
+        actor, evidence = core_apps_data._calendar_after_monitor_abort(Fake(), {'pid': 1}, 'calendar-local')
+        return actor, evidence, calls
+
+    def record(self, **changes):
+        value = {'exe': '/usr/bin/gnome-calendar', 'signal': 6, 'app_messages': ['**', self.MESSAGE],
+                 'coredump_message': '#5 0x55 gcal_calendar_monitor_set_range (gnome-calendar + 0x7547c)'}
+        value.update(changes)
+        return value
+
+    def test_the_monitor_abort_starts_a_fresh_calendar(self):
+        actor, evidence, calls = self.run_after_monitor_abort(self.record())
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(calls, ['departed', 'abort-record', ('start', 'org.gnome.Calendar')])
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_any_other_departure_fails(self):
+        for changes in ({'signal': 11}, {'app_messages': ['Bail out! something else']},
+                        {'exe': '/usr/bin/gnome-contacts'},
+                        {'app_messages': ['**', CalendarDeleteAbort.MESSAGE]}):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                self.run_after_monitor_abort(self.record(**changes))
+
+    def test_a_calendar_that_stays_fails(self):
+        class Alive:
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+            def guest(self, domain, operation, **arguments):
+                return {'original_process_departed': False}
+        with self.assertRaises(TimeoutError):
+            core_apps_data._calendar_after_monitor_abort(Alive(), {'pid': 1}, 'calendar-local')
+
+
+if __name__ == '__main__':
+    unittest.main()
