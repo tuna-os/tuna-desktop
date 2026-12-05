@@ -636,6 +636,48 @@ impl overview::OverviewActions for ShellActions {
             }
         }
     }
+
+    fn focused_window(&self) -> Option<u64> {
+        let shell = self.0.borrow();
+        let control = shell.control.as_ref()?;
+        control
+            .model()
+            .windows()
+            .iter()
+            .find(|w| w.active)
+            .map(|w| w.id)
+    }
+
+    fn mru(&self) -> Vec<u64> {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .map(|c| c.model().mru_order().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn minimize_window(&self, id: u64) {
+        if let Some(control) = self.0.borrow_mut().control.as_mut() {
+            let _ = control.window_action(id, tuna_shell_control::WindowAction::Minimize);
+        }
+    }
+
+    fn switch_workspace(&self, step: i32) {
+        let mut shell = self.0.borrow_mut();
+        let Some(control) = shell.control.as_mut() else {
+            return;
+        };
+        let workspaces = control.model().workspaces().to_vec();
+        let active = control.model().active_workspace();
+        let Some(at) = workspaces.iter().position(|w| *w == active) else {
+            return;
+        };
+        let to = at as i64 + i64::from(step);
+        if let Some(target) = usize::try_from(to).ok().and_then(|to| workspaces.get(to)) {
+            let _ = control.focus_workspace(*target);
+        }
+    }
 }
 
 /// org.gnome.Shell's methods, routed to the OSD and the overview.

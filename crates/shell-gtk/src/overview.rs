@@ -62,6 +62,18 @@ pub trait OverviewActions {
     fn window_title(&self, id: u64) -> String;
     /// Ask a window to close (the app menu's Quit closes each).
     fn close_window(&self, id: u64);
+    /// The focused window (Dash to Dock's click actions).
+    fn focused_window(&self) -> Option<u64> {
+        None
+    }
+    /// Window ids, most recently used first.
+    fn mru(&self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// Minimize a window (Dash to Dock's minimize actions).
+    fn minimize_window(&self, _id: u64) {}
+    /// Switch `step` workspaces down (positive) or up.
+    fn switch_workspace(&self, _step: i32) {}
 }
 
 /// What activating an app does: gnome-shell 51's `AppIcon.activate`
@@ -286,6 +298,8 @@ struct DashWant {
     icon: Option<String>,
     entry: Option<AppEntry>,
     windows: Vec<u64>,
+    /// A place (Dash to Dock's trash or a mount) the item opens.
+    uri: Option<String>,
 }
 
 /// The dash's drag and drop, traced for the proof (`TUNA_DASH_TRACE`).
@@ -319,6 +333,8 @@ struct DashDnd {
     /// The dash runs down a side of the screen (a left or right dock):
     /// drops place along its height.
     vertical: Cell<bool>,
+    /// Show Apps leads the dash (Dash to Dock's `show-apps-at-top`).
+    apps_first: Cell<bool>,
 }
 
 /// What a drag over the dash would do.
@@ -351,6 +367,7 @@ impl DashDnd {
             show_apps: RefCell::new(None),
             after_drag: RefCell::new(Vec::new()),
             vertical: Cell::new(false),
+            apps_first: Cell::new(false),
         })
     }
 
@@ -440,8 +457,16 @@ impl DashDnd {
         if self.separator.parent().is_some() {
             width -= length(self.separator.upcast_ref());
         }
+        // Items start after Show Apps when it leads.
+        let lead = if self.apps_first.get() {
+            show_apps
+                .as_ref()
+                .map_or(0.0, |(item, _)| length(item.upcast_ref()))
+        } else {
+            0.0
+        };
         let slot = crate::app_favorites::placeholder_slot(
-            if vertical { y } else { x },
+            if vertical { y } else { x } - lead,
             width,
             items.len(),
             favorites.len(),
@@ -655,6 +680,127 @@ fn dash_drag_source(button: &gtk::Button, image: &gtk::Image, app_id: String, dn
         source.connect_drag_end(move |_, _, _| dnd.end());
     }
     button.add_controller(source);
+}
+
+/// The windows a dash item stands for, most recently used first: its
+/// app's, or the one window of a window-backed item.
+fn item_windows(
+    actions: &dyn OverviewActions,
+    entry: Option<&Rc<RefCell<AppEntry>>>,
+    window: Option<u64>,
+) -> Vec<u64> {
+    let mut windows: Vec<u64> = match entry {
+        Some(entry) => {
+            let app_id = entry.borrow().app_id.clone();
+            let app_id = app_id
+                .strip_suffix(".desktop")
+                .unwrap_or(&app_id)
+                .to_owned();
+            actions
+                .running()
+                .into_iter()
+                .filter(|(_, app)| !app_id.is_empty() && app.as_deref() == Some(app_id.as_str()))
+                .map(|(id, _)| id)
+                .collect()
+        }
+        None => window.into_iter().collect(),
+    };
+    let mru = actions.mru();
+    windows.sort_by_key(|id| mru.iter().position(|m| m == id).unwrap_or(usize::MAX));
+    windows
+}
+
+/// Dash to Dock's click and scroll actions on a dock item: in capture,
+/// before GNOME's activation, which runs whenever the action plans it
+/// ([`crate::dock::Plan::Default`]) or the dock is off.
+fn dock_actions(
+    button: &gtk::Button,
+    dock: &Rc<crate::dock::Dock>,
+    actions: &Rc<dyn OverviewActions>,
+    entry: Option<Rc<RefCell<AppEntry>>>,
+    window: Option<u64>,
+) {
+    use crate::dock::Plan;
+    let click = gtk::GestureClick::new();
+    click.set_button(0);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let (dock, actions, entry) = (dock.clone(), actions.clone(), entry.clone());
+        let tile = button.downgrade();
+        click.connect_released(move |gesture, _, x, y| {
+            let prefs = dock.prefs();
+            if !prefs.enabled {
+                return;
+            }
+            let Some(tile) = tile.upgrade() else { return };
+            if !tile.contains(x, y) {
+                return;
+            }
+            let shift = gesture
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::SHIFT_MASK);
+            let action = match (gesture.current_button(), shift) {
+                (gtk::gdk::BUTTON_PRIMARY, false) => prefs.click_action,
+                (gtk::gdk::BUTTON_PRIMARY, true) => prefs.shift_click_action,
+                (gtk::gdk::BUTTON_MIDDLE, false) => prefs.middle_click_action,
+                (gtk::gdk::BUTTON_MIDDLE, true) => prefs.shift_middle_click_action,
+                _ => return,
+            };
+            let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+            let plan =
+                crate::dock::plan_click(action, &windows, dock.focused(actions.focused_window()));
+            crate::dock::trace(format_args!(
+                "click {action:?} windows={windows:?} -> {plan:?}"
+            ));
+            match plan {
+                Plan::Default => return,
+                Plan::Launch => {
+                    let Some(entry) = entry.as_ref().map(|entry| entry.borrow().clone()) else {
+                        return;
+                    };
+                    actions.launch_started(&entry.app_id);
+                    if let Err(e) = tuna_shell_host::apps::launch(&entry) {
+                        eprintln!("tuna-shell-gtk: launch {}: {e}", entry.app_id);
+                    }
+                    actions.close_overview();
+                }
+                Plan::Activate(id) => {
+                    dock.note_minimized(&windows, false);
+                    actions.activate_window(id);
+                    actions.close_overview();
+                }
+                Plan::Minimize(ids) => {
+                    dock.note_minimized(&ids, true);
+                    ids.into_iter().for_each(|id| actions.minimize_window(id));
+                }
+                Plan::Close(ids) => ids.into_iter().for_each(|id| actions.close_window(id)),
+                Plan::Overview => actions.open_overview(),
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        });
+    }
+    button.add_controller(click);
+    let scroll = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    let (dock, actions) = (dock.clone(), actions.clone());
+    scroll.connect_scroll(move |_, _, dy| {
+        let prefs = dock.prefs();
+        if !prefs.enabled || prefs.scroll_action != crate::dock::ScrollAction::CycleWindows {
+            return glib::Propagation::Proceed;
+        }
+        let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+        let focused = dock.focused(actions.focused_window());
+        match crate::dock::plan_scroll(prefs.scroll_action, &windows, focused, dy) {
+            crate::dock::ScrollPlan::Activate(id) => {
+                dock.note_minimized(&windows, false);
+                actions.activate_window(id);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    button.add_controller(scroll);
 }
 
 fn app_button(entry: &AppEntry, icon_size: i32, with_label: bool) -> gtk::Button {
@@ -1145,6 +1291,21 @@ impl OverviewUi {
                     }
                 });
             }));
+        }
+        // Its places (trash, mounts) and workspace scrolling.
+        {
+            let weak = Rc::downgrade(&ui);
+            ui.borrow().dock.on_places(Rc::new(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let shown = ui.borrow().open || ui.borrow().dock.active();
+                if shown {
+                    Self::rebuild_dash(&ui, true);
+                }
+            }));
+            let actions = ui.borrow().actions.clone();
+            ui.borrow()
+                .dock
+                .on_workspace_scroll(Rc::new(move |step| actions.switch_workspace(step)));
         }
         Self::relayout_dock(&ui);
         ui
@@ -1753,6 +1914,7 @@ impl OverviewUi {
                 icon: entry.icon.clone(),
                 windows: windows_of(&entry),
                 entry: Some(entry),
+                uri: None,
             })
             .chain(orphans.into_iter().map(|(window, name)| {
                 DashWant {
@@ -1764,8 +1926,26 @@ impl OverviewUi {
                     name,
                     entry: None,
                     windows: vec![window],
+                    uri: None,
                 }
             }))
+            // Dash to Dock's trash and mounted volumes, after the apps.
+            .chain(
+                if dock.enabled {
+                    crate::dock::places(dock)
+                } else {
+                    Vec::new()
+                }
+                .into_iter()
+                .map(|place| DashWant {
+                    key: place.key,
+                    name: place.name,
+                    icon: place.icon,
+                    entry: None,
+                    windows: Vec::new(),
+                    uri: Some(place.uri),
+                }),
+            )
             .collect();
         drop(apps);
         let show_apps = Self::show_apps_item(ui, &mut me);
@@ -1883,6 +2063,12 @@ impl OverviewUi {
                 }
             }
             let running = !want.windows.is_empty();
+            crate::dock::mark_running(
+                &slot.dot,
+                &want.key,
+                dock.enabled.then_some((dock.indicator, dock.position)),
+                want.windows.len(),
+            );
             slot.dot.set_visible(running);
             if running {
                 slot.button.add_css_class("running");
@@ -1906,7 +2092,14 @@ impl OverviewUi {
             order.push(slot.item.clone().upcast());
             slots.push(slot);
         }
-        order.push(show_apps.upcast());
+        if dock.enabled && dock.show_apps_at_top {
+            order.insert(0, show_apps.upcast());
+        } else {
+            order.push(show_apps.upcast());
+        }
+        me.dash_dnd
+            .apps_first
+            .set(dock.enabled && dock.show_apps_at_top);
         let row = me.dash_row.clone();
         let mut previous: Option<gtk::Widget> = None;
         for widget in &order {
@@ -1958,6 +2151,23 @@ impl OverviewUi {
         let (button, image, dot) = dash_tile(&want.name, want.icon.as_deref());
         let item = crate::dash_motion::DashItem::new(&want.key, &button, &want.name);
         me.dash_labels.hook(&item, &button);
+        // A place opens in its handler (the file manager); it has no app
+        // menu and is never pinned.
+        if let Some(uri) = want.uri.clone() {
+            let actions = me.actions.clone();
+            button.connect_clicked(move |_| {
+                crate::dock::open_place(&uri);
+                actions.close_overview();
+            });
+            return DashSlot {
+                item,
+                button,
+                image,
+                dot,
+                entry: None,
+                windows: Vec::new(),
+            };
+        }
         let entry = want.entry.clone().map(|entry| Rc::new(RefCell::new(entry)));
         match (&entry, want.windows.first()) {
             // DashIcon inherits AppIcon.activate (dash.js:22).
@@ -1998,6 +2208,7 @@ impl OverviewUi {
         if let Some(entry) = &entry {
             dash_drag_source(&button, &image, entry.borrow().app_id.clone(), &me.dash_dnd);
         }
+        dock_actions(&button, &me.dock, &me.actions, entry.clone(), window);
         DashSlot {
             item,
             button,

@@ -70,7 +70,8 @@
 #   --grid-cancel-only --grid-cancel-admission FILE is an exact CI comparison slice.
 #   --expect-grid-cancel-old-negative is permitted only in that admitted slice.
 #   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
-#   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT,
+#   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-CLICK,
+#   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-PLACES,
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.

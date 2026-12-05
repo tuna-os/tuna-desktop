@@ -135,6 +135,206 @@ impl IntellihideMode {
     }
 }
 
+/// Dash to Dock's `click-action` (and the shift and middle variants):
+/// what a press on a running app's icon does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClickAction {
+    /// "Raise window": GNOME's own activation.
+    Skip,
+    Minimize,
+    Launch,
+    #[default]
+    CycleWindows,
+    MinimizeOrOverview,
+    /// Tuna has no window-preview menu: the previews actions cycle the
+    /// app's windows where Dash to Dock would show them.
+    Previews,
+    MinimizeOrPreviews,
+    FocusOrPreviews,
+    /// Tuna's overview stands in for Dash to Dock's app spread.
+    FocusOrAppSpread,
+    FocusMinimizeOrPreviews,
+    FocusMinimizeOrAppSpread,
+    Quit,
+}
+
+impl ClickAction {
+    fn from_nick(nick: &str) -> Option<Self> {
+        Some(match nick {
+            "skip" => Self::Skip,
+            "minimize" => Self::Minimize,
+            "launch" => Self::Launch,
+            "cycle-windows" => Self::CycleWindows,
+            "minimize-or-overview" => Self::MinimizeOrOverview,
+            "previews" => Self::Previews,
+            "minimize-or-previews" => Self::MinimizeOrPreviews,
+            "focus-or-previews" => Self::FocusOrPreviews,
+            "focus-or-appspread" => Self::FocusOrAppSpread,
+            "focus-minimize-or-previews" => Self::FocusMinimizeOrPreviews,
+            "focus-minimize-or-appspread" => Self::FocusMinimizeOrAppSpread,
+            "quit" => Self::Quit,
+            _ => return None,
+        })
+    }
+}
+
+/// Dash to Dock's `scroll-action`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollAction {
+    #[default]
+    DoNothing,
+    CycleWindows,
+    SwitchWorkspace,
+}
+
+impl ScrollAction {
+    fn from_nick(nick: &str) -> Self {
+        match nick {
+            "cycle-windows" => Self::CycleWindows,
+            "switch-workspace" => Self::SwitchWorkspace,
+            _ => Self::DoNothing,
+        }
+    }
+}
+
+/// Dash to Dock's `running-indicator-style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndicatorStyle {
+    /// GNOME's one dot.
+    #[default]
+    Default,
+    /// One mark per window, up to four: dots, squares or dashes.
+    Dots,
+    Squares,
+    Dashes,
+    /// One bar along the icon's edge, split per window.
+    Segmented,
+    /// One bar along the icon's edge.
+    Solid,
+}
+
+impl IndicatorStyle {
+    /// Dash to Dock's nicks; CILIORA, METRO and BINARY draw as DOTS, and
+    /// DOT as GNOME's one dot.
+    fn from_nick(nick: &str) -> Self {
+        match nick {
+            "DOTS" | "CILIORA" | "METRO" | "BINARY" => Self::Dots,
+            "SQUARES" => Self::Squares,
+            "DASHES" => Self::Dashes,
+            "SEGMENTED" => Self::Segmented,
+            "SOLID" => Self::Solid,
+            _ => Self::Default,
+        }
+    }
+
+    /// The CSS class of its marks, and how many a running app with
+    /// `windows` windows shows.
+    pub fn marks(self, windows: usize) -> (&'static str, usize) {
+        let shown = windows.clamp(1, 4);
+        match self {
+            Self::Default => ("dock-mark-dot", 1),
+            Self::Dots => ("dock-mark-dot", shown),
+            Self::Squares => ("dock-mark-square", shown),
+            Self::Dashes => ("dock-mark-dash", shown),
+            Self::Segmented => ("dock-mark-segment", shown),
+            Self::Solid => ("dock-mark-solid", 1),
+        }
+    }
+}
+
+/// What a press on a dock icon does, for its app's windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// GNOME's activation (launch a stopped app, raise a running one).
+    Default,
+    /// A new instance.
+    Launch,
+    /// Focus this window.
+    Activate(u64),
+    /// Minimize these windows.
+    Minimize(Vec<u64>),
+    /// Close these windows (Quit).
+    Close(Vec<u64>),
+    /// Open the overview (Dash to Dock's app spread).
+    Overview,
+}
+
+/// The window after `focused` among `windows` in creation order,
+/// wrapping (`backward`: before it). Dash to Dock cycles in a stable
+/// order, not in focus order, so repeated presses visit every window.
+pub fn cycle(windows: &[u64], focused: Option<u64>, backward: bool) -> Option<u64> {
+    let mut sorted = windows.to_vec();
+    sorted.sort_unstable();
+    let at = focused.and_then(|f| sorted.iter().position(|w| *w == f));
+    let n = sorted.len();
+    match at {
+        _ if n == 0 => None,
+        None => sorted.first().copied(),
+        Some(at) if backward => Some(sorted[(at + n - 1) % n]),
+        Some(at) => Some(sorted[(at + 1) % n]),
+    }
+}
+
+/// Dash to Dock's `activate` for `action` (`appIcons.js`): `windows`
+/// are the app's windows, most recently used first, and `focused` the
+/// focused window. A stopped app always takes GNOME's launch.
+pub fn plan_click(action: ClickAction, windows: &[u64], focused: Option<u64>) -> Plan {
+    use ClickAction as A;
+    if windows.is_empty() {
+        return Plan::Default;
+    }
+    let app_focused = focused.is_some_and(|f| windows.contains(&f));
+    let recent = Plan::Activate(windows[0]);
+    let single = windows.len() == 1;
+    let next = || cycle(windows, focused, false).map_or(Plan::Default, Plan::Activate);
+    match action {
+        A::Skip => Plan::Default,
+        A::Launch => Plan::Launch,
+        A::Quit => Plan::Close(windows.to_vec()),
+        _ if !app_focused => recent,
+        A::Minimize => Plan::Minimize(windows.to_vec()),
+        A::CycleWindows | A::Previews => next(),
+        A::MinimizeOrOverview if single => Plan::Minimize(windows.to_vec()),
+        A::MinimizeOrOverview => Plan::Overview,
+        A::MinimizeOrPreviews | A::FocusMinimizeOrPreviews if single => {
+            Plan::Minimize(windows.to_vec())
+        }
+        A::MinimizeOrPreviews | A::FocusMinimizeOrPreviews | A::FocusOrPreviews => next(),
+        A::FocusOrAppSpread if single => recent,
+        A::FocusMinimizeOrAppSpread if single => Plan::Minimize(windows.to_vec()),
+        A::FocusOrAppSpread | A::FocusMinimizeOrAppSpread => Plan::Overview,
+    }
+}
+
+/// What scrolling over the dock does: cycle the app's windows under the
+/// pointer, or switch workspace (`scroll-action`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollPlan {
+    Nothing,
+    Activate(u64),
+    /// One workspace down (positive) or up.
+    Workspace(i32),
+}
+
+/// `scroll-action` for a scroll of `dy` over an icon with `windows`.
+pub fn plan_scroll(
+    action: ScrollAction,
+    windows: &[u64],
+    focused: Option<u64>,
+    dy: f64,
+) -> ScrollPlan {
+    if dy == 0.0 || !dy.is_finite() {
+        return ScrollPlan::Nothing;
+    }
+    match action {
+        ScrollAction::DoNothing => ScrollPlan::Nothing,
+        ScrollAction::SwitchWorkspace => ScrollPlan::Workspace(if dy > 0.0 { 1 } else { -1 }),
+        ScrollAction::CycleWindows => {
+            cycle(windows, focused, dy < 0.0).map_or(ScrollPlan::Nothing, ScrollPlan::Activate)
+        }
+    }
+}
+
 /// The [`SCHEMA`] keys Tuna reads, with Dash to Dock's defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
@@ -157,6 +357,17 @@ pub struct Prefs {
     pub show_show_apps_button: bool,
     pub show_running: bool,
     pub show_favorites: bool,
+    pub show_apps_at_top: bool,
+    pub show_trash: bool,
+    pub show_mounts: bool,
+    pub show_mounts_only_mounted: bool,
+    pub show_mounts_network: bool,
+    pub click_action: ClickAction,
+    pub shift_click_action: ClickAction,
+    pub middle_click_action: ClickAction,
+    pub shift_middle_click_action: ClickAction,
+    pub scroll_action: ScrollAction,
+    pub indicator: IndicatorStyle,
 }
 
 impl Default for Prefs {
@@ -180,6 +391,17 @@ impl Default for Prefs {
             show_show_apps_button: true,
             show_running: true,
             show_favorites: true,
+            show_apps_at_top: false,
+            show_trash: true,
+            show_mounts: true,
+            show_mounts_only_mounted: true,
+            show_mounts_network: false,
+            click_action: ClickAction::CycleWindows,
+            shift_click_action: ClickAction::Minimize,
+            middle_click_action: ClickAction::Launch,
+            shift_middle_click_action: ClickAction::Launch,
+            scroll_action: ScrollAction::DoNothing,
+            indicator: IndicatorStyle::Default,
         }
     }
 }
@@ -253,6 +475,30 @@ impl Prefs {
         prefs.show_show_apps_button = flag("show-show-apps-button", defaults.show_show_apps_button);
         prefs.show_running = flag("show-running", defaults.show_running);
         prefs.show_favorites = flag("show-favorites", defaults.show_favorites);
+        prefs.show_apps_at_top = flag("show-apps-at-top", defaults.show_apps_at_top);
+        prefs.show_trash = flag("show-trash", defaults.show_trash);
+        prefs.show_mounts = flag("show-mounts", defaults.show_mounts);
+        prefs.show_mounts_only_mounted = flag(
+            "show-mounts-only-mounted",
+            defaults.show_mounts_only_mounted,
+        );
+        prefs.show_mounts_network = flag("show-mounts-network", defaults.show_mounts_network);
+        let click = |name: &str, default: ClickAction| {
+            nick(name)
+                .and_then(|n| ClickAction::from_nick(&n))
+                .unwrap_or(default)
+        };
+        prefs.click_action = click("click-action", defaults.click_action);
+        prefs.shift_click_action = click("shift-click-action", defaults.shift_click_action);
+        prefs.middle_click_action = click("middle-click-action", defaults.middle_click_action);
+        prefs.shift_middle_click_action = click(
+            "shift-middle-click-action",
+            defaults.shift_middle_click_action,
+        );
+        prefs.scroll_action =
+            nick("scroll-action").map_or(defaults.scroll_action, |n| ScrollAction::from_nick(&n));
+        prefs.indicator = nick("running-indicator-style")
+            .map_or(defaults.indicator, |n| IndicatorStyle::from_nick(&n));
         prefs
     }
 }
@@ -423,6 +669,154 @@ pub fn surface_origin(
     }
 }
 
+/// Trace the dock's decisions for the proof (`TUNA_DASH_TRACE`).
+pub fn trace(what: std::fmt::Arguments) {
+    if std::env::var_os("TUNA_DASH_TRACE").is_some() {
+        eprintln!("tuna-shell-gtk: dock {what}");
+    }
+}
+
+/// One of Dash to Dock's places: the trash or a mounted volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub key: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub uri: String,
+}
+
+/// A themed icon's first name (GIO's volume icons are themed).
+fn icon_name(icon: &gio::Icon) -> Option<String> {
+    icon.downcast_ref::<gio::ThemedIcon>()
+        .and_then(|themed| themed.names().first().map(|name| name.to_string()))
+}
+
+/// Whether a mount at `uri` is a network one (Dash to Dock's
+/// `show-mounts-network`): anything not on a local file system.
+pub fn network_uri(uri: &str) -> bool {
+    !uri.starts_with("file://")
+}
+
+/// The trash and the user's mounts the dock shows, after its apps
+/// (`locations.js`): the trash with its empty or full icon, then each
+/// mount the user can unmount or eject that no other mount shadows,
+/// network ones only with `show-mounts-network`.
+pub fn places(prefs: Prefs) -> Vec<Place> {
+    let mut places = Vec::new();
+    if prefs.show_mounts {
+        for mount in gio::VolumeMonitor::get().mounts() {
+            if mount.is_shadowed() || !(mount.can_unmount() || mount.can_eject()) {
+                continue;
+            }
+            let uri = mount.root().uri().to_string();
+            if network_uri(&uri) && !prefs.show_mounts_network {
+                continue;
+            }
+            places.push(Place {
+                key: format!("mount:{uri}"),
+                name: mount.name().to_string(),
+                icon: icon_name(&mount.icon()).or_else(|| Some("drive-harddisk".into())),
+                uri,
+            });
+        }
+    }
+    if prefs.show_trash {
+        let full = gio::File::for_uri("trash:///")
+            .query_info(
+                "trash::item-count",
+                gio::FileQueryInfoFlags::NONE,
+                gio::Cancellable::NONE,
+            )
+            .map(|info| info.attribute_uint32("trash::item-count") > 0)
+            .unwrap_or(false);
+        places.push(Place {
+            key: "trash".into(),
+            name: "Trash".into(),
+            icon: Some(
+                if full {
+                    "user-trash-full"
+                } else {
+                    "user-trash"
+                }
+                .into(),
+            ),
+            uri: "trash:///".into(),
+        });
+    }
+    places
+}
+
+/// Open a place in its handler (the file manager).
+pub fn open_place(uri: &str) {
+    if let Err(e) = gio::AppInfo::launch_default_for_uri(uri, gio::AppLaunchContext::NONE) {
+        eprintln!("tuna-shell-gtk: dock: open {uri}: {e}");
+    }
+}
+
+/// Draw a running app's indicator in `marks` (the tile's overlay box):
+/// GNOME's one dot, or Dash to Dock's `style` with one mark per window
+/// along the dock's edge.
+pub fn mark_running(
+    marks: &gtk::Widget,
+    key: &str,
+    dock: Option<(IndicatorStyle, Position)>,
+    windows: usize,
+) {
+    let Some(marks) = marks.downcast_ref::<gtk::Box>() else {
+        return;
+    };
+    let (style, position) = dock.unwrap_or_default();
+    let (class, count) = style.marks(windows);
+    let wanted = if style == IndicatorStyle::Default {
+        0
+    } else {
+        count
+    };
+    let current = {
+        let mut n = 0;
+        let mut child = marks.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if widget.has_css_class(class) {
+                n += 1;
+            } else {
+                marks.remove(&widget);
+            }
+        }
+        n
+    };
+    if style == IndicatorStyle::Default {
+        marks.add_css_class("app-grid-running-dot");
+        marks.remove_css_class("dock-indicator");
+    } else {
+        marks.remove_css_class("app-grid-running-dot");
+        marks.add_css_class("dock-indicator");
+        marks.set_orientation(if position.vertical() {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        });
+        marks.set_spacing(2);
+    }
+    for _ in current..wanted {
+        let mark = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        mark.add_css_class(class);
+        marks.append(&mark);
+    }
+    let mut extra = current.saturating_sub(wanted);
+    while extra > 0 {
+        if let Some(last) = marks.last_child() {
+            marks.remove(&last);
+        }
+        extra -= 1;
+    }
+    if windows > 0 {
+        trace(format_args!(
+            "indicator {key} style={style:?} marks={wanted}"
+        ));
+    }
+}
+
 /// Whether an item's app menu is open under `widget` (app_menu.rs marks
 /// its tile `menu-open`).
 fn menu_open(widget: &gtk::Widget) -> bool {
@@ -469,6 +863,16 @@ pub struct Dock {
     last_size: Cell<(i32, i32)>,
     /// The overview's relayout, run when a key changes.
     on_prefs: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Watches for the trash filling or emptying and volumes coming and
+    /// going, while the dock shows places.
+    place_watch: RefCell<Option<(gio::VolumeMonitor, Option<gio::FileMonitor>)>>,
+    /// The overview's dash refresh, run when a place changes.
+    on_places: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Windows a dock action minimized. The control model keeps a
+    /// minimized window marked active until another takes the focus, so
+    /// these do not count as focused (a click on the app raises it again
+    /// rather than minimizing it twice).
+    minimized: RefCell<Vec<u64>>,
 }
 
 impl Dock {
@@ -502,6 +906,9 @@ impl Dock {
             shown: Cell::new(None),
             last_size: Cell::new((0, 0)),
             on_prefs: RefCell::new(None),
+            place_watch: RefCell::new(None),
+            on_places: RefCell::new(None),
+            minimized: RefCell::default(),
         });
         dock.prefs
             .set(Prefs::read(dock.settings.as_ref(), dock.shell.as_ref()));
@@ -546,6 +953,51 @@ impl Dock {
         *self.on_prefs.borrow_mut() = Some(f);
     }
 
+    /// Run `f` (the overview's dash refresh) when the trash fills or
+    /// empties or a volume comes or goes, while the dock shows places.
+    pub fn on_places(&self, f: Rc<dyn Fn()>) {
+        *self.on_places.borrow_mut() = Some(f);
+        self.watch_places();
+    }
+
+    fn watch_places(&self) {
+        let prefs = self.prefs.get();
+        let wanted = prefs.enabled && (prefs.show_trash || prefs.show_mounts);
+        if !wanted {
+            self.place_watch.borrow_mut().take();
+            return;
+        }
+        if self.place_watch.borrow().is_some() {
+            return;
+        }
+        let changed = {
+            let weak = self.me.clone();
+            move || {
+                let Some(dock) = weak.upgrade() else { return };
+                let refresh = dock.on_places.borrow().clone();
+                if let Some(refresh) = refresh {
+                    gtk::glib::idle_add_local_once(move || refresh());
+                }
+            }
+        };
+        let volumes = gio::VolumeMonitor::get();
+        for signal in ["mount-added", "mount-removed", "mount-changed"] {
+            let changed = changed.clone();
+            volumes.connect_local(signal, false, move |_| {
+                changed();
+                None
+            });
+        }
+        let trash = gio::File::for_uri("trash:///")
+            .monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+            .ok();
+        if let Some(trash) = &trash {
+            let changed = changed.clone();
+            trash.connect_changed(move |_, _, _, _| changed());
+        }
+        *self.place_watch.borrow_mut() = Some((volumes, trash));
+    }
+
     fn reload(&self) {
         let prefs = Prefs::read(self.settings.as_ref(), self.shell.as_ref());
         if prefs == self.prefs.replace(prefs) {
@@ -564,10 +1016,54 @@ impl Dock {
         );
         // Laid out afresh: the next decision applies at once.
         self.shown.set(None);
+        self.watch_places();
         let relayout = self.on_prefs.borrow().clone();
         match relayout {
             Some(relayout) => relayout(),
             None => self.update(),
+        }
+    }
+
+    /// Scrolling over the dock switches workspace with `scroll-action`
+    /// `switch-workspace`: `switch` gets one step down or up.
+    pub fn on_workspace_scroll(&self, switch: Rc<dyn Fn(i32)>) {
+        let scroll = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        let weak = self.me.clone();
+        scroll.connect_scroll(move |_, _, dy| {
+            let Some(dock) = weak.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            let prefs = dock.prefs.get();
+            if !prefs.enabled || prefs.scroll_action != ScrollAction::SwitchWorkspace {
+                return gtk::glib::Propagation::Proceed;
+            }
+            match plan_scroll(prefs.scroll_action, &[], None, dy) {
+                ScrollPlan::Workspace(step) => {
+                    trace(format_args!("scroll workspace {step}"));
+                    switch(step);
+                    gtk::glib::Propagation::Stop
+                }
+                _ => gtk::glib::Propagation::Proceed,
+            }
+        });
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        self.window.add_controller(scroll);
+    }
+
+    /// The focused window as the dock sees it: `reported` (the control
+    /// model's), unless a dock action minimized it since.
+    pub fn focused(&self, reported: Option<u64>) -> Option<u64> {
+        reported.filter(|id| !self.minimized.borrow().contains(id))
+    }
+
+    /// A dock action minimized `ids`, or (`false`) raised `ids`.
+    pub fn note_minimized(&self, ids: &[u64], minimized: bool) {
+        let mut list = self.minimized.borrow_mut();
+        list.retain(|id| !ids.contains(id));
+        if minimized {
+            list.extend_from_slice(ids);
         }
     }
 
@@ -881,6 +1377,17 @@ mod tests {
         show_show_apps_button: true,
         show_running: true,
         show_favorites: true,
+        show_apps_at_top: false,
+        show_trash: true,
+        show_mounts: true,
+        show_mounts_only_mounted: true,
+        show_mounts_network: false,
+        click_action: ClickAction::CycleWindows,
+        shift_click_action: ClickAction::Minimize,
+        middle_click_action: ClickAction::Launch,
+        shift_middle_click_action: ClickAction::Launch,
+        scroll_action: ScrollAction::DoNothing,
+        indicator: IndicatorStyle::Default,
     };
     const OVER_FOCUSED: Overlap = Overlap {
         any: true,
@@ -1086,6 +1593,110 @@ mod tests {
         assert_eq!(strip_size(Position::Bottom, (0, 0)), (1, 1));
     }
 
+    #[test]
+    fn clicks_follow_dash_to_docks_actions() {
+        use ClickAction as A;
+        // A stopped app always launches GNOME's way.
+        assert_eq!(plan_click(A::Minimize, &[], None), Plan::Default);
+        // Not focused: the most recent window comes forward.
+        for action in [
+            A::Minimize,
+            A::CycleWindows,
+            A::MinimizeOrOverview,
+            A::FocusOrPreviews,
+        ] {
+            assert_eq!(
+                plan_click(action, &[7, 3], Some(1)),
+                Plan::Activate(7),
+                "{action:?}"
+            );
+        }
+        // Focused: cycle in creation order, wrapping.
+        assert_eq!(
+            plan_click(A::CycleWindows, &[7, 3], Some(3)),
+            Plan::Activate(7)
+        );
+        assert_eq!(
+            plan_click(A::CycleWindows, &[7, 3], Some(7)),
+            Plan::Activate(3)
+        );
+        assert_eq!(
+            plan_click(A::Minimize, &[7, 3], Some(7)),
+            Plan::Minimize(vec![7, 3])
+        );
+        assert_eq!(
+            plan_click(A::MinimizeOrOverview, &[7], Some(7)),
+            Plan::Minimize(vec![7])
+        );
+        assert_eq!(
+            plan_click(A::MinimizeOrOverview, &[7, 3], Some(7)),
+            Plan::Overview
+        );
+        assert_eq!(
+            plan_click(A::FocusMinimizeOrAppSpread, &[7, 3], Some(3)),
+            Plan::Overview
+        );
+        assert_eq!(
+            plan_click(A::FocusOrAppSpread, &[7], Some(7)),
+            Plan::Activate(7)
+        );
+        assert_eq!(
+            plan_click(A::FocusMinimizeOrPreviews, &[7, 3], Some(3)),
+            Plan::Activate(7)
+        );
+        assert_eq!(plan_click(A::Launch, &[7], Some(7)), Plan::Launch);
+        assert_eq!(plan_click(A::Quit, &[7, 3], None), Plan::Close(vec![7, 3]));
+        assert_eq!(plan_click(A::Skip, &[7], Some(7)), Plan::Default);
+        assert_eq!(
+            ClickAction::from_nick("focus-or-appspread"),
+            Some(A::FocusOrAppSpread)
+        );
+        assert_eq!(ClickAction::from_nick("bogus"), None);
+    }
+
+    #[test]
+    fn scrolling_cycles_windows_or_switches_workspace() {
+        let none = plan_scroll(ScrollAction::DoNothing, &[1, 2], Some(1), 1.0);
+        assert_eq!(none, ScrollPlan::Nothing);
+        assert_eq!(
+            plan_scroll(ScrollAction::SwitchWorkspace, &[], None, 2.0),
+            ScrollPlan::Workspace(1)
+        );
+        assert_eq!(
+            plan_scroll(ScrollAction::SwitchWorkspace, &[], None, -0.5),
+            ScrollPlan::Workspace(-1)
+        );
+        assert_eq!(
+            plan_scroll(ScrollAction::CycleWindows, &[4, 2, 9], Some(4), 1.0),
+            ScrollPlan::Activate(9)
+        );
+        assert_eq!(
+            plan_scroll(ScrollAction::CycleWindows, &[4, 2, 9], Some(4), -1.0),
+            ScrollPlan::Activate(2)
+        );
+        assert_eq!(
+            plan_scroll(ScrollAction::CycleWindows, &[], None, 1.0),
+            ScrollPlan::Nothing
+        );
+    }
+
+    #[test]
+    fn only_local_mounts_are_local() {
+        assert!(!network_uri("file:///run/media/user/USB"));
+        assert!(network_uri("smb://server/share/"));
+        assert!(network_uri("sftp://host/"));
+    }
+
+    #[test]
+    fn indicators_mark_each_window_up_to_four() {
+        assert_eq!(IndicatorStyle::Default.marks(3), ("dock-mark-dot", 1));
+        assert_eq!(IndicatorStyle::Dots.marks(3), ("dock-mark-dot", 3));
+        assert_eq!(IndicatorStyle::Dashes.marks(9), ("dock-mark-dash", 4));
+        assert_eq!(IndicatorStyle::Solid.marks(2), ("dock-mark-solid", 1));
+        assert_eq!(IndicatorStyle::from_nick("METRO"), IndicatorStyle::Dots);
+        assert_eq!(IndicatorStyle::from_nick("DOT"), IndicatorStyle::Default);
+    }
+
     /// GNOME Shell's extension keys, as gnome-shell 51 defines them.
     const SHELL_FIXTURE: &str = r#"<schemalist>
   <schema id="org.gnome.shell" path="/org/gnome/shell/">
@@ -1196,6 +1807,17 @@ mod tests {
             ("show-show-apps-button", "b", "true"),
             ("show-running", "b", "true"),
             ("show-favorites", "b", "true"),
+            ("show-apps-at-top", "b", "false"),
+            ("show-trash", "b", "true"),
+            ("show-mounts", "b", "true"),
+            ("show-mounts-only-mounted", "b", "true"),
+            ("show-mounts-network", "b", "false"),
+            ("click-action", "s", "'cycle-windows'"),
+            ("shift-click-action", "s", "'minimize'"),
+            ("middle-click-action", "s", "'launch'"),
+            ("shift-middle-click-action", "s", "'launch'"),
+            ("scroll-action", "s", "'do-nothing'"),
+            ("running-indicator-style", "s", "'DEFAULT'"),
         ];
         for (name, ty, default) in upstream {
             assert!(schema.has_key(name), "{name}");

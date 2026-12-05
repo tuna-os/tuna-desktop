@@ -15,6 +15,37 @@
     <value value="2" nick="MAXIMIZED_WINDOWS"/>
     <value value="3" nick="ALWAYS_ON_TOP"/>
   </enum>
+  <enum id="org.tuna.shell.dock.click-action">
+    <value value="0" nick="skip"/>
+    <value value="1" nick="minimize"/>
+    <value value="2" nick="launch"/>
+    <value value="3" nick="cycle-windows"/>
+    <value value="4" nick="minimize-or-overview"/>
+    <value value="5" nick="previews"/>
+    <value value="6" nick="minimize-or-previews"/>
+    <value value="7" nick="focus-or-previews"/>
+    <value value="8" nick="focus-or-appspread"/>
+    <value value="9" nick="focus-minimize-or-previews"/>
+    <value value="10" nick="focus-minimize-or-appspread"/>
+    <value value="11" nick="quit"/>
+  </enum>
+  <enum id="org.tuna.shell.dock.scroll-action">
+    <value value="0" nick="do-nothing"/>
+    <value value="1" nick="cycle-windows"/>
+    <value value="2" nick="switch-workspace"/>
+  </enum>
+  <enum id="org.tuna.shell.dock.running-indicator-style">
+    <value value="0" nick="DEFAULT"/>
+    <value value="1" nick="DOTS"/>
+    <value value="2" nick="SQUARES"/>
+    <value value="3" nick="DASHES"/>
+    <value value="4" nick="SEGMENTED"/>
+    <value value="5" nick="SOLID"/>
+    <value value="6" nick="CILIORA"/>
+    <value value="7" nick="METRO"/>
+    <value value="8" nick="BINARY"/>
+    <value value="9" nick="DOT"/>
+  </enum>
   <schema id="org.tuna.shell.blur" path="/org/tuna/shell/blur/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -168,6 +199,63 @@
     <key name="show-favorites" type="b">
       <default>true</default>
       <summary>Show favorite apps</summary>
+    </key>
+    <key name="show-apps-at-top" type="b">
+      <default>false</default>
+      <summary>Put Show Apps first</summary>
+    </key>
+    <key name="show-trash" type="b">
+      <default>true</default>
+      <summary>Show the trash</summary>
+      <description>A Trash icon after the apps; it opens the trash in the file manager.</description>
+    </key>
+    <key name="show-mounts" type="b">
+      <default>true</default>
+      <summary>Show mounted volumes and devices</summary>
+    </key>
+    <key name="show-mounts-only-mounted" type="b">
+      <default>true</default>
+      <summary>Only volumes that are mounted</summary>
+      <description>Off: volumes that are not mounted yet show too, and mount when opened.</description>
+    </key>
+    <key name="show-mounts-network" type="b">
+      <default>false</default>
+      <summary>Show network volumes</summary>
+    </key>
+    <key name="click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'cycle-windows'</default>
+      <summary>Action on clicking a running app</summary>
+      <description>
+        Dash to Dock's actions. Tuna has no window-preview menu: the
+        previews actions cycle the app's windows instead, and the app
+        spread opens the overview.
+      </description>
+    </key>
+    <key name="shift-click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'minimize'</default>
+      <summary>Action on Shift+click</summary>
+    </key>
+    <key name="middle-click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'launch'</default>
+      <summary>Action on middle click</summary>
+    </key>
+    <key name="shift-middle-click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'launch'</default>
+      <summary>Action on Shift+middle click</summary>
+    </key>
+    <key name="scroll-action" enum="org.tuna.shell.dock.scroll-action">
+      <default>'do-nothing'</default>
+      <summary>Action on scrolling over the dock</summary>
+      <description>do-nothing, cycle-windows (the app under the pointer) or switch-workspace.</description>
+    </key>
+    <key name="running-indicator-style" enum="org.tuna.shell.dock.running-indicator-style">
+      <default>'DEFAULT'</default>
+      <summary>Running indicator style</summary>
+      <description>
+        DEFAULT and DOT draw GNOME's one dot; DOTS, SQUARES and DASHES one
+        mark per window (up to four); SEGMENTED a bar split per window;
+        SOLID one bar. CILIORA, METRO and BINARY draw as DOTS.
+      </description>
     </key>
   </schema>
 </schemalist>
