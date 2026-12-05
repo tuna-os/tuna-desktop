@@ -1,0 +1,115 @@
+//! Capabilities: the only things an extension can ask the shell to do.
+//!
+//! Default deny. An extension declares what it needs in its manifest;
+//! enabling it grants that list; the user can revoke any one of them
+//! later (`org.tuna.shell.extensions revoked-capabilities`). A request
+//! for a capability the manifest never declared is a protocol
+//! violation; one for a declared but revoked capability is refused
+//! with [`crate::protocol::Event::Denied`].
+//!
+//! No capability reaches input, the clipboard, pixels, window
+//! contents, the compositor, the shell control socket or capture.
+//! Those are not in this list, so no manifest can name them.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+/// One grantable capability (spek 005 names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Capability {
+    /// A status icon (and optional label) in the top bar that reports
+    /// presses.
+    AddIndicator,
+    /// A top-bar button that opens a menu of declarative items.
+    AddPanelMenu,
+    /// A toggle (and optional item menu) in Quick Settings.
+    AddQuickSettingsToggle,
+    /// Shell notifications, rate-limited.
+    SendNotification,
+    /// Hide StatusNotifier tray items the manifest names while the
+    /// extension runs (it replaces them with a better control).
+    SupersedeTrayItems,
+}
+
+impl Capability {
+    pub const ALL: [Capability; 5] = [
+        Capability::AddIndicator,
+        Capability::AddPanelMenu,
+        Capability::AddQuickSettingsToggle,
+        Capability::SendNotification,
+        Capability::SupersedeTrayItems,
+    ];
+
+    /// The manifest and settings spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Capability::AddIndicator => "add-indicator",
+            Capability::AddPanelMenu => "add-panel-menu",
+            Capability::AddQuickSettingsToggle => "add-quick-settings-toggle",
+            Capability::SendNotification => "send-notification",
+            Capability::SupersedeTrayItems => "supersede-tray-items",
+        }
+    }
+
+    /// What granting it allows, for the permission list in the
+    /// Extensions window.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Capability::AddIndicator => "Show an icon in the top bar",
+            Capability::AddPanelMenu => "Show a menu in the top bar",
+            Capability::AddQuickSettingsToggle => "Add a toggle to Quick Settings",
+            Capability::SendNotification => "Send notifications",
+            Capability::SupersedeTrayItems => "Hide the tray icons it replaces",
+        }
+    }
+}
+
+impl fmt::Display for Capability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Capability {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Capability::ALL
+            .into_iter()
+            .find(|c| c.as_str() == s)
+            .ok_or_else(|| format!("unknown capability `{s}`"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip_through_str_and_serde() {
+        for cap in Capability::ALL {
+            assert_eq!(cap.as_str().parse::<Capability>(), Ok(cap));
+            let json = serde_json::to_string(&cap).unwrap();
+            assert_eq!(json, format!("\"{}\"", cap.as_str()));
+            assert_eq!(serde_json::from_str::<Capability>(&json).unwrap(), cap);
+        }
+    }
+
+    #[test]
+    fn privileged_names_do_not_exist() {
+        for name in [
+            "read-clipboard",
+            "capture",
+            "screencast",
+            "inject-input",
+            "shell-control",
+            "read-window-contents",
+            "",
+        ] {
+            assert!(name.parse::<Capability>().is_err(), "{name}");
+        }
+    }
+}

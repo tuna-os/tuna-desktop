@@ -39,19 +39,33 @@ its port is written from a description of its behaviour alone.
 | Fuzzy Application Search (`fuzzy-application-search@mkhl.codeberg.page`) | on | 0BSD | Built-in: app search ranking in `crates/shell-host/src/apps.rs` | No settings | planned |
 | Gradia (`gradia-integration@alexandervanhee.github.io`) | on | GPL-3.0 | Built-in: the screenshot UI's "Open in Gradia" and "Extract Text" | `org.gnome.shell.extensions.gradia-companion` keys that still apply, read in place | planned |
 | GSConnect (`gsconnect@andyholmes.github.io`) | on | GPL-2.0+ | Tuna extension: Quick Settings toggle and device menu over the GSConnect daemon | `org.gnome.Shell.Extensions.GSConnect` is the daemon's own schema: unchanged | planned |
-| Custom Command Menu (`custom-command-list@storageb.github.com`) | on | GPL-3.0 | Tuna extension: a top-bar menu | `org.gnome.shell.extensions.custom-command-list`, read in place | planned |
+| Custom Command Menu (`custom-command-list@storageb.github.com`) | on | GPL-3.0 | Tuna extension: a top-bar menu (`tuna-ext-command-menu`) | `org.gnome.shell.extensions.custom-command-list`, read in place | done |
 | BudsLink Companion (`BudsLink-Companion@maniacx.github.com`) | on | GPL-3.0 | Tuna extension: battery indicator and controls over the BudsLink app's D-Bus API | `org.gnome.shell.extensions.BudsLink-Companion`, read in place | planned |
 | Tiling Shell (`tilingshell@ferrarodomenico.com`) | on | GPL-3.0 | Covered elsewhere: Tuna's tiling and scroll (strip) mode | Not mapped (different model) | other stream |
-| Power Status Color (`power-status-color@projectbluefin.io`) | off | none declared | Tuna extension: a reboot-pending / long-uptime indicator | No settings | planned |
+| Power Status Color (`power-status-color@projectbluefin.io`) | off | none declared | Tuna extension: a reboot-pending / long-uptime menu (`tuna-ext-power-status`) | No settings | done |
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | planned |
 | Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
 
-Ported extensions keep Dakota's defaults. Tuna extensions are on by
-default exactly where the GNOME extension was: GSConnect, Custom Command
-Menu and BudsLink. Built-ins are always present, as the GNOME ones were
-enabled.
+**Defaults.** Tuna follows GNOME's defaults, and Ohio follows Dakota's
+(owner rule).
+
+- Tuna Desktop enables no Tuna extension, because GNOME enables no
+  extension.
+- Each built-in that GNOME doesn't have is off until an image or the
+  user turns it on:
+  - Caffeine's toggle (`org.tuna.shell.caffeine show-toggle`);
+  - fuzzy search (`org.tuna.shell.search fuzzy-app-search`);
+  - Bazaar's store pages (`org.tuna.shell.app-menu flatpak-store-pages`);
+  - Gradia's actions (`org.tuna.shell.screenshot gradia-integration`).
+- The audio hider and renamer do nothing until a device is listed.
+- Ohio's image (tuna-os/ohio `files/tuna-extensions/`) turns on exactly
+  the equivalents of Dakota's default set:
+  - GSConnect, Custom Command Menu and BudsLink, as Tuna extensions;
+  - Caffeine, fuzzy search, Bazaar and Gradia, as built-ins.
+- Image defaults are never taken for the user's choice. The shell
+  imports GNOME's `enabled-extensions` only when the user set it.
 
 ### Why some likely extensions are built-ins
 
@@ -202,19 +216,37 @@ offered.
 
 ### Custom Command Menu (Tuna extension)
 
-A top-bar menu built from `command1`…`command99` in `command-order`,
-with the extension's label grammar:
+Done: `tuna-ext-command-menu`, manifest
+`share/tuna/extensions/org.tuna.extensions.CommandMenu.toml`, logic in
+`crates/extension-ports/src/command_menu.rs`. The upstream v16 schema
+ships in `share/tuna/extensions/schemas/`, so Dakota's
+`04-bluefin-custom-command-menu` defaults and users' own entries apply
+unchanged. The extension checks the settings every 2 s and rebuilds the
+menu when they change.
+
+The menu is built from `command1`…`command99` in `command-order`, with
+the extension's label grammar:
 
 - `---Text` / `~~~Text`: a separator plus a section label.
-- `---` / `~~~` / `───`: a separator.
+- `---` / `~~~` / `───`: a separator. Leading, trailing and doubled
+  separators are dropped, as GNOME's menus hide them.
 - `*Item`: an item in the submenu named by the row above it. Submenus
   are flattened to a header, since v1 has no nested menus.
 - `$(cmd)`: substituted once with a 2 s timeout.
 - `##showapplications`: opens the app grid.
 - Any other command runs as `bash -c <command>`.
 
-Bluefin's logo menu sits at the left of the bar. v1 puts it left of the
-tray until a placement hint exists.
+Rows stop at 32, and a final "…" marks any cut.
+
+Known gaps:
+
+- Bluefin's logo menu sits at the left of the bar, but v1 puts the menu
+  left of the tray. `menulocation-setting` and `menuposition-setting` are
+  ignored until a placement hint exists.
+- `##showapplications` calls `org.gnome.Shell.ShowApplications`. Tuna's
+  shell answers that only for allowlisted callers, so it does nothing.
+- With `menuoptions-setting` 0 or 1, the button shows
+  `utilities-terminal-symbolic` beside the label.
 
 ### BudsLink (Tuna extension)
 
@@ -235,18 +267,26 @@ native `syncthing.service` again for it.
 
 ### Power Status Color (Tuna extension)
 
-An indicator that appears only when a reboot is pending or uptime passes
-30 days. A reboot is pending when any of these holds:
+Done: `tuna-ext-power-status`, manifest
+`share/tuna/extensions/org.tuna.extensions.PowerStatus.toml`, logic in
+`crates/extension-ports/src/power_status.rs`. It is written from a
+description of the upstream behaviour alone, since upstream declares no
+licence.
 
-- `/run/reboot-required` exists;
-- `/run/ostree/staged-deployment` or `/run/composefs/staged-deployment`
-  exists;
-- `bootc status --format=json` reports a staged image.
+A top-bar menu appears only when a restart is due:
 
-The icon is yellow-toned for a pending reboot and red for long uptime,
-using theme icons and a tooltip. A "Restart…" row opens the shell's
-restart dialog. It can no longer recolour the power button: v1 has no
-capability for restyling shell widgets. Off by default, as in Dakota.
+- **Pending** (`system-reboot-symbolic`, "Restart to finish updating"):
+  `/run/reboot-required` or `/var/run/reboot-required` exists, or
+  `/run/ostree/staged-deployment` or `/run/composefs/staged-deployment`
+  exists, or `bootc status --format=json` reports a staged image.
+- **Overdue** (`dialog-warning-symbolic`, "Restart recommended: up N
+  days"): uptime has reached 30 days. Overdue wins over pending.
+
+Files and uptime are checked every 30 s, and `bootc` every 5 minutes.
+The menu's "Restart…" row calls `org.gnome.SessionManager.Reboot`,
+which shows the shell's own restart confirmation. The port can no
+longer recolour the power button: v1 has no capability for restyling
+shell widgets. Off by default, as in Dakota.
 
 ## Order of work
 

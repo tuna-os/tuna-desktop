@@ -4248,6 +4248,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-extension"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "tuna-extension-ports"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
 name = "tuna-gdm"
 version = "0.1.0"
 dependencies = [
@@ -4344,6 +4366,7 @@ dependencies = [
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",
+ "tuna-extension",
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
