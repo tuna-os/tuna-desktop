@@ -748,6 +748,8 @@ pub struct OverviewUi {
     open: bool,
     /// Open on the app grid once the overview opens (ShowApplications).
     want_apps: std::cell::Cell<bool>,
+    /// The session's first overview has played GNOME's startup animation.
+    startup_played: std::cell::Cell<bool>,
     /// GNOME's app folder dialog.
     folder_dialog: Rc<crate::folder_dialog::FolderDialog>,
     /// Whether the grid is shown (it may still be fading out).
@@ -1016,6 +1018,7 @@ impl OverviewUi {
             dash_dnd,
             open: false,
             want_apps: std::cell::Cell::new(false),
+            startup_played: std::cell::Cell::new(false),
             folder_dialog: crate::folder_dialog::FolderDialog::new(
                 app,
                 Rc::new(crate::folders::rename),
@@ -2400,6 +2403,50 @@ impl OverviewUi {
         }
     }
 
+    /// GNOME's `runStartupAnimation` (overviewControls.js:798-860) on the
+    /// session's first overview: the controls fade in, the search bar falls
+    /// from above the monitor and the dash rises from below it after
+    /// 500 ms. The layer surfaces are moved through their margins, sampled
+    /// on the animation clock.
+    fn run_startup_animation(me: &Self) {
+        const SEARCH_TOP: i32 = 12;
+        const DASH_BOTTOM: i32 = 12;
+        let policy = crate::motion::current();
+        let search = me.search.clone();
+        let dash = me.dash.clone();
+        let search_from = crate::startup_animation::search_start(
+            f64::from(SEARCH_TOP),
+            f64::from(search.height().max(search.default_height())),
+        );
+        let dash_from = crate::startup_animation::dash_start(
+            f64::from(dash.height().max(dash.default_height())),
+            f64::from(DASH_BOTTOM),
+        );
+        let begin = crate::anim_clock::now();
+        let apply = move |f: crate::startup_animation::Frame| {
+            search.set_opacity(f.opacity);
+            dash.set_opacity(f.opacity);
+            search.set_margin(Edge::Top, SEARCH_TOP + f.search_y.round() as i32);
+            dash.set_margin(Edge::Bottom, DASH_BOTTOM - f.dash_y.round() as i32);
+        };
+        let start = crate::startup_animation::frame(0.0, policy, search_from, dash_from);
+        apply(start);
+        if start.done {
+            return;
+        }
+        let tick_target = me.search.clone();
+        tick_target.add_tick_callback(move |_, _| {
+            let elapsed = crate::anim_clock::now().saturating_sub(begin).as_secs_f64() * 1000.0;
+            let f = crate::startup_animation::frame(elapsed, policy, search_from, dash_from);
+            apply(f);
+            if f.done {
+                gtk::glib::ControlFlow::Break
+            } else {
+                gtk::glib::ControlFlow::Continue
+            }
+        });
+    }
+
     /// Follow the compositor's overview state.
     pub fn set_open(ui: &Rc<RefCell<Self>>, open: bool) {
         {
@@ -2454,6 +2501,9 @@ impl OverviewUi {
             me.search.present();
             me.dash.present();
             me.entry.grab_focus();
+            if !me.startup_played.replace(true) {
+                Self::run_startup_animation(&me);
+            }
             if me.want_apps.replace(false) {
                 drop(me);
                 Self::show_apps(ui);
