@@ -962,8 +962,9 @@ impl OverviewUi {
             grid.set_anchor(edge, true);
         }
         // GNOME's apps scroll view: 232..673 on 1280x800, below the
-        // workspace thumbnails and above the dash.
-        grid.set_margin(Edge::Top, 200);
+        // workspace thumbnails and above the dash. The top follows the
+        // monitor's height with the compositor's strip (`app_grid_margin`).
+        grid.set_margin(Edge::Top, app_grid_margin(primary_monitor_size().1));
         grid.set_margin(Edge::Bottom, 127);
         grid.set_keyboard_mode(KeyboardMode::None);
         grid.set_title(Some("App Grid"));
@@ -1974,11 +1975,9 @@ impl OverviewUi {
         me.menus.close();
         // GNOME's paged icon grid: its mode (columns x rows) from the
         // area's shape, 113px tiles 12px apart, 24px below the top.
-        let (mon_w, mon_h) = gtk::gdk::Display::default()
-            .and_then(|d| d.monitors().item(0))
-            .and_downcast::<gtk::gdk::Monitor>()
-            .map(|m| (m.geometry().width(), m.geometry().height()))
-            .unwrap_or((1280, 800));
+        let (mon_w, mon_h) = primary_monitor_size();
+        // The monitor may have changed since the grid was placed.
+        me.grid.set_margin(Edge::Top, app_grid_margin(mon_h));
         // The grid sits between the search entry and the dash.
         let (columns, rows) = crate::logic::grid_mode(mon_w, mon_h - 250);
         let per_page = columns * rows;
@@ -3804,6 +3803,23 @@ fn on_drop(
     widget.add_controller(target);
 }
 
+/// The first monitor's logical size (1280x800 before one is known).
+fn primary_monitor_size() -> (i32, i32) {
+    gtk::gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_downcast::<gtk::gdk::Monitor>()
+        .map(|m| (m.geometry().width(), m.geometry().height()))
+        .unwrap_or((1280, 800))
+}
+
+/// The app grid layer's top margin below the bar on a monitor
+/// `monitor_height` tall: under the compositor's workspace strip, which
+/// grows with the work area (GNOME 51's `SMALL_WORKSPACE_RATIO`).
+fn app_grid_margin(monitor_height: i32) -> i32 {
+    let work_height = monitor_height - tuna_shell_control::PANEL_HEIGHT as i32;
+    tuna_shell_control::app_grid::grid_top(work_height)
+}
+
 /// The content-wide dash (#503): its surface is as wide as its tiles, up
 /// to the monitor's width, rather than spanning the monitor.
 fn dash_fit_width(natural: i32, monitor_width: i32) -> i32 {
@@ -3828,7 +3844,19 @@ fn dash_icon_origin(
 
 #[cfg(test)]
 mod dash_fit_tests {
-    use super::{dash_fit_width, dash_icon_origin};
+    use super::{app_grid_margin, dash_fit_width, dash_icon_origin};
+
+    #[test]
+    fn the_app_grid_starts_below_the_workspace_strip() {
+        // GNOME 51's 232 on 1280x800 (32 px bar + 200).
+        assert_eq!(app_grid_margin(800), 200);
+        // himachal, 1920x1200 at scale 1: the compositor's strip ends at
+        // 277, so the grid starts at 292, not 232 under it.
+        assert_eq!(app_grid_margin(1200), 260);
+        // Short screens: the strip shrinks and the grid moves up.
+        assert_eq!(app_grid_margin(720), 188);
+        assert_eq!(app_grid_margin(768), 195);
+    }
 
     #[test]
     fn the_dash_is_as_wide_as_its_tiles_up_to_the_monitor() {

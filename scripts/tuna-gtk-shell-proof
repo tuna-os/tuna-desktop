@@ -225,7 +225,7 @@
 #   G-OV-LAUNCH Enter launches the top result and closes the overview
 #   G-BUSY-CURSOR that launch shows the wait cursor while it is pending,
 #               until its window maps (#1193, P-IN-07)
-#   G-OV-APPGRID Show Apps opens the app grid
+#   G-OV-APPGRID Show Apps opens the app grid, the workspace strip above it
 #   G-X11-APP      XWayland is on by default: an X11 app launched from
 #                  overview search gets DISPLAY and maps a window (#59)
 #   G-X11-INPUT-FOCUS the X server's input focus is the focused X11 window
@@ -4823,7 +4823,12 @@ showing "$ARTIFACTS/a11y-grid.json" "Tuna Probe" ||
     fail G-OV-APPGRID "app grid does not list installed apps"
 cstate '.overview_app_grid and .overview_motion.last_morph.cause == "app-grid" and .overview_motion.last_morph.curve == "ease-out-sine" and .overview_motion.last_morph.duration_ms == 250' "picker to grid morph" ||
     fail G-OV-APPGRID "the window picker did not ease into the app grid (250 ms out-sine)"
-pass G-OV-APPGRID "Show Apps eases the window picker into the app grid"
+# GNOME keeps the workspace strip above the app display: the shell's grid
+# surface starts at or below every card the compositor draws (himachal,
+# 1920x1200, drew the strip over the first icon row).
+cstate '.overview_app_grid and (.workspace_cards | length) > 0 and ([.layers[] | select(.namespace == "tuna-shell-appgrid")] | length) > 0 and ([.workspace_cards[] | .rect[1] + .rect[3]] | max) <= ([.layers[] | select(.namespace == "tuna-shell-appgrid") | .rect[1]] | first)' "workspace strip above the grid" ||
+    fail G-OV-APPGRID "the workspace strip overlaps the app grid"
+pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it"
 # GNOME's animateSwitch: the grid fades in over 400 ms after 100 ms.
 log_wait "$grid_fade_mark" "grid-anim grid-fade-in settle" || fail G-GRID-FADE "the grid's fade-in never settled"
 log_has "$grid_fade_mark" "grid-anim grid-fade-in start ms=500 motion=full" ||
