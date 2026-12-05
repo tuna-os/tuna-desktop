@@ -1,0 +1,716 @@
+"""Validator controls only: these tests do not qualify an app, portal or device."""
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import uuid
+
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import core_apps_media
+from core_apps_media import video_pixels, vivid_gallery_pixels
+
+spec = importlib.util.spec_from_file_location(
+    "core_media_guest", ROOT / "packaging/marlin/vm-lane/core-apps/media.py")
+guest = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guest)
+
+context_spec = importlib.util.spec_from_file_location(
+    "core_media_context", ROOT / "packaging/marlin/vm-lane/core-apps/guest.py")
+context_module = importlib.util.module_from_spec(context_spec)
+context_spec.loader.exec_module(context_module)
+
+
+@unittest.skipUnless(os.geteuid() == 0 and shutil.which("runuser"),
+                     "real root/original-UID permission boundary requires root and runuser")
+class MediaFileBoundaryControls(unittest.TestCase):
+    """Real filesystem/UID controls, not application or native-session proof."""
+
+    def setUp(self):
+        try:
+            owner = pwd.getpwnam("nobody")
+        except KeyError:
+            self.skipTest("a real unprivileged nobody account is required")
+        self.assertNotEqual(owner.pw_uid, 0)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.root.chmod(0o755)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        os.chown(self.home, owner.pw_uid, owner.pw_gid)
+        self.c = context_module.Context.__new__(context_module.Context)
+        self.c.owner, self.c.uid = owner, owner.pw_uid
+        self.c.home, self.c.nonce = self.home, uuid.uuid4().hex
+        self.c.root = self.home / "tuna-core-apps"
+        self.c.fixture = self.c.root / self.c.nonce
+        # Keep actual Context.user/runuser and control-file syscalls. Only the
+        # native session environment/run admission are isolated for this
+        # filesystem test; no product app or service is replaced.
+        self.c.environment = lambda: {"HOME": str(self.home), "LC_ALL": "C.UTF-8"}
+        self.c.user(["mkdir", "-p", str(self.c.fixture / "media")])
+        self.sane = self.c.root / "media-sane"
+        self.c.user(["mkdir", str(self.sane)])
+        sane_patch = mock.patch.object(guest, "SANE_DIR", self.sane)
+        sane_patch.start()
+        self.addCleanup(sane_patch.stop)
+        run_state = self.root / "original-run.json"
+        run_state.write_text(json.dumps({
+            "nonce": self.c.nonce,
+            "identity": {"boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                         "uid": self.c.uid}}))
+        run_state.chmod(0o600)
+        run_patch = mock.patch.object(context_module, "RUN_STATE", run_state)
+        run_patch.start()
+        self.addCleanup(run_patch.stop)
+        self.control = self.c._control_file("media-state")
+        self.addCleanup(shutil.rmtree, self.control.parent)
+        self.state = {
+            "schema": 1, "music_dir": str(self.home / "Music" / ("Tuna-core-" + self.c.nonce)),
+            "pictures": str(self.home / "Pictures" / "Camera"), "old_photos": [],
+            "vivid_owned": False, "vivid_bound": False, "audio_stopped": False,
+            "index_stopped": False, "camera_stopped": False, "permission": None,
+            "sane_owned": True, "permission_owned": False, "restored": False}
+        guest._save(self.c, self.state)
+
+    def test_config_is_written_and_read_by_actual_original_uid(self):
+        destination = self.sane / "test.conf"
+        guest._owned(self.c, destination, "number_of_devices 1\n")
+        self.assertEqual(destination.stat().st_uid, self.c.uid)
+        self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.c.user(["id", "-u"]).stdout.strip(), str(self.c.uid))
+        self.assertEqual(self.c.user(["cat", str(destination)]).stdout, "number_of_devices 1\n")
+
+    def test_sane_symlink_cannot_modify_or_chown_existing_root_file(self):
+        protected = self.root / "root-owned.conf"
+        protected.write_bytes(b"original root bytes\n")
+        protected.chmod(0o600)
+        before = protected.stat()
+        self.c.user(["ln", "-s", str(protected), str(self.sane / "test.conf")])
+        with self.assertRaises(subprocess.CalledProcessError):
+            guest._owned(self.c, self.sane / "test.conf", "replacement\n")
+        after = protected.stat()
+        self.assertEqual(protected.read_bytes(), b"original root bytes\n")
+        self.assertEqual((after.st_ino, after.st_uid, after.st_gid, after.st_mode),
+                         (before.st_ino, before.st_uid, before.st_gid, before.st_mode))
+        self.assertTrue((self.sane / "test.conf").is_symlink())
+
+    def test_fixed_sane_parent_symlink_is_not_traversed(self):
+        protected = self.root / "root-directory"
+        protected.mkdir()
+        target = protected / "test.conf"
+        target.write_bytes(b"untouched\n")
+        target.chmod(0o600)
+        self.c.user(["rmdir", str(self.sane)])
+        self.c.user(["ln", "-s", str(protected), str(self.sane)])
+        with self.assertRaises(subprocess.CalledProcessError):
+            guest._owned(self.c, self.sane / "test.conf", "replacement\n")
+        self.assertEqual(target.read_bytes(), b"untouched\n")
+        self.assertEqual(target.stat().st_uid, 0)
+
+    def test_cleanup_rejects_parent_symlink_without_unlinking_root_file(self):
+        protected = self.root / "root-directory"
+        protected.mkdir()
+        target = protected / "dll.conf"
+        target.write_bytes(b"root-owned original\n")
+        self.c.user(["rmdir", str(self.sane)])
+        self.c.user(["ln", "-s", str(protected), str(self.sane)])
+        with self.assertRaises(RuntimeError):
+            guest._cleanup(self.c)
+        self.assertEqual(target.read_bytes(), b"root-owned original\n")
+        self.assertEqual(target.stat().st_uid, 0)
+        self.assertTrue(guest._state(self.c)["sane_owned"])
+        self.assertFalse(guest._state(self.c)["restored"])
+
+    def test_hardlinked_user_input_is_not_truncated(self):
+        source = self.sane / "original"
+        guest._owned(self.c, source, "original user bytes\n")
+        self.c.user(["ln", str(source), str(self.sane / "test.conf")])
+        with self.assertRaises(subprocess.CalledProcessError):
+            guest._owned(self.c, self.sane / "test.conf", "replacement\n")
+        self.assertEqual(source.read_text(), "original user bytes\n")
+
+    def test_user_receipt_deletion_cannot_clear_authoritative_service_effect(self):
+        self.state["audio_stopped"] = True
+        self.state["audio_before"] = [
+            {"Id": unit, "ActiveState": "active", "UnitFileState": "enabled"}
+            for unit in ("pipewire-pulse.socket", "pipewire-pulse.service")]
+        guest._save(self.c, self.state)
+        forged = self.c.fixture / "media/control-state.json"
+        guest._owned(self.c, forged, '{"audio_stopped":false,"restored":true}')
+        self.c.user(["rm", "-r", str(self.c.fixture)])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.c.user(["python3", "-c",
+                         "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('{}')",
+                         str(self.control)])
+        self.assertTrue(guest._state(self.c)["audio_stopped"])
+        self.assertFalse(guest._state(self.c)["restored"])
+
+    def test_cleanup_uses_authority_when_entire_user_fixture_is_deleted(self):
+        guest._owned(self.c, self.sane / "dll.conf", "test\n")
+        guest._owned(self.c, self.sane / "test.conf", "number_of_devices 1\n")
+        self.c.user(["rm", "-r", str(self.c.fixture)])
+        self.assertEqual(guest._cleanup(self.c)["status"], "restored")
+        self.assertFalse((self.sane / "dll.conf").exists())
+        self.assertFalse((self.sane / "test.conf").exists())
+        self.assertFalse(guest._state(self.c)["sane_owned"])
+
+    def test_missing_or_malformed_authority_is_not_a_restored_default(self):
+        self.control.unlink()
+        with self.assertRaises(FileNotFoundError):
+            guest._state(self.c)
+        for alteration in (
+                {"audio_stopped": "false"},
+                {"vivid_owned": True},
+                {"index_stopped": True, "index_unit": "../other.service"},
+                {"permission": {"entry_exists": False, "all_permissions": {}}},
+                {"restored": True}):
+            with self.subTest(alteration=alteration):
+                guest._save(self.c, dict(self.state, **alteration))
+                with self.assertRaises(RuntimeError):
+                    guest._cleanup(self.c)
+
+    def test_control_envelope_rejects_wrong_run_boot_user_and_permissions(self):
+        for key, wrong in (("nonce", "f" * 32), ("boot_id", "other-boot"),
+                           ("uid", self.c.uid + 1)):
+            with self.subTest(key=key):
+                guest._save(self.c, self.state)
+                envelope = json.loads(self.control.read_text())
+                envelope[key] = wrong
+                self.control.write_text(json.dumps(envelope))
+                with self.assertRaises(RuntimeError):
+                    guest._cleanup(self.c)
+        guest._save(self.c, self.state)
+        self.control.chmod(0o644)
+        with self.assertRaises(RuntimeError):
+            guest._cleanup(self.c)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+class VideoControlEncodes(unittest.TestCase):
+    """The guest's exact ffmpeg command produces the VP8/Vorbis control."""
+
+    def test_prepare_video_encodes_an_opaque_vp8_control(self):
+        # Run 45936499585: the overlay negotiated yuva420p, libvpx refused
+        # alpha with auto_alt_ref and ffmpeg exited 234 before any packet.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "media").mkdir()
+            state = {"schema": 1, "music_dir": str(home / "Music/Tuna-core-n"),
+                     "pictures": str(home / "Pictures/Camera"), "old_photos": [], "permission": None,
+                     **{key: False for key in ("vivid_owned", "vivid_bound", "audio_stopped",
+                                               "index_stopped", "camera_stopped", "permission_owned",
+                                               "restored")},
+                     "sane_owned": True}
+
+            def user(args, timeout, check=True):
+                # Two seconds of the same graph instead of 180 keeps this fast.
+                args = [arg.replace("d=180", "d=2") for arg in args]
+                return subprocess.run(args, capture_output=True, text=True, check=check, timeout=timeout)
+
+            c = mock.Mock(home=home, nonce="n", path=lambda rel: home / rel,
+                          read_control=lambda name: state, user=user)
+            result = guest._prepare_video(c)
+            video = result["video"]
+            formats = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v",
+                                      "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", video],
+                                     capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual({s["codec_name"] for s in result["encoded_metadata"]["streams"]}, {"vp8", "vorbis"})
+        self.assertEqual(formats, ["yuv420p"])
+
+
+class TypedEntryControls(unittest.TestCase):
+    """_write_entry waits for the typed text; text that never arrives fails."""
+
+    class Desktop:
+        def __init__(self, texts):
+            self.texts = list(texts)
+
+        def tree(self, actor):
+            text = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
+            return {"nodes": [{"name": "", "role": "entry", "path": [0, 1], "showing": True,
+                               "editable": True, "sensitive": True, "focused": True, "text": text}]}
+
+        def click_path(self, actor, path):
+            pass
+
+        def keys(self, *keys):
+            pass
+
+        def type_ascii(self, text):
+            pass
+
+        def await_state(self, label, read, predicate, timeout=10):
+            for _ in range(10):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+    def test_text_arriving_after_the_last_key_is_awaited(self):
+        # Run 46166901130: Music's search read "Tuna Media Contro" first.
+        d = self.Desktop(["", "Tuna Media Contro", "Tuna Media Control"])
+        self.assertEqual(core_apps_media._write_entry(d, {}, "Tuna Media Control")["text"],
+                         "Tuna Media Control")
+
+    def test_lost_keys_still_fail(self):
+        d = self.Desktop(["", "Tuna Media Contro"])
+        with self.assertRaisesRegex(TimeoutError, "media-exact-focused-edit"):
+            core_apps_media._write_entry(d, {}, "Tuna Media Control")
+
+
+class ShowtimeSeekControls(unittest.TestCase):
+    """_seek credits the play between the baseline read and the press."""
+
+    class Player:
+        """A clip playing at 1x on a fake clock; each press takes `press_s`."""
+
+        def __init__(self, position_s, jump_s, press_s=3.0):
+            self.now, self.position, self.jump, self.press_s = 0.0, position_s, jump_s, press_s
+
+        def clock(self):
+            return self.now
+
+        def advance(self, seconds):
+            self.now += seconds
+            self.position += seconds
+
+        def read(self):
+            self.advance(.2)
+            return {"position_us": round(self.position * 1e6)}
+
+        def tree(self, actor):
+            return {"nodes": [{"name": name, "role": "button", "path": [0, index], "showing": True,
+                               "sensitive": True}
+                              for index, name in enumerate(("Go Back 10 Seconds", "Go Forward 10 Seconds"))]}
+
+        def keys(self, *keys):
+            pass
+
+        def press(self, actor, name, role=None):
+            self.advance(self.press_s)
+            self.position += self.jump
+
+        def await_state(self, label, read, predicate, timeout=10):
+            for _ in range(10):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+    def seek(self, player, button, direction):
+        with mock.patch.object(core_apps_media.time, "monotonic", player.clock):
+            return core_apps_media._seek(player, {}, player.read, "seek", button, direction)
+
+    def test_seek_back_after_a_slow_press_is_seen(self):
+        # Run 46302219572: 171.09 s read, the press about 3 s later, 164.35 s.
+        landed = self.seek(self.Player(171.09, -10), "Go Back 10 Seconds", -1)
+        self.assertLess(landed["position_us"], 171_090_000)
+
+    def test_playback_without_seek_back_fails(self):
+        with self.assertRaisesRegex(TimeoutError, "seek"):
+            self.seek(self.Player(171.09, 0), "Go Back 10 Seconds", -1)
+
+    def test_short_skip_back_is_not_a_ten_second_seek(self):
+        with self.assertRaisesRegex(TimeoutError, "seek"):
+            self.seek(self.Player(171.09, -2), "Go Back 10 Seconds", -1)
+
+    def test_seek_forward_is_seen(self):
+        self.seek(self.Player(60, 10), "Go Forward 10 Seconds", 1)
+
+    def test_playback_alone_is_no_seek_forward(self):
+        # Ten seconds of play also moves the clip 9 s on.
+        with self.assertRaisesRegex(TimeoutError, "seek"):
+            self.seek(self.Player(60, 0, press_s=10), "Go Forward 10 Seconds", 1)
+
+
+class SongRowControls(unittest.TestCase):
+    """Run 46173659269: the search entry's own text is not a result row."""
+
+    ENTRY = {"name": "", "role": "entry", "text": core_apps_media.TITLE, "showing": True,
+             "path": [0, 1], "ancestors": [{"role": "panel"}]}
+    ROW = {"name": core_apps_media.TITLE, "role": "label", "showing": True,
+           "path": [0, 2, 0], "ancestors": [{"role": "panel"}, {"role": "list item"}]}
+
+    def test_search_text_alone_is_no_row(self):
+        self.assertEqual(core_apps_media._song_rows({"nodes": [self.ENTRY]}), [])
+
+    def test_listed_song_is_the_row(self):
+        self.assertEqual(core_apps_media._song_rows({"nodes": [self.ENTRY, self.ROW]}), [self.ROW])
+
+
+class MonitorPayloadControls(unittest.TestCase):
+    def tone(self, *frequencies):
+        return [round(32767 * .18 * sum(math.sin(2 * math.pi * f * i / 48000)
+                                       for f in frequencies)) for i in range(48000)]
+
+    def test_both_encoded_frequencies_are_required(self):
+        measured = guest.audio_metrics(self.tone(997, 1499), 48000)
+        self.assertTrue(measured["matches_tones"])
+        self.assertFalse(measured["silence"])
+        for frequencies in ((997,), (1499,), (613, 2203), (440,)):
+            with self.subTest(frequencies=frequencies):
+                self.assertFalse(guest.audio_metrics(self.tone(*frequencies), 48000)["matches_tones"])
+
+    def test_pause_is_silence_not_an_unrelated_sound(self):
+        self.assertTrue(guest.audio_metrics([0] * 48000, 48000)["silence"])
+        self.assertFalse(guest.audio_metrics(self.tone(440), 48000)["silence"])
+        with self.assertRaises(RuntimeError):
+            guest.audio_metrics([0] * 100, 48000)
+
+
+class SaneRasterControls(unittest.TestCase):
+    def raster(self):
+        # Independently build the driver's six horizontal channel bands from
+        # 4x4 cells and 1px gray separators, then repeat the 30px vertical tile.
+        tile = Image.new("RGB", (300, 30), (85, 85, 85))
+        draw = ImageDraw.Draw(tile)
+        for band in range(6):
+            for column in range(60):
+                value = column if band % 2 == 0 else 255 - column
+                rgb = [0, 0, 0]
+                rgb[band // 2] = value
+                draw.rectangle((column * 5 + 1, band * 5 + 1,
+                                column * 5 + 4, band * 5 + 4), fill=tuple(rgb))
+        result = Image.new("RGB", (300, 300))
+        for y in range(0, 300, 30):
+            result.paste(tile, (0, y))
+        return result
+
+    def test_exact_driver_cells_not_just_color_or_nonempty(self):
+        raster = self.raster()
+        self.assertEqual(guest.sane_pattern(raster)["mean_absolute_error"], 0)
+        controls = [Image.new("RGB", raster.size, "white"),
+                    Image.new("RGB", raster.size, "black"),
+                    raster.transpose(Image.Transpose.FLIP_LEFT_RIGHT),
+                    raster.transpose(Image.Transpose.FLIP_TOP_BOTTOM),
+                    Image.merge("RGB", tuple(reversed(raster.split())))]
+        for number, control in enumerate(controls):
+            with self.subTest(control=number), self.assertRaises(RuntimeError):
+                guest.sane_pattern(control)
+
+    def test_every_export_pixel_and_exact_device_extent_are_checked(self):
+        raster = self.raster()
+        self.assertEqual(guest.sane_pattern(raster, expected_size=(300, 300))["samples"], 90000)
+        for point in ((0, 0), (1, 1), (299, 299), (12, 14)):
+            changed = raster.copy()
+            old = changed.getpixel(point)
+            changed.putpixel(point, ((old[0] + 1) % 256, old[1], old[2]))
+            with self.subTest(point=point), self.assertRaises(RuntimeError):
+                guest.sane_pattern(changed)
+        with self.assertRaises(RuntimeError):
+            guest.sane_pattern(raster.crop((0, 0, 295, 295)), expected_size=(300, 300))
+
+    def test_lossy_pdf_tolerance_still_rejects_wrong_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "compressed.jpg"
+            self.raster().save(path, quality=95, subsampling=0)
+            with Image.open(path) as decoded:
+                guest.sane_pattern(decoded, tolerance=18)
+        with self.assertRaises(RuntimeError):
+            guest.sane_pattern(Image.new("RGB", (300, 300), (85, 85, 85)), tolerance=22)
+
+
+class RenderedPayloadControls(unittest.TestCase):
+    colors = ((255,0,0), (0,255,0), (0,0,255), (255,255,0), (255,0,255), (0,255,255))
+
+    def video(self, square_x=120, swap=False, square=True):
+        result = Image.new("RGB", (900, 600), (30, 30, 30))
+        draw = ImageDraw.Draw(result)
+        colors = list(self.colors)
+        if swap:
+            colors[0], colors[2] = colors[2], colors[0]
+        for index, color in enumerate(colors):
+            draw.rectangle((100 + index * 108, 100, 207 + index * 108, 459), fill=color)
+        if square:
+            draw.rectangle((100 + square_x, 320, 147 + square_x, 367), fill="white")
+        return result
+
+    def test_rendered_square_location_and_ordered_bars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "first.png", Path(directory) / "second.png"
+            self.video(square_x=100).save(first)
+            self.video(square_x=300).save(second)
+            a, b = video_pixels(first), video_pixels(second)
+            self.assertAlmostEqual(b["square_center"][0] - a["square_center"][0], 200, delta=3)
+            with self.assertRaises(RuntimeError):
+                video_pixels(first, bounds=[0, 0, 90, 90])
+            with self.assertRaises(RuntimeError):
+                video_pixels(first, bounds=[-1, 0, 900, 600])
+            for kwargs in ({"swap": True}, {"square": False}):
+                self.video(**kwargs).save(first)
+                with self.subTest(kwargs=kwargs), self.assertRaises(RuntimeError):
+                    video_pixels(first)
+
+    def test_square_under_showtime_shade_is_found(self):
+        # Showtime's .shade gradient dims the frame by alpha(black, 0.1-0.15)
+        # while its controls show (run 46216224335: the square read 219-229).
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shaded.png"
+            self.video(square_x=100).point(lambda value: round(value * 0.86)).save(path)
+            self.assertAlmostEqual(video_pixels(path)["square_center"][0], 224, delta=3)
+
+    def test_camera_white_control_and_ordered_colorbars_are_distinct(self):
+        palette = ((255,255,255), (255,255,0), (0,255,255), (0,255,0),
+                   (255,0,255), (255,0,0), (0,0,255), (0,0,0))
+        bars = Image.new("RGB", (640, 360))
+        draw = ImageDraw.Draw(bars)
+        for index, color in enumerate(palette):
+            draw.rectangle((index * 80, 0, index * 80 + 79, 359), fill=color)
+        guest.camera_pixels(bars, "bars")
+        guest.camera_pixels(Image.new("RGB", bars.size, "white"), "white")
+        with self.assertRaises(RuntimeError):
+            guest.camera_pixels(bars, "white")
+        with self.assertRaises(RuntimeError):
+            guest.camera_pixels(Image.new("RGB", bars.size, "white"), "bars")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gallery.png"
+            canvas = Image.new("RGB", (900, 600), (30, 30, 30))
+            canvas.paste(bars, (100, 100))
+            canvas.save(path)
+            self.assertTrue(vivid_gallery_pixels(path)["matches"])
+            self.assertFalse(vivid_gallery_pixels(path, bounds=[0, 0, 90, 90])["matches"])
+            self.video().save(path)
+            self.assertFalse(vivid_gallery_pixels(path)["matches"])
+
+
+# Run 46309595052's Snapshot core: two rasterizer threads faulted in JIT code
+# reading the Cr plane of a 1920x1080 YU12 buffer whose mapping had ended
+# right below 0x7f418aa00000.
+SNAPSHOT_CORE = {
+    "signal": {"signo": 11, "code": 1, "addr": "0x7f418a980d3f",
+               "mapping": {"unmapped": True, "below_end": "0x5593e099c000", "above_start": "0x7f418aa00000"}},
+    "faulting_thread": 47232,
+    "registers": {"rip": {"value": "0x7f419c002530", "mapping": {
+        "anonymous": "0x7f419c001000", "size": 12288, "perm": "rx", "dumped": True, "at": "0x1530"}}},
+}
+SNAPSHOT_COREDUMP = """Process 47210 (snapshot) of user 1000 dumped core.
+
+Stack trace of thread 47232:
+#0  0x00007f419c002530 n/a (n/a + 0x0)
+#1  0x00007f41ad25a99d n/a (libgallium-26.3.1-arch1.3.so + 0x98f99d)
+
+Stack trace of thread 47210:
+#0  0x00007f41cf8908f2 n/a (libc.so.6 + 0xa08f2)
+#3  0x00007f41aceffdce n/a (libgallium-26.3.1-arch1.3.so + 0x634dce)
+#22 0x00007f41d0d86125 gdk_texture_downloader_download_into (libgtk-4.so.1 + 0x587125)
+"""
+VIVID_FORMAT = """Format Video Capture:
+\tWidth/Height      : 1920/1080
+\tPixel Format      : 'YU12' (Planar YUV 4:2:0)
+\tField             : None
+\tBytes per Line    : 1920
+\tSize Image        : 3110400
+"""
+
+
+class SnapshotLlvmpipeCrash(unittest.TestCase):
+    """The one Mesa llvmpipe dma-buf use-after-unmap a camera leg records."""
+
+    def guest_record(self, core=SNAPSHOT_CORE):
+        class Context:
+            uid = 1000
+            owner = mock.Mock(pw_uid=1000)
+            def command(self, argv, check=True, **kwargs):
+                if argv[:2] == ["v4l2-ctl", "--device"]:
+                    return mock.Mock(stdout=VIVID_FORMAT, returncode=0)
+                if "list" in argv:
+                    return mock.Mock(stdout=json.dumps([{"pid": 47210, "uid": 1000, "corefile": "present"}]))
+                Path(argv[-1].split("=", 1)[1]).write_bytes(b"core")
+                return mock.Mock(stdout="", returncode=0)
+        native = mock.Mock(crash_journal=lambda c, pid: {
+            "pid": pid, "exe": "/usr/bin/snapshot", "signal": 11,
+            "coredump_message": SNAPSHOT_COREDUMP, "app_messages": []})
+        with tempfile.TemporaryDirectory() as root:
+            def scoped(path):
+                return Path(root) / (Path(path).name if str(path).startswith("/var/tmp/") else "absent")
+            with mock.patch.dict(sys.modules, {"native": native}), \
+                    mock.patch.object(guest, "_core_report", return_value=core), \
+                    mock.patch.object(guest, "Path", side_effect=scoped):
+                return guest._camera_crash(Context(), {"pid": 47210, "start_ticks": 152917})
+
+    def test_the_fault_lies_in_the_unmapped_buffers_cr_plane(self):
+        self.assertEqual(self.guest_record()["unmapped_buffer_plane"],
+                         {"plane": "Cr", "buffer_offset": 0x278D3F, "plane_offset": 0x278D00})
+
+    def test_a_fault_outside_any_camera_buffer_has_no_plane(self):
+        core = json.loads(json.dumps(SNAPSHOT_CORE))
+        core["signal"]["addr"] = "0x7f418a600000"
+        self.assertIsNone(self.guest_record(core)["unmapped_buffer_plane"])
+
+    def desktop(self, record, outcomes):
+        """A desktop whose Snapshot runs end per `outcomes`; a crashed run departs."""
+        calls = []
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == "departed":
+                    return {"original_process_departed": arguments["actor"]["crashed"]}
+                return record
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def start(self, app_id, search_name):
+                calls.append("start")
+                return {"pid": 2, "start_ticks": 3, "crashed": False}
+        def run(actor, relaunched):
+            outcome = outcomes.pop(0)
+            if outcome:
+                actor["crashed"] = outcome == "crash"
+                raise TimeoutError("tree reads failed")
+            return {"relaunched": relaunched}
+        return Desktop(), run, calls
+
+    def matching(self):
+        return {"ready": True, "journal": {"exe": "/usr/bin/snapshot", "signal": 11,
+                                            "coredump_message": SNAPSHOT_COREDUMP},
+                "core": SNAPSHOT_CORE, "faulting_rip_mapping": SNAPSHOT_CORE["registers"]["rip"]["mapping"],
+                "unmapped_buffer_plane": {"plane": "Cr", "buffer_offset": 0x278D3F, "plane_offset": 0x278D00}}
+
+    def snapshot(self):
+        return [{"pid": 47210, "start_ticks": 1, "crashed": False}]
+
+    def test_one_matching_crash_relaunches_once(self):
+        d, run, calls = self.desktop(self.matching(), ["crash", None])
+        guard, live = {"crash": None}, self.snapshot()
+        self.assertEqual(core_apps_media._streaming(d, guard, live, run), {"relaunched": True})
+        self.assertEqual(calls, ["departed", "camera-crash", "start"])
+        self.assertEqual(live[0]["pid"], 2)
+        self.assertIsNotNone(guard["crash"])
+
+    def test_a_second_crash_fails(self):
+        d, run, _ = self.desktop(self.matching(), ["crash"])
+        with self.assertRaisesRegex(RuntimeError, "again"):
+            core_apps_media._streaming(d, {"crash": {"earlier": True}}, self.snapshot(), run)
+
+    def test_a_failure_without_a_crash_is_not_relaunched(self):
+        d, run, calls = self.desktop(self.matching(), ["fail"])
+        with self.assertRaises(TimeoutError):
+            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+        self.assertNotIn("start", calls)
+
+    def test_a_different_crash_fails(self):
+        for change in ({"unmapped_buffer_plane": None},
+                       {"faulting_rip_mapping": {"path": "/usr/lib/libgtk-4.so.1", "offset": "0x10"}},
+                       {"journal": {"exe": "/usr/bin/snapshot", "signal": 6, "coredump_message": SNAPSHOT_COREDUMP}},
+                       {"journal": {"exe": "/usr/bin/snapshot", "signal": 11,
+                                    "coredump_message": SNAPSHOT_COREDUMP.replace("gdk_texture_downloader", "gsk")}}):
+            d, run, _ = self.desktop(dict(self.matching(), **change), ["crash"])
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "not the recorded"):
+                core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+
+
+class SnapshotLaunchStart(unittest.TestCase):
+    """A Snapshot launch that dies to the recorded crash relaunches once."""
+
+    LAUNCH_FAILURE = ("guest lifecycle core-apps timed out; "
+                      "child retired late (exit=0) within 10s grace")
+
+    def record(self, **change):
+        journal = {"pid": 47210, "exe": "/usr/bin/snapshot", "signal": 11,
+                   "coredump_message": SNAPSHOT_COREDUMP}
+        return dict({"ready": True, "journal": journal, "core": SNAPSHOT_CORE,
+                     "faulting_rip_mapping": SNAPSHOT_CORE["registers"]["rip"]["mapping"],
+                     "unmapped_buffer_plane": {"plane": "Cr", "buffer_offset": 0x278D3F,
+                                               "plane_offset": 0x278D00}},
+                    **change)
+
+    def desktop(self, launches, launch_crash):
+        """A start that fails per `launches`; the stored launch crash is `launch_crash`."""
+        calls = []
+        class Desktop:
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                return launch_crash
+            def start(self, app_id, search_name):
+                calls.append("start")
+                outcome = launches.pop(0)
+                if outcome != "ok":
+                    raise TimeoutError(SnapshotLaunchStart.LAUNCH_FAILURE)
+                return {"pid": 2, "start_ticks": 3}
+        return Desktop(), calls
+
+    def test_launch_crash_relaunches_the_start_once(self):
+        d, calls = self.desktop(["crash", "ok"], self.record())
+        guard = {"crash": None}
+        self.assertEqual(core_apps_media._snapshot_start(d, guard)["pid"], 2)
+        self.assertEqual(calls, ["start", "camera-launch-crash", "start"])
+        self.assertTrue(guard["crash"]["ready"])
+
+    def test_launch_without_a_stored_crash_reraises(self):
+        d, calls = self.desktop(["crash"], {"ready": False})
+        with self.assertRaisesRegex(TimeoutError, "child retired late"):
+            core_apps_media._snapshot_start(d, {"crash": None})
+        self.assertEqual(calls, ["start", "camera-launch-crash"])
+
+    def test_launch_with_a_different_crash_fails(self):
+        d, _ = self.desktop(["crash"], self.record(unmapped_buffer_plane=None))
+        with self.assertRaisesRegex(RuntimeError, "not the recorded"):
+            core_apps_media._snapshot_start(d, {"crash": None})
+
+    def test_second_launch_crash_fails(self):
+        d, calls = self.desktop(["crash"], self.record())
+        with self.assertRaisesRegex(TimeoutError, "child retired late"):
+            core_apps_media._snapshot_start(d, {"crash": {"earlier": True}})
+        self.assertEqual(calls, ["start"])
+
+    def test_healthy_start_never_queries_a_crash(self):
+        d, calls = self.desktop(["ok"], self.record())
+        core_apps_media._snapshot_start(d, {"crash": None})
+        self.assertEqual(calls, ["start"])
+
+    def launch_context(self, rows):
+        class Context:
+            uid = 1000
+            owner = mock.Mock(pw_uid=1000)
+            def command(self, argv, check=True, **kwargs):
+                if argv[:2] == ["v4l2-ctl", "--device"]:
+                    return mock.Mock(stdout=VIVID_FORMAT, returncode=0)
+                if "dump" in argv:
+                    Path(argv[-1].split("=", 1)[1]).write_bytes(b"core")
+                    return mock.Mock(stdout="", returncode=0)
+                return mock.Mock(stdout=json.dumps(rows))
+        native = mock.Mock(crash_journal=lambda c, pid: {
+            "pid": pid, "exe": "/usr/bin/snapshot", "signal": 11,
+            "coredump_message": SNAPSHOT_COREDUMP, "app_messages": []})
+        return Context(), native
+
+    def scoped(self, root):
+        def scoped(path):
+            return Path(root) / (Path(path).name if str(path).startswith("/var/tmp/") else "absent")
+        return mock.patch.object(guest, "Path", side_effect=scoped)
+
+    def test_launch_crash_reads_the_newest_snapshot_core(self):
+        rows = [{"pid": 111, "uid": 1000, "exe": "/usr/bin/snapshot", "corefile": "present", "time": 1},
+                {"pid": 222, "uid": 1000, "exe": "/usr/bin/snapshot", "corefile": "present", "time": 2},
+                {"pid": 333, "uid": 1000, "exe": "/usr/bin/snapshot", "corefile": "present", "time": 3}]
+        context, native = self.launch_context(rows)
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.dict(sys.modules, {"native": native}), \
+                mock.patch.object(guest, "_core_report",
+                                  return_value=json.loads(json.dumps(SNAPSHOT_CORE))), \
+                self.scoped(root):
+            record = guest._camera_launch_crash(context)
+        self.assertEqual(record["journal"]["pid"], 333)
+        self.assertEqual(record["unmapped_buffer_plane"]["plane"], "Cr")
+
+    def test_launch_crash_without_a_snapshot_core_is_not_ready(self):
+        rows = [{"pid": 111, "uid": 1000, "exe": "/usr/bin/decibels", "corefile": "present", "time": 1}]
+        context, native = self.launch_context(rows)
+        with mock.patch.dict(sys.modules, {"native": native}):
+            self.assertEqual(guest._camera_launch_crash(context), {"ready": False})
+
+if __name__ == "__main__":
+    unittest.main()

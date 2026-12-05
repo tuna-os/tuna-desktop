@@ -62,6 +62,12 @@ the PR against its base, and picks the proof lanes the change can affect:
   The slice size is the repository variable `CI_ROUND_ROBIN_SIZE`
   (default 2); each push to a PR covers a different slice and `main` runs
   them all after merge.
+- the native Core consumer inside `marlin-vm` (`core-apps-image`, every
+  `core-apps-leg` and the `native-core-apps` join) is selected as one by the
+  selector's second output, `core_apps`: on a pull request only when
+  `marlin-vm` is selected and the change touches `CORE_APPS_SOURCES` (the
+  host driver, native observer, guest agent, image admission or the Core
+  image layer); on every other event whenever `marlin-vm` runs.
 
 The step summary of `select-lanes` names the chosen lanes and why.
 Independent lanes start after selection, without waiting for workspace
@@ -72,7 +78,9 @@ consumers still wait for their producing proof jobs.
 
 `ci-gate` requires both infrastructure jobs to succeed and fails when any
 selected job fails or is cancelled. Only unselected proof lanes may be
-skipped. To run every lane on a branch, dispatch `ci` on it.
+skipped; the `native-core-apps` join in particular must succeed whenever its
+consumer was selected, so a skipped join fails the gate too. To run every
+lane on a branch, dispatch `ci` on it.
 
 ### Merge queue
 
@@ -876,6 +884,11 @@ The `desktop-proofs` app content and scroll-mode strip proofs download
 Playwright and Chromium into a temporary venv on every run, so they need
 network access. In CI they reuse the grid-cancel comparison's fixed build
 (`CARGO_TARGET_DIR`, which both scripts honor).
+The scroll-mode proof completes those downloads before launching its
+compositor: the normal five-minute idle lock remains enabled, so dependency
+latency is not part of the live input journey. Each mode change sends exactly
+one physical key chord and waits for the compositor's observed transition;
+silence fails rather than resending a toggle that could undo a slow change.
 
 `G-GRID-PAGE-ANIM` keeps the raw frame and page-dot trace in `nested.log`
 and the matcher's combined output (including mismatch stderr) in
@@ -1293,6 +1306,247 @@ The run stopped when `karnataka` SSH/SFTP/legacy-SCP transport became
 unreachable; final beta3 qualification inputs had not been supplied.
 No timeout, lock policy, host capacity setting or qualification floor was
 relaxed.
+
+The recovered current-build producer payload lives in
+`scripts/lib/core_apps.py` and the typed installed observers under
+`packaging/marlin/vm-lane/core-apps/`. It uses the existing native
+QMP/QGA/GDM lifecycle, not a second VM producer. Its explicit CI-only
+`CORE_APPS=1` image installs the 28 original distro applications and retains
+the installed package delta. The UID 1000 account's `wheel` membership comes
+from the ordinary fixture layer (`useradd -G wheel`, shared with the native
+automatic-timezone row); the Core layer requires that baseline, records both
+group sets and that it changed none, and does not install authorization rules
+or replace stock polkit/consent. The two ordinary lifecycle rows use that
+same account.
+
+The private `TUNA_COMPOSITOR_STATE` opt-in additionally exposes per-live-binding
+**server emission**, not application-consumption, counters at the actual
+`WlSurface::key` → `WlKeyboard.key` send path. The default does not count keys,
+allocate observer storage, or take observer snapshots. Evidence joins actual
+kernel-accepted or D-Bus-admitted original PID/UID with a live process pin,
+generational connection/resource identity, native window, and seat focus to
+the original installed process. Mutter ServiceChannel sockets are created
+by the compositor and passed to the admitted application; their raw
+`SO_PEERCRED` identifies the socket-pair creator, not the application.
+Both window and focus observer records therefore use the original pinned
+caller credentials already retained at connection admission. Missing
+credentials, missing UID/pin, and exited peers are unevaluable; there is no
+fallback to the compositor PID or a later numeric-PID lookup. Every app requires a fresh
+prelock positive delta, unchanged counters during locked negative input and
+unlock, and another fresh postunlock positive delta. Missing, recreated,
+retired, late-enabled or overflowing bindings are unevaluable, never zero
+passes. Independent application text/payload, frames, service outcomes,
+100%/150% scaling and restart persistence remain separate requirements.
+IME evidence is physical `nihao`/Space through installed libpinyin with visible
+preedit in the original packaged app, its exact commit and clipboard readback;
+a helper or file chooser cannot qualify the app's editable interface.
+
+This source payload is not a 28-app receipt. The fixture uses genuine packaged
+production Radicale inside the existing guest for authenticated CalDAV and
+CardDAV, original Calendar/Contacts UI and EDS consumption, independent DAV
+payload readback, wrong-password denial, and service/frontend persistence.
+Its owned loopback service is not an HTTP echo, host listener or shipping
+service. Software requires genuine signed previous/current Flathub objects
+for install/update/remove; maps, forecasts and reverse geocoding require
+their real providers. GeoClue's named New York static source is emulated
+input, not GPS.
+
+Normal image construction runs the packaged `tuna-geoclue-agent-policy`
+helper, which verifies the pristine packaged vendor main configuration and
+adds the real `tuna-shell` ID to its complete vendor agent list in an early
+fragment. It preserves later administrator overrides and refuses a modified
+administrator main configuration or a later policy that excludes Tuna.
+GeoClue's [whitelist replacement semantics](https://man.archlinux.org/man/geoclue.5.en.txt)
+require retaining that full list, not replacing it with only Tuna. The helper
+does not change application grants, vendor main bytes, or any live session.
+The qualification fixture only reads effective admission; it never spoofs
+`gnome-shell` or adds `allowed=true` for Maps/Weather. The actual shell logs
+successful `AddAgent` completion; absent errors alone do not prove acceptance.
+Automatic timezone
+requires the original active packaged `gsd-datetime` PID/UID and passive real
+service traffic through timedated, `/etc/localtime` and the panel, including
+both disabled controls and restoration. Absent inputs fail the full run;
+source coverage, counter tests and the old nine-operation archive cannot
+close #397 or #359.
+
+The [native Core job in CI run 41464650830](https://github.com/tuna-os/tuna-desktop/actions/runs/41464650830/job/125362607498)
+failed at `desktop.discover` (`guest.py:142`) before completing the matrix.
+Its retained `native-core-apps` artifact `13156997730`,
+`core-apps/00025-normal-launch-org.gnome.Nautilus.json`, records Nautilus
+window 2 with `client_pid=1935`; `session-owner.json` identifies PID 1935 as
+the original compositor. This exposed the observer's use of socket-pair
+creator credentials on the service connection. The correction preserves
+the strict app bus/PID/UID join and actual server-emission requirements.
+Socket regression controls cover the separate live admitted process,
+expired pins, and absent original credentials/pin/UID, but do not qualify
+Nautilus or any of the 28 applications. A fresh source-bound native Core
+matrix on the installed app/service/reference-GDM path is still required;
+the failed run is not a pass and must not be retried merely for green.
+
+The [native Core job in CI run 42395487640](https://github.com/tuna-os/tuna-desktop/actions/runs/42395487640/job/128507853672)
+completed Fonts, Calculator and Image Viewer and failed in Document Viewer at
+`picker-actual-content-cell`. Its `native-core-apps` artifact shows the host
+driver's fault, not the product's or the chooser filter's. The Files location
+entry is a `GtkEntryCompletion`: typing `<fixture>/` pops the directory's
+children up in a list below the entry, that list selects the row under the
+pointer, and Return with a selected row puts the row into the entry instead
+of activating it. In `core-apps/00728-guest-desktop-tree.json` the picker
+window is at `[195, 141, 890, 550]`, the list at `[275, 59, 426, 176]` inside
+it, and the compositor's `pointer_position` is `[797.6, 253.3]`, where the
+previous chooser's file cell had been clicked. After Return
+(`00733-guest-desktop-tree.json`) the list is gone, the entry is still focused
+and reads `<fixture>/web/`, and the view still shows Papers' empty start
+folder. The first Image Viewer chooser (`00453`, pointer at `[617.5, 419.5]`,
+outside the list) navigated; its later choosers (`00480`, `00679`) took the
+same `web/` row and passed only because Files had reopened in the fixture
+directory. `Desktop.enter_location` now rests the real pointer on the entry,
+counts exact reads only while the compositor reports it there, and requires
+Return to close the entry; the Disks journey uses the same helper.
+`scripts/tests/test_core_apps_desktop.py` replays that geometry. The host
+driver and guest observer unit tests (`scripts/tests/test_core_apps_*.py`,
+`test_vm_native_await.py`, `test_geoclue_agent_policy.py`) run in the CI
+`check` job; they do not qualify any application.
+
+That run also measured the budget: 10 min 46 s of setup, 68 s to a logged-in
+session, then 139 s, 86 s and 173 s for the three completed applications.
+At that pace 28 applications need about 63 minutes, more than the 60-minute
+job allows after setup, so a single boot could not pass even with every
+application working. The consumer now runs as five parallel boots of one
+admitted image, split by domain, and a join job recomputes completeness from
+their receipts before `V-CORE-APPS` is written
+([Required native Core applications](vm-lifecycle.md#required-native-core-applications)).
+The partition, the per-leg share and the join verdict are covered by
+`scripts/tests/test_core_apps_legs.py`, and selection by
+`scripts/lib/ci-select-lanes-tests.py`; the split itself has not yet run in CI.
+
+Connections' clipboard is checked from local to remote only: the URI copied
+from its own entry must reach the VNC server's clipboard, which Connections
+forwards from its local clipboard (`vnc-connection.vala`
+`on_owner_change_cb` → `client_cut_text`). Copying remote text to the local
+clipboard is an upstream GNOME 51 gap, not a Tuna one. gtk-vnc 1.6.0
+negotiates the extended clipboard and, with clipboard sync off by default,
+drops inbound text in `vncdisplay.c` `on_clipboard_text_received`, while
+Connections 51 listens only to `vnc-server-cut-text`. The system leg
+therefore claims no remote → local copy, and it does not assert that the
+local clipboard stays unchanged, which would pin the upstream bug
+(parity-ledger row P-SY-15).
+
+Calendar, already running when Files opens the exported `.ics` in it,
+shows its import dialog in its existing window and stays unfocused behind
+Files, as on GNOME 51. Files passes a valid activation token, but
+`gcal_application_open` calls `g_application_activate`, and since GLib
+2.85.2 (commit 1bb48a76) that runs `before_emit` with the instance's own
+platform data, which resets GTK's startup id. Calendar then presents with
+a token it mints while unfocused, which Mutter and Tuna refuse
+(`meta-wayland-activation.c` `token_can_activate`): the window demands
+attention and the shell posts "“<window title>” is ready" under
+"Calendar" (`windowAttentionHandler.js`). The data leg asserts that focus
+stayed on Files while the compositor state flags Calendar's window
+(`windows[].demands_attention`), moves the pointer onto the banner as it
+shows (it holds the banner past its four seconds), reads the title and
+body from the shell's accessibility tree, clicks the banner, and requires
+Calendar's window to take focus, its flag to clear and the notification to
+go before it cancels the import dialog (parity-ledger row P-WM-13).
+
+Software opens its `.flatpakref` fixture explicitly, not through the
+session's default handler. The Marlin image configures
+`io.github.kolunmi.Bazaar` as the default for `application/vnd.flatpak.ref`,
+a TunaOS image choice outside this repository, and Bazaar is not the app
+under test. The system leg records the default three ways (GIO's default for
+the file, `xdg-mime query default application/vnd.flatpak.ref`, and the
+`mimeapps.list` entry that configures it, by the XDG MIME Applications
+lookup order) and requires them to agree: the claim is that Tuna honours the
+image's configured default, not that Software is the default. It then opens
+the file with GNOME Software's own `.flatpakref` entry,
+`gnome-software-local-file-flatpak.desktop`
+(`Exec=gnome-software --local-filename %f`), via `gio launch`;
+`gs-application.c` hands `--local-filename` to the running Software's
+`filename` action, whose details page the install/remove journey
+continues from.
+
+Software offers no updates on the Marlin image. The image sets
+`org.gnome.software allow-updates=false` and locks the key in dconf, which
+leaves updates to the image's own updater. GNOME Software binds its Updates
+page's visibility to that setting (`gs-shell.c` `gs_shell_setup`), and the
+updates page and update monitor refuse to check (`gs-updates-page.c`,
+`gs-update-monitor.c`). The system leg records the setting, its schema
+override and its lock, and with gitg rolled back to its previous commit it
+requires that Software shows no Updates page and leaves the outdated app
+alone. If an image allows updates, the leg updates gitg from that app's own
+row on the Updates page instead.
+
+Calendar and Contacts are restarted after the EDS outage before the
+delete step. Neither reconnects to a restarted EDS factory. Calendar
+connects each calendar's `ECalClient` once (`gcal-calendar.c`
+`gcal_calendar_initable_init`), folks connects each address book's
+`E.BookClient` once (`edsf-persona-store.vala` `prepare`), and neither
+handles `backend-died`. Until restarted, Calendar shows the recovered
+calendar read-only, with its event popover offering "View Additional
+Details" (`gcal-event-popover.c`).
+
+Maps opens the searched place at the viewport's maximum zoom, 18: libshumate
+raises the vector source's limit to at least 18 (`shumate-vector-renderer.c`)
+and Maps disables zoom-in there (`mainWindow.js`
+`_updateZoomButtonsSensitivity`). The web leg therefore requires the Zoom In
+control to be insensitive, then checks that Ctrl+minus and Ctrl+= each store
+the expected zoom level.
+
+Maps' place view keeps a spinner instead of its title and Share Location
+until the public Overpass server answers for the chosen OSM object
+(`placeView.js` → `overpass.js` `populatePlace`). Maps waits as long as its
+query allows, `[timeout:180]`, with no client timeout, and populates the
+view on any answer. Run 46251591807 still showed the spinner at 30 s, and
+the server took 33–51 s for that same query in the hour after, so the web
+leg waits for the place view with the 180-second budget that
+`scripts/lib/vm_native_desktop.py` reserves for waits an app itself makes on
+a public service. Maps stores the place once populated
+(`placeStore.addPlace`), so the Weather handoff's later view of it does not
+query Overpass again.
+
+Calendar's restart ends its process with Calendar's own `--quit`. D-Bus
+activation starts it as `gnome-calendar --gapplication-service`, and as a
+service it stays 3 minutes after its last window
+(`gcal-application.c`: inactivity timeout `3 * 60 * 1000`); Ctrl+Q only
+destroys the window (`gcal_application_quit`). Run 46251591807 saw the
+process outlive the 30-second departure wait, so a relaunch would have
+reused it. After Ctrl+Q has closed the window, the data leg runs
+`gnome-calendar --quit`, which the running instance handles by quitting
+(`gcal_application_command_line`), and the new process must differ from the
+original.
+
+Software's restart ends its process the same way, with Software's own
+`--quit`. Its desktop entry is `DBusActivatable`, so a launch from the
+shell starts `gnome-software --gapplication-service`, and for a service
+the quit action (Ctrl+Q) only hides the window (`gs-application.c`
+`quit_activated`); run 46285973263 saw the process stay. After Ctrl+Q has
+hidden the window, the system leg runs `gnome-software --quit`, which the
+running instance handles with its `shutdown` action (job manager shutdown,
+then quit), and the new process must differ from the original.
+
+Calendar's editor deletes through its Delete Event row, an `AdwButtonRow`
+at the bottom of the editor's scrolled page
+(`gcal-event-editor-dialog.blp`). The data leg scrolls it into view with
+the wheel and clicks it, as a user does; an accessible press of the row
+failed in run 46285973263, and it lay below the pane's visible part. For an
+event without recurrence the editor closes with no confirmation and the
+event leaves EDS when the "Event deleted" toast times out
+(`gcal-window.c`), so the pointer then moves off the toast, which pauses
+its timeout while hovered (`adw-toast-widget.ui`).
+
+Weather's GeoClue fix is not the fixture's exact point. Weather asks for
+city accuracy (`RequestedAccuracyLevel` 4), and GeoClue then serves the
+static source's scrambled copy: latitude moved by up to 3 km, longitude
+kept, `Accuracy` widened by the same range
+(`gclue_location_source_set_location`). The web leg requires the fixture's
+longitude and a latitude within the fix's own reported accuracy; exact
+clients such as Maps get the fixture itself.
+
+Showtime's resume checkpoint is brought to between 1:00 and 2:00 of the
+3:00 fixture with its own seek buttons before the restart, since playback
+runs on through the earlier crosscut phases: run 46285973263 paused at
+2:53, and the restarted window reached the end of the video during its
+probe.
+
 
 ## Marlin VM lane
 

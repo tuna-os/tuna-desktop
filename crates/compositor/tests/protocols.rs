@@ -1010,6 +1010,35 @@ fn background_clients_and_serial_less_tokens_cannot_steal_focus() {
     assert_eq!(focused_title(&manager).as_deref(), Some("front"));
 }
 
+/// A launcher hands focus to another app's mapped window, as Files does
+/// for an already-running app (GdkAppLaunchContext mints, the app's
+/// `gtk_window_present` activates). Mutter's `token_can_activate` checks
+/// the minting surface's focus and serial, never which client activates.
+#[test]
+fn launcher_token_activates_another_clients_mapped_window() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut app = connect(&mut comp);
+    let mut launcher = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    let app_window = window(&mut app, "app");
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    let _launcher_window = window(&mut launcher, "launcher");
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("launcher"));
+
+    let _t = mint(&mut launcher, true);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    let token = launcher.client.token.take().expect("token issued");
+    app.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &app_window);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("app"));
+}
+
 fn window_id(manager: &WindowManager, title: &str) -> u64 {
     manager
         .model()

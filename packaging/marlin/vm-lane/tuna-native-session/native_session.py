@@ -85,6 +85,23 @@ class NativeSession:
                 child.communicate(timeout=2)
             raise
         result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+        if check and child.returncode:
+            # The failure receipt carries no guest text by design (it is
+            # validated and sanitized for transport), and qemu-ga err-data
+            # never reaches an artifact — so a bare returncode is
+            # undiagnosable. The guest journal is already collected (serial
+            # log), and crash tracebacks already land there: keep the
+            # child's own stderr tail there too, bounded, then raise
+            # exactly as before.
+            tail = (stderr or '').strip()[-2000:]
+            if tail:
+                try:
+                    subprocess.run(['logger', '-t', 'tuna-core-apps',
+                                    f"child failed: {' '.join(argv[:3])} exit={child.returncode}\n{tail}"],
+                                   timeout=5, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
         if check:
             result.check_returncode()
         return result
@@ -264,6 +281,16 @@ class NativeSession:
 
 
 def user_observe(operation, arguments):
+    # The walk reads every property live (clear_cache below), so libatspi's
+    # cache is never consulted; without ATSPI_NO_CACHE each fresh observer
+    # sends every application a Cache.GetItems (at-spi2-core atspi-misc.c
+    # call_get_items). GTK 4.24.2 serializes a raw snapshot of its cached
+    # contexts there, and a context unrealized while another is serialized
+    # aborts the app (gtkatspicache.c collect_object ->
+    # gtk_at_spi_root_to_ref(NULL); fixed upstream by 5c7a870, not on
+    # gtk-4-24). Run 46244760650: Maps aborted on the walk after its share
+    # dialog closed. libatspi reads the variable in atspi_init.
+    os.environ['ATSPI_NO_CACHE'] = '1'
     import gi
     gi.require_version('Atspi', '2.0')
     from gi.repository import Atspi, Gio, GLib
@@ -319,41 +346,72 @@ def user_observe(operation, arguments):
     expected_bus = arguments['actor'].get('a11y_bus')
     if expected_bus is not None and expected_bus != name:
         raise RuntimeError('original accessibility bus owner changed')
-    nodes, objects = [], {}
+    class Changed(Exception):
+        """A node departed between its parent's child count and its read."""
 
     def walk(node, path, ancestors):
-        if node is None or node.app is None or len(nodes) >= 8192:
-            raise RuntimeError('incomplete or over-bound accessibility tree')
-        node.clear_cache()
-        states = node.get_state_set()
-        role = node.get_role_name()
-        row = {'path': list(path), 'object_path': node.path, 'name': node.get_name(), 'role': role,
-               'ancestors': ancestors, 'text': None, 'bounds': None}
-        for key, state_type in (('showing', Atspi.StateType.SHOWING),
-                                ('focused', Atspi.StateType.FOCUSED),
-                                ('active', Atspi.StateType.ACTIVE),
-                                ('editable', Atspi.StateType.EDITABLE),
-                                ('default', Atspi.StateType.IS_DEFAULT),
-                                ('selected', Atspi.StateType.SELECTED),
-                                ('checked', Atspi.StateType.CHECKED),
-                                ('sensitive', Atspi.StateType.SENSITIVE)):
-            row[key] = states.contains(state_type)
-        if 'password' not in role:
-            interface = node.get_text_iface()
-            if interface is not None:
-                row['text'] = Atspi.Text.get_text(interface, 0, -1)
-                if len(row['text']) > 131072:
-                    raise RuntimeError('accessible public fixture text exceeded bound')
-        component = node.get_component_iface()
-        if component is not None and row['showing']:
-            rect = component.get_extents(Atspi.CoordType.WINDOW)
-            row['bounds'] = [rect.x, rect.y, rect.width, rect.height]
+        if len(nodes) >= 8192:
+            raise RuntimeError('over-bound accessibility tree')
+        if node is None or node.app is None:
+            raise Changed()
+        try:
+            node.clear_cache()
+            states = node.get_state_set()
+            role = node.get_role_name()
+            # GTK 3 describes a widget by its tooltip (gtkwidgetaccessible.c
+            # gtk_widget_accessible_get_description): an icon-only button's
+            # only identity when its image is a child, not its image property.
+            row = {'path': list(path), 'object_path': node.path, 'name': node.get_name(), 'role': role,
+                   'description': node.get_description(), 'ancestors': ancestors, 'text': None, 'bounds': None}
+            for key, state_type in (('showing', Atspi.StateType.SHOWING),
+                                    ('focused', Atspi.StateType.FOCUSED),
+                                    ('active', Atspi.StateType.ACTIVE),
+                                    ('editable', Atspi.StateType.EDITABLE),
+                                    ('default', Atspi.StateType.IS_DEFAULT),
+                                    ('selected', Atspi.StateType.SELECTED),
+                                    ('checked', Atspi.StateType.CHECKED),
+                                    # GTK 4 toggle buttons report their active
+                                    # state as PRESSED, never CHECKED.
+                                    ('pressed', Atspi.StateType.PRESSED),
+                                    ('sensitive', Atspi.StateType.SENSITIVE)):
+                row[key] = states.contains(state_type)
+            if 'password' not in role:
+                interface = node.get_text_iface()
+                if interface is not None:
+                    row['text'] = Atspi.Text.get_text(interface, 0, -1)
+            component = node.get_component_iface()
+            if component is not None and row['showing']:
+                rect = component.get_extents(Atspi.CoordType.WINDOW)
+                row['bounds'] = [rect.x, rect.y, rect.width, rect.height]
+            count = node.get_child_count()
+        except GLib.Error as error:
+            raise Changed() from error
+        if row['text'] is not None and len(row['text']) > 131072:
+            raise RuntimeError('accessible public fixture text exceeded bound')
         nodes.append(row)
         objects[tuple(path)] = node
-        for index in range(node.get_child_count()):
-            walk(node.get_child_at_index(index), path + (index,),
-                 ancestors + [{'name': row['name'], 'role': role}])
-    walk(root, (), [])
+        for index in range(count):
+            try:
+                child = node.get_child_at_index(index)
+            except GLib.Error as error:
+                raise Changed() from error
+            walk(child, path + (index,), ancestors + [{'name': row['name'], 'role': role}])
+
+    # A live view replaces accessibles while it is walked: Maps' vector map
+    # exposes its place labels and replaces them as the view moves (run
+    # 46227664534: the walk right after Current Location, as the map flew
+    # to the fix, failed). A walk that met a departed node is discarded and
+    # repeated; one still meeting departures after the bounded attempts
+    # fails as before.
+    for attempt in range(5):
+        nodes, objects = [], {}
+        try:
+            walk(root, (), [])
+            break
+        except Changed:
+            if attempt == 4:
+                raise RuntimeError('incomplete accessibility tree: it kept changing during the walk')
+            time.sleep(0.25)
     if dbus(bus, 'GetConnectionUnixProcessID', name, '(u)') != pid:
         raise RuntimeError('accessibility owner changed during complete walk')
     scope = arguments['actor'].get('a11y_scope')
