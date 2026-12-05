@@ -25,6 +25,7 @@ mod i18n;
 mod input;
 mod logind;
 mod power;
+mod presence;
 mod quick;
 mod sessions;
 mod smartcard;
@@ -157,6 +158,8 @@ struct Greeter {
     accounts_watch: RefCell<Option<gio::SignalSubscription>>,
     logind_watch: RefCell<Option<gio::SignalSubscription>>,
     smartcard: RefCell<Option<smartcard::Watch>>,
+    /// gnome-session's presence going idle cancels the prompt.
+    presence_watch: RefCell<Option<gio::SignalSubscription>>,
     /// The login screen's own logind session and whether it was active.
     own_session: RefCell<Option<String>>,
     own_active: Cell<Option<bool>>,
@@ -420,6 +423,7 @@ impl Greeter {
             accounts_watch: RefCell::default(),
             logind_watch: RefCell::default(),
             smartcard: RefCell::default(),
+            presence_watch: RefCell::default(),
             own_session: RefCell::default(),
             own_active: Cell::new(None),
             users: RefCell::default(),
@@ -609,6 +613,17 @@ impl Greeter {
 
     fn on_prompt(&self) -> bool {
         self.stack.visible_child_name().as_deref() == Some("prompt")
+    }
+
+    /// gnome-session's presence went idle: GNOME's screen shield cancels
+    /// the login dialog before it fades (`screenShield.js`
+    /// `_onStatusChanged` → `_maybeCancelDialog`, `LoginDialog.cancel` →
+    /// `AuthPrompt.cancel`), as the Back button does.
+    fn presence_idle(self: &Rc<Self>) {
+        trace("greeter presence idle");
+        if self.on_prompt() {
+            self.back();
+        }
     }
 
     /// The sessions of Login Options, and GDM's default among them.
@@ -1127,6 +1142,13 @@ impl Greeter {
                     }
                 });
                 *self.smartcard.borrow_mut() = Some(watch);
+                let weak = Rc::downgrade(self);
+                let watch = presence::watch(&session, move || {
+                    if let Some(greeter) = weak.upgrade() {
+                        greeter.presence_idle();
+                    }
+                });
+                *self.presence_watch.borrow_mut() = Some(watch);
             }
         }
         self.register();

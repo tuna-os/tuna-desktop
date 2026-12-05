@@ -1187,6 +1187,9 @@ pub struct Runtime {
     auth: auth::Conversations,
     /// org.gnome.Mutter.IdleMonitor.
     idle_monitor: crate::idle_monitor::IdleMonitor,
+    /// The login screen's `org.gnome.ScreenSaver` and idle shield
+    /// (`--greeter` only).
+    login_screen_saver: Option<crate::login_screen_saver::LoginScreenSaver>,
     /// org.gnome.SessionManager's inhibitors and session activity.
     session_manager: crate::session_manager::Share,
     /// Screen magnifier (#349): Settings file cache plus each
@@ -1292,9 +1295,9 @@ impl Runtime {
     ) -> Result<(Self, EventLoop<'static, Self>), RuntimeError> {
         // First: gsd-power, gsd-usb-protection and the portals ask for it
         // while the outputs come up (login_screen_saver.rs).
-        if session.greeter {
-            crate::login_screen_saver::start();
-        }
+        let login_screen_saver = session
+            .greeter
+            .then(crate::login_screen_saver::LoginScreenSaver::start);
         let display: Display<State> =
             Display::new().map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let dh = display.handle();
@@ -1985,6 +1988,7 @@ impl Runtime {
             sleep_delay: crate::sleep::Delay::default(),
             auth: auth::Conversations::default(),
             idle_monitor: crate::idle_monitor::start(),
+            login_screen_saver,
             // gnome-session owns the name at the login screen.
             session_manager: if crate::login_services::Service::SessionManager.runs(session.greeter)
             {
@@ -2016,6 +2020,9 @@ impl Runtime {
         color_share.set_wake(&runtime.wake);
         runtime.orca.set_wake(&runtime.wake);
         runtime.idle_monitor.set_wake(&runtime.wake);
+        if let Some(saver) = &runtime.login_screen_saver {
+            saver.set_wake(&runtime.wake);
+        }
         runtime.session_manager.set_wake(&runtime.wake);
         if let Some(ime) = &runtime.ime {
             ime.set_wake(&runtime.wake);
@@ -2169,7 +2176,18 @@ impl Runtime {
     }
 
     fn blank_alpha(&self) -> f32 {
+        // The login screen's black is its shield's (no shell, no policy).
+        if let Some(saver) = &self.login_screen_saver {
+            return saver.alpha(Instant::now());
+        }
         self.blank.alpha(self.lock.idle_ms(self.lock_now_ms()))
+    }
+
+    /// Input the login screen's shield sees (`_onUserBecameActive`).
+    fn login_screen_activity(&self) {
+        if let Some(saver) = &self.login_screen_saver {
+            saver.user_active();
+        }
     }
 
     /// GNOME's ripples out of the hot corner of the monitor under `pos`
@@ -2207,6 +2225,10 @@ impl Runtime {
             self.engage_lock();
         }
         if wake {
+            // GNOME's shield wakes the screen on resume (`_prepareForSleep`).
+            if let Some(saver) = &self.login_screen_saver {
+                saver.wake_up_screen();
+            }
             // Lock is compositor-owned even if the supervised shell died.
             self.engage_lock();
             #[cfg(feature = "drm")]
@@ -2678,6 +2700,7 @@ impl Runtime {
                 self.lock.note_input(input_time(&input));
                 self.idle_since = Instant::now();
                 self.idle_monitor.activity();
+                self.login_screen_activity();
                 self.state.protocols.idle_notifier.activity(Instant::now());
                 self.active_at = Instant::now();
                 return;
@@ -2701,6 +2724,7 @@ impl Runtime {
         self.lock.note_input(input_time(&input));
         self.idle_since = Instant::now();
         self.idle_monitor.activity();
+        self.login_screen_activity();
         self.state.protocols.idle_notifier.activity(Instant::now());
         self.active_at = Instant::now();
         if self.is_locked() {
@@ -2784,7 +2808,10 @@ impl Runtime {
             }
             return;
         }
-        if waking_blank {
+        // The login screen's lightbox takes pointer and touch input, but
+        // a key still reaches the focused login dialog: in gnome-shell
+        // the dialog's modal grab keeps the key focus under the shield.
+        if waking_blank && !(self.greeter && matches!(input, ManagerInput::Key { .. })) {
             self.manager.discard_key_input(&mut self.state, &input);
             // Activity cancels the idle shield; the wake event belongs to
             // that shield, not the previously focused application.
@@ -5744,6 +5771,9 @@ impl Runtime {
         // Orientation lock (#345): tracking stops (the sensor thread
         // releases its claim, as mutter does); the rotation stays.
         self.set_orientation_lock(settings.orientation_lock);
+        if let Some(saver) = &self.login_screen_saver {
+            saver.set_motion(settings.motion);
+        }
         self.input_settings = settings;
     }
 
@@ -5997,6 +6027,14 @@ impl Runtime {
                     due(FRAME_BUDGET);
                 }
             }
+        }
+        // The login screen's shield: its fades, curtain and beat.
+        if let Some(at) = self
+            .login_screen_saver
+            .as_ref()
+            .and_then(|saver| saver.next_deadline(now))
+        {
+            due(at.saturating_duration_since(now));
         }
         for deadline in [
             self.idle_monitor.next_deadline(),
@@ -6549,6 +6587,9 @@ impl Runtime {
         }
         crate::grid_trace::stage(&self.state, "control_outcome");
         self.idle_monitor.tick();
+        if let Some(saver) = &self.login_screen_saver {
+            saver.tick(Instant::now());
+        }
         // Idle timeout from input timestamps: lock the untouched session.
         // An idle inhibitor on a surface the user sees (video,
         // presentation) counts as activity, and so does its end: the loop
@@ -6925,6 +6966,7 @@ impl Runtime {
             self.lock.note_input(u64::from(time));
             self.idle_since = Instant::now();
             self.idle_monitor.activity();
+            self.login_screen_activity();
             self.state.protocols.idle_notifier.activity(Instant::now());
             self.active_at = Instant::now();
         }
