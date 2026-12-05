@@ -1,0 +1,987 @@
+//! The extension host: out-of-process Tuna extensions (API v1,
+//! `crates/extension`, docs/extensions.md).
+//!
+//! The shell discovers manifests, launches each enabled extension as
+//! its own process with a socket pair on its standard input, and
+//! renders what it asks for from bounded declarative data: panel
+//! indicators and menus, Quick Settings toggles, notifications. Every
+//! request passes the extension's [`Session`] (capabilities, quotas,
+//! rates) first. Reading and writing happen on per-extension threads,
+//! so a slow or hostile extension never blocks the shell's main loop: a
+//! full outgoing queue or a missed heartbeat disconnects it.
+//!
+//! Lifecycle decisions live in [`registry`] (pure, tested): settings
+//! changes, the restart budget, the crash notice, and the tray items
+//! superseded while an extension runs.
+//!
+//! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
+//! `disable-user-extensions`, `revoked-capabilities`). The Extensions
+//! window (`tuna-extensions`) reads state over
+//! `org.tuna.Shell.Extensions` on the session bus.
+
+pub mod registry;
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::process::Child;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
+use tuna_extension::discovery::{self, Origin};
+use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
+use tuna_extension::protocol::{Event, FrameError, FrameReader, MenuItem, MenuItemKind};
+use tuna_extension::{supervisor, Capability};
+
+use self::registry::{Action, Registry, Settings, State};
+use crate::services;
+
+pub const SCHEMA: &str = "org.tuna.shell.extensions";
+pub const BUS_NAME: &str = "org.tuna.Shell.Extensions";
+pub const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
+const NOTICE_ICON: &str = "application-x-addon-symbolic";
+
+const XML: &str = r#"<node>
+  <interface name="org.tuna.Shell.Extensions">
+    <method name="List"><arg type="s" direction="out" name="json"/></method>
+    <method name="Restart"><arg type="s" direction="in" name="id"/></method>
+    <method name="Reload"/>
+    <signal name="Changed"/>
+  </interface>
+</node>"#;
+
+/// Adds a toggle and its optional menu to the Quick Settings grid.
+pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
+
+/// Quick Settings hooks: add a tile (with its menu) to the grid, and
+/// take one out again.
+pub struct QsHooks {
+    pub add: Rc<AddTile>,
+    pub remove: Rc<dyn Fn(&gtk::Widget)>,
+}
+
+/// From the reader threads.
+enum Msg {
+    Frame(String, u64, Vec<u8>),
+    Closed(String, u64, String),
+}
+
+/// What is drawn for one contribution.
+enum Drawn {
+    Panel {
+        widget: gtk::Widget,
+        image: gtk::Image,
+        label: gtk::Label,
+        /// The menu rows' box, for panel menus.
+        list: Option<gtk::Box>,
+        popover: Option<gtk::Popover>,
+    },
+    Toggle {
+        tile: services::Tile,
+        menu: Option<crate::QsMenu>,
+        list: Option<gtk::Box>,
+        title: String,
+    },
+}
+
+/// One live connection.
+struct Conn {
+    generation: u64,
+    session: Session,
+    child: Option<Child>,
+    out: mpsc::SyncSender<Vec<u8>>,
+    drawn: BTreeMap<String, Drawn>,
+}
+
+pub struct Host {
+    registry: RefCell<Registry>,
+    conns: RefCell<HashMap<String, Conn>>,
+    panel: gtk::Box,
+    qs: RefCell<Option<QsHooks>>,
+    notify: Rc<crate::notify::NotifyUi>,
+    settings: Option<gio::Settings>,
+    tx: async_channel::Sender<Msg>,
+    bus: RefCell<Option<gio::DBusConnection>>,
+}
+
+impl Host {
+    pub fn new(notify: Rc<crate::notify::NotifyUi>) -> Rc<Self> {
+        let panel = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        panel.add_css_class("tuna-extension-indicators");
+        panel.set_visible(false);
+        let (tx, rx) = async_channel::bounded::<Msg>(1024);
+        let host = Rc::new(Self {
+            registry: RefCell::new(Registry::default()),
+            conns: RefCell::new(HashMap::new()),
+            panel,
+            qs: RefCell::new(None),
+            notify,
+            settings: crate::settings(SCHEMA),
+            tx,
+            bus: RefCell::new(None),
+        });
+        let weak = Rc::downgrade(&host);
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                let Some(host) = weak.upgrade() else { break };
+                match msg {
+                    Msg::Frame(id, generation, frame) => host.frame(&id, generation, &frame),
+                    Msg::Closed(id, generation, why) => {
+                        host.fault(&id, generation, Fault::Exited(why))
+                    }
+                }
+            }
+        });
+        host
+    }
+
+    /// The box of extension indicators and menus for the top bar.
+    pub fn panel(&self) -> gtk::Box {
+        self.panel.clone()
+    }
+
+    pub fn attach_quick_settings(&self, hooks: QsHooks) {
+        *self.qs.borrow_mut() = Some(hooks);
+    }
+
+    /// Scan, start what is enabled, and follow the settings.
+    pub fn start(self: &Rc<Self>) {
+        if let Some(settings) = self.settings.as_ref() {
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(None, move |_, _| {
+                if let Some(host) = weak.upgrade() {
+                    host.reload();
+                }
+            });
+        }
+        self.migrate_gnome_once();
+        self.reload();
+        self.serve_dbus();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(HEARTBEAT_SECONDS as u32, move || {
+            let Some(host) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            host.heartbeat();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn read_settings(&self) -> Settings {
+        let Some(s) = self.settings.as_ref() else {
+            return Settings::default();
+        };
+        let revoked = s
+            .value("revoked-capabilities")
+            .get::<HashMap<String, Vec<String>>>()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, caps)| {
+                let caps: BTreeSet<Capability> =
+                    caps.iter().filter_map(|c| c.parse().ok()).collect();
+                (id, caps)
+            })
+            .collect();
+        Settings {
+            enabled: s
+                .strv("enabled-extensions")
+                .iter()
+                .map(|v| v.to_string())
+                .collect(),
+            disable_user_extensions: s.boolean("disable-user-extensions"),
+            revoked,
+        }
+    }
+
+    /// Rescan manifests and re-apply settings.
+    pub fn reload(self: &Rc<Self>) {
+        let found = discovery::discover(&discovery::default_dirs());
+        for (path, why) in &found.problems {
+            eprintln!("tuna-shell-gtk: extension {}: {why}", path.display());
+        }
+        let actions = self
+            .registry
+            .borrow_mut()
+            .reconcile(found, self.read_settings());
+        self.run(actions);
+        self.changed();
+    }
+
+    /// Carry GNOME Shell's `enabled-extensions` over once
+    /// (`gnome-migrated`), read straight from dconf: GNOME's schema is
+    /// not installed beside Tuna.
+    fn migrate_gnome_once(self: &Rc<Self>) {
+        let Some(settings) = self.settings.clone() else {
+            return;
+        };
+        if settings.boolean("gnome-migrated") {
+            return;
+        }
+        let Ok(process) = gio::Subprocess::newv(
+            &[
+                std::ffi::OsStr::new("dconf"),
+                std::ffi::OsStr::new("read"),
+                std::ffi::OsStr::new("/org/gnome/shell/enabled-extensions"),
+            ],
+            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+        ) else {
+            return;
+        };
+        process.communicate_utf8_async(None, gio::Cancellable::NONE, move |result| {
+            let _ = settings.set_boolean("gnome-migrated", true);
+            let Ok((Some(out), _)) = result else { return };
+            let text = out.trim();
+            if text.is_empty() {
+                return;
+            }
+            let Ok(value) = glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), text) else {
+                return;
+            };
+            let Some(gnome) = value.get::<Vec<String>>() else {
+                return;
+            };
+            let found = discovery::discover(&discovery::default_dirs());
+            let current: BTreeSet<String> = settings
+                .strv("enabled-extensions")
+                .iter()
+                .map(|v| v.to_string())
+                .collect();
+            let next = registry::migrate_enabled(&current, &found, &gnome);
+            if next != current {
+                let list: Vec<&str> = next.iter().map(String::as_str).collect();
+                let _ = settings.set_strv("enabled-extensions", list.as_slice());
+            }
+        });
+    }
+
+    fn run(self: &Rc<Self>, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::Launch { id, generation } => self.launch(&id, generation),
+                Action::Stop { id, generation } => self.stop(&id, generation),
+                Action::RestartAfter {
+                    id,
+                    generation,
+                    delay,
+                } => {
+                    let weak = Rc::downgrade(self);
+                    glib::timeout_add_local_once(delay, move || {
+                        if let Some(host) = weak.upgrade() {
+                            let actions = host.registry.borrow_mut().restart_due(&id, generation);
+                            host.run(actions);
+                            host.changed();
+                        }
+                    });
+                }
+                Action::Notice { title, body } => {
+                    self.notify.post("Extensions", NOTICE_ICON, &title, &body);
+                }
+                Action::TrayRules(rules) => crate::tray::set_superseding(rules),
+            }
+        }
+    }
+
+    fn launch(self: &Rc<Self>, id: &str, generation: u64) {
+        let Some(entry) = self.registry.borrow().entry(id).cloned() else {
+            return;
+        };
+        let manifest = &entry.installed.manifest;
+        let revoked = self.registry.borrow().revoked(id);
+        let launched = match supervisor::launch(manifest) {
+            Ok(launched) => launched,
+            Err(e) => {
+                let id = id.to_owned();
+                let weak = Rc::downgrade(self);
+                // Report on the next turn, as a crash would be.
+                glib::idle_add_local_once(move || {
+                    if let Some(host) = weak.upgrade() {
+                        host.fault(
+                            &id,
+                            generation,
+                            Fault::Exited(format!("could not start: {e}")),
+                        );
+                    }
+                });
+                return;
+            }
+        };
+        let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_EVENTS);
+        match launched.socket.try_clone() {
+            Ok(writer) => spawn_writer(writer, out_rx),
+            Err(e) => eprintln!("tuna-shell-gtk: extension {id}: {e}"),
+        }
+        spawn_reader(launched.socket, id.to_owned(), generation, self.tx.clone());
+        self.conns.borrow_mut().insert(
+            id.to_owned(),
+            Conn {
+                generation,
+                session: Session::new(manifest, &revoked, Instant::now()),
+                child: Some(launched.child),
+                out: out_tx,
+                drawn: BTreeMap::new(),
+            },
+        );
+        let weak = Rc::downgrade(self);
+        let id = id.to_owned();
+        glib::timeout_add_seconds_local_once(HELLO_TIMEOUT_SECONDS as u32, move || {
+            let Some(host) = weak.upgrade() else { return };
+            let waiting = host
+                .conns
+                .borrow()
+                .get(&id)
+                .is_some_and(|c| c.generation == generation && !c.session.welcomed());
+            if waiting {
+                host.fault(&id, generation, Fault::HelloTimeout);
+            }
+        });
+        self.changed();
+    }
+
+    /// Close a connection: remove what it drew, ask it to stop, and end
+    /// the process off the main loop.
+    fn stop(&self, id: &str, generation: u64) {
+        let conn = {
+            let mut conns = self.conns.borrow_mut();
+            match conns.get(id) {
+                Some(c) if c.generation == generation => conns.remove(id),
+                _ => None,
+            }
+        };
+        let Some(mut conn) = conn else { return };
+        for (_, drawn) in std::mem::take(&mut conn.drawn) {
+            self.undraw(drawn);
+        }
+        self.panel.set_visible(self.panel.first_child().is_some());
+        let _ = conn.out.try_send(encode(&Event::Shutdown));
+        drop(conn.out);
+        if let Some(mut child) = conn.child.take() {
+            std::thread::spawn(move || {
+                // A grace period to exit on Shutdown, then SIGKILL.
+                for _ in 0..20 {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+        }
+    }
+
+    fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
+        eprintln!("tuna-shell-gtk: extension {id} {fault}");
+        let actions = self
+            .registry
+            .borrow_mut()
+            .failed(id, generation, &fault, Instant::now());
+        self.run(actions);
+        self.changed();
+    }
+
+    fn send(self: &Rc<Self>, id: &str, event: &Event) {
+        let result = {
+            let conns = self.conns.borrow();
+            let Some(conn) = conns.get(id) else { return };
+            (conn.generation, conn.out.try_send(encode(event)))
+        };
+        if let (generation, Err(mpsc::TrySendError::Full(_))) = result {
+            self.fault(
+                id,
+                generation,
+                Fault::Exited("stopped reading its events".into()),
+            );
+        }
+    }
+
+    fn heartbeat(self: &Rc<Self>) {
+        let pings: Vec<(String, u64, Result<Event, Fault>)> = self
+            .conns
+            .borrow_mut()
+            .iter_mut()
+            .filter(|(_, c)| c.session.welcomed())
+            .map(|(id, c)| (id.clone(), c.generation, c.session.ping()))
+            .collect();
+        for (id, generation, ping) in pings {
+            match ping {
+                Ok(event) => self.send(&id, &event),
+                Err(fault) => self.fault(&id, generation, fault),
+            }
+        }
+    }
+
+    fn frame(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8]) {
+        let outcome = {
+            let mut conns = self.conns.borrow_mut();
+            let Some(conn) = conns.get_mut(id).filter(|c| c.generation == generation) else {
+                return;
+            };
+            conn.session.handle_frame(frame, Instant::now())
+        };
+        match outcome {
+            Err(fault) => self.fault(id, generation, fault),
+            Ok(Outcome::Nothing) => {}
+            Ok(Outcome::Welcome(event)) => {
+                self.send(id, &event);
+                let actions = self.registry.borrow_mut().welcomed(id, generation);
+                self.run(actions);
+                self.changed();
+            }
+            Ok(Outcome::Reply(event)) => self.send(id, &event),
+            Ok(Outcome::Notify { title, body, icon }) => {
+                let name = self
+                    .registry
+                    .borrow()
+                    .entry(id)
+                    .map(|e| e.installed.manifest.name.clone())
+                    .unwrap_or_else(|| id.to_owned());
+                let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
+                self.notify.post(&name, icon, &title, &body);
+            }
+            Ok(Outcome::Removed(key)) => {
+                let drawn = self
+                    .conns
+                    .borrow_mut()
+                    .get_mut(id)
+                    .and_then(|c| c.drawn.remove(&key));
+                if let Some(drawn) = drawn {
+                    self.undraw(drawn);
+                }
+                self.panel.set_visible(self.panel.first_child().is_some());
+            }
+            Ok(Outcome::Upsert(key)) => self.draw(id, &key),
+        }
+    }
+
+    fn undraw(&self, drawn: Drawn) {
+        match drawn {
+            Drawn::Panel {
+                widget, popover, ..
+            } => {
+                if let Some(popover) = popover {
+                    popover.popdown();
+                }
+                self.panel.remove(&widget);
+            }
+            Drawn::Toggle { tile, .. } => {
+                if let Some(qs) = self.qs.borrow().as_ref() {
+                    (qs.remove)(&tile.outer);
+                }
+            }
+        }
+    }
+
+    /// Draw or update the contribution `key` of `id`.
+    fn draw(self: &Rc<Self>, id: &str, key: &str) {
+        let (contribution, old) = {
+            let mut conns = self.conns.borrow_mut();
+            let Some(conn) = conns.get_mut(id) else {
+                return;
+            };
+            let Some(c) = conn.session.contribution(key).cloned() else {
+                return;
+            };
+            (c, conn.drawn.remove(key))
+        };
+        let drawn = match (contribution, old) {
+            (
+                Contribution::Indicator {
+                    icon,
+                    label,
+                    tooltip,
+                },
+                Some(Drawn::Panel {
+                    widget,
+                    image,
+                    label: text,
+                    list: None,
+                    popover: None,
+                }),
+            ) => {
+                set_panel(&widget, &image, &text, &icon, &label, &tooltip);
+                Drawn::Panel {
+                    widget,
+                    image,
+                    label: text,
+                    list: None,
+                    popover: None,
+                }
+            }
+            (
+                Contribution::PanelMenu {
+                    icon,
+                    label,
+                    tooltip,
+                    items,
+                },
+                Some(Drawn::Panel {
+                    widget,
+                    image,
+                    label: text,
+                    list: Some(list),
+                    popover: Some(popover),
+                }),
+            ) => {
+                set_panel(&widget, &image, &text, &icon, &label, &tooltip);
+                self.fill_menu(&list, id, key, &items, Some(&popover), None);
+                Drawn::Panel {
+                    widget,
+                    image,
+                    label: text,
+                    list: Some(list),
+                    popover: Some(popover),
+                }
+            }
+            (
+                Contribution::Toggle {
+                    title,
+                    subtitle,
+                    icon,
+                    active,
+                    items,
+                    ..
+                },
+                Some(Drawn::Toggle {
+                    tile,
+                    menu,
+                    list,
+                    title: old_title,
+                }),
+            ) if old_title == title && list.is_some() == !items.is_empty() => {
+                tile.icon.set_icon_name(Some(&icon));
+                tile.show_state(active, (!subtitle.is_empty()).then_some(subtitle.as_str()));
+                if let (Some(list), Some(menu)) = (list.as_ref(), menu.as_ref()) {
+                    menu.header_icon.set_icon_name(Some(&icon));
+                    self.fill_menu(list, id, key, &items, None, Some(menu));
+                }
+                Drawn::Toggle {
+                    tile,
+                    menu,
+                    list,
+                    title,
+                }
+            }
+            (contribution, old) => {
+                if let Some(old) = old {
+                    self.undraw(old);
+                }
+                match self.build(id, key, contribution) {
+                    Some(drawn) => drawn,
+                    None => return,
+                }
+            }
+        };
+        if let Some(conn) = self.conns.borrow_mut().get_mut(id) {
+            conn.drawn.insert(key.to_owned(), drawn);
+        }
+        self.panel.set_visible(self.panel.first_child().is_some());
+    }
+
+    fn build(self: &Rc<Self>, id: &str, key: &str, c: Contribution) -> Option<Drawn> {
+        match c {
+            Contribution::Indicator {
+                icon,
+                label,
+                tooltip,
+            } => {
+                let (content, image, text) = panel_content();
+                let button = gtk::Button::builder().child(&content).build();
+                button.add_css_class("panel-button");
+                button.add_css_class("flat");
+                set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
+                let (weak, id, key) = (Rc::downgrade(self), id.to_owned(), key.to_owned());
+                button.connect_clicked(move |_| {
+                    if let Some(host) = weak.upgrade() {
+                        host.press(&id, &key, false);
+                    }
+                });
+                self.panel.append(&button);
+                Some(Drawn::Panel {
+                    widget: button.upcast(),
+                    image,
+                    label: text,
+                    list: None,
+                    popover: None,
+                })
+            }
+            Contribution::PanelMenu {
+                icon,
+                label,
+                tooltip,
+                items,
+            } => {
+                let (content, image, text) = panel_content();
+                let popover = crate::transient::MenuPopover::new_popover();
+                popover.add_css_class("tuna-shell-popover");
+                popover.add_css_class("tuna-tray-menu");
+                popover.set_has_arrow(false);
+                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                list.add_css_class("popup-menu-content");
+                popover.set_child(Some(&list));
+                let name = if label.is_empty() { &tooltip } else { &label };
+                let button = crate::panel_menu_button(&content, name, &popover);
+                set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
+                self.fill_menu(&list, id, key, &items, Some(&popover), None);
+                self.panel.append(&button);
+                Some(Drawn::Panel {
+                    widget: button.upcast(),
+                    image,
+                    label: text,
+                    list: Some(list),
+                    popover: Some(popover),
+                })
+            }
+            Contribution::Toggle {
+                title,
+                subtitle,
+                icon,
+                active,
+                menu_title,
+                items,
+            } => {
+                let hooks = self.qs.borrow();
+                let hooks = hooks.as_ref()?;
+                let sub = (!subtitle.is_empty()).then_some(subtitle.as_str());
+                let (tile, menu, list) = if items.is_empty() {
+                    (crate::qs_tile(&icon, &title, sub), None, None)
+                } else {
+                    let heading = if menu_title.is_empty() {
+                        &title
+                    } else {
+                        &menu_title
+                    };
+                    let menu = crate::QsMenu::new(&icon, heading);
+                    let list = menu.list();
+                    let tile = crate::qs_menu_tile(&icon, &title, sub, &menu);
+                    self.fill_menu(&list, id, key, &items, None, Some(&menu));
+                    (tile, Some(menu), Some(list))
+                };
+                tile.show_state(active, sub);
+                let (weak, owner, k) = (Rc::downgrade(self), id.to_owned(), key.to_owned());
+                tile.on_user_toggle(move |active| {
+                    if let Some(host) = weak.upgrade() {
+                        host.press(&owner, &k, active);
+                    }
+                });
+                (hooks.add)(&tile, menu.as_ref());
+                Some(Drawn::Toggle {
+                    tile,
+                    menu,
+                    list,
+                    title,
+                })
+            }
+        }
+    }
+
+    /// (Re)fill a menu's rows.
+    fn fill_menu(
+        self: &Rc<Self>,
+        list: &gtk::Box,
+        id: &str,
+        key: &str,
+        items: &[MenuItem],
+        popover: Option<&gtk::Popover>,
+        qs_menu: Option<&crate::QsMenu>,
+    ) {
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        for item in items {
+            match item.kind {
+                MenuItemKind::Separator => {
+                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    separator.add_css_class(if qs_menu.is_some() {
+                        "qs-menu-separator"
+                    } else {
+                        "popup-separator-menu-item-separator"
+                    });
+                    list.append(&separator);
+                }
+                MenuItemKind::Header => {
+                    let label = gtk::Label::new(Some(&item.label));
+                    label.set_xalign(0.0);
+                    label.add_css_class("dim-label");
+                    label.add_css_class("tuna-extension-menu-header");
+                    list.append(&label);
+                }
+                MenuItemKind::Action | MenuItemKind::Check | MenuItemKind::Radio => {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    if !item.icon.is_empty() {
+                        let icon = gtk::Image::from_icon_name(&item.icon);
+                        icon.add_css_class("popup-menu-icon");
+                        row.append(&icon);
+                    }
+                    let label = gtk::Label::new(Some(&item.label));
+                    label.set_xalign(0.0);
+                    label.set_hexpand(true);
+                    row.append(&label);
+                    if item.kind != MenuItemKind::Action {
+                        let ornament = gtk::Image::from_icon_name(match item.kind {
+                            MenuItemKind::Radio => "ornament-dot-checked-symbolic",
+                            _ => "ornament-check-symbolic",
+                        });
+                        ornament.add_css_class("popup-menu-ornament");
+                        ornament.set_visible(item.checked);
+                        row.append(&ornament);
+                    }
+                    let button = gtk::Button::builder().child(&row).build();
+                    button.add_css_class(if qs_menu.is_some() {
+                        "qs-menu-item"
+                    } else {
+                        "popup-menu-item"
+                    });
+                    button.set_sensitive(item.sensitive);
+                    button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+                    if item.kind != MenuItemKind::Action {
+                        button.update_state(&[gtk::accessible::State::Checked(if item.checked {
+                            gtk::AccessibleTristate::True
+                        } else {
+                            gtk::AccessibleTristate::False
+                        })]);
+                    }
+                    let (weak, owner, k, row_id) = (
+                        Rc::downgrade(self),
+                        id.to_owned(),
+                        key.to_owned(),
+                        item.id.clone(),
+                    );
+                    let popover = popover.cloned();
+                    button.connect_clicked(move |_| {
+                        if let Some(popover) = popover.as_ref() {
+                            popover.popdown();
+                        }
+                        if let Some(host) = weak.upgrade() {
+                            host.menu_item(&owner, &k, &row_id);
+                        }
+                    });
+                    list.append(&button);
+                }
+            }
+        }
+    }
+
+    fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
+        let event = self
+            .conns
+            .borrow()
+            .get(id)
+            .and_then(|c| c.session.press(key, active));
+        if let Some(event) = event {
+            self.send(id, &event);
+        }
+    }
+
+    fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str) {
+        let event = self
+            .conns
+            .borrow()
+            .get(id)
+            .and_then(|c| c.session.menu_item(key, item));
+        if let Some(event) = event {
+            self.send(id, &event);
+        }
+    }
+
+    // --- org.tuna.Shell.Extensions ------------------------------------
+
+    /// The state the Extensions window lists.
+    pub fn list_json(&self) -> String {
+        let registry = self.registry.borrow();
+        let conns = self.conns.borrow();
+        let mut list: Vec<serde_json::Value> = registry
+            .entries()
+            .values()
+            .map(|e| {
+                let m = &e.installed.manifest;
+                let granted: Vec<&str> = conns
+                    .get(&m.id)
+                    .map(|c| c.session.granted().iter().map(|c| c.as_str()).collect())
+                    .unwrap_or_default();
+                let revoked = registry.revoked(&m.id);
+                serde_json::json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "description": m.description,
+                    "license": m.license,
+                    "url": m.url,
+                    "path": e.installed.path,
+                    "origin": if e.installed.origin == Origin::System { "system" } else { "user" },
+                    "enabled": e.enabled,
+                    "state": e.state.name(),
+                    "error": match &e.state { State::Failed(why) => Some(why.clone()), _ => e.last_error.clone() },
+                    "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
+                        "name": c.as_str(),
+                        "description": c.describe(),
+                        "revoked": revoked.contains(c),
+                    })).collect::<Vec<_>>(),
+                    "granted": granted,
+                })
+            })
+            .collect();
+        for (path, why) in registry.problems() {
+            list.push(serde_json::json!({
+                "path": path,
+                "state": "invalid",
+                "error": why,
+            }));
+        }
+        serde_json::Value::Array(list).to_string()
+    }
+
+    fn changed(&self) {
+        if let Some(conn) = self.bus.borrow().as_ref() {
+            let _ = conn.emit_signal(None, BUS_PATH, BUS_NAME, "Changed", None);
+        }
+    }
+
+    fn serve_dbus(self: &Rc<Self>) {
+        let Ok(node) = gio::DBusNodeInfo::for_xml(XML) else {
+            return;
+        };
+        let Some(info) = node.lookup_interface(BUS_NAME) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        // Owned for the session: the id is never released.
+        let _owner = gio::bus_own_name(
+            gio::BusType::Session,
+            BUS_NAME,
+            gio::BusNameOwnerFlags::NONE,
+            move |conn, _| {
+                let Some(host) = weak.upgrade() else { return };
+                *host.bus.borrow_mut() = Some(conn.clone());
+                let weak = weak.clone();
+                let registered = conn
+                    .register_object(BUS_PATH, &info)
+                    .method_call(move |_, _, _, _, method, params, invocation| {
+                        let Some(host) = weak.upgrade() else {
+                            invocation.return_dbus_error(
+                                "org.freedesktop.DBus.Error.Failed",
+                                "the shell is shutting down",
+                            );
+                            return;
+                        };
+                        match method {
+                            "List" => {
+                                invocation.return_value(Some(&(host.list_json(),).to_variant()))
+                            }
+                            "Restart" => {
+                                let id = params.child_value(0).str().unwrap_or("").to_owned();
+                                let actions = host.registry.borrow_mut().manual_restart(&id);
+                                host.run(actions);
+                                host.changed();
+                                invocation.return_value(None);
+                            }
+                            "Reload" => {
+                                host.reload();
+                                invocation.return_value(None);
+                            }
+                            _ => invocation.return_dbus_error(
+                                "org.freedesktop.DBus.Error.UnknownMethod",
+                                method,
+                            ),
+                        }
+                    })
+                    .build();
+                if let Err(e) = registered {
+                    eprintln!("tuna-shell-gtk: {BUS_PATH}: {e}");
+                }
+            },
+            |_, _| {},
+            |_, _| eprintln!("tuna-shell-gtk: {BUS_NAME} is owned elsewhere"),
+        );
+    }
+}
+
+fn encode(event: &Event) -> Vec<u8> {
+    let mut frame = Vec::new();
+    // Events are small and shell-built: they always fit a frame.
+    let _ = tuna_extension::protocol::write_frame(&mut frame, event);
+    frame
+}
+
+fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let image = gtk::Image::new();
+    image.add_css_class("system-status-icon");
+    let label = gtk::Label::new(None);
+    content.append(&image);
+    content.append(&label);
+    (content, image, label)
+}
+
+fn set_panel(
+    widget: &gtk::Widget,
+    image: &gtk::Image,
+    text: &gtk::Label,
+    icon: &str,
+    label: &str,
+    tooltip: &str,
+) {
+    image.set_icon_name(Some(icon));
+    text.set_text(label);
+    text.set_visible(!label.is_empty());
+    widget.set_tooltip_text((!tooltip.is_empty()).then_some(tooltip));
+    let name = if !label.is_empty() { label } else { tooltip };
+    if !name.is_empty() {
+        widget.update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+}
+
+/// Read frames and hand them to the main loop. Back-pressure: a full
+/// channel blocks this thread, never the shell.
+fn spawn_reader(socket: UnixStream, id: String, generation: u64, tx: async_channel::Sender<Msg>) {
+    let spawned = std::thread::Builder::new()
+        .name("tuna-ext-read".into())
+        .spawn(move || {
+            let mut frames = FrameReader::new();
+            let mut socket = socket;
+            loop {
+                let why = match frames.read_frame(&mut socket) {
+                    Ok(Some(frame)) => {
+                        if tx
+                            .send_blocking(Msg::Frame(id.clone(), generation, frame))
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    Ok(None) => continue,
+                    Err(FrameError::Closed) => "exited".to_string(),
+                    Err(e @ FrameError::TooLarge(_)) => e.to_string(),
+                    Err(FrameError::Io(e)) => e.to_string(),
+                };
+                let _ = tx.send_blocking(Msg::Closed(id, generation, why));
+                return;
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("tuna-shell-gtk: extension reader: {e}");
+    }
+}
+
+/// Write queued frames. Ends when the queue closes (stop) or the
+/// extension stops reading.
+fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
+    let spawned = std::thread::Builder::new()
+        .name("tuna-ext-write".into())
+        .spawn(move || {
+            let _ = socket.set_write_timeout(Some(Duration::from_secs(HEARTBEAT_SECONDS)));
+            while let Ok(frame) = rx.recv() {
+                if socket.write_all(&frame).is_err() {
+                    break;
+                }
+            }
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        });
+    if let Err(e) = spawned {
+        eprintln!("tuna-shell-gtk: extension writer: {e}");
+    }
+}

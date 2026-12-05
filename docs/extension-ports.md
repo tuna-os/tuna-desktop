@@ -40,12 +40,12 @@ its port is written from a description of its behaviour alone.
 | Gradia (`gradia-integration@alexandervanhee.github.io`) | on | GPL-3.0 | Built-in: the screenshot UI's "Open in Gradia" and "Extract Text" | `org.gnome.shell.extensions.gradia-companion` keys that still apply, read in place | planned |
 | GSConnect (`gsconnect@andyholmes.github.io`) | on | GPL-2.0+ | Tuna extension: Quick Settings toggle and device menu over the GSConnect daemon | `org.gnome.Shell.Extensions.GSConnect` is the daemon's own schema: unchanged | planned |
 | Custom Command Menu (`custom-command-list@storageb.github.com`) | on | GPL-3.0 | Tuna extension: a top-bar menu | `org.gnome.shell.extensions.custom-command-list`, read in place | planned |
-| BudsLink Companion (`BudsLink-Companion@maniacx.github.com`) | on | GPL-3.0 | Tuna extension: battery indicator and controls over the BudsLink app's D-Bus API | `org.gnome.shell.extensions.BudsLink-Companion`, read in place | planned |
+| BudsLink Companion (`BudsLink-Companion@maniacx.github.com`) | on | GPL-3.0 | Tuna extension: battery indicator and controls over the BudsLink app's D-Bus API | `org.gnome.shell.extensions.BudsLink-Companion`, read in place | ported: `tuna-ext-budslink` |
 | Tiling Shell (`tilingshell@ferrarodomenico.com`) | on | GPL-3.0 | Covered elsewhere: Tuna's tiling and scroll (strip) mode | Not mapped (different model) | other stream |
 | Power Status Color (`power-status-color@projectbluefin.io`) | off | none declared | Tuna extension: a reboot-pending / long-uptime indicator | No settings | planned |
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
-| Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | planned |
+| Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | ported: `tuna-ext-syncthing` |
 | Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
 
 Ported extensions keep Dakota's defaults. Tuna extensions are on by
@@ -218,20 +218,53 @@ tray until a placement hint exists.
 
 ### BudsLink (Tuna extension)
 
-Holds the BudsLink service (`io.github.maniacx.BudsLink`,
-`HoldService`/`ReleaseService` with a 120 s heartbeat) only while a
-connected Bluetooth device advertises a supported UUID. It shows a panel
-menu with each device's battery levels, toggles and radio options
-mapped to declarative rows (`UiAction`). Without a supported device it
-shows nothing.
+`tuna-ext-budslink`, manifest `org.tuna.extensions.BudsLink`
+(`add-panel-menu`), code `crates/extension-ports/src/budslink.rs`.
+
+- Polls BlueZ every 5 s. It holds the BudsLink service
+  (`io.github.maniacx.BudsLink`, `HoldService` renewed every 120 s) only
+  while a connected device advertises a supported UUID, and releases it
+  otherwise.
+- Only `HoldService` may D-Bus-activate the app. `ReleaseService` runs
+  only after a hold succeeded, so an absent Flatpak is never started.
+  This follows Ohio's startup patch.
+- `ServiceVersion` must be `0.0.1`.
+- One top-bar menu shows, per device:
+  - a header with its alias and battery levels;
+  - the two toggle sets, as radio rows;
+  - the visible options box's check and radio rows.
+- The panel label is the battery level when `enable-battery-indicator-text`
+  is set. Rows call `UiAction` on the device.
+- With no device, there is no menu.
+- Not ported: sliders, the circular widgets, custom level colours and
+  the hover popup. Declarative v1 cannot draw them.
+- Upstream schema shipped unchanged:
+  `share/tuna/extensions/schemas/org.gnome.shell.extensions.BudsLink-Companion.gschema.xml`.
 
 ### Sync Folder Toggle (Tuna extension)
 
-A Quick Settings toggle that starts and stops the `service-name` user
-unit (`systemctl --user`). Status comes from `GET /rest/system/status`
-with the API key from `$XDG_STATE_HOME/syncthing/container.env`. "Sharing
-Settings" opens the web UI. Off by default, as in Dakota. Ohio ships the
-native `syncthing.service` again for it.
+`tuna-ext-syncthing`, manifest `org.tuna.extensions.Syncthing`
+(`add-quick-settings-toggle`, `send-notification`), code
+`crates/extension-ports/src/syncthing.rs`.
+
+- The Sync Folder toggle starts and stops the `service-name` user unit
+  with `systemctl --user`. The name is checked against upstream's rule
+  first.
+- The subtitle follows the unit's `LoadState`/`ActiveState` and
+  `GET /rest/system/status` on `127.0.0.1:<port>`: Running, Stopped,
+  Starting, Stopping, Error, "Invalid service name" or "Service
+  unavailable".
+- The REST check sends `X-API-Key`. The key comes from the toggle's
+  `$XDG_STATE_HOME/syncthing/container.env` (`STGUIAPIKEY`), or else
+  from Syncthing's own `config.xml`.
+- "Sharing Settings…" opens the web UI.
+- A failed start or stop posts "Unable to Change File Sharing".
+- Polls every 60 s, and every 2 s while a change settles.
+- Only `start-stop-only` (Dakota's default) is ported. Quadlet
+  provisioning, folder setup and the metered-network pause
+  (`resume-when-unmetered`) are not.
+- Off by default, as in Dakota. Ohio ships the native
+  `syncthing.service` for it.
 
 ### Power Status Color (Tuna extension)
 
