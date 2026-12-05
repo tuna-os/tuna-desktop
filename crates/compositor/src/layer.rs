@@ -243,6 +243,10 @@ type OutputGroup = (Option<String>, Vec<(WlSurface, LayerRequest, Layer)>);
 
 fn output_requests(state: &State) -> Vec<OutputGroup> {
     let mut groups: Vec<OutputGroup> = Vec::new();
+    // An unbound surface arranges against the primary output, together
+    // with the surfaces bound to it (a dock bound to the primary keeps
+    // clear of the unbound top bar's zone).
+    let primary = state.primary_output_name();
     for record in &state.panel_surfaces {
         let live = state
             .layer_shell_state
@@ -256,9 +260,10 @@ fn output_requests(state: &State) -> Vec<OutputGroup> {
             LayerRequest::of(&record.surface),
             record.layer,
         );
-        match groups.iter_mut().find(|(k, _)| *k == record.output_name) {
+        let key = record.output_name.clone().or_else(|| primary.clone());
+        match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(entry),
-            None => groups.push((record.output_name.clone(), vec![entry])),
+            None => groups.push((key, vec![entry])),
         }
     }
     groups
@@ -673,6 +678,22 @@ impl State {
     /// The GTK dash surfaces with the output each is on (the primary's
     /// name for an unbound one): the docks Dash to Dock's intellihide
     /// watches.
+    pub fn dock_edges(&self) -> Vec<(WlSurface, Option<String>)> {
+        let primary = self.primary_output_name();
+        self.panel_surfaces
+            .iter()
+            .filter(|record| record.namespace == tuna_shell_control::DOCK_EDGE_NAMESPACE)
+            .map(|record| {
+                (
+                    record.surface.clone(),
+                    record.output_name.clone().or_else(|| primary.clone()),
+                )
+            })
+            .collect()
+    }
+
+    /// The GTK dash surfaces with the output each is on (the primary's
+    /// name for an unbound one).
     pub fn gtk_dashes(&self) -> Vec<(WlSurface, Option<String>)> {
         let primary = self.primary_output_name();
         self.panel_surfaces

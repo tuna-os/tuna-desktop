@@ -924,6 +924,10 @@ pub struct Runtime {
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     /// Which windows the shell asked to blur behind as a whole.
     blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// Dash to Dock's pressure threshold the shell asked for (0: off), and
+    /// the barriers for backends without relative motion.
+    dock_pressure_threshold: u32,
+    dock_pressure: crate::dock_pressure::DockPressure,
     display: Display<State>,
     state: State,
     backend: Backend,
@@ -1856,6 +1860,8 @@ impl Runtime {
             layer_reserved: (0, 0, 0, 0),
             dock_rects: Default::default(),
             blur_policy: Default::default(),
+            dock_pressure_threshold: 0,
+            dock_pressure: Default::default(),
             display,
             state,
             backend,
@@ -5865,6 +5871,47 @@ impl Runtime {
                     .insert(output, Rectangle::new((*x, *y).into(), size));
             }
         }
+        // Hidden docks' edge strips are pointer barriers (Dash to Dock's
+        // pressure reveal): relative motion on DRM pushes past them, and
+        // elsewhere reaching one is the push.
+        let mut barriers = Vec::new();
+        for (surface, output) in self.state.dock_edges() {
+            let Some(output) = output else { continue };
+            let Some((_, (x, y), _)) = placed.iter().find(|(s, _, _)| *s == surface) else {
+                continue;
+            };
+            let Some(size) = crate::layer::placed_size(&self.state, &surface) else {
+                continue;
+            };
+            let rect = Rectangle::new((*x, *y).into(), size);
+            let screen = Rectangle::new(
+                self.state.loc_for_output(Some(&output)).into(),
+                self.state.size_for_output(Some(&output)),
+            );
+            if let Some(side) = crate::dock_pressure::side_of(rect, screen) {
+                barriers.push(crate::dock_pressure::Barrier { output, rect, side });
+            }
+        }
+        let threshold = self.dock_pressure_threshold;
+        let revealed = match &mut self.backend {
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => {
+                drm.set_dock_barriers(barriers, threshold);
+                drm.take_dock_pressure()
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                self.dock_pressure.set(barriers, threshold);
+                self.dock_pressure
+                    .reached(self.manager.pointer_pos())
+                    .into_iter()
+                    .collect()
+            }
+        };
+        for output in revealed {
+            eprintln!("tuna-compositor: dock pressure on {output}");
+            self.control.push_dock_pressure(output);
+        }
         // An output that went away takes its dock with it.
         let outputs: Vec<String> = self
             .state
@@ -6456,6 +6503,10 @@ impl Runtime {
                 style.radius, style.brightness
             );
             self.state.protocols.background_effects.set_style(style);
+        }
+        if let Some(threshold) = outcome.dock_pressure {
+            eprintln!("tuna-compositor: dock pressure threshold {threshold}");
+            self.dock_pressure_threshold = threshold;
         }
         if let Some(policy) = outcome.blur_windows {
             eprintln!(

@@ -289,6 +289,8 @@ struct Drained {
     /// Which windows reach the dock, per output, in order (wire 0.67;
     /// Dash to Dock's intellihide).
     dock_overlaps: Vec<(String, dock::Overlap)>,
+    /// Pushes past a hidden dock's edge, by output (wire 0.70).
+    dock_pressures: Vec<String>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -451,6 +453,7 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::DockOverlap {
                 output,
                 any,
@@ -637,6 +640,62 @@ impl overview::OverviewActions for ShellActions {
             if !control.model().is_overview_open() {
                 let _ = control.toggle_overview();
             }
+        }
+    }
+
+    fn focused_window(&self) -> Option<u64> {
+        let shell = self.0.borrow();
+        let control = shell.control.as_ref()?;
+        control
+            .model()
+            .windows()
+            .iter()
+            .find(|w| w.active)
+            .map(|w| w.id)
+    }
+
+    fn mru(&self) -> Vec<u64> {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .map(|c| c.model().mru_order().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn minimize_window(&self, id: u64) {
+        if let Some(control) = self.0.borrow_mut().control.as_mut() {
+            let _ = control.window_action(id, tuna_shell_control::WindowAction::Minimize);
+        }
+    }
+
+    fn outputs(&self) -> Vec<(String, bool)> {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .map(|c| {
+                c.outputs()
+                    .iter()
+                    .map(|o| (o.name.clone(), o.primary))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn switch_workspace(&self, step: i32) {
+        let mut shell = self.0.borrow_mut();
+        let Some(control) = shell.control.as_mut() else {
+            return;
+        };
+        let workspaces = control.model().workspaces().to_vec();
+        let active = control.model().active_workspace();
+        let Some(at) = workspaces.iter().position(|w| *w == active) else {
+            return;
+        };
+        let to = at as i64 + i64::from(step);
+        if let Some(target) = usize::try_from(to).ok().and_then(|to| workspaces.get(to)) {
+            let _ = control.focus_workspace(*target);
         }
     }
 }
@@ -4204,6 +4263,7 @@ fn build(app: &adw::Application) {
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let activities_button = activities.clone();
         let last_frames: RefCell<Vec<tuna_shell_control::SwitcherThumbnail>> = RefCell::default();
         // A later re-sync, however often it is asked for before it runs
@@ -4257,6 +4317,7 @@ fn build(app: &adw::Application) {
                     window_near_panel,
                     window_attention: attention_updates,
                     dock_overlaps,
+                    dock_pressures,
                     osk_gestures,
                     remote_access: remote_access_update,
                 } = drained;
@@ -4539,6 +4600,24 @@ fn build(app: &adw::Application) {
                 overview::OverviewUi::set_open(&overview_ui, open);
                 for (output, overlap) in dock_overlaps {
                     overview_ui.borrow().set_dock_overlap(output, overlap);
+                }
+                for output in dock_pressures {
+                    overview_ui.borrow().dock_pressure(&output);
+                }
+                // Dash to Dock's pressure barrier, sent again on each
+                // connection.
+                if let Ok(mut shell) = shell_rc.try_borrow_mut() {
+                    if let Some(control) = shell.control.as_mut() {
+                        let key = (
+                            control.connection_generation(),
+                            overview_ui.borrow().dock_pressure_threshold(),
+                        );
+                        if dock_pressure_sent.get() != Some(key)
+                            && control.set_dock_pressure(key.1).is_ok()
+                        {
+                            dock_pressure_sent.set(Some(key));
+                        }
+                    }
                 }
                 // After the open state: a release that opened or closed the
                 // overview has already reached the grid.

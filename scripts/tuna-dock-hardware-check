@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# tuna-dock-hardware-check — Tuna's built-in Dash to Dock on a real laptop
+# with an external monitor plugged in (the hardware counterpart of
+# scripts/tuna-dock-monitors-proof, which runs on vkms in CI).
+#
+# Usage: scripts/tuna-dock-hardware-check [--host USER@HOST] [--out DIR]
+#
+# Run it from a machine that can ssh to the laptop (passwordless sudo
+# there for /dev/uinput), with the installed Tuna Desktop session logged
+# in and unlocked, an external monitor connected, and nobody using the
+# mouse for a minute. It changes only org.tuna.shell.dock and the mouse's
+# acceleration (flat, so a uinput push is pixel-exact) and puts every key
+# back as it found it, also on failure. Steps, each with a portal
+# screenshot in DIR and a verdict from the dock's #38383b pill in the
+# bottom band of each monitor:
+#   HW-DOCK-PRIMARY    enabled: one dock, on the primary monitor
+#   HW-DOCK-PREFERRED  preferred-monitor-by-connector: on the external one
+#   HW-DOCK-MULTI      multi-monitor: on every monitor
+#   HW-DOCK-PRESSURE   autohide with require-pressure-to-show (threshold
+#                      100): a 16 px push at the primary's bottom edge
+#                      leaves it hidden, a long push reveals it
+# Exits 3 when the installed build predates the dock's monitor keys, 4
+# without a second monitor, 1 when a step fails. Writes DIR/verdicts.txt.
+# Arguments to ssh are meant to expand here, on this side.
+# shellcheck disable=SC2029
+set -eu
+HOST=james@100.79.182.70
+OUT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --host) HOST="$2"; shift 2 ;;
+        --out) OUT="$2"; shift 2 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        *) echo "tuna-dock-hardware-check: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+OUT="${OUT:-$(mktemp -d "${TMPDIR:-/tmp}/tuna-dock-hw.XXXXXX")}"
+mkdir -p "$OUT"
+ssh -o ConnectTimeout=10 "$HOST" 'cat > /tmp/tuna-dock-hw.py' <<'PY'
+import json, os, struct, subprocess, sys, time, fcntl
+ENV = dict(os.environ, XDG_RUNTIME_DIR="/run/user/%d" % os.getuid(),
+           DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/%d/bus" % os.getuid())
+def gs(*args):
+    return subprocess.run(["gsettings", *args], env=ENV, capture_output=True, text=True)
+def layout():
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+    bus = Gio.DBusConnection.new_for_address_sync(ENV["DBUS_SESSION_BUS_ADDRESS"],
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+    serial, monitors, logical, _ = bus.call_sync("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig", "GetCurrentState", None, None, 0, 10000, None).unpack()
+    modes = {spec[0]: next(m for m in ms if m[6].get("is-current")) for spec, ms, _ in monitors
+             if any(m[6].get("is-current") for m in ms)}
+    out = []
+    for x, y, scale, _t, primary, specs, _p in logical:
+        for spec in specs:
+            mode = modes[spec[0]]
+            out.append({"connector": spec[0], "x": x, "y": y, "w": round(mode[1] / scale),
+                        "h": round(mode[2] / scale), "primary": bool(primary)})
+    return out
+cmd = sys.argv[1]
+if cmd == "preflight":
+    if "multi-monitor" not in gs("list-keys", "org.tuna.shell.dock").stdout.split():
+        print("old"); sys.exit(0)
+    print(json.dumps(layout()))
+elif cmd == "save":
+    keys = {}
+    for schema in ("org.tuna.shell.dock", "org.gnome.desktop.peripherals.mouse"):
+        for line in gs("list-recursively", schema).stdout.splitlines():
+            s, k, v = line.split(" ", 2)
+            keys[f"{s} {k}"] = v
+    print(json.dumps(keys))
+elif cmd == "restore":
+    keys = json.load(open(sys.argv[2]))
+    for sk, v in keys.items():
+        s, k = sk.split(" ")
+        gs("set", s, k, v)
+elif cmd == "set":
+    for pair in sys.argv[2:]:
+        s, k, v = pair.split("|", 2)
+        r = gs("set", s, k, v)
+        if r.returncode:
+            sys.exit(r.stderr)
+elif cmd == "mouse":
+    # A raw uinput relative mouse (as /tmp/keys.py is a keyboard): each
+    # argument "DX,DY" is one motion event, "sleep:S" a pause.
+    UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT = 0x40045564, 0x40045565, 0x40045566
+    UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP = 0x5501, 0x5502, 0x405c5503
+    fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(fd, UI_SET_EVBIT, 1); fcntl.ioctl(fd, UI_SET_KEYBIT, 0x110)
+    fcntl.ioctl(fd, UI_SET_EVBIT, 2); fcntl.ioctl(fd, UI_SET_RELBIT, 0); fcntl.ioctl(fd, UI_SET_RELBIT, 1)
+    fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack("HHHH80sI", 3, 0x1234, 0x5679, 1, b"tuna-dock-hw-mouse", 0))
+    fcntl.ioctl(fd, UI_DEV_CREATE); time.sleep(1.0)
+    def ev(t, c, v):
+        s = time.time(); os.write(fd, struct.pack("llHHi", int(s), int((s % 1) * 1e6), t, c, v))
+    for a in sys.argv[2:]:
+        if a.startswith("sleep:"):
+            time.sleep(float(a[6:])); continue
+        dx, dy = map(int, a.split(","))
+        ev(2, 0, dx); ev(2, 1, dy); ev(0, 0, 0); time.sleep(0.02)
+    time.sleep(0.3); fcntl.ioctl(fd, UI_DEV_DESTROY); os.close(fd)
+PY
+remote() { ssh -o ConnectTimeout=10 "$HOST" "python3 /tmp/tuna-dock-hw.py $*"; }
+shot() {
+    u="$(ssh "$HOST" 'export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; timeout 30 python3 /tmp/shot.py' |
+        tail -1 | grep -oE "file://[^']+" | sed 's#file://##; s#%20# #g')"
+    [ -n "$u" ] || { echo "tuna-dock-hardware-check: no screenshot for $1" >&2; return 1; }
+    scp -q "$HOST:${u// /\\ }" "$OUT/$1.png"
+    ssh "$HOST" "rm -f '${u}'"
+}
+LAYOUT="$(remote preflight)"
+[ "$LAYOUT" != old ] || { ssh "$HOST" 'rm -f /tmp/tuna-dock-hw.py'; echo "tuna-dock-hardware-check: the installed Tuna Desktop predates the dock's monitor keys" >&2; exit 3; }
+printf '%s\n' "$LAYOUT" >"$OUT/layout.json"
+[ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$OUT/layout.json")" -ge 2 ] ||
+    { ssh "$HOST" 'rm -f /tmp/tuna-dock-hw.py'; echo "tuna-dock-hardware-check: plug in an external monitor first" >&2; exit 4; }
+remote save >"$OUT/saved.json"
+scp -q "$OUT/saved.json" "$HOST:/tmp/tuna-dock-hw-saved.json"
+trap 'remote restore /tmp/tuna-dock-hw-saved.json || echo "tuna-dock-hardware-check: RESTORE FAILED, saved keys in $OUT/saved.json" >&2
+ssh "$HOST" "rm -f /tmp/tuna-dock-hw.py /tmp/tuna-dock-hw-saved.json"' EXIT
+D=org.tuna.shell.dock
+PRIMARY="$(python3 -c 'import json,sys; print(next(m["connector"] for m in json.load(open(sys.argv[1])) if m["primary"]))' "$OUT/layout.json")"
+EXTERNAL="$(python3 -c 'import json,sys; print(next(m["connector"] for m in json.load(open(sys.argv[1])) if not m["primary"]))' "$OUT/layout.json")"
+# verdict STEP MONITOR...: the dock's pill shows on exactly these monitors.
+verdict() {
+    python3 - "$OUT/$1.png" "$OUT/layout.json" "${@:2}" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+monitors = json.load(open(sys.argv[2]))
+want = set(sys.argv[3:])
+x0 = min(m["x"] for m in monitors); y0 = min(m["y"] for m in monitors)
+x1 = max(m["x"] + m["w"] for m in monitors); y1 = max(m["y"] + m["h"] for m in monitors)
+fx, fy = image.width / (x1 - x0), image.height / (y1 - y0)
+seen = {}
+for m in monitors:
+    left, right = int((m["x"] - x0) * fx), int((m["x"] - x0 + m["w"]) * fx)
+    bottom = int((m["y"] - y0 + m["h"]) * fy)
+    top = bottom - int(130 * fy)
+    pill = sum(1 for x in range(left, right, 2) for y in range(top, bottom, 2)
+               if all(abs(a - b) <= 8 for a, b in zip(image.getpixel((x, y)), (0x38, 0x38, 0x3B))))
+    seen[m["connector"]] = pill > 200
+shown = {c for c, s in seen.items() if s}
+print(json.dumps({"want": sorted(want), "shown": sorted(shown)}))
+sys.exit(0 if shown == want else 1)
+PY
+}
+FAILED=0
+step() {
+    name="$1"; shift
+    if verdict "$name" "$@" >"$OUT/$name.verdict"; then
+        echo "$name pass $(cat "$OUT/$name.verdict")" | tee -a "$OUT/verdicts.txt"
+    else
+        echo "$name FAIL $(cat "$OUT/$name.verdict")" | tee -a "$OUT/verdicts.txt"; FAILED=1
+    fi
+}
+remote set "$D|enabled|true" "$D|intellihide|false" "$D|autohide|false" "$D|multi-monitor|false" \
+    "$D|preferred-monitor-by-connector|'primary'" "$D|dock-fixed|false"
+sleep 2; shot HW-DOCK-PRIMARY; step HW-DOCK-PRIMARY "$PRIMARY"
+remote set "$D|preferred-monitor-by-connector|'$EXTERNAL'"
+sleep 2; shot HW-DOCK-PREFERRED; step HW-DOCK-PREFERRED "$EXTERNAL"
+remote set "$D|preferred-monitor-by-connector|'primary'" "$D|multi-monitor|true"
+sleep 3; shot HW-DOCK-MULTI
+# shellcheck disable=SC2046
+step HW-DOCK-MULTI $(python3 -c 'import json,sys; print(" ".join(m["connector"] for m in json.load(open(sys.argv[1]))))' "$OUT/layout.json")
+# Pressure: flat acceleration, the pointer to the primary's bottom edge
+# from the layout's top-left corner, then pushes past it.
+remote set "$D|multi-monitor|false" "$D|autohide|true" "$D|require-pressure-to-show|true" \
+    "$D|pressure-threshold|100.0" "org.gnome.desktop.peripherals.mouse|accel-profile|'flat'" \
+    "org.gnome.desktop.peripherals.mouse|speed|0.0"
+sleep 2
+read -r TX TY <<EOF
+$(python3 -c '
+import json, sys
+ms = json.load(open(sys.argv[1])); x0 = min(m["x"] for m in ms); y0 = min(m["y"] for m in ms)
+p = next(m for m in ms if m["primary"])
+print(p["x"] - x0 + p["w"] // 2, p["y"] - y0 + p["h"] - 60)' "$OUT/layout.json")
+EOF
+ssh "$HOST" "sudo python3 /tmp/tuna-dock-hw.py mouse -20000,-20000 $TX,0 0,$TY sleep:1.5 0,120 sleep:1.5"
+shot HW-DOCK-PRESSURE-EDGE; step HW-DOCK-PRESSURE-EDGE
+ssh "$HOST" "sudo python3 /tmp/tuna-dock-hw.py mouse sleep:1.2 0,8 0,8 sleep:0.8"
+shot HW-DOCK-PRESSURE-WEAK; step HW-DOCK-PRESSURE-WEAK
+ssh "$HOST" "sudo python3 /tmp/tuna-dock-hw.py mouse sleep:1.2 $(printf '0,8 %.0s' $(seq 1 30)) sleep:0.8"
+shot HW-DOCK-PRESSURE; step HW-DOCK-PRESSURE "$PRIMARY"
+echo "tuna-dock-hardware-check: screenshots and verdicts in $OUT"
+exit "$FAILED"

@@ -860,12 +860,19 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
       - run: python3 scripts/tests/test_display_state_watch.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth
         run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts
+      # Tuna's built-in Dash to Dock on real DRM outputs
+      # (docs/dock-and-blur.md): the dock on the primary, on the preferred
+      # connector, on every output with multi-monitor across plugs, and
+      # the pressure barrier on its edge fed by a uinput relative mouse.
+      - name: Dash to Dock on several outputs and its pressure barrier
+        if: ${{ !cancelled() }}
+        run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -2817,6 +2824,7 @@ jobs:
           --assertions ledger-in/orca-speech/greeter/assertions.txt
           --assertions ledger-in/drm-smoke/assertions.txt
           --assertions ledger-in/hotplug/assertions.txt
+          --assertions ledger-in/hotplug/dock-monitors/assertions.txt
           --assertions ledger-in/marlin-vm/assertions.txt
           --assertions ledger-in/colour-native/hdr/assertions.txt
           --assertions ledger-in/colour-native/hdr/capture-assertions.txt

@@ -361,6 +361,7 @@ pub struct Session<'a> {
     wellbeing_effects: Option<(bool, bool)>,
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
+    dock_pressure: Option<u32>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -491,6 +492,7 @@ impl<'a> Session<'a> {
             wellbeing_effects: None,
             blur_windows: None,
             blur_style: None,
+            dock_pressure: None,
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -737,6 +739,18 @@ impl<'a> Session<'a> {
         }
         self.conn
             .write_frame(&Message::SeatTouchMode { touch_mode })
+    }
+
+    /// Tell the shell a push past the hidden dock's edge on `output`
+    /// reveals it. Peers older than 0.70 cannot decode it and receive
+    /// nothing.
+    pub fn send_dock_pressure(&mut self, output: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 70 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::DockPressure {
+            output: output.to_owned(),
+        })
     }
 
     /// Send whether a window reaches the GTK shell's top bar. Peers older
@@ -1025,6 +1039,17 @@ impl<'a> Session<'a> {
                     },
             } => {
                 self.blur_style = Some((sigma, brightness_milli));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetDockPressure { threshold },
+            } => {
+                self.dock_pressure = Some(threshold);
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1580,6 +1605,7 @@ impl<'a> Session<'a> {
             | Message::WindowNearPanel { .. }
             | Message::WindowAttention { .. }
             | Message::DockOverlap { .. }
+            | Message::DockPressure { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1654,6 +1680,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
         Message::DockOverlap { .. } => "DockOverlap",
+        Message::DockPressure { .. } => "DockPressure",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -1853,6 +1880,7 @@ fn apply_command(
         | CommandKind::SetWellbeingEffects { .. }
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
+        | CommandKind::SetDockPressure { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1914,6 +1942,8 @@ pub struct PollOutcome {
     pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     /// Blur my Shell's sigma and brightness (thousandths), when changed.
     pub blur_style: Option<(u32, u32)>,
+    /// Dash to Dock's pressure threshold (0: off), when changed.
+    pub dock_pressure: Option<u32>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -2110,6 +2140,8 @@ pub struct ControlHub {
     /// intent (level), steps are discrete events: each one is sent to
     /// every live session exactly once, retained until all sends land.
     switcher_queue: Vec<SwitcherAction>,
+    /// Outputs whose hidden dock a push revealed, not yet sent.
+    dock_pressure_queue: Vec<String>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
     /// first takes them with it, as GNOME's clones die with its popup.
@@ -2238,6 +2270,7 @@ impl ControlHub {
             lockdown,
             pad_targets: std::rc::Rc::default(),
             switcher_queue: Vec::new(),
+            dock_pressure_queue: Vec::new(),
             switcher_thumbnails_owner: None,
             accelerator_queue: Vec::new(),
             menu_queue: Vec::new(),
@@ -2435,6 +2468,7 @@ impl ControlHub {
             || self.previews != self.previews_sent
             || self.outputs != self.outputs_sent
             || !self.switcher_queue.is_empty()
+            || !self.dock_pressure_queue.is_empty()
             || self.osk_sent != Some(self.osk)
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
@@ -2519,6 +2553,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_window_near_panel(&mut self, near: bool) {
         self.panel_near = near;
+    }
+
+    /// A push past the hidden dock's edge on `output` reveals it: the next
+    /// [`poll`](Self::poll) tells the shell.
+    pub fn push_dock_pressure(&mut self, output: String) {
+        self.dock_pressure_queue.push(output);
     }
 
     /// Refresh which windows reach each dock surface, keyed by output;
@@ -2947,6 +2987,9 @@ impl ControlHub {
                     if let Some(style) = session.blur_style.take() {
                         outcome.blur_style = Some(style);
                     }
+                    if let Some(threshold) = session.dock_pressure.take() {
+                        outcome.dock_pressure = Some(threshold);
+                    }
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);
                     }
@@ -3188,6 +3231,11 @@ impl ControlHub {
         // Broadcast switcher drive events (002 workspaces): each queued
         // action goes to every live session exactly once; actions that
         // miss a session stay queued for the next poll.
+        for output in std::mem::take(&mut self.dock_pressure_queue) {
+            for session in &mut self.sessions {
+                let _ = session.send_dock_pressure(&output);
+            }
+        }
         if !self.switcher_queue.is_empty() {
             let pending = std::mem::take(&mut self.switcher_queue);
             let mut unsent = Vec::with_capacity(pending.len());

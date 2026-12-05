@@ -289,9 +289,12 @@ impl ProtocolVersion {
     /// applications). Positional postcard peers must ship together.
     /// `0.69` appends `SetBlurStyle` (Blur my Shell's sigma and
     /// brightness). Positional postcard peers must ship together.
+    /// `0.70` appends `SetDockPressure` and compositor-to-shell
+    /// `DockPressure` (Dash to Dock's pressure reveal). Positional
+    /// postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 69,
+        minor: 70,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -631,6 +634,13 @@ pub enum CommandKind {
     /// clamped to 2000) for the shell's own surfaces and the windows of
     /// `SetBlurWindows`; other clients' blur regions keep Mutter's look.
     SetBlurStyle { sigma: u32, brightness_milli: u32 },
+    /// Since 0.70: Dash to Dock's `require-pressure-to-show`: a hidden
+    /// dock's edge strip (the `tuna-shell-dock-edge` layer surface) is a
+    /// pointer barrier that reveals the dock once the pointer pushes this
+    /// many logical pixels past it within a second (GNOME's
+    /// `PressureBarrier`, 1000 ms); 0 turns the barrier off. A backend
+    /// without relative pointer motion (nested) reports the push at once.
+    SetDockPressure { threshold: u32 },
 }
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
@@ -1437,6 +1447,10 @@ pub enum Message {
         maximized: bool,
         fullscreen: bool,
     },
+    /// Since 0.70: the pointer pushed past the hidden dock's edge strip on
+    /// `output` by the `SetDockPressure` threshold: the dock shows. Sent
+    /// once per push, only to peers advertising minor >= 70.
+    DockPressure { output: String },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2688,7 +2702,9 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 check_title(&output.connector_sysfs)?;
             }
         }
-        Message::DockOverlap { output, .. } => check_title(output)?,
+        Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
+            check_title(output)?
+        }
         // Names and values share the title bound: short by nature.
         Message::Environment { vars } => {
             for (name, value) in vars {
@@ -3093,11 +3109,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_69() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 69));
+    fn current_version_is_0_70() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 70));
         // A 0.64 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 70).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 71).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -5035,5 +5051,37 @@ mod input_panel_wire_tests {
         );
         let message = Message::Command { id: 9, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn dock_pressure_follows_dock_overlap_and_set_dock_pressure_set_blur_style() {
+        let overlap = encode_frame(&Message::DockOverlap {
+            output: String::new(),
+            any: false,
+            focused_app: false,
+            maximized: false,
+            fullscreen: false,
+        })[4];
+        let message = Message::DockPressure {
+            output: "DP-1".into(),
+        };
+        let frame = encode_frame(&message);
+        assert_eq!(frame[4], overlap + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+        let mut buffer = [0u8; 64];
+        let style = postcard::to_slice(
+            &CommandKind::SetBlurStyle {
+                sigma: 0,
+                brightness_milli: 0,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let mut buffer = [0u8; 64];
+        let kind = CommandKind::SetDockPressure { threshold: 100 };
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            style + 1
+        );
     }
 }

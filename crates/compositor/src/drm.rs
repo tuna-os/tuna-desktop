@@ -567,6 +567,10 @@ pub struct DrmBackend {
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
     corner_pressure: crate::corner_pressure::CornerPressure,
+    /// Dash to Dock's pressure barriers, and the outputs whose hidden
+    /// dock a push revealed since the runtime last looked.
+    dock_pressure: crate::dock_pressure::DockPressure,
+    dock_revealed: Vec<String>,
     hot_corner_active: bool,
     relative_motion_events: u64,
     ctrl: bool,
@@ -908,6 +912,8 @@ impl DrmBackend {
             tablets: Default::default(),
             touchscreens: Default::default(),
             corner_pressure: Default::default(),
+            dock_pressure: Default::default(),
+            dock_revealed: Vec::new(),
             hot_corner_active: true,
             relative_motion_events: 0,
             layout_generation: 0,
@@ -1657,6 +1663,21 @@ impl DrmBackend {
     }
 
     /// Current pointer position (global logical space).
+    /// The hidden docks' edge strips as pointer barriers, and Dash to
+    /// Dock's pressure threshold (0: off).
+    pub fn set_dock_barriers(
+        &mut self,
+        barriers: Vec<crate::dock_pressure::Barrier>,
+        threshold: u32,
+    ) {
+        self.dock_pressure.set(barriers, threshold);
+    }
+
+    /// The outputs whose hidden dock a push revealed.
+    pub fn take_dock_pressure(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dock_revealed)
+    }
+
     pub fn pointer(&self) -> Point<f64, Logical> {
         self.pointer
     }
@@ -1905,6 +1926,12 @@ impl DrmBackend {
             InputEvent::PointerMotion { event } => {
                 self.relative_motion_events = self.relative_motion_events.saturating_add(1);
                 let delta = event.delta();
+                if let Some(output) =
+                    self.dock_pressure
+                        .motion(self.pointer, delta, event.time() / 1000)
+                {
+                    self.dock_revealed.push(output);
+                }
                 let rects = self.output_rects();
                 let (attempt, corner) = self.corner_pressure.motion(
                     self.pointer,

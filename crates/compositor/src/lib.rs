@@ -108,6 +108,7 @@ mod cursor_svg;
 mod dbus_signals;
 pub mod display_config;
 pub mod dnd_overview;
+pub mod dock_pressure;
 #[cfg(feature = "drm")]
 pub mod drm;
 pub mod edge_resistance;

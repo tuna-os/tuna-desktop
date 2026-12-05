@@ -1,0 +1,315 @@
+#!/usr/bin/python3
+"""Tuna's built-in Dash to Dock across real DRM outputs (vkms).
+
+Usage: scripts/tuna-dock-monitors-proof [--out DIR]
+
+The hotplug lane's hardware (scripts/tuna-hotplug-stress: a vkms configfs
+instance with three connectors, A connected, a private seatd and a uinput
+keyboard and relative mouse) under tuna-compositor --backend drm and the
+GTK shell, whose settings live in a keyfile this script writes live
+(gsettings, GSETTINGS_BACKEND=keyfile). With org.tuna.shell.dock enabled:
+
+  D-DOCK-PRIMARY    with A and B plugged, the one dock (the shell's dash
+                    surface) sits on the primary output A, flush with its
+                    bottom edge
+  D-DOCK-PREFERRED  preferred-monitor-by-connector B moves it to B; a
+                    connector that is not plugged in puts it back on A
+  D-DOCK-MULTI      multi-monitor puts one dock on every output; plugging
+                    C adds one there, unplugging B takes B's away
+  D-DOCK-PRESSURE   with autohide (intellihide off) and
+                    require-pressure-to-show at pressure-threshold 100,
+                    the pointer on A's bottom edge pushing less than the
+                    threshold leaves the dock hidden; pushing past it
+                    reveals it, through the compositor's pointer barrier
+                    on the edge strip ("dock pressure on A")
+
+Writes DIR/assertions.txt ("<ID> pass|fail <detail>"), DIR/state-*.json at
+each gate and the compositor and shell log. Needs what the hotplug lane
+needs (Linux 6.19+ vkms configfs, sudo, python3-evdev).
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+_loader = importlib.machinery.SourceFileLoader("tuna_hotplug_stress", str(ROOT / "scripts/tuna-hotplug-stress"))
+_spec = importlib.util.spec_from_loader("tuna_hotplug_stress", _loader)
+hotplug = importlib.util.module_from_spec(_spec)
+_loader.exec_module(hotplug)
+
+SOCKET = "tuna-dock-monitors"
+DASH = "tuna-shell-dash"
+EDGE = "tuna-shell-dock-edge"
+
+
+def run(out):
+    out.mkdir(parents=True, exist_ok=True)
+    private = out / "private"
+    private.mkdir(mode=0o700, exist_ok=True)
+    config = out / "config"
+    config.mkdir(exist_ok=True)
+    schemas = out / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(ROOT / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
+    state_path = out / "state.json"
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env.update(XDG_RUNTIME_DIR=str(private), GSK_RENDERER="cairo", GSETTINGS_BACKEND="keyfile",
+               GSETTINGS_SCHEMA_DIR=str(schemas), ADW_DISABLE_PORTAL="1", LIBSEAT_BACKEND="seatd",
+               TUNA_COMPOSITOR_STATE=str(state_path), TUNA_DASH_TRACE="1",
+               XDG_CONFIG_HOME=str(config), XDG_STATE_HOME=str(private / "state"),
+               XDG_DATA_HOME=str(private / "data"))
+    assertions = {}
+    logs, processes = [], []
+    vkms = hotplug.Vkms()
+    system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
+    seatd = seat = compositor = dbus_pid = None
+
+    def gset(key, value):
+        subprocess.run(["gsettings", "set", "org.tuna.shell.dock", key, value], env=env, check=True)
+
+    def launch(command, name, child_env=None):
+        log = (out / f"{name}.log").open("w")
+        logs.append(log)
+        process = subprocess.Popen(command, env=child_env or env, stdout=log, stderr=log,
+                                   start_new_session=True)
+        processes.append(process)
+        return process
+
+    def state():
+        try:
+            return json.loads(state_path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    def wait_for(what, predicate, timeout=20):
+        deadline = time.monotonic() + timeout
+        while True:
+            if compositor is not None and compositor.poll() is not None:
+                raise RuntimeError(f"compositor exited with {compositor.returncode}")
+            value = predicate()
+            if value:
+                return value
+            if time.monotonic() > deadline:
+                shutil.copy(state_path, out / "failure-state.json") if state_path.exists() else None
+                raise RuntimeError(f"timed out after {timeout}s: {what}")
+            time.sleep(0.1)
+
+    def outputs():
+        return {o["name"]: o["rect"] for o in state().get("outputs", [])}
+
+    def layers(namespace):
+        return [layer["rect"] for layer in state().get("layers", []) if layer.get("namespace") == namespace]
+
+    def on(rect, output):
+        """Whether layer `rect` lies on `output`'s rect, flush with its bottom."""
+        return (output[0] <= rect[0] and rect[0] + rect[2] <= output[0] + output[2]
+                and rect[1] + rect[3] == output[1] + output[3])
+
+    def docks_on(*names):
+        rects, outs = layers(DASH), outputs()
+        if len(rects) != len(names) or any(n not in outs for n in names):
+            return False
+        return all(any(on(r, outs[n]) for r in rects) for n in names)
+
+    def snapshot(name):
+        shutil.copy(state_path, out / f"state-{name}.json")
+
+    log_path = out / "compositor.log"
+
+    def log_mark():
+        return log_path.stat().st_size
+
+    def log_has(mark, text):
+        with log_path.open("rb") as log:
+            log.seek(mark)
+            return text in log.read().decode(errors="replace")
+
+    def gate(name, body):
+        try:
+            assertions[name] = [True, body()]
+        except Exception as error:  # noqa: BLE001 - every failure is a gate failure
+            assertions[name] = [False, f"{type(error).__name__}: {error}"]
+            if state_path.exists():
+                shutil.copy(state_path, out / f"state-{name}-failed.json")
+
+    try:
+        vkms.create()
+        A, B, C = vkms.names
+        card = f"/dev/dri/{vkms.card}"
+        vkms.plug(1, True)
+        if system_seatd:
+            subprocess.run(["sudo", "systemctl", "stop", "seatd"], check=True)
+        seatd = launch(["sudo", "seatd", "-u", subprocess.check_output(["id", "-un"], text=True).strip(),
+                        "-g", subprocess.check_output(["id", "-gn"], text=True).strip()], "seatd")
+        wait_for("seatd socket", lambda: Path("/run/seatd.sock").exists(), 10)
+        bus = subprocess.check_output(["dbus-daemon", "--session", "--fork", "--print-address=1",
+                                       "--print-pid=1"], text=True).splitlines()
+        env["DBUS_SESSION_BUS_ADDRESS"], dbus_pid = bus[0], int(bus[1])
+        # The dock on before the shell starts; every later key goes live.
+        gset("enabled", "true")
+        gset("intellihide", "false")
+        gset("autohide", "false")
+        compositor = launch([str(ROOT / "target/debug/tuna-compositor"), "--backend", "drm",
+                             "--socket", SOCKET, "--shell-bin", str(ROOT / "target/debug/tuna-shell-gtk")],
+                            "compositor", env | {"TUNA_DRM_DEVICE": card})
+        wait_for("the GTK shell's panel", lambda: any(
+            layer.get("namespace") == "tuna-panel" for layer in state().get("layers", [])), 60)
+        wait_for(f"outputs {A} and {B}", lambda: {A, B} <= set(outputs()), 20)
+        seat = subprocess.Popen(["sudo", sys.executable, str(ROOT / "scripts/tuna-hotplug-stress"), "--seat"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=(out / "seat.log").open("w"), text=True, bufsize=1)
+        if seat.stdout.readline().strip() != "ready":
+            raise RuntimeError("the uinput seat did not start; see seat.log")
+
+        def send(command):
+            seat.stdin.write(command + "\n")
+            if seat.stdout.readline().strip() != "ok":
+                raise RuntimeError(f"uinput seat refused {command!r}")
+
+        wait_for("libinput to add the uinput mouse", lambda: any(
+            "Tuna hotplug mouse" in json.dumps(d) for d in state().get("input_devices", [])), 15)
+        primary = next(o["name"] for o in state()["outputs"] if o.get("primary"))
+        if primary != A:
+            raise RuntimeError(f"expected {A} primary, the compositor has {primary}")
+
+        def primary_gate():
+            wait_for(f"one dock on {A}", lambda: docks_on(A))
+            snapshot("primary")
+            return f"one dock on the primary {A} at {layers(DASH)[0]}, flush with its bottom, with {B} plugged"
+        gate("D-DOCK-PRIMARY", primary_gate)
+
+        def preferred_gate():
+            gset("preferred-monitor-by-connector", f"'{B}'")
+            wait_for(f"the dock on {B}", lambda: docks_on(B))
+            snapshot("preferred")
+            on_b = layers(DASH)[0]
+            gset("preferred-monitor-by-connector", "'DP-99'")
+            wait_for(f"an unplugged preference back on {A}", lambda: docks_on(A))
+            gset("preferred-monitor-by-connector", "'primary'")
+            return f"preferred-monitor-by-connector {B} puts it on {B} at {on_b}; an unplugged connector puts it back on {A}"
+        gate("D-DOCK-PREFERRED", preferred_gate)
+
+        def multi_gate():
+            gset("multi-monitor", "true")
+            wait_for(f"docks on {A} and {B}", lambda: docks_on(A, B))
+            snapshot("multi")
+            vkms.plug(2, True)
+            wait_for(f"a dock on the plugged {C}", lambda: docks_on(A, B, C), 30)
+            snapshot("multi-plugged")
+            vkms.plug(1, False)
+            wait_for(f"{B}'s dock gone with it", lambda: docks_on(A, C), 30)
+            vkms.plug(2, False)
+            vkms.plug(1, True)
+            wait_for(f"{B} back with its dock", lambda: docks_on(A, B), 30)
+            gset("multi-monitor", "false")
+            wait_for(f"one dock on {A} again", lambda: docks_on(A))
+            return f"multi-monitor docks on {A} and {B}; plugging {C} adds one, unplugging {B} takes its away"
+        gate("D-DOCK-MULTI", multi_gate)
+
+        def pressure_gate():
+            gset("autohide", "true")
+            gset("require-pressure-to-show", "true")
+            gset("pressure-threshold", "100.0")
+            wait_for("the dock hidden behind its edge strip", lambda: not layers(DASH) and layers(EDGE), 20)
+            edge = layers(EDGE)[0]
+            out_a = outputs()[A]
+            # The pointer onto the strip, on A's bottom edge.
+            target = (edge[0] + edge[2] // 2, out_a[1] + out_a[3] - 1)
+
+            def above_edge():
+                """Over the strip, 60 px above A's bottom edge."""
+                pos = state().get("pointer_position") or [0, 0]
+                dx, dy = target[0] - pos[0], target[1] - 60 - pos[1]
+                if abs(dx) <= 2 and abs(dy) <= 4:
+                    return True
+                send(f"move {max(-40, min(40, int(dx)))} {max(-40, min(40, int(dy)))}")
+                return False
+            wait_for("the pointer above the dock's edge", above_edge, 30)
+            # One move down from off the strip: it lands on the edge, and
+            # an arrival adds no pressure however far it overshoots.
+            mark = log_mark()
+            send("move 0 120")
+            wait_for("the pointer on the dock's edge", lambda: (state().get("pointer_position") or [0, 0])[1]
+                     >= target[1] - 0.5, 5)
+            if log_has(mark, "dock pressure on"):
+                raise RuntimeError("reaching the edge revealed the dock without pressure")
+            time.sleep(1.2)
+            mark = log_mark()
+            for _ in range(2):
+                send("move 0 8")
+            time.sleep(0.5)
+            if log_has(mark, "dock pressure on") or layers(DASH):
+                raise RuntimeError("a push under the threshold revealed the dock")
+            time.sleep(1.2)
+            mark = log_mark()
+            for _ in range(40):
+                send("move 0 8")
+                if log_has(mark, f"dock pressure on {A}"):
+                    break
+            wait_for(f"the compositor's barrier on {A}", lambda: log_has(mark, f"dock pressure on {A}"), 5)
+            wait_for("the dock revealed", lambda: docks_on(A), 10)
+            snapshot("pressure")
+            return f"pushes under the 100 px threshold leave the dock hidden; pushing past it on {A}'s bottom edge reveals it"
+        gate("D-DOCK-PRESSURE", pressure_gate)
+        alive = compositor.poll() is None and "panicked" not in log_path.read_text(errors="replace")
+        assertions["D-DOCK-LIVE"] = [alive, "the compositor and shell stayed up" if alive else "the compositor exited or panicked"]
+    except Exception as error:  # noqa: BLE001
+        assertions["D-DOCK-HARNESS"] = [False, f"{type(error).__name__}: {error}"]
+    finally:
+        if seat is not None:
+            seat.stdin.close()
+            try:
+                seat.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                subprocess.run(["sudo", "kill", str(seat.pid)])
+        for process in reversed(processes):
+            if process is seatd or process.poll() is not None:
+                continue
+            os.killpg(process.pid, 15)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, 9)
+        if seatd is not None:
+            subprocess.run(["sudo", "pkill", "-P", str(seatd.pid)])
+        if system_seatd:
+            subprocess.run(["sudo", "systemctl", "start", "seatd"])
+        if dbus_pid:
+            try:
+                os.kill(dbus_pid, 15)
+            except ProcessLookupError:
+                pass
+        for log in logs:
+            log.close()
+        try:
+            vkms.destroy()
+        except subprocess.CalledProcessError as error:
+            print(f"tuna-dock-monitors-proof: vkms teardown: {error}", file=sys.stderr)
+        (out / "assertions.txt").write_text("".join(
+            f"{name} {'pass' if value[0] else 'fail'} {value[1]}\n" for name, value in assertions.items()))
+    for name, value in assertions.items():
+        print(f"tuna-dock-monitors-proof: {name} {'pass' if value[0] else 'FAIL'}: {value[1]}")
+    if not assertions or not all(value[0] for value in assertions.values()):
+        raise SystemExit("tuna-dock-monitors-proof: a dock gate failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", default="dock-monitors-artifacts")
+    args = parser.parse_args()
+    out = Path(args.out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit("tuna-dock-monitors-proof: use a fresh output directory")
+    run(out)
+
+
+if __name__ == "__main__":
+    main()
