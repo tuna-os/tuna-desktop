@@ -606,6 +606,10 @@
 #               submenu), check state, live menu/label/attention/
 #               Passive updates, middle click and scroll reach the
 #               library, and the item leaves on exit (P-TR-01, P-A11Y-02)
+#   G-TRAY-MENU-STYLE the library item's menu is GNOME's popup menu as
+#               the AppIndicator extension builds it: labels share the
+#               ornament column, submenu rows included, and separators
+#               show (P-TR-01)
 #   G-TRAY-X11  the same library item from an XWayland (GDK_BACKEND=x11)
 #               client shows and fires its menu (P-TR-01)
 #   G-SWITCHER-GROUP Alt+Above_Tab shows an app's windows as thumbnails
@@ -1985,6 +1989,23 @@ if "$PY" -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Ay
     tray_checked "$ARTIFACTS/a11y-ayatana-menu.json" "Ayatana Check" true ||
         fail G-TRAY-AYATANA "the check item is not shown checked"
     hidden "$ARTIFACTS/a11y-ayatana-menu.json" "Ayatana Deep" || fail G-TRAY-AYATANA "the submenu opened by itself"
+    # GNOME's popup menu as the AppIndicator extension builds it: every
+    # row keeps the ornament column, so the submenu row's label lines up
+    # with the plain and check rows' (himachal's Tailscale "Exit Nodes"
+    # sat flush left), and the separator is a visible line between its
+    # rows (it had no height).
+    jq -e '
+        def label_x($n): [.[] | select(.role == "label" and .name == $n and .showing) | .bounds[0]][0];
+        def row($n): [.[] | select(.role != "label" and .name == $n and .showing and .bounds != null)][0].bounds;
+        (label_x("Ayatana Open") != null) and
+        (label_x("Ayatana Open") == label_x("Ayatana Check")) and
+        (label_x("Ayatana Open") == label_x("Ayatana More")) and
+        (row("Ayatana Open") as $open | row("Ayatana Check") as $check |
+         any(.[]; .role == "separator" and .showing and .bounds != null and .bounds[3] >= 1 and
+             .bounds[1] >= ($open[1] + $open[3]) and (.bounds[1] + .bounds[3]) <= $check[1]))
+    ' "$ARTIFACTS/a11y-ayatana-menu.json" >/dev/null ||
+        fail G-TRAY-MENU-STYLE "tray menu rows are not aligned on the ornament column, or the separator is missing"
+    pass G-TRAY-MENU-STYLE "tray menu labels share the ornament column, submenu rows included, and the separator shows between its rows"
     scrot "$ARTIFACTS/03e-tray-ayatana-menu.png" >/dev/null
     for _ in $(seq 1 8); do
         tray_dump a11y-ayatana-down.json
