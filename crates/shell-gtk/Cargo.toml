@@ -9,6 +9,11 @@ description = "Tuna Desktop shell drawn with GTK4/libadwaita (ADR 0006): GNOME 5
 name = "tuna-shell-gtk"
 path = "src/main.rs"
 
+# The Extensions window (docs/extensions.md).
+[[bin]]
+name = "tuna-extensions"
+path = "src/extensions_app.rs"
+
 [dependencies]
 async-channel = "2"
 xkbcommon.workspace = true
@@ -45,6 +50,7 @@ tuna-output = { path = "../output", version = "0.1.0" }
 tuna-background = { path = "../background", version = "0.1.0" }
 tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] }
 tuna-backlight = { path = "../backlight", version = "0.1.0" }
+tuna-extension = { path = "../extension", version = "0.1.0" }
 
 [build-dependencies]
 # GNOME Shell's own icons, compiled in as a GResource (build.rs).

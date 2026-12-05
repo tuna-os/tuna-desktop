@@ -6,6 +6,8 @@ members = [
     "crates/background",
     "crates/backlight",
     "crates/compositor",
+    "crates/extension",
+    "crates/extension-ports",
     "crates/gdm",
     "crates/greeter",
     "crates/osk",

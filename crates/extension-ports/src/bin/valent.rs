@@ -1,0 +1,171 @@
+//! `tuna-ext-valent`: Valent's Quick Settings tile and device menu
+//! (docs/extension-ports.md, `tuna_extension_ports::valent`).
+//!
+//! One thread: the default GLib main context delivers Valent's signals
+//! (ObjectManager, device properties, action state such as battery) and
+//! its bus name coming and going between SDK events; any of them marks
+//! the state dirty, and a dirty state is re-read and sent only when the
+//! tile changed, so battery, connection and new devices update live.
+//! Tuna's Valent build is driven when it runs or is installed, upstream's
+//! otherwise (`valent::choose`).
+
+use std::cell::Cell;
+use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use tuna_extension::protocol::{Event, Request};
+use tuna_extension::sdk::Extension;
+use tuna_extension_ports::valent::{self, App, Device};
+
+const ID: &str = "org.tuna.extensions.Valent";
+/// Re-check without signals too: an installation is not signalled.
+const RECHECK: Duration = Duration::from_secs(10);
+
+/// The XDG data dirs, plus the Flatpak export dirs (where Valent's
+/// Flatpak puts its icon and desktop file).
+fn data_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var("XDG_DATA_DIRS")
+        .unwrap_or_else(|_| "/usr/local/share:/usr/share".into())
+        .split(':')
+        .filter(|d| d.starts_with('/'))
+        .map(PathBuf::from)
+        .collect();
+    match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        Some(home) => dirs.push(PathBuf::from(home)),
+        None => {
+            if let Some(home) = std::env::var_os("HOME") {
+                dirs.push(PathBuf::from(home).join(".local/share"));
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/share/flatpak/exports/share"));
+    }
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share"));
+    dirs
+}
+
+fn icon(dirs: &[PathBuf], app: &App) -> &'static str {
+    let file = format!("{}.svg", app.icon);
+    let found = dirs
+        .iter()
+        .any(|d| d.join("icons/hicolor/symbolic/apps").join(&file).exists());
+    if found {
+        app.icon
+    } else {
+        valent::FALLBACK_ICON
+    }
+}
+
+fn desktop_installed(dirs: &[PathBuf], app: &App) -> bool {
+    dirs.iter()
+        .any(|d| d.join("applications").join(app.desktop_file).exists())
+}
+
+fn main() -> io::Result<()> {
+    let context = glib::MainContext::default();
+    let _owner = context
+        .acquire()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut ext = Extension::connect(ID)?;
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let dirs = data_dirs();
+
+    let dirty = Rc::new(Cell::new(true));
+    let mut _signals = Vec::new();
+    for app in valent::APPS {
+        let mark = dirty.clone();
+        _signals.push(bus.subscribe_to_signal(
+            Some(app.bus_name),
+            None,
+            None,
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_| mark.set(true),
+        ));
+        let mark = dirty.clone();
+        _signals.push(bus.subscribe_to_signal(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            Some(app.bus_name),
+            gio::DBusSignalFlags::NONE,
+            move |_| mark.set(true),
+        ));
+    }
+
+    let mut last: Option<Request> = None;
+    let mut current: Option<App> = None;
+    let mut devices: Vec<Device> = Vec::new();
+    let mut checked = Instant::now();
+    loop {
+        while context.pending() {
+            context.iteration(false);
+        }
+        if dirty.replace(false) || checked.elapsed() >= RECHECK {
+            checked = Instant::now();
+            current = valent::choose(
+                |app| valent::running(&bus, app),
+                |app| valent::installed(&bus, app, desktop_installed(&dirs, app)),
+            );
+            let next = if let Some(app) = &current {
+                let active = valent::running(&bus, app);
+                devices = if active {
+                    valent::fetch_devices(&bus, app)
+                } else {
+                    Vec::new()
+                };
+                Some(valent::toggle(active, &devices, icon(&dirs, app)))
+            } else {
+                // Not installed: no tile until it is.
+                devices.clear();
+                None
+            };
+            if next != last {
+                match &next {
+                    Some(request) => ext.send(request)?,
+                    None => ext.send(&Request::Remove {
+                        key: valent::TOGGLE_KEY.into(),
+                    })?,
+                }
+                last = next;
+            }
+        }
+        let event = match ext.next_event_timeout(Duration::from_millis(250))? {
+            None => return Ok(()),
+            Some(None) => continue,
+            Some(Some(event)) => event,
+        };
+        match event {
+            Event::Activate { key, active } if key == valent::TOGGLE_KEY => {
+                let Some(app) = &current else { continue };
+                let result = if active {
+                    valent::start(&bus, app)
+                } else {
+                    valent::app_action(&bus, app, "quit", None)
+                };
+                if let Err(e) = result {
+                    eprintln!("tuna-ext-valent: {e}");
+                }
+                dirty.set(true);
+            }
+            Event::MenuItem { item, .. } => {
+                // Valent opens its own windows: it runs with the
+                // session's display, which an extension lacks.
+                let (Some(app), Some(command)) = (&current, valent::command(&devices, &item))
+                else {
+                    continue;
+                };
+                if let Err(e) = valent::run_with_fallback(&bus, app, &command) {
+                    eprintln!("tuna-ext-valent: {item}: {e}");
+                }
+            }
+            _ => {}
+        }
+    }
+}

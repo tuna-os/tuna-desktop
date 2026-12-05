@@ -1,0 +1,220 @@
+//! Process-level containment (spek 005 test plan, "Faults" and
+//! "Adversarial input"): real extension processes launched by
+//! `supervisor::launch`, driven by a broker session the way the shell
+//! drives them. Each hostile behaviour must end in a [`Fault`] within a
+//! bound, never a hang of the host side.
+
+use std::collections::BTreeSet;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::Child;
+use std::time::{Duration, Instant};
+
+use tuna_extension::broker::{Fault, Outcome, Session};
+use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
+use tuna_extension::supervisor::{launch, Launched};
+use tuna_extension::{Capability, Manifest};
+
+const HELLO: &str = env!("CARGO_BIN_EXE_tuna-extension-hello");
+
+fn manifest(name: &str, caps: &[Capability]) -> Manifest {
+    let id = format!("org.tuna.test.{name}");
+    let caps: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
+    let text = format!(
+        "id = \"{id}\"\nname = \"{name}\"\nexec = \"{HELLO}\"\napi = 1\ncapabilities = [{}]\n",
+        caps.join(", ")
+    );
+    Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap()
+}
+
+struct Harness {
+    session: Session,
+    socket: UnixStream,
+    frames: FrameReader,
+    child: Child,
+}
+
+impl Harness {
+    fn start(name: &str, caps: &[Capability]) -> Self {
+        let m = manifest(name, caps);
+        let Launched { child, socket } = launch(&m).expect("launch");
+        socket
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        Self {
+            session: Session::new(&m, &BTreeSet::new(), Instant::now()),
+            socket,
+            frames: FrameReader::new(),
+            child,
+        }
+    }
+
+    fn send(&mut self, event: &Event) -> bool {
+        write_frame(&mut self.socket, event).is_ok()
+    }
+
+    /// Run the shell side until a fault, or `deadline` passes. Pings
+    /// every `heartbeat`. Returns the outcomes seen and the fault.
+    fn run(&mut self, deadline: Duration, heartbeat: Duration) -> (Vec<Outcome>, Option<Fault>) {
+        let start = Instant::now();
+        let mut next_ping = start + heartbeat;
+        let mut seen = Vec::new();
+        while start.elapsed() < deadline {
+            if Instant::now() >= next_ping && self.session.welcomed() {
+                next_ping += heartbeat;
+                match self.session.ping() {
+                    Ok(ping) => {
+                        self.send(&ping);
+                    }
+                    Err(fault) => return (seen, Some(fault)),
+                }
+            }
+            match self.frames.read_frame(&mut self.socket) {
+                Ok(Some(frame)) => match self.session.handle_frame(&frame, Instant::now()) {
+                    Ok(Outcome::Welcome(event)) => {
+                        self.send(&event);
+                        seen.push(Outcome::Welcome(event));
+                    }
+                    Ok(Outcome::Reply(event)) => {
+                        self.send(&event);
+                        seen.push(Outcome::Reply(event));
+                    }
+                    Ok(other) => seen.push(other),
+                    Err(fault) => return (seen, Some(fault)),
+                },
+                Ok(None) => {}
+                Err(FrameError::Closed) => return (seen, Some(Fault::Exited("closed".into()))),
+                Err(FrameError::TooLarge(_)) => return (seen, Some(Fault::FrameTooLarge)),
+                Err(FrameError::Io(e)) => return (seen, Some(Fault::Exited(e.to_string()))),
+            }
+        }
+        (seen, None)
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const ALL: [Capability; 5] = Capability::ALL;
+
+#[test]
+fn sample_runs_reacts_and_exits_on_shutdown() {
+    let mut h = Harness::start("Hello", &ALL);
+    let (seen, fault) = h.run(Duration::from_millis(800), Duration::from_secs(60));
+    assert_eq!(fault, None, "{seen:?}");
+    assert!(seen.contains(&Outcome::Upsert("cell".into())));
+    assert!(seen.contains(&Outcome::Upsert("toggle".into())));
+    // A press updates the cell; turning the toggle on notifies.
+    let press = h.session.press("cell", false).unwrap();
+    h.send(&press);
+    let on = h.session.press("toggle", true).unwrap();
+    h.send(&on);
+    let (seen, fault) = h.run(Duration::from_millis(800), Duration::from_secs(60));
+    assert_eq!(fault, None);
+    assert!(
+        seen.iter().any(|o| matches!(o, Outcome::Notify { .. })),
+        "{seen:?}"
+    );
+    match h.session.contribution("cell") {
+        Some(tuna_extension::broker::Contribution::Indicator { label, .. }) => {
+            assert_eq!(label, "Hello ×1")
+        }
+        other => panic!("{other:?}"),
+    }
+    // Shutdown: the process exits by itself.
+    h.send(&Event::Shutdown);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = h.child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "did not exit on shutdown");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn heartbeat_is_answered_by_a_healthy_extension() {
+    let mut h = Harness::start("Hello", &ALL);
+    let (_, fault) = h.run(Duration::from_millis(1500), Duration::from_millis(200));
+    assert_eq!(fault, None, "a live extension keeps up with 5 pings/s");
+}
+
+#[test]
+fn crash_is_seen_as_the_connection_closing() {
+    let mut h = Harness::start("Crash", &[]);
+    let (_, fault) = h.run(Duration::from_secs(5), Duration::from_secs(60));
+    assert!(matches!(fault, Some(Fault::Exited(_))), "{fault:?}");
+}
+
+#[test]
+fn hang_misses_the_heartbeat() {
+    let mut h = Harness::start("Hang", &[]);
+    let (_, fault) = h.run(Duration::from_secs(5), Duration::from_millis(200));
+    assert_eq!(fault, Some(Fault::MissedHeartbeat));
+}
+
+#[test]
+fn spoofed_identity_is_refused() {
+    let mut h = Harness::start("Spoof", &ALL);
+    let (_, fault) = h.run(Duration::from_secs(5), Duration::from_secs(60));
+    assert_eq!(
+        fault,
+        Some(Fault::WrongId("org.tuna.extensions.Tailscale".into()))
+    );
+}
+
+#[test]
+fn undeclared_capability_is_a_violation() {
+    let mut h = Harness::start("Undeclared", &[Capability::SendNotification]);
+    let (_, fault) = h.run(Duration::from_secs(5), Duration::from_secs(60));
+    assert_eq!(fault, Some(Fault::Undeclared(Capability::AddIndicator)));
+}
+
+#[test]
+fn flood_is_cut_off() {
+    let mut h = Harness::start("Flood", &[Capability::AddIndicator]);
+    let (_, fault) = h.run(Duration::from_secs(5), Duration::from_secs(60));
+    assert_eq!(fault, Some(Fault::Flood));
+}
+
+#[test]
+fn an_orphaned_child_does_not_hold_the_connection_open() {
+    let mut h = Harness::start("Orphan", &[]);
+    let (_, fault) = h.run(Duration::from_secs(5), Duration::from_secs(60));
+    assert!(
+        matches!(fault, Some(Fault::Exited(_))),
+        "the SDK hands children /dev/null, not the socket: {fault:?}"
+    );
+}
+
+#[test]
+fn an_oversized_frame_from_a_raw_process_is_refused() {
+    // Not through the SDK (which refuses to send it): a shell script
+    // writes a length prefix over the limit.
+    let text = "id = \"org.tuna.test.Raw\"\nname = \"Raw\"\nexec = \"/bin/sh\"\napi = 1\n";
+    let m = Manifest::parse(text, &PathBuf::from("/t/org.tuna.test.Raw.toml"), true).unwrap();
+    // `exec` cannot carry arguments, so drive the same pieces by hand.
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let mut child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("printf '\\001\\000\\000\\000'")
+        .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+            theirs,
+        )))
+        .spawn()
+        .unwrap();
+    child.wait().unwrap();
+    let mut frames = FrameReader::new();
+    ours.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert!(matches!(
+        frames.read_frame(&mut &ours),
+        Err(FrameError::TooLarge(_))
+    ));
+    drop(m);
+}

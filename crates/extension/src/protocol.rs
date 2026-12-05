@@ -1,0 +1,464 @@
+//! The broker wire protocol, `tuna-extension` v1.
+//!
+//! Transport: the extension's standard input is one end of a
+//! `socketpair(AF_UNIX, SOCK_STREAM)` the shell made, so there is no
+//! socket path to connect to or spoof. Framing: a 4-byte big-endian
+//! length, then that many bytes of UTF-8 JSON. A frame longer than
+//! [`MAX_FRAME`] is a protocol violation and closes the connection.
+//!
+//! The first request must be [`Request::Hello`] with [`API_VERSION`]
+//! and the manifest's id; the shell answers [`Event::Welcome`] with the
+//! granted capabilities. Every message is an object tagged by `type`.
+//! Unknown fields are ignored (append-only evolution within a major);
+//! an unknown request `type` is refused with [`Event::Denied`].
+
+use std::io::{self, Read, Write};
+
+use serde::{Deserialize, Serialize};
+
+use crate::capability::Capability;
+use crate::limits::MAX_FRAME;
+#[cfg(doc)]
+use crate::API_VERSION;
+
+/// One row of a declarative menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MenuItem {
+    /// Reported back in [`Event::MenuItem`]. Empty for separators and
+    /// headers.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub kind: MenuItemKind,
+    /// A check ornament (for [`MenuItemKind::Check`] and `Radio`).
+    #[serde(default)]
+    pub checked: bool,
+    /// Greyed out and not activatable when false.
+    #[serde(default = "yes")]
+    pub sensitive: bool,
+    /// Trailing text, dimmed (a device's battery level or "Disconnected").
+    /// Optional; added within v1 (append-only).
+    #[serde(default)]
+    pub detail: String,
+    /// Trailing icon before `detail` (a battery level icon). Optional.
+    #[serde(default)]
+    pub detail_icon: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl MenuItem {
+    pub fn action(id: &str, label: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            icon: String::new(),
+            kind: MenuItemKind::Action,
+            checked: false,
+            sensitive: true,
+            detail: String::new(),
+            detail_icon: String::new(),
+        }
+    }
+
+    pub fn check(id: &str, label: &str, checked: bool) -> Self {
+        Self {
+            kind: MenuItemKind::Check,
+            checked,
+            ..Self::action(id, label)
+        }
+    }
+
+    pub fn header(label: &str) -> Self {
+        Self {
+            kind: MenuItemKind::Header,
+            ..Self::action("", label)
+        }
+    }
+
+    pub fn separator() -> Self {
+        Self {
+            kind: MenuItemKind::Separator,
+            ..Self::action("", "")
+        }
+    }
+
+    pub fn with_icon(mut self, icon: &str) -> Self {
+        self.icon = icon.to_owned();
+        self
+    }
+
+    /// Trailing detail text and icon.
+    pub fn with_detail(mut self, detail: &str, icon: &str) -> Self {
+        self.detail = detail.to_owned();
+        self.detail_icon = icon.to_owned();
+        self
+    }
+
+    pub fn insensitive(mut self) -> Self {
+        self.sensitive = false;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MenuItemKind {
+    #[default]
+    Action,
+    Check,
+    Radio,
+    Header,
+    Separator,
+}
+
+/// Extension to shell. Each contribution has a `key` chosen by the
+/// extension; sending the same kind with the same key again updates
+/// it in place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Request {
+    /// Must come first.
+    Hello { api: u32, id: String },
+    /// Needs [`Capability::AddIndicator`].
+    SetIndicator {
+        key: String,
+        icon: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        tooltip: String,
+    },
+    /// Needs [`Capability::AddPanelMenu`].
+    SetPanelMenu {
+        key: String,
+        icon: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        tooltip: String,
+        #[serde(default)]
+        items: Vec<MenuItem>,
+    },
+    /// Needs [`Capability::AddQuickSettingsToggle`]. With `items` the
+    /// toggle gets a menu arrow (GNOME's QuickMenuToggle).
+    SetToggle {
+        key: String,
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        icon: String,
+        active: bool,
+        #[serde(default)]
+        menu_title: String,
+        #[serde(default)]
+        items: Vec<MenuItem>,
+    },
+    /// Drop a contribution.
+    Remove { key: String },
+    /// Needs [`Capability::SendNotification`].
+    Notify {
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        icon: String,
+    },
+    /// The answer to [`Event::Ping`].
+    Pong { serial: u64 },
+}
+
+impl Request {
+    /// The capability the request needs, if any.
+    pub fn capability(&self) -> Option<Capability> {
+        match self {
+            Request::SetIndicator { .. } => Some(Capability::AddIndicator),
+            Request::SetPanelMenu { .. } => Some(Capability::AddPanelMenu),
+            Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
+            Request::Notify { .. } => Some(Capability::SendNotification),
+            Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
+        }
+    }
+
+    /// The wire `type`, for diagnostics.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Request::Hello { .. } => "hello",
+            Request::SetIndicator { .. } => "set-indicator",
+            Request::SetPanelMenu { .. } => "set-panel-menu",
+            Request::SetToggle { .. } => "set-toggle",
+            Request::Remove { .. } => "remove",
+            Request::Notify { .. } => "notify",
+            Request::Pong { .. } => "pong",
+        }
+    }
+}
+
+/// Shell to extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Event {
+    /// The answer to hello: the capabilities granted right now.
+    Welcome { api: u32, granted: Vec<Capability> },
+    /// An indicator or panel menu button was pressed, or a toggle's
+    /// main button clicked (`active` is the state the user asked for).
+    Activate {
+        key: String,
+        #[serde(default)]
+        active: bool,
+    },
+    /// A menu row was chosen.
+    MenuItem { key: String, item: String },
+    /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
+    Ping { serial: u64 },
+    /// A request was refused; the extension keeps running.
+    Denied { request: String, reason: String },
+    /// The extension is being disabled: exit promptly.
+    Shutdown,
+}
+
+/// Write one frame.
+pub fn write_frame<T: Serialize>(out: &mut impl Write, message: &T) -> io::Result<()> {
+    let body = serde_json::to_vec(message).map_err(io::Error::other)?;
+    if body.len() > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("frame of {} bytes exceeds {MAX_FRAME}", body.len()),
+        ));
+    }
+    let len = u32::try_from(body.len()).map_err(io::Error::other)?;
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.extend_from_slice(&body);
+    out.write_all(&frame)?;
+    out.flush()
+}
+
+/// Why a stream of frames stopped.
+#[derive(Debug)]
+pub enum FrameError {
+    /// The peer closed the connection between frames.
+    Closed,
+    /// A length prefix over [`MAX_FRAME`].
+    TooLarge(usize),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrameError::Closed => f.write_str("connection closed"),
+            FrameError::TooLarge(n) => write!(f, "frame of {n} bytes exceeds {MAX_FRAME}"),
+            FrameError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Incremental frame reader: keeps a partial frame across read
+/// timeouts, so a reader with a timeout never loses its place.
+#[derive(Debug, Default)]
+pub struct FrameReader {
+    buf: Vec<u8>,
+}
+
+impl FrameReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A complete frame already buffered, if any.
+    pub fn take_buffered(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
+        if self.buf.len() < 4 {
+            return Ok(None);
+        }
+        let len = u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
+        if len > MAX_FRAME {
+            return Err(FrameError::TooLarge(len));
+        }
+        if self.buf.len() < 4 + len {
+            return Ok(None);
+        }
+        let frame = self.buf[4..4 + len].to_vec();
+        self.buf.drain(..4 + len);
+        Ok(Some(frame))
+    }
+
+    /// Read until one frame is complete. `Ok(None)` when the source
+    /// timed out or would block first (the partial frame is kept).
+    pub fn read_frame(&mut self, src: &mut impl Read) -> Result<Option<Vec<u8>>, FrameError> {
+        loop {
+            if let Some(frame) = self.take_buffered()? {
+                return Ok(Some(frame));
+            }
+            let mut chunk = [0u8; 8192];
+            match src.read(&mut chunk) {
+                Ok(0) => return Err(FrameError::Closed),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None)
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(FrameError::Io(e)),
+            }
+        }
+    }
+}
+
+/// Decode a request frame. `Err` carries why it was refused: not JSON,
+/// not an object with a known `type`, or a field of the wrong shape.
+pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(frame).map_err(|e| DecodeError::Malformed(e.to_string()))?;
+    let kind = value
+        .get("type")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| DecodeError::Malformed("no `type`".into()))?
+        .to_owned();
+    if !KNOWN_REQUESTS.contains(&kind.as_str()) {
+        return Err(DecodeError::Unknown(kind));
+    }
+    serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
+}
+
+const KNOWN_REQUESTS: [&str; 7] = [
+    "hello",
+    "set-indicator",
+    "set-panel-menu",
+    "set-toggle",
+    "remove",
+    "notify",
+    "pong",
+];
+
+/// Decode an event frame (the SDK side).
+pub fn decode_event(frame: &[u8]) -> Result<Event, DecodeError> {
+    serde_json::from_slice(frame).map_err(|e| DecodeError::Malformed(e.to_string()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    /// Not valid JSON or the wrong shape: a protocol violation.
+    Malformed(String),
+    /// A well-formed request of a type this shell does not know (a
+    /// newer extension on an older shell): refused, not fatal.
+    Unknown(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let request = Request::SetToggle {
+            key: "toggle".into(),
+            title: "Tailscale".into(),
+            subtitle: "Connected".into(),
+            icon: "network-vpn-symbolic".into(),
+            active: true,
+            menu_title: String::new(),
+            items: vec![MenuItem::check("exit", "Exit node", false)],
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &request).unwrap();
+        let mut reader = FrameReader::new();
+        let frame = reader.read_frame(&mut wire.as_slice()).unwrap().unwrap();
+        assert_eq!(decode_request(&frame).unwrap(), request);
+    }
+
+    #[test]
+    fn partial_frames_survive_timeouts() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Request::Pong { serial: 7 }).unwrap();
+        let mut reader = FrameReader::new();
+        // First half, then a "timeout".
+        struct Chunks(Vec<Vec<u8>>);
+        impl Read for Chunks {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                match self.0.first() {
+                    None => Err(io::ErrorKind::WouldBlock.into()),
+                    Some(_) => {
+                        let chunk = self.0.remove(0);
+                        if chunk.is_empty() {
+                            return Err(io::ErrorKind::TimedOut.into());
+                        }
+                        out[..chunk.len()].copy_from_slice(&chunk);
+                        Ok(chunk.len())
+                    }
+                }
+            }
+        }
+        let (a, b) = wire.split_at(5);
+        let mut src = Chunks(vec![a.to_vec(), Vec::new(), b.to_vec()]);
+        assert!(reader.read_frame(&mut src).unwrap().is_none());
+        let frame = reader.read_frame(&mut src).unwrap().unwrap();
+        assert_eq!(decode_request(&frame).unwrap(), Request::Pong { serial: 7 });
+    }
+
+    #[test]
+    fn oversized_length_prefix_is_refused_before_reading_the_body() {
+        let mut wire = ((MAX_FRAME + 1) as u32).to_be_bytes().to_vec();
+        wire.extend_from_slice(b"{}");
+        let mut reader = FrameReader::new();
+        assert!(matches!(
+            reader.read_frame(&mut wire.as_slice()),
+            Err(FrameError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn writer_refuses_oversized_frames() {
+        let huge = Request::Notify {
+            title: "x".into(),
+            body: "y".repeat(MAX_FRAME),
+            icon: String::new(),
+        };
+        assert!(write_frame(&mut Vec::new(), &huge).is_err());
+    }
+
+    #[test]
+    fn unknown_types_and_garbage_are_told_apart() {
+        assert_eq!(
+            decode_request(br#"{"type":"set-wallpaper","path":"/x"}"#),
+            Err(DecodeError::Unknown("set-wallpaper".into()))
+        );
+        assert!(matches!(
+            decode_request(b"not json"),
+            Err(DecodeError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_request(br#"{"type":"set-indicator"}"#),
+            Err(DecodeError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_request(br#"[1,2]"#),
+            Err(DecodeError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_for_forward_compatibility() {
+        let r = decode_request(br#"{"type":"remove","key":"a","future":1}"#).unwrap();
+        assert_eq!(r, Request::Remove { key: "a".into() });
+    }
+
+    #[test]
+    fn closed_stream_between_frames() {
+        let mut reader = FrameReader::new();
+        assert!(matches!(
+            reader.read_frame(&mut [].as_slice()),
+            Err(FrameError::Closed)
+        ));
+    }
+}
