@@ -1122,6 +1122,11 @@ pub struct Runtime {
     /// A press on an overview preview: the window and where it was
     /// grabbed, and whether it has become a drag (GNOME DnD).
     overview_drag: Option<(u64, Point<f64, Logical>, bool)>,
+    /// Windows the overview's preview close button asked to close, each
+    /// with the windows there were then (windowPreview.js
+    /// `_closeRequested`): a modal dialog of one that maps later is its
+    /// close confirmation, and the overview leaves for it.
+    overview_close_requests: Vec<(u64, std::collections::HashSet<u64>)>,
     /// The Alt+Tab switcher's window thumbnails (frames from the shell).
     switcher_thumbnails: Vec<tuna_shell_control::SwitcherThumbnail>,
     /// What each output's last drawn frame cost, by output name (#503).
@@ -1919,6 +1924,7 @@ impl Runtime {
             overview_search: false,
             overview_app_grid: false,
             overview_drag: None,
+            overview_close_requests: Vec::new(),
             switcher_thumbnails: Vec::new(),
             frame_costs: std::collections::BTreeMap::new(),
             winit_tracker: None,
@@ -3215,6 +3221,13 @@ impl Runtime {
         } else {
             Vec::new()
         };
+        let preview_close = {
+            let (shown, hovered) = self.control.overview_previews();
+            hovered
+                .and_then(|id| shown.iter().find(|p| p.window == id))
+                .map(|p| p.close_button())
+                .map(|(x, y, w, h)| [x, y, w, h])
+        };
         let focused = model.focused();
         #[cfg(feature = "xwayland")]
         let x11_ready = self.state.xwm.is_some();
@@ -3342,6 +3355,11 @@ impl Runtime {
                 })
             }).collect::<Vec<_>>(),
             "previews": previews,
+            // What the shell's preview chrome was last told: the hovered
+            // preview, whose caption and close button it shows, and that
+            // close button's rect (#1530).
+            "preview_hovered": self.control.overview_previews().1,
+            "preview_close": preview_close,
             "thumbnails": thumbnails,
             "workspace_placeholder": scene.as_ref().and_then(|s| s.placeholder).map(|(at, r)| serde_json::json!({
                 "workspace": at, "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
@@ -5793,7 +5811,13 @@ impl Runtime {
             let mut scene = self.overview_base();
             match self.overview_dragged() {
                 Some((id, _)) => scene.previews.retain(|p| p.id != id),
-                None => crate::overview::grow_hovered(&mut scene, self.manager.pointer_pos()),
+                // The preview the drawn scene hovers keeps its hover
+                // while the pointer is on its close button.
+                None => crate::overview::grow_hovered_holding(
+                    &mut scene,
+                    self.manager.pointer_pos(),
+                    self.overview_motion.hovered(),
+                ),
             }
             let list: Vec<tuna_shell_control::PreviewInfo> = scene
                 .previews
@@ -5812,6 +5836,44 @@ impl Runtime {
             (Vec::new(), None)
         };
         self.control.set_overview_previews(previews, hovered);
+    }
+
+    /// windowPreview.js `addDialog`: a dialog that attaches to a window
+    /// after its preview's close button asked it to close is taken for a
+    /// close confirmation ("save changes?"), so the overview activates that
+    /// window (`_activate`, `Main.activateWindow`: its workspace, focus
+    /// on its modal dialog) and leaves. The requests go with the overview.
+    fn follow_overview_close_requests(&mut self) {
+        if !self.control.overview_open() {
+            self.overview_close_requests.clear();
+            return;
+        }
+        if self.overview_close_requests.is_empty() {
+            return;
+        }
+        let model = self.manager.model();
+        let ids: Vec<u64> = model.windows().map(|w| w.id).collect();
+        self.overview_close_requests
+            .retain(|(id, _)| ids.contains(id));
+        let confirming = ids.iter().find_map(|&dialog| {
+            let parent = self.manager.attached_dialog_root(dialog)?;
+            self.overview_close_requests
+                .iter()
+                .any(|(id, before)| *id == parent && !before.contains(&dialog))
+                .then_some(parent)
+        });
+        let Some(parent) = confirming else {
+            return;
+        };
+        self.overview_close_requests.clear();
+        let workspace = self.manager.model().window(parent).map(|w| w.workspace);
+        if let Some(workspace) = workspace {
+            if workspace != self.manager.model().active_workspace() {
+                self.manager.switch_to_workspace(&mut self.state, workspace);
+            }
+            self.manager.focus(&mut self.state, Some(parent));
+        }
+        self.control.set_overview(false);
     }
 
     /// Whether a window reaches the GTK top bar (`WindowNearPanel`), for
@@ -6366,6 +6428,10 @@ impl Runtime {
                 .queue_message(tuna_shell_control::Message::ShortcutConsent { request });
         }
         for id in outcome.closed {
+            if self.control.overview_open() {
+                let before = self.manager.model().windows().map(|w| w.id).collect();
+                self.overview_close_requests.push((id, before));
+            }
             self.manager.close_window(id);
         }
         if let Some(active) = outcome.overview_search {
@@ -6789,6 +6855,7 @@ impl Runtime {
         self.privacy_screen_tick();
         self.publish_display_state();
         crate::grid_trace::stage(&self.state, "publish_display_state");
+        self.follow_overview_close_requests();
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_panel_proximity();

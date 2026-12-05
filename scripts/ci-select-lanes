@@ -183,6 +183,8 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: G-OV-CLOSE (#1530), its only-mode slice.
+    ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),

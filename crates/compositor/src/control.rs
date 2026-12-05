@@ -2477,6 +2477,11 @@ impl ControlHub {
         self.previews = (previews, hovered);
     }
 
+    /// The previews and hovered preview last handed to the shell's chrome.
+    pub fn overview_previews(&self) -> (&[tuna_shell_control::PreviewInfo], Option<u64>) {
+        (&self.previews.0, self.previews.1)
+    }
+
     /// Whether `origin`'s authentication result is still owed to a live,
     /// admitted, authenticated shell connection.
     pub fn origin_pending_live(&self, origin: crate::auth_owner::Origin) -> bool {

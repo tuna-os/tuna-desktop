@@ -320,6 +320,17 @@ and input-method focus, `show_input_panel` opens it again, and
 `set_available_actions` with `none` raises `invalid_action`, as Mutter 51's
 `text_input_commit_state` and GNOME's keyboard do.
 
+`scripts/tuna-gtk-shell-proof --preview-close-only --artifacts DIR` runs
+G-OV-CLOSE (#1530): with a Wayland window, an XWayland `xev` and a window
+with unsaved changes (`scripts/lib/tuna-test-window.py` with
+`TUNA_TEST_CONFIRM_CLOSE=LOG`, whose close request asks "Save changes?" in
+a modal `Gtk.AlertDialog`) in the overview, a real pointer hovers each
+preview, moves onto its close button and clicks it. The Wayland and X11
+windows close (xdg_toplevel.close, WM_DELETE_WINDOW) with the overview still
+open and the window never activated; the third app is asked, keeps its
+window and shows its dialog, and the overview leaves for it, as GNOME 51's
+`windowPreview.js` (`_deleteAll`, `addDialog`) does.
+
 `scripts/tuna-gtk-shell-proof --dnd-overview-only --artifacts DIR` runs
 G-DND-OVERVIEW (#1189), the same function the full GTK proof calls after
 G-OV-DND: a client drag through the overview as GNOME 51 handles it

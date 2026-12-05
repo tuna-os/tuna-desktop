@@ -149,10 +149,59 @@ pub fn hovered_at(layout: &OverviewLayout, pointer: Point<f64, Logical>) -> Opti
         .map(|p| p.id)
 }
 
+/// The preview `pointer` hovers when `held` was hovered until now:
+/// GNOME's close button is a child of the preview it closes
+/// (windowPreview.js), so the pointer on the hovered preview's close
+/// button still hovers that preview, even where the button reaches past
+/// it or over a neighbour. Otherwise [`hovered_at`]. Without this the
+/// shell's chrome dropped the button the moment the pointer reached its
+/// centre, just outside the preview, and the click fell through to the
+/// overview (#1530).
+pub fn hovered_holding(
+    layout: &OverviewLayout,
+    pointer: Point<f64, Logical>,
+    held: Option<u64>,
+) -> Option<u64> {
+    let on_close = held.filter(|id| {
+        close_button_of(layout, *id).is_some_and(|rect| rect.to_f64().contains(pointer))
+    });
+    on_close.or_else(|| hovered_at(layout, pointer))
+}
+
+/// Where the shell draws the close button of preview `id` once it is
+/// hovered (grown by [`HOVER_GROWTH`]): the published preview's
+/// [`tuna_shell_control::PreviewInfo::close_button`].
+pub fn close_button_of(layout: &OverviewLayout, id: u64) -> Option<Rectangle<i32, Logical>> {
+    let p = layout
+        .previews
+        .iter()
+        .rev()
+        .find(|p| p.active && p.id == id)?;
+    let grown = tuna_shell_control::PreviewInfo {
+        window: id,
+        x: p.rect.loc.x - HOVER_GROWTH,
+        y: p.rect.loc.y - HOVER_GROWTH,
+        width: p.rect.size.w + 2 * HOVER_GROWTH,
+        height: p.rect.size.h + 2 * HOVER_GROWTH,
+    };
+    let (x, y, w, h) = grown.close_button();
+    Some(Rectangle::new((x, y).into(), (w, h).into()))
+}
+
 /// Grow the topmost active preview under `pointer` by
 /// [`HOVER_GROWTH`] a side, as GNOME does, and remember it as hovered.
 pub fn grow_hovered(layout: &mut OverviewLayout, pointer: Point<f64, Logical>) {
-    let Some(id) = hovered_at(layout, pointer) else {
+    grow_hovered_holding(layout, pointer, None);
+}
+
+/// [`grow_hovered`], keeping `held` hovered while the pointer is on its
+/// close button ([`hovered_holding`]).
+pub fn grow_hovered_holding(
+    layout: &mut OverviewLayout,
+    pointer: Point<f64, Logical>,
+    held: Option<u64>,
+) {
+    let Some(id) = hovered_holding(layout, pointer, held) else {
         return;
     };
     grow_preview(layout, id, 1.0);
@@ -875,6 +924,11 @@ impl Default for OverviewMotion {
 }
 
 impl OverviewMotion {
+    /// The preview hovered as of the last [`OverviewMotion::step_scene`].
+    pub fn hovered(&self) -> Option<u64> {
+        self.hovered
+    }
+
     /// Whether any of the overview's tweens still moves (or a motion is
     /// pending). The loop keeps the frame cadence until they settle (#503).
     pub(crate) fn animating(&self) -> bool {
@@ -1322,7 +1376,7 @@ impl OverviewMotion {
         );
         // GNOME grows the preview under the pointer once settled.
         self.hovered = (self.progress.value() >= 1.0 && drag.is_none())
-            .then(|| hovered_at(base, pointer))
+            .then(|| hovered_holding(base, pointer, self.hovered))
             .flatten();
         if let Some(id) = self.hovered {
             if !self.hover.iter().any(|(h, _)| *h == id) {
@@ -3055,6 +3109,52 @@ mod tests {
             (after.size.w, after.size.h),
             (before.size.w + 10, before.size.h + 10)
         );
+    }
+
+    /// #1530: the close button sits on the grown preview's top-right
+    /// corner, three quarters of it outside the preview. The pointer on
+    /// it, centre included, keeps that preview hovered, so the shell keeps
+    /// the button and its input region, and the click reaches it.
+    #[test]
+    fn the_hovered_previews_close_button_keeps_it_hovered() {
+        let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
+        let base = l.clone();
+        let rect = base.previews[0].rect;
+        let inside = Point::from((f64::from(rect.loc.x + 10), f64::from(rect.loc.y + 10)));
+        grow_hovered_holding(&mut l, inside, None);
+        assert_eq!(l.hovered, Some(1));
+        // The button the shell draws over the published (grown) preview.
+        let grown = l.previews[0].rect;
+        let published = tuna_shell_control::PreviewInfo {
+            window: 1,
+            x: grown.loc.x,
+            y: grown.loc.y,
+            width: grown.size.w,
+            height: grown.size.h,
+        };
+        let (bx, by, bw, bh) = published.close_button();
+        assert_eq!(
+            close_button_of(&base, 1),
+            Some(Rectangle::new((bx, by).into(), (bw, bh).into()))
+        );
+        let centre = Point::from((f64::from(bx + bw / 2), f64::from(by + bh / 2)));
+        let outer = Point::from((f64::from(bx + bw - 1), f64::from(by + 1)));
+        for on_button in [centre, outer] {
+            // Outside the preview: no hover of its own.
+            assert_eq!(hovered_at(&base, on_button), None);
+            // Held while it was hovered.
+            assert_eq!(hovered_holding(&base, on_button, Some(1)), Some(1));
+            let mut held = base.clone();
+            grow_hovered_holding(&mut held, on_button, Some(1));
+            assert_eq!(held.previews[0].rect, grown, "the preview stays grown");
+        }
+        // Coming from elsewhere, the button's place hovers nothing: the
+        // button only shows on a hovered preview.
+        assert_eq!(hovered_holding(&base, centre, None), None);
+        assert_eq!(hovered_holding(&base, centre, Some(2)), None);
+        // Past the button the hover goes.
+        let beyond = Point::from((f64::from(bx + bw + 1), f64::from(by - 1)));
+        assert_eq!(hovered_holding(&base, beyond, Some(1)), None);
     }
 
     #[test]

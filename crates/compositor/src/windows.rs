@@ -3411,6 +3411,36 @@ impl WindowManager {
         true
     }
 
+    /// Whether `id` is a modal dialog of another window, as focus treats
+    /// one ([`Self::modal_target`]): Mutter's attached dialogs.
+    fn is_modal_dialog(&self, id: u64) -> bool {
+        let Some(w) = self.windows.get(&id) else {
+            return false;
+        };
+        let modal = w.x11_parent.is_some()
+            || match w.surface.underlying_surface() {
+                WindowSurface::Wayland(toplevel) => read_modal(toplevel),
+                #[cfg(feature = "xwayland")]
+                WindowSurface::X11(_) => false,
+            };
+        modal && self.transient_parent(id).is_some()
+    }
+
+    /// The window a modal dialog `id` attaches to, through any modal
+    /// dialogs between (workspace.js gives an attached dialog to the
+    /// preview of its root parent); `None` when `id` is no modal dialog.
+    pub fn attached_dialog_root(&self, id: u64) -> Option<u64> {
+        let mut current = id;
+        // Bounded: a parent cycle a client builds cannot spin here.
+        for _ in 0..8 {
+            if !self.is_modal_dialog(current) {
+                return (current != id).then_some(current);
+            }
+            current = self.transient_parent(current)?;
+        }
+        None
+    }
+
     /// The window focus lands on when `id` is asked for: its mapped
     /// modal dialog (that dialog's own, in turn), else `id` itself.
     fn modal_target(&self, mut id: u64) -> u64 {
