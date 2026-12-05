@@ -689,6 +689,20 @@ jobs:
       # with virgl 3D cannot import them (virtgpu_prime.c), so native-colour
       # proves its virgl GL and capture claims without them.
       - run: scripts/tuna-color-yuv-proof --artifacts drm-smoke-artifacts/colour-yuv --assertions drm-smoke-artifacts/assertions.txt
+      # OV-SWIPE-STACK (#1512): a held three-finger overview swipe keeps the
+      # focused window, a fullscreen client committing NV12 DMA-heap buffers,
+      # drawn over a later GTK window at progress 0, 0.1, 0.2 and 0.5, and a
+      # slow release restores the desktop. Here rather than in gtk-shell:
+      # this hosted runner has /dev/dma_heap/system (D-COLOR-YUV above uses
+      # it); the self-hosted gtk-shell containers have no DMA heap.
+      - name: Held overview swipe keeps a dmabuf window on top
+        run: |
+          set -euo pipefail
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+          cargo build --locked -p tuna-compositor --example tuna-color-yuv-client
+          target="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug"
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-overview-swipe-stack-proof --bin-dir "$target" --yuv-client "$target/examples/tuna-color-yuv-client" --artifacts drm-smoke-artifacts/overview-swipe-stack
+          cat drm-smoke-artifacts/overview-swipe-stack/assertions.txt >> drm-smoke-artifacts/assertions.txt
       - name: Classify independent native R8 DMA-BUF sampling
         if: ${{ !cancelled() }}
         run: |
