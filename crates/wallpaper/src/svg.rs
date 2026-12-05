@@ -6,7 +6,6 @@
 //! [`crate::is_raster`]).
 use std::{
     io::{Read, Write},
-    os::fd::AsRawFd,
     os::unix::process::CommandExt,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -21,8 +20,16 @@ fn helper_path() -> Option<std::path::PathBuf> {
 }
 
 pub fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
-    let output = exchange(bytes, crate::MAX_DECODED_BYTES + 16)?;
+    let output = exchange(&[], bytes, crate::MAX_DECODED_BYTES + 16)?;
     parse_output(output)
+}
+
+/// One exchange with the helper in another of its modes (`--cursor`):
+/// `bytes` on its stdin, at most `maximum` bytes of its stdout back, under
+/// the same wall-time bound and process-group cleanup as [`decode`].
+/// Blocks; call only from a worker thread.
+pub fn exchange_mode(mode: &str, bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
+    exchange(&[mode], bytes, maximum)
 }
 
 /// Accept only the exact header plus straight RGBA8 rows of admitted
@@ -41,23 +48,18 @@ fn parse_output(mut output: Vec<u8>) -> Option<image::DynamicImage> {
     image::RgbaImage::from_raw(w, h, output).map(image::DynamicImage::ImageRgba8)
 }
 
-fn nonblocking(fd: &impl AsRawFd) -> Option<()> {
-    // SAFETY: live owned pipe descriptor, flags queried before modification.
-    unsafe {
-        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return None;
-        }
-    }
-    Some(())
+fn nonblocking(fd: &impl std::os::fd::AsFd) -> Option<()> {
+    let flags = rustix::fs::fcntl_getfl(fd).ok()?;
+    rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK).ok()
 }
 
-fn exchange(bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
+fn exchange(args: &[&str], bytes: &[u8], maximum: usize) -> Option<Vec<u8>> {
     if bytes.len() > MAX_INPUT {
         return None;
     }
     let mut command = Command::new(helper_path()?);
     command
+        .args(args)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

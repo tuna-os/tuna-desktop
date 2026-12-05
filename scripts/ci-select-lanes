@@ -239,6 +239,10 @@ OWNED = [
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
+    # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
+    # S-CURSOR-GNOME51 (#1523).
+    ("tests/gnome-reference/cursor/*", ["gtk-shell"]),
+    ("tests/gnome-reference/cursor.js", ["gtk-shell"]),
     ("scripts/tuna-walkthrough", ["gtk-shell"]),
     # Example clients only a lane's proof runs (the check job builds every
     # example): G-SUBSURFACE-STACKING's client.
