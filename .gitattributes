@@ -1,0 +1,8 @@
+# Keep the repository archive small. `uses: $/.github/actions/ci-tool`
+# makes every CI job download this repository's archive from codeload,
+# and the runner gives up after 100 s ("Set up job"). These two
+# directories are dated screenshot and frame captures (about 206 of the
+# archive's 249 MB). Nothing that consumes an archive needs them: the
+# CI tooling, the colour-native payload and release packaging do not.
+docs/variants/** export-ignore
+docs/marlin/** export-ignore
