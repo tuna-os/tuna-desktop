@@ -290,6 +290,11 @@ OWNED = [
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
+    # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
+    ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
+    ("scripts/lib/tuna-axis-probe.c", ["drm-smoke"]),
+    ("scripts/lib/tuna-uinput-scroll.py", ["drm-smoke"]),
+    ("tests/gnome-reference/scroll-*", ["drm-smoke"]),
     ("scripts/tuna-color-gnome-reference-ci", ["drm-smoke"]),
     ("scripts/tuna-color-capture-proof", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("scripts/lib/tuna-color-capture-shell.py", ["drm-smoke", "gtk-shell", "marlin-vm"]),

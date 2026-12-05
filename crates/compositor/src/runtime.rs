@@ -4083,6 +4083,8 @@ impl Runtime {
             Some("scroll") => ManagerInput::Axis {
                 horizontal: value["dx"].as_f64().unwrap_or(0.0),
                 vertical: value["dy"].as_f64().unwrap_or(0.0),
+                source: crate::windows::ScrollSource::Finger,
+                inverted: value["inverted"].as_bool().unwrap_or(false),
                 stop: crate::windows::AxisStop {
                     horizontal: false,
                     vertical: value["stop"].as_bool().unwrap_or(false),
@@ -5416,9 +5418,15 @@ impl Runtime {
                 pos: (x, y).into(),
                 time,
             },
-            RemoteInput::Axis { dx, dy } => ManagerInput::Axis {
+            RemoteInput::Axis { dx, dy, wheel } => ManagerInput::Axis {
                 horizontal: dx,
                 vertical: dy,
+                source: if wheel {
+                    crate::windows::ScrollSource::Wheel
+                } else {
+                    crate::windows::ScrollSource::Finger
+                },
+                inverted: false,
                 stop: crate::windows::AxisStop::NONE,
                 time,
             },

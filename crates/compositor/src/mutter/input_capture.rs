@@ -1213,15 +1213,11 @@ impl Router {
             ManagerInput::Axis {
                 horizontal,
                 vertical,
+                source,
                 stop,
                 ..
             } => {
-                let wheel = |v: f64| v == 0.0 || crate::windows::is_v120_wheel(v);
-                let input = if (horizontal != 0.0 || vertical != 0.0)
-                    && wheel(horizontal)
-                    && wheel(vertical)
-                    && !stop.any()
-                {
+                let input = if source == crate::windows::ScrollSource::Wheel {
                     CapturedInput::ScrollDiscrete {
                         dx: horizontal as i32,
                         dy: vertical as i32,
@@ -1636,6 +1632,8 @@ mod tests {
         let wheel = vec![ManagerInput::Axis {
             horizontal: 0.0,
             vertical: 240.0,
+            source: crate::windows::ScrollSource::Wheel,
+            inverted: false,
             stop: crate::windows::AxisStop::NONE,
             time: 3,
         }];

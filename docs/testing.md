@@ -1023,6 +1023,22 @@ commands (`down N`, `move DX DY MS`, `hold MS`, `up`, `swipe N DX DY MS
 [PAUSE]`, `scroll`, `tap`, `click`) on stdin, in millimetres and
 milliseconds. Other phases can import `create_touchpad()` from it.
 
+After the smoke test the drm-smoke job runs `G-SCROLL-PARITY`
+(`scripts/tuna-scroll-parity-proof`): through uinput, the FTCS0038 I2C
+clickpad of the owner's laptop, a wheel mouse and a high-resolution wheel
+mouse (`scripts/lib/tuna-uinput-scroll.py`) scroll a fullscreen probe
+window (`scripts/lib/tuna-axis-probe.c`) that logs every `wl_pointer`
+scroll frame. The run is compared with Mutter 51 given the same devices
+and scrolling, `tests/gnome-reference/scroll-reference.json`: sources,
+value120, distance per value120, `axis_stop`, relative direction, one
+frame per libinput event, and the touchpad distance as a gain over what
+`libinput debug-events` reports, which keeps it independent of the host's
+libinput version. To capture the reference again, with podman and the GNOME
+51 reference image: `scripts/tuna-scroll-parity-proof --compositor mutter
+--write-reference tests/gnome-reference/scroll-reference.json` (Mutter runs
+as a native display server on the vkms card through
+`tests/gnome-reference/scroll-logind.py`).
+
 `D-POINTER-SETTINGS` retains its uinput mouse, trackball, pointing stick and
 touchpad across a native compositor restart, then reads every device's
 libinput configuration again without motion or another hotplug. In

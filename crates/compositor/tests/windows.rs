@@ -21,11 +21,11 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE,
-    ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE,
-    CTRL_LEFT_KEYCODE, DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
-    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    AxisStop, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout,
+    WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
+    ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE,
+    GRAVE_KEYCODE, LEFT_BRACE_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE,
+    R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -3080,6 +3080,8 @@ fn axis(manager: &mut WindowManager, comp: &mut TestCompositor, horizontal: f64,
         ManagerInput::Axis {
             horizontal,
             vertical,
+            source: ScrollSource::Wheel,
+            inverted: false,
             stop: AxisStop::NONE,
             time: 6000,
         },
@@ -4719,6 +4721,8 @@ fn stationary_pointer_press_enters_the_lock_surface_before_delivery() {
         ManagerInput::Axis {
             horizontal: 0.0,
             vertical: 120.0,
+            source: ScrollSource::Wheel,
+            inverted: false,
             stop: AxisStop::NONE,
             time: 5003,
         },
@@ -4776,6 +4780,8 @@ fn lock_pointer_enter_never_steals_a_held_grab() {
         ManagerInput::Axis {
             horizontal: 0.0,
             vertical: 120.0,
+            source: ScrollSource::Wheel,
+            inverted: false,
             stop: AxisStop::NONE,
             time: 5002,
         },
@@ -4835,6 +4841,8 @@ fn lock_surface_alone_hears_touchpad_swipes_and_the_scroll_stop() {
         ManagerInput::Axis {
             horizontal: 0.0,
             vertical: 0.0,
+            source: ScrollSource::Finger,
+            inverted: false,
             stop: AxisStop {
                 horizontal: false,
                 vertical: true,
@@ -5059,8 +5067,17 @@ fn modal_parent_blocks_pointer_clicks_scroll_and_super_drag_until_unset() {
     // The exposed right edge belongs to the parent, outside its smaller dialog.
     f.manager
         .pointer_motion(&mut f.comp.state, beta_only(), 6000);
-    f.manager
-        .pointer_axis(&mut f.comp.state, 0.0, 120.0, AxisStop::NONE, 6000);
+    f.manager.pointer_axis(
+        &mut f.comp.state,
+        Scroll {
+            horizontal: 0.0,
+            vertical: 120.0,
+            source: ScrollSource::Wheel,
+            inverted: false,
+            stop: AxisStop::NONE,
+            time: 6000,
+        },
+    );
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, true, 6001);
     f.manager
@@ -5088,8 +5105,17 @@ fn modal_parent_blocks_pointer_clicks_scroll_and_super_drag_until_unset() {
     f.manager.reconcile(&mut f.comp.state);
     f.manager
         .pointer_motion(&mut f.comp.state, beta_only(), 6006);
-    f.manager
-        .pointer_axis(&mut f.comp.state, 0.0, 120.0, AxisStop::NONE, 6006);
+    f.manager.pointer_axis(
+        &mut f.comp.state,
+        Scroll {
+            horizontal: 0.0,
+            vertical: 120.0,
+            source: ScrollSource::Wheel,
+            inverted: false,
+            stop: AxisStop::NONE,
+            time: 6006,
+        },
+    );
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, true, 6007);
     f.manager

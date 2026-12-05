@@ -167,6 +167,7 @@ impl Worker {
                         Some(Input::Axis {
                             dx: f64::from(event.dx),
                             dy: f64::from(event.dy),
+                            wheel: false,
                         })
                     }
                     EisRequest::ScrollDiscrete(event)
@@ -176,6 +177,7 @@ impl Worker {
                         Some(Input::Axis {
                             dx: f64::from(event.discrete_dx),
                             dy: f64::from(event.discrete_dy),
+                            wheel: true,
                         })
                     }
                     _ => None,
