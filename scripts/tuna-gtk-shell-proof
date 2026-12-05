@@ -196,6 +196,8 @@
 #   G-QS-BLUETOOTH   the Bluetooth tile powers the BlueZ adapter off
 #   G-QS-POWER       the Power Mode tile switches to power saver
 #   G-QS-DARK        the Dark Style tile writes GNOME's color-scheme key
+#   G-QS-CAFFEINE    the Caffeine tile holds and releases a suspend+idle
+#                    SessionManager inhibitor
 #   G-QS-EXTERNAL-SYNC  Dark Style / Night Light follow keys written by gsettings
 #   G-QS-AUTOROTATE-HIDDEN  no built-in panel: the Auto Rotate toggle stays hidden
 #   G-QS-DIM-OPAQUE  an open toggle menu dims the grid; the panel stays opaque
@@ -1432,6 +1434,16 @@ if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Tuna's own shell schemas (the Caffeine toggle's), as the packages
+# install them beside GNOME's.
+mkdir -p "$ARTIFACTS/schemas"
+cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
+glib-compile-schemas "$ARTIFACTS/schemas"
+case ":${GSETTINGS_SCHEMA_DIR:-}:" in
+    *":$ARTIFACTS/schemas:"*) ;;
+    *) GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}" ;;
+esac
+export GSETTINGS_SCHEMA_DIR
 # The dash shows only the proof's own windows: pin a favourite no
 # runner has, so the host's apps (GitHub's runners now ship Firefox,
 # which GNOME's default favourites name) never reach the a11y goldens.
@@ -5951,6 +5963,37 @@ qs_press "Night Light" night-on || fail G-QS-NIGHT "could not enable Night Light
 qs_press "Night Light" night-off || fail G-QS-NIGHT "could not disable Night Light"
 [ "$(gsettings get org.gnome.settings-daemon.plugins.color night-light-enabled)" = false ] ||
     fail G-QS-NIGHT "Night Light did not disable its GNOME color key"
+# Caffeine, built in for Dakota's default extension (caffeine.rs): on
+# holds an org.gnome.SessionManager suspend+idle inhibitor from the shell
+# (the compositor's manager), off releases it.
+caffeine_inhibitors() {
+    "$PY" - <<'PY'
+from gi.repository import Gio
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def call(path, iface, method, sig):
+    return bus.call_sync("org.gnome.SessionManager", path, iface, method,
+                         None, None, 0, 3000, None).unpack()
+held = 0
+for path in call("/org/gnome/SessionManager", "org.gnome.SessionManager", "GetInhibitors", None)[0]:
+    iface = "org.gnome.SessionManager.Inhibitor"
+    if call(path, iface, "GetAppId", None)[0] == "org.tuna.Shell":
+        held |= call(path, iface, "GetFlags", None)[0]
+print(held)
+PY
+}
+gsettings set org.tuna.shell.caffeine show-toggle true
+sleep 1
+qs_press "Caffeine" caffeine-on || fail G-QS-CAFFEINE "could not turn Caffeine on"
+sleep 1
+[ "$(caffeine_inhibitors)" = 12 ] ||
+    fail G-QS-CAFFEINE "Caffeine on holds flags '$(caffeine_inhibitors)', not suspend+idle (12)"
+[ "$(gsettings get org.tuna.shell.caffeine user-enabled)" = true ] ||
+    fail G-QS-CAFFEINE "Caffeine on did not write user-enabled"
+qs_press "Caffeine" caffeine-off || fail G-QS-CAFFEINE "could not turn Caffeine off"
+sleep 1
+[ "$(caffeine_inhibitors)" = 0 ] ||
+    fail G-QS-CAFFEINE "Caffeine off still holds an inhibitor"
+pass G-QS-CAFFEINE "the Caffeine tile holds and releases a suspend+idle SessionManager inhibitor"
 # GNOME 51 darkMode.js / nightLight.js: the tiles follow their keys when
 # something else (Settings, gsettings) writes them (#844).
 qs_tile_checked() {

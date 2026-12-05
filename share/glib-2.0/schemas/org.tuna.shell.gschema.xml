@@ -45,4 +45,86 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.caffeine" path="/org/tuna/shell/caffeine/">
+    <!-- Keys mirror the Caffeine extension's (org.gnome.shell.extensions.caffeine)
+         names and types, so a Dakota user's values copy over 1:1. -->
+    <key name="show-toggle" type="b">
+      <default>false</default>
+      <summary>Show the Caffeine toggle</summary>
+      <description>
+        Show Caffeine in quick settings. Off by default, as GNOME Shell 51
+        has no such toggle (the Caffeine extension defaults it on); images
+        that enabled the extension, such as Ohio, turn it on with a schema
+        override.
+      </description>
+    </key>
+    <key name="user-enabled" type="b">
+      <default>false</default>
+      <summary>Caffeine is on</summary>
+      <description>
+        Whether Caffeine keeps the session from idling and suspending. The
+        shell writes it when the toggle changes; writing it turns Caffeine
+        on or off.
+      </description>
+    </key>
+    <key name="restore-state" type="b">
+      <default>false</default>
+      <summary>Restore Caffeine at login</summary>
+      <description>
+        Turn Caffeine back on when the shell starts if it was on when the
+        last session ended.
+      </description>
+    </key>
+    <key name="countdown-timer" type="i">
+      <default>0</default>
+      <summary>Caffeine timer</summary>
+      <description>
+        Seconds Caffeine stays on before turning itself off; 0 keeps it on
+        until it is turned off.
+      </description>
+    </key>
+    <key name="duration-timer-list" type="ai">
+      <default>[900, 1800, 3600]</default>
+      <summary>Caffeine timer presets</summary>
+      <description>
+        The durations, in seconds, the Caffeine menu offers before
+        "Infinite". Entries under a minute are not shown.
+      </description>
+    </key>
+    <key name="show-indicator" type="s">
+      <choices>
+        <choice value="only-active"/>
+        <choice value="always"/>
+        <choice value="never"/>
+      </choices>
+      <default>"only-active"</default>
+      <summary>When to show the Caffeine icon in the top bar</summary>
+      <description>
+        "only-active" shows it while Caffeine is on, "always" shows it
+        whether on or off, "never" hides it.
+      </description>
+    </key>
+    <key name="show-notifications" type="b">
+      <default>true</default>
+      <summary>Announce Caffeine changes</summary>
+      <description>
+        Show an on-screen notice when Caffeine turns on or off.
+      </description>
+    </key>
+    <key name="show-timer" type="b">
+      <default>true</default>
+      <summary>Show the Caffeine countdown</summary>
+      <description>
+        Show the time left in the Caffeine toggle while a timer runs.
+      </description>
+    </key>
+    <key name="migrated" type="b">
+      <default>false</default>
+      <summary>Caffeine extension settings copied</summary>
+      <description>
+        Set once the shell has copied the Caffeine GNOME Shell extension's
+        settings into this schema, so it happens only once.
+      </description>
+    </key>
+  </schema>
 </schemalist>
