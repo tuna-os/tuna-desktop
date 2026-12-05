@@ -1538,6 +1538,23 @@ window.tuna-osd .level.after-label {
   margin-bottom: 4px;
 }
 
+/* GNOME 51's monitor labels (.osd-monitor-label): 3em numbers, 32px
+   of padding, in the top-left corner of the monitor. */
+window.tuna-monitor-label {
+  background: none;
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+window.tuna-monitor-label .osd-monitor-label {
+  color: #ffffff;
+  background-color: rgba(46, 46, 51, 0.9);
+  border-radius: 12px;
+  margin: 32px;
+  padding: 12px 24px;
+  font-size: 3em;
+  font-weight: bold;
+}
+
 /* GNOME 51's pad OSD (_osd.scss `.pad-osd-window`): 32px of padding on
    80% black over the whole monitor; the bold title (padOsd.js's
    "font-side: larger" typo leaves the size alone). */
