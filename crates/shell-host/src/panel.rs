@@ -3624,6 +3624,7 @@ impl ShellHost {
                 icon: None,
                 categories: Vec::new(),
                 new_window: Default::default(),
+                terminal: false,
             };
             let _ = self.launcher.launch(&synthetic);
         }
@@ -4734,6 +4735,7 @@ mod tests {
                 icon: None,
                 categories: Vec::new(),
                 new_window: Default::default(),
+                terminal: false,
             };
             let mut host = ShellHost::new(
                 PanelConfig::default(),
@@ -5868,6 +5870,7 @@ mod tests {
                     icon: None,
                     categories: Vec::new(),
                     new_window: Default::default(),
+                    terminal: false,
                 }]),
                 Favorites::load(dir.path().join(crate::favorites::FAVORITES_FILE)),
             );
@@ -8412,6 +8415,7 @@ mod tests {
                     icon: icon.map(str::to_owned),
                     categories: Vec::new(),
                     new_window: Default::default(),
+                    terminal: false,
                 }]),
                 Favorites::load(dir.path().join(crate::favorites::FAVORITES_FILE)),
             );
