@@ -665,14 +665,12 @@ scrot -o "$ARTIFACTS/20-x11-frame-recovered.png" >/dev/null
 pass G-X11-FRAME-RECOVERY "killing tuna-x11-frames leaves X11 windows mapped bare where they were and taking the pointer; the restarted client frames them again"
 
 # G-SCROLL-X11: a framed X11 window in the scroll-mode strip is a column
-# tiled on every edge, as a native one is told by its xdg tiled states.
-# The window manager writes that as _GTK_EDGE_CONSTRAINTS on the frame
-# (Mutter's update_gtk_edge_constraints: per edge from the top, a tiled
-# bit then a resizable bit; 170 is every edge free, 255 every edge tiled
-# and resizable), GTK draws the frame without its shadow, and niri's focus
-# ring (4 px of #7fc8ff in the 16 px gap) shows around the column. A
-# frame that keeps its shadow darkens the ring under it, as G-SCROLL saw
-# whenever an X11 column held the focus.
+# that, like a native one, is told nothing about its edges (#1497): the
+# window manager keeps _GTK_EDGE_CONSTRAINTS on the frame at 170 (Mutter's
+# update_gtk_edge_constraints: per edge from the top, a tiled bit then a
+# resizable bit; 170 is every edge free), so GTK keeps the frame's rounded
+# corners and shadow, and PaperWM's selection shows in the gap around the
+# column (compared with focus-indicator 'none' in the same settled frame).
 x11f_edges() {
     x11f xprop -id "$1" _GTK_EDGE_CONSTRAINTS 2>/dev/null | sed -n 's/^_GTK_EDGE_CONSTRAINTS(CARDINAL) = //p'
 }
@@ -684,34 +682,36 @@ x11f_wait_edges() {
         sleep 0.2
     done
 }
-# Whether the pixel at $2,$3 of PNG $1 is the focus ring's #7fc8ff, with
-# G-SCROLL's tolerance.
-x11f_ring_at() {
-    read -r x11f_r x11f_g x11f_b <<EOF
-$(px "$1" "$2" "$3")
-EOF
-    [ "${x11f_r:-0}" -ge 122 ] && [ "${x11f_g:-0}" -ge 195 ] && [ "${x11f_b:-0}" -ge 250 ]
+# |a - b|.
+x11f_abs() { if [ "$1" -gt "$2" ]; then echo $(($1 - $2)); else echo $(($2 - $1)); fi; }
+# Summed |RGB| difference of pixel $3,$4 between PNGs $1 and $2.
+x11f_delta() {
+    read -r x11f_r1 x11f_g1 x11f_b1 x11f_r2 x11f_g2 x11f_b2 <<PIXELS
+$(px "$1" "$3" "$4") $(px "$2" "$3" "$4")
+PIXELS
+    echo $(($(x11f_abs "${x11f_r1:-0}" "${x11f_r2:-0}") + $(x11f_abs "${x11f_g1:-0}" "${x11f_g2:-0}") + $(x11f_abs "${x11f_b1:-0}" "${x11f_b2:-0}")))
 }
-# Wait up to 5 s for a frame whose pixels 2 px left of and above the
-# focused column are the ring's; x11f_ring_px holds the last ones read.
+# Whether PaperWM's selection shows 5 px left of and above the focused
+# column; x11f_ring_px holds the deltas read.
 x11f_wait_ring() {
-    x11f_ring_end=$(($(date +%s) + 5))
     x11f_ring_png="$ARTIFACTS/24j-scroll-x11.png"
-    read -r x11f_rx x11f_ry x11f_rw x11f_rh <<EOF
+    x11f_none_png="$ARTIFACTS/24j-scroll-x11-none.png"
+    read -r x11f_rx x11f_ry x11f_rw x11f_rh <<RECT
 $(jq -r '.focused_rect | map(tostring) | join(" ")' "$CSTATE")
-EOF
-    x11f_left_x=$((x11f_rx - 2)) x11f_left_y=$((x11f_ry + x11f_rh / 2))
-    x11f_top_x=$((x11f_rx + x11f_rw / 2)) x11f_top_y=$((x11f_ry - 2))
-    while :; do
-        scrot -o "$x11f_ring_png" >/dev/null
-        x11f_ring_px="left $(px "$x11f_ring_png" "$x11f_left_x" "$x11f_left_y"), top $(px "$x11f_ring_png" "$x11f_top_x" "$x11f_top_y")"
-        if x11f_ring_at "$x11f_ring_png" "$x11f_left_x" "$x11f_left_y" &&
-            x11f_ring_at "$x11f_ring_png" "$x11f_top_x" "$x11f_top_y"; then
-            return 0
-        fi
-        [ "$(date +%s)" -lt "$x11f_ring_end" ] || return 1
-        sleep 0.2
-    done
+RECT
+    cstate '.focus_indicator == "paperwm" and .selection_rect == .focused_rect' "X11 selection" 5 || return 1
+    sleep 0.5
+    scrot -o "$x11f_ring_png" >/dev/null
+    gsettings set org.tuna.shell.strip focus-indicator none
+    cstate '.focus_indicator == "none"' "X11 no indicator" 5 || return 1
+    sleep 0.5
+    scrot -o "$x11f_none_png" >/dev/null
+    gsettings set org.tuna.shell.strip focus-indicator paperwm
+    cstate '.focus_indicator == "paperwm"' "X11 selection back" 5 || return 1
+    x11f_left="$(x11f_delta "$x11f_ring_png" "$x11f_none_png" $((x11f_rx - 5)) $((x11f_ry + x11f_rh / 2)))"
+    x11f_top="$(x11f_delta "$x11f_ring_png" "$x11f_none_png" $((x11f_rx + x11f_rw / 2)) $((x11f_ry - 5)))"
+    x11f_ring_px="left $x11f_left, top $x11f_top"
+    [ "$x11f_left" -ge 24 ] && [ "$x11f_top" -ge 24 ]
 }
 cstate ".focused == $x11f_xev" "recovery probe focused" 5 ||
     fail G-SCROLL-X11 "the clicked X11 window is not focused"
@@ -721,16 +721,16 @@ xdotool key super+shift+t
 cstate ".session_mode == \"scroll\" and .focused == $x11f_xev and ((.strip_view - .strip_offset) | fabs) < 0.1
     and (.focused_rect as \$f | .windows[] | select(.id == $x11f_xev) | .x11_framed and .rect == \$f)" "X11 column settled" 10 ||
     fail G-SCROLL-X11 "Super+Shift+T did not make the framed X11 window the focused, settled column: $(jq -c '{session_mode, focused, focused_rect}' "$CSTATE")"
-x11f_wait_edges "$x11f_frame" 255 ||
-    fail G-SCROLL-X11 "the column's frame has _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")', not 255 (every edge tiled and resizable)"
-# The pointer, left where the recovery click was, may now sit on the ring
-# beside the moved column: rest it inside the column while the ring is
-# read. GTK redraws the frame once it has read the property.
+x11f_wait_edges "$x11f_frame" 170 ||
+    fail G-SCROLL-X11 "the column's frame has _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")', not 170 (every edge free, as floating)"
+# The pointer, left where the recovery click was, may now sit in the gap
+# beside the moved column: rest it inside the column while the selection
+# is read.
 xdotool mousemove --window "$WID" \
     "$(jq -r '.focused_rect | .[0] + .[2] / 2 | floor' "$CSTATE")" \
     "$(jq -r '.focused_rect | .[1] + .[3] / 2 | floor' "$CSTATE")"
 x11f_wait_ring ||
-    fail G-SCROLL-X11 "no focus ring around the framed X11 column (pixels $x11f_ring_px)"
+    fail G-SCROLL-X11 "no PaperWM selection around the framed X11 column (deltas $x11f_ring_px)"
 xdotool key super+shift+t
 cstate ".session_mode == \"gnome\" and (.windows[] | select(.id == $x11f_xev) | .rect == [$x11f_xev_rect])" "X11 window floating again" 10 ||
     fail G-SCROLL-X11 "Super+Shift+T did not return the X11 window to its floating rectangle"
@@ -738,7 +738,7 @@ cstate ".session_mode == \"gnome\" and (.windows[] | select(.id == $x11f_xev) | 
 xdotool mousemove --window "$WID" "$x11f_click_x" "$x11f_click_y"
 x11f_wait_edges "$x11f_frame" 170 ||
     fail G-SCROLL-X11 "the floating window's frame kept _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")'"
-pass G-SCROLL-X11 "a framed X11 window in the strip is tiled on every edge (_GTK_EDGE_CONSTRAINTS 255 on its frame), its frame drops the shadow and niri's focus ring shows; floating again it is 170"
+pass G-SCROLL-X11 "a framed X11 window in the strip keeps every edge free (_GTK_EDGE_CONSTRAINTS 170 on its frame, rounded with its shadow) and PaperWM's selection shows around it; floating again it is 170"
 
 # Leave the session as it was found.
 kill "$x11f_xev_pid" "$x11f_other_pid" 2>/dev/null || true

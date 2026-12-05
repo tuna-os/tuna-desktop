@@ -212,6 +212,8 @@ use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 use logic::ClockFormat;
 
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
+/// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
+const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 const COLOR_SCHEMA: &str = "org.gnome.settings-daemon.plugins.color";
@@ -1663,6 +1665,9 @@ fn quick_settings_popover(
     let dark = qs_tile("dark-mode-symbolic", "Dark Style", None);
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
     let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
+    // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
+    // `org.tuna.shell.strip enabled`, which the compositor follows live.
+    let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
     let kbd_menu_ui = QsMenu::new(kbd_backlight::ICON, kbd_backlight::TITLE);
@@ -1714,6 +1719,8 @@ fn quick_settings_popover(
     grid.add(&airplane_tile, None);
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
     grid.add(&auto_rotate, None);
+    // Tuna's own toggle after GNOME's.
+    grid.add(&scrolling, None);
     let (
         wifi_outer,
         wired_outer,
@@ -1827,6 +1834,25 @@ fn quick_settings_popover(
                 let _ = iface.set_string("color-scheme", logic::color_scheme_for(t.is_active()));
             }
         });
+    }
+    // The Scrolling tile follows its key whoever changes it (Super+Shift+T
+    // in the compositor, gsettings), like Dark Style.
+    match settings(STRIP_SCHEMA) {
+        Some(strip) => {
+            scrolling.button.set_active(strip.boolean("enabled"));
+            {
+                let button = scrolling.button.clone();
+                strip.connect_changed(Some("enabled"), move |s, key| {
+                    button.set_active(s.boolean(key));
+                });
+            }
+            scrolling.button.connect_toggled(move |t| {
+                if strip.boolean("enabled") != t.is_active() {
+                    let _ = strip.set_boolean("enabled", t.is_active());
+                }
+            });
+        }
+        None => scrolling.present(false),
     }
     match settings(COLOR_SCHEMA) {
         Some(color) => {
@@ -2027,6 +2053,7 @@ fn quick_settings_popover(
         &dnd_outer,
         &kbd_tile.outer,
         &airplane_tile.outer,
+        &scrolling.outer,
     ] {
         tile.add_css_class("qs-dimmable");
     }
