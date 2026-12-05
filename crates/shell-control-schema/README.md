@@ -115,6 +115,9 @@ before decoding.
   all, except }` names the windows the compositor blurs behind though
   their clients ask for no region (Blur my Shell's applications), matched
   on the app id or its last dot-separated part.
+- Blur look (0.69): `CommandKind::SetBlurStyle { sigma, brightness_milli }`
+  carries Blur my Shell's sigma and brightness for the shell's surfaces
+  and the windows of `SetBlurWindows`.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -3350,6 +3350,10 @@ impl Runtime {
                     // Blurred behind as a whole at the shell's request
                     // (Blur my Shell's applications).
                     "blur_behind": self.blur_policy.blurs(app_of(w.id).as_deref()),
+                    "blur_style": {
+                        "radius": self.state.protocols.background_effects.style().radius,
+                        "brightness": self.state.protocols.background_effects.style().brightness,
+                    },
                     "blur_region": self.manager.surface_of(w.id)
                         .and_then(|s| crate::background_effect::blur_region(&s))
                         .map(|rects| rects.iter()
@@ -6445,6 +6449,14 @@ impl Runtime {
         if let Some(click) = outcome.dwell_click {
             self.set_dwell_click_type(click);
         }
+        if let Some((sigma, brightness)) = outcome.blur_style {
+            let style = crate::background_effect::BlurStyle::from_wire(sigma, brightness);
+            eprintln!(
+                "tuna-compositor: blur style: radius {} brightness {}",
+                style.radius, style.brightness
+            );
+            self.state.protocols.background_effects.set_style(style);
+        }
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
                 "tuna-compositor: blur behind windows: apps {:?} all {} except {:?}",
@@ -6858,6 +6870,11 @@ impl Runtime {
             .protocols
             .background_effects
             .set_blurred_windows(blurred);
+        let shell = self.state.shell_layer_surfaces();
+        self.state
+            .protocols
+            .background_effects
+            .set_shell_surfaces(shell);
         self.publish_window_attention();
         if !idle
             || arrived
@@ -8960,6 +8977,7 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
+        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -8972,11 +8990,17 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
+            let (radius, brightness) = if surface.styled {
+                (style.radius, style.brightness)
+            } else {
+                (crate::background_blur::BLUR_RADIUS, 1.0)
+            };
             let behind = crate::background_blur::Behind {
                 index,
                 rects,
-                radius: (crate::background_blur::BLUR_RADIUS * sx.max(sy)) as f32,
+                radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
+                brightness,
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -10034,6 +10058,7 @@ fn draw_slots(
                     &under,
                     blur.radius,
                     blur.alpha,
+                    blur.brightness,
                     output,
                 )?;
             }

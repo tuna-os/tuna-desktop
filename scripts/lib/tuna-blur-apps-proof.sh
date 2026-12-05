@@ -11,6 +11,9 @@
 #                     smooth out) and nowhere beside it
 #   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
 #                     enable-all blurs it, the blacklist wins over that
+#   G-BLUR-STYLE      Blur my Shell's brightness 0.5 darkens the blurred
+#                     backdrop behind the window, and sigma 30 blurs with
+#                     radius 60, still smooth
 
 # Before the shell starts: Tuna's schema beside the proof's fixtures.
 blur_apps_setup() {
@@ -22,6 +25,22 @@ blur_apps_setup() {
     export GSETTINGS_SCHEMA_DIR
     gsettings reset-recursively org.tuna.shell.blur
     gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
+    gsettings reset-recursively org.tuna.shell.blur-my-shell
+}
+
+# blur_apps_luma STEP: the mean grey inside the translucent window in the
+# frame blur_apps_steps saved for STEP.
+blur_apps_luma() {
+    "$PY" - "$ARTIFACTS/blur-apps-$1.png" "$(jq -c "[$BLUR_APP | .rect] | first" "$ARTIFACTS/blur-apps-$1.json")" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("L")
+x, y, w, h = json.loads(sys.argv[2])
+inset = 40
+values = [image.getpixel((px, py)) for py in range(y + inset, y + h - inset, 4)
+          for px in range(x + inset, x + w - inset, 4)]
+print(round(sum(values) / len(values), 1))
+PY
 }
 
 BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
@@ -86,6 +105,7 @@ blur_apps_gates() {
     cstate "$BLUR_APP | .blur_behind" "Blueshell blurred behind" ||
         fail G-BLUR-APPS "enabling the shell blur did not blur behind Blueshell"
     blur_apps_expect G-BLUR-APPS on blurred
+    blur_apps_bright="$(blur_apps_luma on)"
     pass G-BLUR-APPS "enabled live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last)"
 
     gsettings set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
@@ -101,7 +121,23 @@ blur_apps_gates() {
         fail G-BLUR-APPS-LIST "the blacklist did not win over enable-all"
     blur_apps_expect G-BLUR-APPS-LIST blacklisted sharp
     gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
-    gsettings reset org.tuna.shell.blur enabled
-    kill "$blur_apps_window" "$blur_apps_stripes" 2>/dev/null || true
     pass G-BLUR-APPS-LIST "off the whitelist the window is sharp, enable-all blurs it and the blacklist entry 'Blueshell' (its id's last part) wins over that"
+
+    cstate "$BLUR_APP | .blur_behind" "Blueshell blurred again" ||
+        fail G-BLUR-STYLE "resetting the lists did not blur Blueshell again"
+    gsettings set org.tuna.shell.blur-my-shell brightness 0.5
+    cstate "$BLUR_APP | .blur_style.brightness == 0.5" "brightness 0.5 applied" ||
+        fail G-BLUR-STYLE "the compositor did not take brightness 0.5"
+    blur_apps_expect G-BLUR-STYLE dimmed blurred
+    blur_apps_dim="$(blur_apps_luma dimmed)"
+    "$PY" -c 'import sys; b, d = map(float, sys.argv[1:]); sys.exit(0 if d < b - 30 else 1)' "$blur_apps_bright" "$blur_apps_dim" ||
+        fail G-BLUR-STYLE "brightness 0.5 left the window's backdrop at grey $blur_apps_dim (it was $blur_apps_bright)"
+    gsettings set org.tuna.shell.blur-my-shell sigma 30
+    cstate "$BLUR_APP | .blur_style.radius == 60" "sigma 30 applied" ||
+        fail G-BLUR-STYLE "the compositor did not blur with radius 60 for sigma 30"
+    blur_apps_expect G-BLUR-STYLE sigma-30 blurred
+    gsettings reset-recursively org.tuna.shell.blur-my-shell
+    gsettings reset org.tuna.shell.blur enabled
+    pass G-BLUR-STYLE "brightness 0.5 darkens the blurred backdrop from grey $blur_apps_bright to $blur_apps_dim; sigma 30 blurs with radius 60 ($blur_apps_last)"
+    kill "$blur_apps_window" "$blur_apps_stripes" 2>/dev/null || true
 }

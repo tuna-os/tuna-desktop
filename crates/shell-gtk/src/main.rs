@@ -529,6 +529,9 @@ struct Shell {
     pill_state: Vec<bool>,
 }
 
+/// The blur style last sent: connection generation, sigma, brightness.
+type SentBlurStyle = (u64, (u32, u32));
+
 /// Overview actions routed through the control socket.
 struct ShellActions(Rc<RefCell<Shell>>);
 
@@ -4200,6 +4203,7 @@ fn build(app: &adw::Application) {
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
+        let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let activities_button = activities.clone();
         let last_frames: RefCell<Vec<tuna_shell_control::SwitcherThumbnail>> = RefCell::default();
         // A later re-sync, however often it is asked for before it runs
@@ -4516,6 +4520,13 @@ fn build(app: &adw::Application) {
                                     .is_ok()
                             {
                                 *blur_windows_sent.borrow_mut() = Some(key);
+                            }
+                            let style = shell_blur.blur_style();
+                            let key = (control.connection_generation(), style);
+                            if blur_style_sent.get() != Some(key)
+                                && control.set_blur_style(style.0, style.1).is_ok()
+                            {
+                                blur_style_sent.set(Some(key));
                             }
                         }
                     }

@@ -49,6 +49,42 @@ pub(crate) struct BackgroundEffects {
     /// nothing (Blur my Shell's applications, [`WindowBlurPolicy`]): each
     /// toplevel surface with its window frame, surface-local.
     windows: Vec<(Weak<WlSurface>, Rectangle<i32, Logical>)>,
+    /// The shell's own surfaces, which take [`BlurStyle`] too.
+    shell: Vec<Weak<WlSurface>>,
+    style: BlurStyle,
+}
+
+/// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
+/// the windows blurred behind as a whole; other clients' regions keep
+/// Mutter's look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlurStyle {
+    /// Blur radius, logical pixels (twice the gaussian's sigma).
+    pub radius: f64,
+    /// What the blurred backdrop is multiplied by.
+    pub brightness: f32,
+}
+
+impl Default for BlurStyle {
+    /// Mutter's `DEFAULT_BACKGROUND_BLUR_RADIUS`, unchanged brightness.
+    fn default() -> Self {
+        Self {
+            radius: crate::background_blur::BLUR_RADIUS,
+            brightness: 1.0,
+        }
+    }
+}
+
+impl BlurStyle {
+    /// From the shell's `SetBlurStyle`: sigma in logical pixels (the
+    /// radius is twice it, as clutter-blur.c's sigma is half the
+    /// radius), brightness in thousandths, both bounded.
+    pub fn from_wire(sigma: u32, brightness_milli: u32) -> Self {
+        Self {
+            radius: f64::from(sigma.min(100)) * 2.0,
+            brightness: (brightness_milli.min(2000) as f32) / 1000.0,
+        }
+    }
 }
 
 /// Which windows to blur behind as a whole (the shell's
@@ -94,6 +130,9 @@ pub(crate) struct Blurred {
     pub rects: Vec<Rectangle<i32, Logical>>,
     /// The surface's size (its viewport destination).
     pub size: Size<i32, Logical>,
+    /// The shell's own surface, or a window blurred behind as a whole:
+    /// drawn with the [`BlurStyle`].
+    pub styled: bool,
 }
 
 impl BackgroundEffects {
@@ -104,7 +143,24 @@ impl BackgroundEffects {
             managers: Vec::new(),
             blur_supported: false,
             windows: Vec::new(),
+            shell: Vec::new(),
+            style: BlurStyle::default(),
         }
+    }
+
+    /// The shell's surfaces now (they take the [`BlurStyle`]).
+    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<WlSurface>) {
+        self.shell = surfaces.iter().map(|s| s.downgrade()).collect();
+    }
+
+    /// Blur my Shell's sigma and brightness.
+    pub(crate) fn set_style(&mut self, style: BlurStyle) {
+        self.style = style;
+    }
+
+    /// The style in force.
+    pub(crate) fn style(&self) -> BlurStyle {
+        self.style
     }
 
     /// The windows blurred behind as a whole now: toplevel surfaces with
@@ -159,16 +215,20 @@ impl BackgroundEffects {
             .filter_map(|weak| weak.upgrade().ok())
             .filter_map(|surface| {
                 let rects = blur_region(&surface)?;
-                Some((surface, rects))
+                let styled = self
+                    .shell
+                    .iter()
+                    .any(|weak| weak.upgrade().ok().as_ref() == Some(&surface));
+                Some((surface, rects, styled))
             });
         let windows = self
             .windows
             .iter()
-            .filter_map(|(weak, frame)| Some((weak.upgrade().ok()?, vec![*frame])))
-            .filter(|(surface, _)| blur_region(surface).is_none());
+            .filter_map(|(weak, frame)| Some((weak.upgrade().ok()?, vec![*frame], true)))
+            .filter(|(surface, _, _)| blur_region(surface).is_none());
         requested
             .chain(windows)
-            .filter_map(|(surface, rects)| {
+            .filter_map(|(surface, rects, styled)| {
                 let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
@@ -192,12 +252,18 @@ impl BackgroundEffects {
                 for rect in &rects {
                     (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h).hash(&mut hasher);
                 }
+                // A new sigma or brightness repaints the styled blur.
+                if styled {
+                    (self.style.radius.to_bits(), self.style.brightness.to_bits())
+                        .hash(&mut hasher);
+                }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
                     marker,
                     commit: CommitCounter::from(hasher.finish() as usize),
                     rects,
                     size,
+                    styled,
                 })
             })
             .collect()

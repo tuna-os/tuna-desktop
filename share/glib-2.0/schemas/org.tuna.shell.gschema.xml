@@ -60,6 +60,32 @@
       </description>
     </key>
   </schema>
+  <!-- Blur my Shell's root keys, at the extension's dconf path with its
+       key names and types: how the shell blur looks. -->
+  <schema id="org.tuna.shell.blur-my-shell" path="/org/gnome/shell/extensions/blur-my-shell/">
+    <key name="sigma" type="i">
+      <range min="0" max="200"/>
+      <default>12</default>
+      <summary>Blur strength (gaussian sigma, logical pixels)</summary>
+      <description>
+        The blur behind the shell and the windows of applications is a
+        gaussian of this sigma (its radius is twice it, at most 200).
+        Tuna's default, 12, is Mutter's own blur (radius 24); Blur my
+        Shell's is 30. Apps that ask for a blur region themselves keep
+        Mutter's.
+      </description>
+    </key>
+    <key name="brightness" type="d">
+      <range min="0" max="1"/>
+      <default>1.0</default>
+      <summary>Brightness of the blurred backdrop</summary>
+      <description>
+        The blurred backdrop is multiplied by this. Tuna's default, 1,
+        leaves it as Mutter draws it (the shell's own tints darken it);
+        Blur my Shell's is 0.6.
+      </description>
+    </key>
+  </schema>
   <!-- Blur my Shell's applications component, at the extension's dconf
        path with its key names and types: windows the compositor blurs
        behind as a whole. Read only while org.tuna.shell.blur is on (or

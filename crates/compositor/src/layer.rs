@@ -656,6 +656,20 @@ impl State {
         reserved(&reqs)
     }
 
+    /// Every mapped layer surface (only the supervised shell may create
+    /// them, [`is_shell_peer`]) and the popups it opened from them (quick
+    /// settings, menus).
+    pub fn shell_layer_surfaces(&self) -> Vec<WlSurface> {
+        let mut surfaces = Vec::new();
+        for record in &self.panel_surfaces {
+            surfaces.push(record.surface.clone());
+            for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&record.surface) {
+                surfaces.push(popup.wl_surface().clone());
+            }
+        }
+        surfaces
+    }
+
     /// The GTK dash surfaces with the output each is on (the primary's
     /// name for an unbound one): the docks Dash to Dock's intellihide
     /// watches.

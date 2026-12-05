@@ -390,7 +390,9 @@ mean step between neighbouring pixels inside and beside it
 shell blur off), G-BLUR-APPS (blurred, under 16, once
 `org.tuna.shell.blur enabled` is set, and sharp beside it),
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
-sharp again when blacklisted).
+sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
+`brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
+`sigma` 30 blurs with radius 60).
 
 `scripts/tuna-gtk-shell-proof --dock-only --artifacts DIR` runs Tuna's
 built-in Dash to Dock gates (`scripts/lib/tuna-dock-proof.sh`,

@@ -695,6 +695,24 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send Blur my Shell's sigma and brightness (thousandths). Returns
+    /// the request id.
+    pub fn set_blur_style(
+        &mut self,
+        sigma: u32,
+        brightness_milli: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyle {
+                sigma,
+                brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
     /// Send the wellbeing grayscale/fade pair in one protocol command.
     pub fn set_wellbeing_effects(
         &mut self,
