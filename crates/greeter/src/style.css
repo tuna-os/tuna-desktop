@@ -22,6 +22,19 @@ window.tuna-greeter .login-screen-panel button {
   color: #fafafb;
 }
 
+/* GNOME Initial Setup's panel (#1442): the initial-setup mode sets no
+   panelStyle, so #panel keeps its default $panel_bg_color, black; the
+   end-session dialog's layer is clear until its shade shows. */
+window.tuna-greeter.initial-setup-panel {
+  background-color: #000000;
+}
+window.tuna-greeter.initial-setup-panel .login-screen-panel {
+  min-height: 0;
+}
+window.tuna-greeter.initial-setup-dialog {
+  background-color: transparent;
+}
+
 /* .login-dialog-banner-view: 30em wide, the text 10% darker. */
 window.tuna-greeter .login-dialog-banner {
   color: #dedee4;

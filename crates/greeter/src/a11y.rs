@@ -22,6 +22,17 @@
 //! - High Contrast: the login screen's high-contrast style.
 //! - Visual Alerts and the keyboard aids: the compositor, inside the
 //!   greeter user's input settings (`input.rs`).
+//!
+//! GNOME Initial Setup's session (#1442) shows the same toggles from the
+//! panel instead: gnome-initial-setup 51.1's `data/initial-setup.json`
+//! puts `a11y` (`status/accessibility.js` `ATIndicator`) first on the
+//! panel's right. [`panel_button`] is that indicator over this menu,
+//! shown while `always-show-universal-access-status` is set (as
+//! gnome-initial-setup's dconf defaults set it) or any toggle is on
+//! (`_syncMenuVisibility`).
+//!
+//! Super+Alt+S (gsd-media-keys' `screenreader`, `SHELL_ACTION_MODE_ALL`)
+//! flips `screen-reader-enabled` in both sessions ([`screen_reader_key`]).
 
 use std::rc::Rc;
 
@@ -37,6 +48,13 @@ use crate::i18n::tr;
 pub const APPLICATIONS_SCHEMA: &str = "org.gnome.desktop.a11y.applications";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
+/// accessibility.js `A11Y_SCHEMA` and `KEY_ALWAYS_SHOW`.
+const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y";
+const ALWAYS_SHOW: &str = "always-show-universal-access-status";
+/// gsd-media-keys' bindings and the screen reader key's GNOME 51 default.
+const MEDIA_KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
+const SCREEN_READER_KEY: &str = "screenreader";
+const SCREEN_READER_DEFAULT: &str = "<Alt><Super>s";
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.a11y.keyboard";
 const WM_SCHEMA: &str = "org.gnome.desktop.wm.preferences";
 const TEXT_SCALING_FACTOR: &str = "text-scaling-factor";
@@ -131,35 +149,81 @@ fn settings_with(schema: &str, key: &str) -> Option<gio::Settings> {
     settings(schema).filter(|s| has_key(s, key))
 }
 
-/// The Accessibility button and its menu.
+/// The Accessibility button and its menu (the login dialog's).
 pub fn menu_button() -> gtk::MenuButton {
+    let (button, _) = menu("org.gnome.Settings-accessibility-symbolic");
+    button.add_css_class("login-dialog-button");
+    button.add_css_class("a11y-button");
+    button
+}
+
+/// The panel's accessibility indicator (`ATIndicator`) over the same
+/// menu, in GNOME Initial Setup's session.
+pub fn panel_button() -> gtk::MenuButton {
+    let (button, toggles) = menu("accessibility-menu-symbolic");
+    button.add_css_class("panel-button");
+    let always = settings_with(A11Y_SCHEMA, ALWAYS_SHOW);
+    let sync = {
+        let weak = button.downgrade();
+        let always = always.clone();
+        let toggles: Vec<_> = toggles.iter().map(|t| t.downgrade()).collect();
+        move || {
+            let Some(button) = weak.upgrade() else {
+                return;
+            };
+            let states: Vec<bool> = toggles
+                .iter()
+                .filter_map(|t| t.upgrade())
+                .map(|t| t.is_active())
+                .collect();
+            let show = always.as_ref().is_some_and(|s| s.boolean(ALWAYS_SHOW));
+            button.set_visible(indicator_visible(show, &states));
+        }
+    };
+    let sync = Rc::new(sync);
+    for toggle in &toggles {
+        let sync = sync.clone();
+        toggle.connect_active_notify(move |_| sync());
+    }
+    if let Some(always) = always {
+        let sync = sync.clone();
+        always.connect_changed(Some(ALWAYS_SHOW), move |_, _| sync());
+        keep(always);
+    }
+    sync();
+    button
+}
+
+/// `ATIndicator._syncMenuVisibility`: shown when always shown, or while
+/// any of its items is on.
+pub fn indicator_visible(always_show: bool, states: &[bool]) -> bool {
+    always_show || states.iter().any(|on| *on)
+}
+
+/// A button with the toggles' menu, and the toggles.
+fn menu(icon: &str) -> (gtk::MenuButton, Vec<gtk::ToggleButton>) {
     let grid = gtk::Grid::new();
     grid.add_css_class("quick-settings-grid");
     grid.set_row_spacing(12);
     grid.set_column_spacing(12);
     grid.set_column_homogeneous(true);
+    let mut toggles = Vec::new();
     for (index, toggle) in TOGGLES.iter().enumerate() {
         let index = i32::try_from(index).unwrap_or(0);
-        grid.attach(
-            &toggle_button(toggle),
-            index % COLUMNS,
-            index / COLUMNS,
-            1,
-            1,
-        );
+        let button = toggle_button(toggle);
+        grid.attach(&button, index % COLUMNS, index / COLUMNS, 1, 1);
+        toggles.push(button);
     }
     let popover = gtk::Popover::new();
     popover.add_css_class("quick-settings");
     popover.set_child(Some(&grid));
     let button = gtk::MenuButton::new();
-    button.set_icon_name("org.gnome.Settings-accessibility-symbolic");
-    button.add_css_class("login-dialog-button");
-    button.add_css_class("a11y-button");
+    button.set_icon_name(icon);
     let name = tr("Accessibility");
     button.set_tooltip_text(Some(&name));
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
     button.set_popover(Some(&popover));
-    button
+    (button, toggles)
 }
 
 /// One `QuickToggle`: icon and title, bound to its key.
@@ -212,25 +276,28 @@ fn toggle_button(toggle: &Toggle) -> gtk::ToggleButton {
 }
 
 /// Follow the keys GNOME's login screen follows in-process: now, and on
-/// every change, for the life of the greeter.
-pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: &Rc<PromptKeyboard>) {
+/// every change, for the life of the greeter. `keyboard` is the prompt's
+/// (the login screen has one; GNOME Initial Setup's panel has none).
+pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: Option<&Rc<PromptKeyboard>>) {
     if let Some(apps) = settings(APPLICATIONS_SCHEMA) {
         let reader = |apps: &gio::Settings, control: &Control| {
             if has_key(apps, SCREEN_READER) {
                 screen_reader(apps.boolean(SCREEN_READER), control);
             }
         };
-        let osk = |apps: &gio::Settings, keyboard: &Rc<PromptKeyboard>| {
+        let osk = |apps: &gio::Settings, keyboard: Option<&Rc<PromptKeyboard>>| {
             if has_key(apps, "screen-keyboard-enabled") {
                 let on = apps.boolean("screen-keyboard-enabled");
                 crate::trace(&format!("greeter a11y screen-keyboard={on}"));
-                keyboard.set_enabled(on);
+                if let Some(keyboard) = keyboard {
+                    keyboard.set_enabled(on);
+                }
             }
         };
         reader(&apps, control);
         osk(&apps, keyboard);
         let control = control.clone();
-        let keyboard = keyboard.clone();
+        let keyboard = keyboard.cloned();
         apps.connect_changed(None, move |apps, key| match key {
             // GLib's keyfile backend emits `changed` before it writes the
             // file (gkeyfilesettingsbackend.c `write`). Starting Orca from
@@ -243,7 +310,7 @@ pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: &Rc<PromptK
                 let control = control.clone();
                 glib::idle_add_local_once(move || reader(&apps, &control));
             }
-            "screen-keyboard-enabled" => osk(apps, &keyboard),
+            "screen-keyboard-enabled" => osk(apps, keyboard.as_ref()),
             _ => {}
         });
         keep(apps);
@@ -279,6 +346,90 @@ pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: &Rc<PromptK
         keep(a11y);
     }
     tuna_magnifier::gsettings::start_sync("tuna-greeter");
+}
+
+/// The screen reader key's accelerators: gsd-media-keys' `screenreader`
+/// when the schema is installed, else GNOME 51's default.
+fn screen_reader_accelerators() -> Vec<String> {
+    match settings_with(MEDIA_KEYS_SCHEMA, SCREEN_READER_KEY) {
+        Some(keys) => keys
+            .strv(SCREEN_READER_KEY)
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        None => vec![SCREEN_READER_DEFAULT.to_owned()],
+    }
+}
+
+/// One GTK accelerator string (`<Alt><Super>s`) as a keysym and the
+/// wire's modifier bits; `None` for one GTK would not parse. Parsed here
+/// because `gtk_accelerator_parse` needs GTK initialised.
+pub fn parse_accelerator(accel: &str) -> Option<(u32, u32)> {
+    use gtk4::glib::translate::IntoGlib;
+    use tuna_shell_control as wire;
+    let mut rest = accel.trim();
+    let mut mods = 0;
+    while let Some(tail) = rest.strip_prefix('<') {
+        let (name, after) = tail.split_once('>')?;
+        mods |= match name.to_ascii_lowercase().as_str() {
+            "shift" => wire::MOD_SHIFT,
+            "control" | "ctrl" | "ctl" | "primary" => wire::MOD_CTRL,
+            "alt" | "mod1" => wire::MOD_ALT,
+            "super" => wire::MOD_LOGO,
+            _ => return None,
+        };
+        rest = after;
+    }
+    let key = gtk::gdk::Key::from_name(rest)?;
+    Some((key.to_lower().into_glib(), mods))
+}
+
+/// The compositor's grabs for `accelerators`, all reporting `action`, in
+/// every action mode (`SHELL_ACTION_MODE_ALL`, gsd-media-keys
+/// `shortcuts-list.h`). Accelerators that do not parse are left out.
+pub fn grabs(accelerators: &[String], action: u32) -> Vec<tuna_shell_control::AcceleratorGrab> {
+    use tuna_shell_control as wire;
+    accelerators
+        .iter()
+        .filter_map(|accel| parse_accelerator(accel))
+        .map(|(keysym, mods)| wire::AcceleratorGrab {
+            accelerator: wire::Accelerator {
+                action,
+                keysym,
+                mods,
+                modes: wire::MODE_NORMAL
+                    | wire::MODE_OVERVIEW
+                    | wire::MODE_LOCK_SCREEN
+                    | wire::MODE_UNLOCK_SCREEN
+                    | wire::MODE_POPUP,
+            },
+            flags: wire::GRAB_IGNORE_AUTOREPEAT,
+        })
+        .collect()
+}
+
+/// The screen reader grab's action id.
+const SCREEN_READER_ACTION: u32 = 1;
+
+/// Super+Alt+S: gsd-media-keys' `screenreader` binding flips
+/// `screen-reader-enabled` (`do_toggle_accessibility_key`, gsd 51.0), and
+/// [`follow`] starts or stops the compositor's Orca from the key. GNOME
+/// grabs it in every session mode; the login session's gsd-media-keys
+/// cannot here, as nothing owns `org.gnome.Shell` to grab it.
+pub fn screen_reader_key(control: &Rc<Control>) {
+    let Some(apps) = settings_with(APPLICATIONS_SCHEMA, SCREEN_READER) else {
+        return;
+    };
+    control.set_accelerator_grabs(grabs(&screen_reader_accelerators(), SCREEN_READER_ACTION));
+    control.connect_accelerator(move |action| {
+        if action == SCREEN_READER_ACTION {
+            let on = !apps.boolean(SCREEN_READER);
+            crate::trace(&format!("greeter a11y screen-reader-key={on}"));
+            if let Err(error) = apps.set_boolean(SCREEN_READER, on) {
+                eprintln!("tuna-greeter: screen reader key: {error}");
+            }
+        }
+    });
 }
 
 /// `screen-reader-enabled` changed: the compositor's trusted Orca runs
@@ -331,6 +482,53 @@ mod tests {
                 "Mouse Keys",
             ]
         );
+    }
+
+    #[test]
+    fn the_indicator_shows_when_always_shown_or_while_a_toggle_is_on() {
+        let off = [false; 10];
+        assert!(!indicator_visible(false, &off));
+        assert!(indicator_visible(true, &off));
+        let mut one = off;
+        one[3] = true;
+        assert!(indicator_visible(false, &one));
+    }
+
+    #[test]
+    fn the_screen_reader_key_grabs_super_alt_s_in_every_mode() {
+        use tuna_shell_control as wire;
+        let grabs = grabs(
+            &[
+                SCREEN_READER_DEFAULT.to_owned(),
+                "<Ctrl><Shift>F12".to_owned(),
+                "not an accelerator".to_owned(),
+            ],
+            7,
+        );
+        assert_eq!(grabs.len(), 2, "{grabs:?}");
+        assert_eq!(parse_accelerator("<Super><Hyper>s"), None);
+        assert_eq!(parse_accelerator("<Alt>"), None);
+        assert_eq!(
+            parse_accelerator("<Primary><Mod1>S"),
+            Some((0x73, wire::MOD_CTRL | wire::MOD_ALT))
+        );
+        let every = wire::MODE_NORMAL
+            | wire::MODE_OVERVIEW
+            | wire::MODE_LOCK_SCREEN
+            | wire::MODE_UNLOCK_SCREEN
+            | wire::MODE_POPUP;
+        assert_eq!(
+            grabs[0].accelerator,
+            wire::Accelerator {
+                action: 7,
+                keysym: 0x73,
+                mods: wire::MOD_ALT | wire::MOD_LOGO,
+                modes: every,
+            }
+        );
+        assert_eq!(grabs[0].flags, wire::GRAB_IGNORE_AUTOREPEAT);
+        assert_eq!(grabs[1].accelerator.keysym, 0xffc9, "F12");
+        assert_eq!(grabs[1].accelerator.mods, wire::MOD_CTRL | wire::MOD_SHIFT);
     }
 
     #[test]

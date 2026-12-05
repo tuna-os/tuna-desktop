@@ -9,6 +9,23 @@ utterance before sending the next character, then checks the complete ordered
 `s p e e c h` sequence. This tests character echo rather than typing speed:
 Orca cancels pending speech on each keypress, so a fixed input delay can drop
 letters when the speech sink is busy.
+## Accessibility before the first account (#1442)
+
+GNOME Initial Setup runs before any user account exists. GNOME Shell's
+`initial-setup` mode keeps a panel with the accessibility indicator. Thus a
+person who needs the screen reader can start it before they make their
+account. In Tuna Desktop, `tuna-compositor --initial-setup` supervises
+`tuna-greeter` as that panel ([greeter.md](greeter.md#gnome-initial-setup-1430-1442)).
+The panel shows the login screen's menu of the same ten toggles, with the
+same effects.
+
+Super+Alt+S starts and stops the compositor's Orca there and at the login
+screen. The panel has no Accessibility Settings row, because that mode does
+not allow settings. The Screen Keyboard toggle sets its key, but the session
+keyboard does not show in that session yet. `scripts/tuna-initial-setup-proof`
+gates the menu, the key and Orca's speech (G-INITIAL-SETUP-A11Y,
+G-INITIAL-SETUP-ORCA, P-LK-03).
+
 ## Screen reader keys while locked (#936)
 
 The owned screen reader remains the user's trusted AT while locked. Its

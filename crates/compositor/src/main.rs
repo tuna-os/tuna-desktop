@@ -55,8 +55,10 @@ session: the supervised client is tuna-greeter
 (TUNA_GREETER_BIN, else the sibling, else PATH), with
 no lock screen, overview or Tuna session target.
 --initial-setup hosts GNOME Initial Setup's session: the
-login screen's restrictions and no supervised client, so
-the gnome-initial-setup user gets no shell, launcher or
+login screen's restrictions, with tuna-greeter supervised
+as the panel of GNOME's initial-setup mode only (the
+accessibility menu, keyboard and system menus), so the
+gnome-initial-setup user gets no shell, launcher or
 overview; gnome-session starts gnome-initial-setup.
 ";
 
@@ -261,7 +263,7 @@ mod cli_tests {
     }
 
     #[test]
-    fn initial_setup_flag_restricts_like_the_login_screen_without_a_client() {
+    fn initial_setup_flag_restricts_like_the_login_screen_with_only_a_panel() {
         let (plain, _) = parse(&["--greeter"]);
         assert!(
             !plain.initial_setup,
@@ -288,6 +290,15 @@ mod cli_tests {
             setup.startup_overview,
             setup.greeter
         ));
+        // The supervised greeter draws only the initial-setup panel.
+        assert_eq!(
+            tuna_compositor::runtime::greeter_mode(setup.initial_setup),
+            Some("initial-setup")
+        );
+        assert_eq!(
+            tuna_compositor::runtime::greeter_mode(plain.initial_setup),
+            None
+        );
         assert_eq!(parse(&["--initial-setup=yes"]).1, Some(ExitCode::FAILURE));
     }
 
