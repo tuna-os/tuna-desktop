@@ -26,7 +26,7 @@ and plans under `.spektacular/` are historical records, not current state
 | How the parity ledger is checked against test results | [testing.md](testing.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
-| Every keyboard shortcut | [keymap.md](keymap.md) |
+| Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
@@ -62,6 +62,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [session-operations.md](session-operations.md) — how a session starts and
   ends, where logs go, diagnostics.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
+- [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
+  shortcut and what Tuna Desktop does with it.
 - [environment.md](environment.md) — every environment variable the code
   reads.
 - [walkthrough.md](walkthrough.md) — every feature as it looks today.

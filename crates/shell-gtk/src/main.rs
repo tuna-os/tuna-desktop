@@ -114,6 +114,7 @@ mod close_dialog;
 mod dash_motion;
 mod display_change;
 mod events;
+mod extension_restore;
 mod fd_watch;
 mod folder_dialog;
 mod folders;
@@ -3415,6 +3416,10 @@ fn build(app: &adw::Application) {
     };
     lock_ui.set_osk(osk.clone());
 
+    // Keys an extension Tuna replaces (Tiling Shell, PaperWM) cleared
+    // and never put back: restore them once, before they are grabbed.
+    extension_restore::run_at_session_start();
+
     // GNOME Shell's own keybindings (org.gnome.shell.keybindings).
     {
         // The accelerator that fired, for the input-source popup's
@@ -3617,6 +3622,28 @@ fn build(app: &adw::Application) {
                                 .find(|w| w.active)
                                 .map(|w| w.id);
                             if let Some(id) = focused {
+                                let _ = control.window_action(id, what);
+                            }
+                        }
+                    }
+                    Action::Swallow => {}
+                    Action::Window(what) => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let focused = control
+                                .model()
+                                .windows()
+                                .iter()
+                                .find(|w| w.active)
+                                .map(|w| w.id);
+                            // show-desktop acts with no window focused.
+                            let target = match what {
+                                tuna_shell_control::WindowAction::ToggleShowDesktop => {
+                                    Some(focused.unwrap_or(0))
+                                }
+                                _ => focused,
+                            };
+                            if let Some(id) = target {
                                 let _ = control.window_action(id, what);
                             }
                         }

@@ -691,6 +691,12 @@ pub struct WindowManager {
     center_new_windows: bool,
     /// `org.gnome.mutter auto-maximize` (default on, as in GNOME).
     auto_maximize: bool,
+    /// Per workspace, the windows GNOME's `show-desktop` key hid, bottom
+    /// to top (mutter's `MetaWorkspace::showing_desktop`).
+    showing_desktop: HashMap<u32, Vec<u64>>,
+    /// Floating windows `maximize-vertically` / `maximize-horizontally`
+    /// stretched, with the extent each axis goes back to.
+    partial_maximized: HashMap<u64, PartialMaximize>,
     /// The shell's text direction: mutter mirrors automatic placement.
     right_to_left: bool,
     workspace_outputs: Vec<crate::workspace_policy::OutputBounds>,
@@ -980,6 +986,8 @@ impl WindowManager {
             workspace_policy: Default::default(),
             center_new_windows: true,
             auto_maximize: true,
+            showing_desktop: HashMap::new(),
+            partial_maximized: HashMap::new(),
             right_to_left: false,
             workspace_outputs: Vec::new(),
             floating_workareas: Vec::new(),
@@ -3204,6 +3212,10 @@ impl WindowManager {
                         .is_some_and(|window| window.surface.alive())
             });
         let column = self.windows.get(&id).map(|window| window.strip_column);
+        self.partial_maximized.remove(&id);
+        for hidden in self.showing_desktop.values_mut() {
+            hidden.retain(|w| *w != id);
+        }
         if let Some(window) = self.windows.remove(&id) {
             eprintln!("tuna-compositor: window {id} unmapped");
             match window.surface.underlying_surface() {
@@ -3509,6 +3521,8 @@ impl WindowManager {
             self.relayout_strip(state);
         }
         if let Some(id) = id {
+            // Activation ends show-desktop on its workspace (mutter).
+            self.end_show_desktop_for(id);
             // Activating a hidden window brings it back (GNOME).
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
@@ -6459,10 +6473,28 @@ impl WindowManager {
         action: tuna_shell_control::WindowAction,
     ) -> bool {
         use tuna_shell_control::WindowAction;
+        if action == WindowAction::ToggleShowDesktop {
+            return self.toggle_show_desktop(state);
+        }
         if !self.windows.contains_key(&id) {
             return false;
         }
         match action {
+            WindowAction::ToggleShowDesktop => unreachable!("handled above"),
+            WindowAction::ToggleFullscreen => {
+                let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                self.set_fullscreen(state, id, !fullscreen)
+            }
+            WindowAction::Raise => {
+                self.raise_family(id);
+                true
+            }
+            WindowAction::Lower => self.lower(id),
+            WindowAction::RaiseOrLower => self.raise_or_lower(id),
+            WindowAction::MaximizeVertically => self.toggle_partial_maximize(state, id, true),
+            WindowAction::MaximizeHorizontally => self.toggle_partial_maximize(state, id, false),
+            WindowAction::MoveToMonitor { direction } => self.move_to_monitor(state, id, direction),
+            WindowAction::MoveTo { place } => self.move_to_place(state, id, place),
             WindowAction::Minimize => self.minimize(state, id),
             WindowAction::ToggleMaximize => {
                 let maximized = self.is_maximized(id);
@@ -6529,6 +6561,279 @@ impl WindowManager {
                 self.move_to_workspace(state, id, target)
             }
         }
+    }
+
+    /// GNOME's `show-desktop` (mutter `handle_show_desktop`): hide every
+    /// window on the active workspace, or, when this workspace is
+    /// already showing the desktop, bring back what that hid and focus
+    /// the top one. Windows hidden before stay hidden.
+    pub fn toggle_show_desktop(&mut self, state: &mut State) -> bool {
+        let workspace = self.model.active_workspace();
+        if let Some(hidden) = self.showing_desktop.remove(&workspace) {
+            self.unshow_desktop(hidden);
+            self.focus_topmost(state, workspace);
+            return true;
+        }
+        let minimized = self.hidden_by_minimize();
+        let shown: Vec<u64> = self
+            .stacking
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.windows.contains_key(id)
+                    && !minimized.contains(id)
+                    && (self.on_all_workspaces(*id)
+                        || self
+                            .model
+                            .window(*id)
+                            .is_some_and(|entry| entry.workspace == workspace))
+            })
+            .collect();
+        self.cancel_strip_pointer(state);
+        for id in &shown {
+            if let Some(window) = self.windows.get_mut(id) {
+                window.minimized = true;
+            }
+        }
+        self.sync_x11_iconic();
+        self.apply_focus(state, None);
+        eprintln!(
+            "tuna-compositor: showing the desktop on workspace {workspace} ({} hidden)",
+            shown.len()
+        );
+        self.showing_desktop.insert(workspace, shown);
+        true
+    }
+
+    /// Bring back the windows `show-desktop` hid, in their old stacking
+    /// order (mutter `meta_workspace_unshow_desktop`).
+    fn unshow_desktop(&mut self, hidden: Vec<u64>) {
+        for id in hidden {
+            let Some(window) = self.windows.get_mut(&id) else {
+                continue;
+            };
+            window.minimized = false;
+            self.raise_family(id);
+        }
+        self.sync_x11_iconic();
+        eprintln!("tuna-compositor: desktop no longer shown");
+    }
+
+    /// Whether `show-desktop` is in effect on `workspace`.
+    pub fn showing_desktop(&self, workspace: u32) -> bool {
+        self.showing_desktop.contains_key(&workspace)
+    }
+
+    /// Activating a window while its workspace shows the desktop ends
+    /// it, as mutter's `meta_window_activate_full` does.
+    fn end_show_desktop_for(&mut self, id: u64) {
+        let workspace = self.model.window(id).map(|entry| entry.workspace);
+        let workspace = match workspace {
+            Some(workspace) if self.showing_desktop.contains_key(&workspace) => workspace,
+            _ if self.on_all_workspaces(id) => self.model.active_workspace(),
+            _ => return,
+        };
+        if let Some(hidden) = self.showing_desktop.remove(&workspace) {
+            self.unshow_desktop(hidden);
+        }
+    }
+
+    /// GNOME's `lower`: under every other window (Always on Top windows
+    /// stay above it).
+    fn lower(&mut self, id: u64) -> bool {
+        let parents = self.transient_parents();
+        let family: Vec<u64> = self
+            .stacking
+            .iter()
+            .copied()
+            .filter(|w| *w == id || crate::transient_family::ancestors(*w, &parents).contains(&id))
+            .collect();
+        self.stacking.retain(|w| !family.contains(w));
+        let mut stacking = family;
+        stacking.append(&mut self.stacking);
+        self.stacking = stacking;
+        self.keep_above_on_top();
+        true
+    }
+
+    /// Mutter's `handle_raise_or_lower`: lower a window that is on top,
+    /// or that no shown window above it overlaps; raise it otherwise.
+    fn raise_or_lower(&mut self, id: u64) -> bool {
+        let Some(geometry) = self.geometry(id) else {
+            return false;
+        };
+        let hidden = self.hidden_by_minimize();
+        let active = self.model.active_workspace();
+        let position = self.stacking.iter().position(|w| *w == id);
+        let obscured = position.is_some_and(|at| {
+            self.stacking[at + 1..].iter().any(|above| {
+                !hidden.contains(above)
+                    && (self.on_all_workspaces(*above)
+                        || self
+                            .model
+                            .window(*above)
+                            .is_some_and(|entry| entry.workspace == active))
+                    && self
+                        .geometry(*above)
+                        .is_some_and(|rect| rect.overlaps(geometry))
+            })
+        });
+        if obscured {
+            self.raise_family(id);
+            true
+        } else {
+            self.lower(id)
+        }
+    }
+
+    /// The work area of the output a window is on (the one its floating
+    /// rectangle overlaps most, else the primary): mutter's
+    /// `meta_window_get_work_area_current_monitor`.
+    fn window_work_area(&self, state: &State, id: u64) -> Option<Rectangle<i32, Logical>> {
+        let window = self.windows.get(&id)?;
+        let outputs = state.output_slices();
+        let output = Self::output_of(floating_rect(window), &outputs).map(|(_, rect)| *rect);
+        Some(Self::placement_work_area(state, output))
+    }
+
+    /// `maximize-vertically` / `maximize-horizontally` on a floating
+    /// window: stretch it across the work area on that axis, or put that
+    /// axis back. A maximized window is restored instead, and the strip
+    /// keeps its columns.
+    fn toggle_partial_maximize(&mut self, state: &mut State, id: u64, vertical: bool) -> bool {
+        if self.mode == SessionMode::Scroll {
+            return false;
+        }
+        match self.window_layout(id) {
+            Some(WindowLayout::Floating) => {}
+            Some(_) => return self.restore_window(id),
+            None => return false,
+        }
+        let Some(work) = self.window_work_area(state, id) else {
+            return false;
+        };
+        let Some(old) = self.geometry(id) else {
+            return false;
+        };
+        let entry = self.partial_maximized.entry(id).or_default();
+        let mut geometry = old;
+        let axis = if vertical {
+            &mut entry.vertical
+        } else {
+            &mut entry.horizontal
+        };
+        let filled = if vertical {
+            (old.loc.y, old.size.h) == (work.loc.y, work.size.h)
+        } else {
+            (old.loc.x, old.size.w) == (work.loc.x, work.size.w)
+        };
+        match axis.take() {
+            Some((at, len)) if filled => {
+                if vertical {
+                    (geometry.loc.y, geometry.size.h) = (at, len);
+                } else {
+                    (geometry.loc.x, geometry.size.w) = (at, len);
+                }
+            }
+            _ => {
+                if vertical {
+                    *axis = Some((old.loc.y, old.size.h));
+                    (geometry.loc.y, geometry.size.h) = (work.loc.y, work.size.h);
+                } else {
+                    *axis = Some((old.loc.x, old.size.w));
+                    (geometry.loc.x, geometry.size.w) = (work.loc.x, work.size.w);
+                }
+            }
+        }
+        if entry.vertical.is_none() && entry.horizontal.is_none() {
+            self.partial_maximized.remove(&id);
+        }
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.geometry = geometry;
+        }
+        self.configure(id, self.model.focused() == Some(id));
+        self.note_size_change(id, old);
+        true
+    }
+
+    /// Mutter's `handle_move_to_monitor`: move a window to the monitor
+    /// next to its own that way (`meta_monitor_manager_get_logical_monitor_neighbor`),
+    /// keeping its place there and its layout. No monitor that way, no move.
+    fn move_to_monitor(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        direction: tuna_shell_control::Direction,
+    ) -> bool {
+        if self.mode == SessionMode::Scroll {
+            return false;
+        }
+        let outputs = state.output_slices();
+        let Some(window) = self.windows.get(&id) else {
+            return false;
+        };
+        let current = Self::output_of(floating_rect(window), &outputs)
+            .map(|(_, rect)| *rect)
+            .or_else(|| {
+                let primary = state.primary_output_name()?;
+                outputs
+                    .iter()
+                    .find(|(name, _)| *name == primary)
+                    .map(|(_, rect)| *rect)
+            });
+        let Some(current) = current else {
+            return false;
+        };
+        let Some(name) = monitor_neighbor(current, &outputs, direction) else {
+            return false;
+        };
+        let layout = window.layout;
+        self.move_to_output(state, id, &name);
+        match layout {
+            WindowLayout::Floating => {
+                self.configure(id, self.model.focused() == Some(id));
+                true
+            }
+            layout => self.apply_layout(state, id, layout),
+        }
+    }
+
+    /// Mutter's `handle_move_to_corner_*`, `handle_move_to_side_*` and
+    /// `handle_move_to_center`: move a floating window's frame to that
+    /// place in its monitor's work area, keeping its size.
+    fn move_to_place(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        place: tuna_shell_control::WindowPlace,
+    ) -> bool {
+        use tuna_shell_control::WindowPlace as P;
+        if self.mode == SessionMode::Scroll
+            || self.window_layout(id) != Some(WindowLayout::Floating)
+        {
+            return false;
+        }
+        let (Some(work), Some(frame)) = (self.window_work_area(state, id), self.geometry(id))
+        else {
+            return false;
+        };
+        let x = match place {
+            P::NorthWest | P::West | P::SouthWest => work.loc.x,
+            P::North | P::South => frame.loc.x,
+            P::NorthEast | P::East | P::SouthEast => work.loc.x + work.size.w - frame.size.w,
+            P::Center => work.loc.x + (work.size.w - frame.size.w) / 2,
+        };
+        let y = match place {
+            P::NorthWest | P::North | P::NorthEast => work.loc.y,
+            P::West | P::East => frame.loc.y,
+            P::SouthWest | P::South | P::SouthEast => work.loc.y + work.size.h - frame.size.h,
+            P::Center => work.loc.y + (work.size.h - frame.size.h) / 2,
+        };
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.geometry.loc = (x, y).into();
+        }
+        self.configure(id, self.model.focused() == Some(id));
+        true
     }
 
     /// Whether the window has a workspace to its left (and always one
@@ -6767,16 +7072,7 @@ impl WindowManager {
 
     /// One work-area half for tiled windows.
     fn tile_area(state: &State, side: TileSide) -> Rectangle<i32, Logical> {
-        let work = Self::work_area(state);
-        let half = work.size.w / 2;
-        let (x, w) = match side {
-            TileSide::Left => (work.loc.x, half),
-            TileSide::Right => (work.loc.x + work.size.w - half, half),
-        };
-        Rectangle {
-            loc: (x, work.loc.y).into(),
-            size: (w, work.size.h).into(),
-        }
+        half_of(Self::work_area(state), side)
     }
 
     /// Whole output, including the panel strip, for a fullscreen window
@@ -8017,8 +8313,16 @@ impl WindowManager {
                 Some(window) => window.geometry,
                 None => return false,
             },
-            WindowLayout::Maximized => Self::work_area(state),
-            WindowLayout::Tiled(side) => Self::tile_area(state, side),
+            // The window's own monitor, as mutter maximizes and tiles
+            // in `meta_window_get_work_area_current_monitor`.
+            WindowLayout::Maximized => self
+                .window_work_area(state, id)
+                .unwrap_or_else(|| Self::work_area(state)),
+            WindowLayout::Tiled(side) => half_of(
+                self.window_work_area(state, id)
+                    .unwrap_or_else(|| Self::work_area(state)),
+                side,
+            ),
             WindowLayout::Fullscreen => match self.windows.get(&id) {
                 Some(window) => Self::fullscreen_area(state, floating_rect(window)),
                 None => return false,
@@ -10231,6 +10535,56 @@ fn rect_tuple(rect: Rectangle<i32, Logical>) -> crate::output_constraints::Rect 
 
 /// The rectangle a window floats at: its geometry while floating, else
 /// the restore rectangle its managed layout stashed.
+/// One half of a work area.
+fn half_of(work: Rectangle<i32, Logical>, side: TileSide) -> Rectangle<i32, Logical> {
+    let half = work.size.w / 2;
+    let (x, w) = match side {
+        TileSide::Left => (work.loc.x, half),
+        TileSide::Right => (work.loc.x + work.size.w - half, half),
+    };
+    Rectangle {
+        loc: (x, work.loc.y).into(),
+        size: (w, work.size.h).into(),
+    }
+}
+
+/// What `maximize-vertically` and `maximize-horizontally` stretched: the
+/// position and length each axis goes back to.
+#[derive(Debug, Default, Clone, Copy)]
+struct PartialMaximize {
+    vertical: Option<(i32, i32)>,
+    horizontal: Option<(i32, i32)>,
+}
+
+/// Mutter's `meta_monitor_manager_get_logical_monitor_neighbor`: the
+/// output sharing `current`'s edge on that side and overlapping it
+/// along that edge.
+fn monitor_neighbor(
+    current: Rectangle<i32, Logical>,
+    outputs: &[(String, Rectangle<i32, Logical>)],
+    direction: tuna_shell_control::Direction,
+) -> Option<String> {
+    use tuna_shell_control::Direction as D;
+    let spans = |a0: i32, a1: i32, b0: i32, b1: i32| a0 < b1 && b0 < a1;
+    let (c, cr, cb) = (
+        current.loc,
+        current.loc.x + current.size.w,
+        current.loc.y + current.size.h,
+    );
+    outputs
+        .iter()
+        .find(|(_, r)| {
+            let (rr, rb) = (r.loc.x + r.size.w, r.loc.y + r.size.h);
+            match direction {
+                D::Left => rr == c.x && spans(c.y, cb, r.loc.y, rb),
+                D::Right => r.loc.x == cr && spans(c.y, cb, r.loc.y, rb),
+                D::Up => rb == c.y && spans(c.x, cr, r.loc.x, rr),
+                D::Down => r.loc.y == cb && spans(c.x, cr, r.loc.x, rr),
+            }
+        })
+        .map(|(name, _)| name.clone())
+}
+
 fn floating_rect(window: &ManagedWindow) -> Rectangle<i32, Logical> {
     match window.layout {
         WindowLayout::Floating => window.geometry,

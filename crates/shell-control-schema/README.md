@@ -107,6 +107,11 @@ before decoding.
   `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
   default, and a model the installed rules lack falls back to it in the
   compositor.
+- Window-manager keys (0.67, provisional): `WindowAction` gains
+  `ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
+  `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
+  `MoveTo` and `ToggleShowDesktop` (window id ignored), GNOME 51's
+  remaining `org.gnome.desktop.wm.keybindings` actions.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

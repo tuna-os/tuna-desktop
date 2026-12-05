@@ -1381,7 +1381,8 @@ impl<'a> Session<'a> {
             } => {
                 // The window manager carries it out (drained by the hub);
                 // unknown windows are denied here, like CloseWindow.
-                let known = model.windows().any(|w| w.id == window);
+                let known = model.windows().any(|w| w.id == window)
+                    || action == tuna_shell_control::WindowAction::ToggleShowDesktop;
                 let status = if known {
                     self.window_actions.push((window, action));
                     CommandStatus::Applied
