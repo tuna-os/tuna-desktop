@@ -279,9 +279,12 @@ impl ProtocolVersion {
     /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
     /// xkb-model`) to InputSettings (#346). Positional postcard peers must
     /// ship together.
+    /// `0.66` appends compositor-to-shell `OverviewWindowDrag`: whether a
+    /// window preview is being dragged in the overview, for the dash's
+    /// drag fade (#499). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 65,
+        minor: 66,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1389,6 +1392,14 @@ pub enum Message {
         demands_attention: bool,
         urgent: bool,
     },
+    /// Since 0.66: whether a window preview is being dragged in the
+    /// overview (the press has moved past the drag threshold and the
+    /// button is still down). gnome-shell's dash fades to opacity 128
+    /// while a window drag runs and back to 255 when it ends or is
+    /// cancelled (`dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`, 125 ms
+    /// ease-out-quad). Sent on change, and in a handshake only while a
+    /// drag is running, to peers advertising minor >= 66.
+    OverviewWindowDrag { dragging: bool },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2603,6 +2614,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         | Message::HideInputPanel
         | Message::WindowNearPanel { .. }
         | Message::WindowAttention { .. }
+        | Message::OverviewWindowDrag { .. }
         | Message::ShortcutConsent { .. }
         | Message::Command { .. }
         | Message::CommandResult { .. }
@@ -3028,11 +3040,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_65() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 65));
-        // A 0.64 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 66).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_66() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 66));
+        // A 0.65 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 65).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 67).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4885,6 +4897,20 @@ mod input_panel_wire_tests {
         let frame = encode_frame(&message);
         // The variant tag, the varint window id, then both flags.
         assert_eq!(&frame[4..], &[near + 1, 0xac, 0x02, 1, 0]);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn overview_window_drag_follows_window_attention_and_round_trips() {
+        let attention = encode_frame(&Message::WindowAttention {
+            window: 0,
+            demands_attention: false,
+            urgent: false,
+        })[4];
+        let message = Message::OverviewWindowDrag { dragging: true };
+        let frame = encode_frame(&message);
+        // The variant tag, then the flag: nothing else rides.
+        assert_eq!(&frame[4..], &[attention + 1, 1]);
         assert_eq!(decode_frame(&frame).unwrap(), message);
     }
 }

@@ -5805,6 +5805,10 @@ impl Runtime {
             (Vec::new(), None)
         };
         self.control.set_overview_previews(previews, hovered);
+        // The dash fades while a preview is dragged (GNOME's window-drag).
+        self.control.set_overview_window_drag(
+            self.control.overview_open() && self.overview_dragged().is_some(),
+        );
     }
 
     /// Whether a window reaches the GTK top bar (`WindowNearPanel`), for
