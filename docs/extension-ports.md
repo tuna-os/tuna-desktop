@@ -167,6 +167,10 @@ The shell's screenshot notification offers "Open in Gradia" (launch
 (`flatpak run be.alexandervanhee.gradia --ocr-file=<path>`) when Gradia
 is installed. The annotation toolbar stays in Gradia.
 
+The switch is `org.tuna.shell.screenshot gradia-integration`. It is off
+by default, so the notification stays GNOME's. Ohio turns it on, as
+Dakota enables the extension.
+
 ### Tailscale (Tuna extension)
 
 A Quick Settings toggle titled Tailscale, over the LocalAPI

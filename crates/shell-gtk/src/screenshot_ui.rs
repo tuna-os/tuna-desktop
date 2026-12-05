@@ -176,7 +176,10 @@ pub fn initially_selected(windows: &[ShotWindow]) -> Option<usize> {
 }
 
 /// Says a screenshot was taken: (summary, body).
-pub type Notify = Rc<dyn Fn(&str, &str)>;
+/// Post "Screenshot captured": summary, body, and the saved file (none
+/// when the shot stays on the clipboard only), for Gradia's hand-off
+/// (`crate::gradia`).
+pub type Notify = Rc<dyn Fn(&str, &str, Option<&std::path::Path>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -1414,15 +1417,16 @@ impl ScreenshotUi {
     }
 
     /// Put a captured screenshot on the clipboard and say so.
-    fn saved(&self, result: Option<gdk::Texture>) {
+    fn saved(&self, result: Option<(gdk::Texture, Option<std::path::PathBuf>)>) {
         match result {
-            Some(cropped) => {
+            Some((cropped, file)) => {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_texture(&cropped);
                 }
                 (self.notify)(
                     "Screenshot captured",
                     "You can paste the image from the clipboard.",
+                    file.as_deref(),
                 );
             }
             None => eprintln!("tuna-shell-gtk: screenshot UI could not save"),
@@ -1453,9 +1457,15 @@ fn saves_to_disk() -> bool {
 }
 
 /// Crop `texture` (shown at `w` x `h`) to `crop` and return the cropped
-/// image, saved where GNOME saves screenshots when `to_disk` (see
-/// [`saves_to_disk`]).
-fn save(texture: &gdk::Texture, crop: Rect, w: f64, h: f64, to_disk: bool) -> Option<gdk::Texture> {
+/// image, and the file it was saved to where GNOME saves screenshots
+/// when `to_disk` (see [`saves_to_disk`]).
+fn save(
+    texture: &gdk::Texture,
+    crop: Rect,
+    w: f64,
+    h: f64,
+    to_disk: bool,
+) -> Option<(gdk::Texture, Option<std::path::PathBuf>)> {
     let sx = f64::from(texture.width()) / w;
     let sy = f64::from(texture.height()) / h;
     let (x, y) = ((crop.x * sx).round() as i32, (crop.y * sy).round() as i32);
@@ -1481,7 +1491,7 @@ fn save(texture: &gdk::Texture, crop: Rect, w: f64, h: f64, to_disk: bool) -> Op
     )
     .upcast();
     if !to_disk {
-        return Some(cropped);
+        return Some((cropped, None));
     }
     // Where the compositor's screenshots go too: XDG_PICTURES_DIR, the
     // user's Pictures directory, else ~/Pictures.
@@ -1493,7 +1503,7 @@ fn save(texture: &gdk::Texture, crop: Rect, w: f64, h: f64, to_disk: bool) -> Op
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(file_name(&crate::wall_clock::now().datetime()));
     cropped.save_to_png(&path).ok()?;
-    Some(cropped)
+    Some((cropped, Some(path)))
 }
 
 #[cfg(test)]
@@ -1614,12 +1624,12 @@ mod tests {
             .application_id("org.tuna.ScreenshotLifecycleTest")
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
-        let notify: Notify = Rc::new(|_, _| {});
+        let notify: Notify = Rc::new(|_, _, _| {});
         let ui = ScreenshotUi::new(
             &app,
             Rc::new(|| {}),
             notify.clone(),
-            Recorder::new(notify),
+            Recorder::new(Rc::new(|_, _| {})),
             Rc::new(|_| {}),
         );
         let context = glib::MainContext::default();

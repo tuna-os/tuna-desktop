@@ -45,6 +45,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.screenshot" path="/org/tuna/shell/screenshot/">
+    <key name="gradia-integration" type="b">
+      <default>false</default>
+      <summary>Hand screenshots to Gradia</summary>
+      <description>
+        When Gradia is installed, the notification for a saved screenshot
+        offers Open in Gradia and Extract Text, as the Gradia integration
+        extension does. Off by default: GNOME Shell 51's notification has
+        no such actions.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.caffeine" path="/org/tuna/shell/caffeine/">
     <!-- Keys mirror the Caffeine extension's (org.gnome.shell.extensions.caffeine)
          names and types, so a Dakota user's values copy over 1:1. -->

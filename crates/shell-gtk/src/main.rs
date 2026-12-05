@@ -118,6 +118,7 @@ mod events;
 mod fd_watch;
 mod folder_dialog;
 mod folders;
+mod gradia;
 mod grid_animation;
 mod grid_pager;
 mod group_animation;
@@ -2164,15 +2165,17 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                                 );
                                 return;
                             }
-                            let name = std::path::Path::new(&path)
+                            let file = std::path::Path::new(&path);
+                            let name = file
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or(path);
-                            notify.post(
-                                "Screenshot",
-                                "screenshot-recorded-symbolic",
+                                .unwrap_or_else(|| path.clone());
+                            // Gradia's hand-off when it is installed.
+                            gradia::post_saved(
+                                &notify,
                                 "Screenshot captured",
                                 &name,
+                                (!path.is_empty()).then_some(file),
                             );
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
@@ -3378,9 +3381,11 @@ fn build(app: &adw::Application) {
         screenshot_ui::ScreenshotUi::new(
             app.upcast_ref(),
             Rc::new(move || take_screenshot(true, notify_shot.clone())),
-            Rc::new(move |summary: &str, body: &str| {
-                notify_post.post("Screenshot", "screenshot-recorded-symbolic", summary, body);
-            }),
+            Rc::new(
+                move |summary: &str, body: &str, file: Option<&std::path::Path>| {
+                    gradia::post_saved(&notify_post, summary, body, file);
+                },
+            ),
             recorder.clone(),
             Rc::new(move |(x, y)| {
                 if let Some(control) = pointer_shell.borrow_mut().control.as_mut() {
