@@ -5975,8 +5975,21 @@ impl Runtime {
             return moving;
         }
         let now = Instant::now();
+        // The refresh-rate cap of a device that flips at once (#1542).
+        #[cfg(feature = "drm")]
+        let paced = match &self.backend {
+            Backend::Drm(drm) => drm.paced_until(),
+            _ => None,
+        };
+        #[cfg(not(feature = "drm"))]
+        let paced: Option<Instant> = None;
         if self.in_motion(now, self.animation_clock.now()) {
-            return moving;
+            return NextWake {
+                after: paced.map_or(FRAME_BUDGET, |due| {
+                    FRAME_BUDGET.min(due.saturating_duration_since(now))
+                }),
+                ..moving
+            };
         }
         // Timed producers are served no more often than the display
         // rate: a gate that is due but cannot act yet (the IME bridge
@@ -6040,6 +6053,8 @@ impl Runtime {
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
             self.state.startup.next_deadline(),
+            // An owed frame held to the display rate (#1542).
+            paced,
         ]
         .into_iter()
         .flatten()
@@ -7933,6 +7948,15 @@ impl Runtime {
                         owed |= out.pending && out.enabled;
                         continue;
                     }
+                    // A device that flipped at once waits for the display
+                    // rate (#1542); `producer_wake` wakes the loop then.
+                    let render_now = Instant::now();
+                    if out.paced_until.is_some_and(|due| due > render_now) {
+                        owed = true;
+                        continue;
+                    }
+                    out.paced_until = None;
+                    out.render_started = Some(render_now);
                     let size = out.size;
                     let hdr = out.color_mode == crate::display_config::ColorMode::Bt2100;
                     self.zoom_targets.set_hdr(&out.name, hdr);
