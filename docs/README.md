@@ -193,6 +193,8 @@ How one feature matches GNOME 51 and how it is proved. New notes go in
   frame cost and memory locally, and what the CI gates measure. Start here.
 - [perf/README.md](perf/README.md) — paired GNOME 51 resource samples, the
   regression gate and how budgets ratchet.
+- [hardware-qualification.md](hardware-qualification.md) — runbook and
+  recorder for physical-GPU lifecycle and paired performance runs (#1049).
 - [perf/budgets.json](perf/budgets.json) — enforced budgets
   ([ADR 0009](adr/0009-performance-regression-budgets.md)); only ratchet
   tighter.
