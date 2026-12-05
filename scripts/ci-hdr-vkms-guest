@@ -202,6 +202,8 @@ def main():
     parser.add_argument('--memory-mib', type=int, default=8192)
     parser.add_argument('--cpus', type=int, default=4)
     parser.add_argument('--boot-timeout', type=int, default=600)
+    parser.add_argument('--prepare-timeout', type=int, default=3600,
+                        help='guest preparation budget (apt from the snapshot can crawl); the proof itself keeps --proof-timeout')
     parser.add_argument('--proof-timeout', type=int, default=1200)
     args = parser.parse_args()
     work = Path(args.work_dir).absolute()
@@ -348,7 +350,7 @@ def main():
                    'python3 /home/ubuntu/hdr-source/scripts/ci-install-hdr-vkms build '
                    '--build-dir /home/ubuntu/hdr-module --header-receipt /home/ubuntu/artifacts/kernel-headers.json')
         with (artifacts / 'guest-prepare.log').open('wb') as log:
-            call([*ssh, 'bash -lc ' + shlex.quote(prepare)], stdout=log, stderr=subprocess.STDOUT, timeout=args.proof_timeout)
+            call([*ssh, 'bash -lc ' + shlex.quote(prepare)], stdout=log, stderr=subprocess.STDOUT, timeout=args.prepare_timeout)
         positive = ('set -eu; export ARTIFACTS=/home/ubuntu/artifacts; '
                     'cd /home/ubuntu/payload; export LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD"; '
                     'exec bash -lc ' + shlex.quote(args.guest_command))

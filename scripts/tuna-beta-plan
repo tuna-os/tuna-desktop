@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""tuna-beta-plan — decide whether beta-release.yml cuts the next prerelease.
+
+Usage:
+  scripts/tuna-beta-plan [--repo OWNER/NAME] [--min-days N]
+  scripts/tuna-beta-plan notes --tag TAG --sha SHA --prev PREV [--repo OWNER/NAME]
+
+The plan reads git (a full clone with tags) and the GitHub API (gh). It prints
+key=value lines (also to $GITHUB_OUTPUT) and a Markdown summary (also to
+$GITHUB_STEP_SUMMARY). docs/release.md "Automatic betas" is the contract:
+
+  1. The last release tag (vX.Y.Z-beta.N or -rc.N) must have its GitHub
+     Release. A final vX.Y.Z ends the automatic track: the next series is a
+     maintainer's call.
+  2. Candidate: the newest commit on main with a successful nested-stress
+     run (stress.yml, schedule or dispatch) and whose latest completed ci run
+     (push, schedule or dispatch) succeeded with ci-gate green: ADR 0008's
+     "green main CI at the tagged commit, including nested stress".
+  3. A user-facing change since the last tag: crates/, share/, packaging/,
+     third-party/, Cargo.toml, Cargo.lock or scripts/tuna-release, without
+     Markdown, tests/ or benches/, in a first-parent commit with no
+     `release:skip` label and no `Release: skip` trailer.
+  4. The visual review docs/reviews/<next tag>.md exists at the candidate
+     with no TBD left, as scripts/tuna-release requires. Without it the
+     plan says `needs-review` and the workflow asks for one in an issue.
+  5. Cadence: with --min-days N, nothing new within N days of the last
+     release (the schedule uses 7; a manual dispatch uses 0).
+
+`notes` writes the release notes: docs/releases/<tag>.md at SHA when it
+exists, otherwise generated notes (the merged pull requests since PREV from
+GitHub's generator, and every parity-ledger row that is not exactly `pass`
+as a known limitation, as ADR 0008 requires).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+
+TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.(\d+))?$")
+USER_FACING = re.compile(r"^(crates/|share/|packaging/|third-party/|Cargo\.toml$|Cargo\.lock$|scripts/tuna-release$)")
+NOT_USER_FACING = re.compile(r"(\.md$|(^|/)tests/|(^|/)benches/)")
+SKIP_TRAILER = re.compile(r"^release: ?skip\s*$", re.I | re.M)
+CI_EVENTS = {"push", "schedule", "workflow_dispatch"}
+
+
+def run(*args: str, check: bool = True) -> str:
+    return subprocess.run(list(args), check=check, capture_output=True, text=True).stdout
+
+
+def gh_json(*args: str):
+    return json.loads(run("gh", *args) or "null")
+
+
+def tag_key(tag: str):
+    m = TAG_RE.match(tag)
+    if not m:
+        return None
+    major, minor, patch, kind, n = m.groups()
+    # A final release sorts after its prereleases; rc after beta.
+    rank = {"beta": 0, "rc": 1, None: 2}[kind]
+    return (int(major), int(minor), int(patch), rank, int(n or 0))
+
+
+def next_tag(tag: str) -> str | None:
+    m = TAG_RE.match(tag)
+    if not m or not m.group(4):
+        return None
+    major, minor, patch, kind, n = m.groups()
+    return f"v{major}.{minor}.{patch}-{kind}.{int(n) + 1}"
+
+
+def last_tag() -> str | None:
+    tags = [t for t in run("git", "tag", "-l", "v*").split() if tag_key(t)]
+    return max(tags, key=tag_key) if tags else None
+
+
+def is_ancestor(a: str, b: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b]).returncode == 0
+
+
+def pr_of(sha: str, subject: str, repo: str) -> int | None:
+    m = re.match(r"Merge pull request #(\d+)", subject) or re.search(r"\(#(\d+)\)$", subject)
+    if m:
+        return int(m.group(1))
+    pulls = gh_json("api", f"repos/{repo}/commits/{sha}/pulls") or []
+    merged = [p["number"] for p in pulls if p.get("merged_at")]
+    return merged[0] if merged else None
+
+
+def user_facing_units(base: str, head: str, repo: str, notes: list[str]) -> int:
+    counted = 0
+    for c in run("git", "rev-list", "--first-parent", "--reverse", f"{base}..{head}").split():
+        parent = run("git", "rev-parse", f"{c}^1").strip()
+        files = [f for f in run("git", "diff", "--name-only", parent, c).splitlines()
+                 if USER_FACING.match(f) and not NOT_USER_FACING.search(f)]
+        if not files:
+            continue
+        subject = run("git", "log", "-1", "--format=%s", c).strip()
+        pr = pr_of(c, subject, repo)
+        labels = []
+        if pr:
+            labels = [label["name"] for label in (gh_json("api", f"repos/{repo}/pulls/{pr}") or {}).get("labels", [])]
+        skip = "release:skip" in labels or bool(SKIP_TRAILER.search(run("git", "log", "--format=%B", f"{parent}..{c}")))
+        notes.append(f"| `{c[:8]}` | {f'#{pr}' if pr else ''} | {len(files)} | {'yes' if skip else 'no'} |")
+        if not skip:
+            counted += 1
+    return counted
+
+
+def green_ci(sha: str, repo: str) -> tuple[bool, str]:
+    runs = gh_json("api", f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=50")["workflow_runs"]
+    runs = [r for r in runs if r["event"] in CI_EVENTS]
+    if any(r["status"] != "completed" for r in runs):
+        return False, "a ci run is still running"
+    done = sorted(runs, key=lambda r: r["created_at"], reverse=True)
+    if not done:
+        return False, "no ci run"
+    latest = done[0]
+    if latest["conclusion"] != "success":
+        return False, f"ci run {latest['id']} is {latest['conclusion']}"
+    jobs = gh_json("api", f"repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")["jobs"]
+    if not any(j["name"] == "ci-gate" and j["conclusion"] == "success" for j in jobs):
+        return False, f"ci run {latest['id']} has no green ci-gate"
+    return True, str(latest["id"])
+
+
+def review_state(sha: str, tag: str) -> str:
+    text = subprocess.run(["git", "show", f"{sha}:docs/reviews/{tag}.md"], capture_output=True, text=True)
+    if text.returncode != 0:
+        return "missing"
+    return "unfilled" if "TBD" in text.stdout else "filled"
+
+
+def emit(values: dict[str, str], summary: list[str]) -> None:
+    text = "".join(f"{k}={v}\n" for k, v in values.items())
+    sys.stdout.write(text)
+    block = "\n".join(summary) + "\n"
+    sys.stderr.write(block)
+    for env, content in (("GITHUB_OUTPUT", text), ("GITHUB_STEP_SUMMARY", block)):
+        if os.environ.get(env):
+            with open(os.environ[env], "a", encoding="utf-8") as fh:
+                fh.write(content)
+
+
+def plan(repo: str, min_days: int, now: dt.datetime) -> tuple[dict[str, str], list[str]]:
+    summary = ["### Automatic beta plan"]
+    out = {"action": "nothing"}
+
+    def done(action: str, reason: str):
+        out.update(action=action, reason=reason)
+        summary.append(f"- **{action}**: {reason}")
+        return out, summary
+
+    prev = last_tag()
+    if not prev:
+        return done("stop", "no vX.Y.Z[-beta.N|-rc.N] tag")
+    out["prev"] = prev
+    tag = next_tag(prev)
+    if not tag:
+        return done("nothing", f"{prev} is a final release; the next series is a maintainer's call")
+    out["tag"] = tag
+    summary.append(f"- last tag `{prev}`, next `{tag}`")
+    release = subprocess.run(["gh", "release", "view", prev, "--repo", repo, "--json", "publishedAt"],
+                             capture_output=True, text=True)
+    if release.returncode != 0:
+        return done("stop", f"{prev} has no GitHub Release; finish or remove that release by hand")
+    published = dt.datetime.fromisoformat(json.loads(release.stdout)["publishedAt"].replace("Z", "+00:00"))
+    if min_days and now - published < dt.timedelta(days=min_days):
+        return done("nothing", f"{prev} was published {(now - published).days} d ago; the cadence is {min_days} d")
+
+    stress = gh_json("api", f"repos/{repo}/actions/workflows/stress.yml/runs?branch=main&status=success&per_page=20")
+    candidates: list[tuple[str, int]] = []
+    for r in stress["workflow_runs"]:
+        if r["event"] in ("schedule", "workflow_dispatch") and r["head_sha"] not in [c for c, _ in candidates]:
+            candidates.append((r["head_sha"], r["id"]))
+    for sha, stress_id in candidates:
+        if not is_ancestor(prev, sha) or run("git", "rev-parse", f"{prev}^{{commit}}").strip() == sha:
+            continue
+        ok, ci = green_ci(sha, repo)
+        summary.append(f"- `{sha[:8]}`: nested stress run {stress_id}, ci {'run ' + ci if ok else '— ' + ci}")
+        if not ok:
+            continue
+        units: list[str] = ["", "| Commit | PR | User-facing files | Skip |", "|---|---|---|---|"]
+        counted = user_facing_units(prev, sha, repo, units)
+        summary.extend(units + [""])
+        if counted == 0:
+            return done("nothing", f"no user-facing change without a skip marker from {prev} to {sha[:8]}")
+        out.update(sha=sha, ci_run=ci, stress_run=str(stress_id), changes=str(counted))
+        state = review_state(sha, tag)
+        if state != "filled":
+            return done("needs-review", f"{counted} user-facing change(s) at `{sha[:8]}` are green, but "
+                                        f"docs/reviews/{tag}.md is {state} at that commit")
+        return done("release", f"{counted} user-facing change(s), green ci {ci} and nested stress {stress_id} at `{sha[:8]}`")
+    return done("nothing", "no main commit since the last tag has a green ci-gate and a green nested-stress run")
+
+
+def ledger_limitations(sha: str) -> list[str]:
+    text = run("git", "show", f"{sha}:docs/parity-ledger.md")
+    rows = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 3 and re.match(r"^[A-Z]+(-[A-Z0-9]+)+$", cells[0]) and cells[2] != "pass":
+            rows.append(f"- {cells[0]} ({cells[2]}): {cells[1]}")
+    return rows
+
+
+def notes(repo: str, tag: str, sha: str, prev: str) -> str:
+    curated = subprocess.run(["git", "show", f"{sha}:docs/releases/{tag}.md"], capture_output=True, text=True)
+    if curated.returncode == 0:
+        return curated.stdout
+    version = tag.removeprefix("v")
+    deb, arch = version.replace("-", "~", 1), version.replace("-", "", 1)
+    generated = gh_json("api", f"repos/{repo}/releases/generate-notes", "-f", f"tag_name={tag}",
+                        "-f", f"target_commitish={sha}", "-f", f"previous_tag_name={prev}")["body"]
+    limits = ledger_limitations(sha)
+    return "\n".join([
+        f"# Tuna Desktop {version}", "",
+        f"An automatic prerelease of Tuna Desktop from green `main` at `{sha[:12]}`. Package versions: "
+        f"Debian `{deb}`, Arch `{arch}`; `--version` reports `{version}`. This is a beta. It does not claim "
+        f"the [v1 gates](https://github.com/{repo}/blob/{tag}/docs/v1.md) or the "
+        f"[roadmap release gates](https://github.com/{repo}/blob/{tag}/docs/roadmap.md#global-decision-gates). "
+        f"The [visual review](https://github.com/{repo}/blob/{tag}/docs/reviews/{tag}.md) compares the CI proof "
+        f"frames with the GNOME 51 baseline.", "",
+        "## Changes", "", re.sub(r"^## What's Changed\s*", "", generated.strip()), "",
+        "## Known limitations", "",
+        f"Every [parity-ledger](https://github.com/{repo}/blob/{tag}/docs/parity-ledger.md) row that is not "
+        f"exactly `pass` ({len(limits)} rows):", "", *limits, "",
+        "## Supported configurations", "",
+        "- TunaOS Marlin (Arch, x86_64), through the TunaOS package factory.",
+        "- Ubuntu 26.04 amd64: the attached `.deb`, checked by `scripts/check-release-package` and a clean "
+        "`ubuntu:26.04` install (`scripts/check-deb-clean-install`).", ""])
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("command", nargs="?", default="plan", choices=["plan", "notes"])
+    p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "tuna-os/tuna-desktop"))
+    p.add_argument("--min-days", type=int, default=0)
+    p.add_argument("--tag")
+    p.add_argument("--sha")
+    p.add_argument("--prev")
+    a = p.parse_args()
+    if a.command == "notes":
+        if not (a.tag and a.sha and a.prev):
+            p.error("notes needs --tag, --sha and --prev")
+        sys.stdout.write(notes(a.repo, a.tag, a.sha, a.prev))
+        return 0
+    values, summary = plan(a.repo, a.min_days, dt.datetime.now(dt.timezone.utc))
+    emit(values, summary)
+    return 1 if values["action"] == "stop" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

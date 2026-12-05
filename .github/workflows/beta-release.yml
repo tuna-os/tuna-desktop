@@ -1,0 +1,213 @@
+name: beta release
+
+# Cuts the next v1.0.0-beta.N prerelease from green main with no person in
+# the loop, under the owner's standing approval (docs/release.md "Automatic
+# betas"). scripts/tuna-beta-plan decides; every gate is the one a manual
+# beta already had:
+#
+#   plan:    last tag released; a main commit with a green ci-gate AND a
+#            green nested-stress run (ADR 0008); a user-facing change since
+#            the last tag; the filled visual review docs/reviews/<tag>.md at
+#            that commit (scripts/tuna-release refuses a tag without it).
+#            Scheduled runs also keep a 7-day cadence.
+#   build:   scripts/tuna-release from that exact commit with the tag set
+#            locally, scripts/check-release-package and
+#            scripts/check-deb-clean-install on ubuntu:26.04, on a hosted runner.
+#   publish: only then is the tag created (gh release create --target), as a
+#            prerelease with the .deb and the notes. A failed build leaves no
+#            tag behind.
+#
+# No visual review yet: the plan says needs-review and the workflow keeps
+# one open issue that names the candidate commit and its CI runs. Writing
+# the review is the one step automation cannot do.
+#
+# A dry run plans and builds, and publishes nothing. With nothing to
+# release, a dry run rebuilds the last tag to rehearse the build.
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Plan and build only; no tag, no release, no issue'
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: beta-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'tuna-os/tuna-desktop' && vars.TUNA_AUTO_BETA != 'off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: write # the "visual review needed" issue
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      tag: ${{ steps.target.outputs.tag }}
+      sha: ${{ steps.target.outputs.sha }}
+      prev: ${{ steps.plan.outputs.prev }}
+      publish: ${{ steps.target.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        env:
+          MIN_DAYS: ${{ github.event_name == 'schedule' && '7' || '0' }}
+        run: scripts/tuna-beta-plan --min-days "$MIN_DAYS"
+
+      - name: Choose the build target
+        id: target
+        env:
+          ACTION: ${{ steps.plan.outputs.action }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.sha }}
+          PREV: ${{ steps.plan.outputs.prev }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" = release ]; then
+            publish=true; [ "$DRY_RUN" = true ] && publish=false
+            printf 'tag=%s\nsha=%s\npublish=%s\n' "$TAG" "$SHA" "$publish" >> "$GITHUB_OUTPUT"
+          elif [ "$DRY_RUN" = true ] && [ -n "$PREV" ]; then
+            # Rehearsal: rebuild the last tag (it has its visual review).
+            sha="$(git rev-parse "$PREV^{commit}")"
+            printf 'tag=%s\nsha=%s\npublish=false\n' "$PREV" "$sha" >> "$GITHUB_OUTPUT"
+            echo "- dry run: rehearsing the build on \`$PREV\` (\`${sha:0:8}\`)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Ask for the visual review
+        if: steps.plan.outputs.action == 'needs-review' && env.DRY_RUN != 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          SHA: ${{ steps.plan.outputs.sha }}
+          CI_RUN: ${{ steps.plan.outputs.ci_run }}
+          STRESS_RUN: ${{ steps.plan.outputs.stress_run }}
+          CHANGES: ${{ steps.plan.outputs.changes }}
+        run: |
+          set -euo pipefail
+          title="Release $TAG: visual review needed"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          body="$(cat <<EOF
+          \`beta-release.yml\` found $CHANGES user-facing change(s) since the last beta, green at \`$SHA\`:
+          ci run [$CI_RUN]($url/actions/runs/$CI_RUN) (ci-gate) and nested stress run [$STRESS_RUN]($url/actions/runs/$STRESS_RUN).
+
+          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it with no TBD left. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: curated notes in \`docs/releases/$TAG.md\`; otherwise the notes are generated.
+          EOF
+          )"
+          num="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
+            | jq -r --arg t "$title" '[.[]|select(.title==$t)][0].number // empty')"
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.sha != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Set the release tag locally
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            test "$(git rev-parse "$TAG^{commit}")" = "$SHA"
+          else
+            git tag "$TAG" "$SHA"
+          fi
+          test "$(git describe --tags --exact-match --match 'v[0-9]*' HEAD)" = "$TAG"
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      # The journey job's package list (ci.yml): the build and the package
+      # checks need the same distro libraries.
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config jq dbus libglib2.0-bin python3-pil libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
+      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && pkg-config --atleast-version=4.14 gtk4 && pkg-config --atleast-version=1.0 libadwaita-1 && pkg-config --atleast-version=4.4 gweather4
+      # No --allow-dirty: a clean tree at the tag, with its filled review.
+      - run: scripts/tuna-release --out dist
+      - run: scripts/check-release-package dist/*.deb
+      - run: scripts/check-deb-clean-install dist/*.deb ubuntu:26.04
+      - name: Check every binary reports the tag
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for bin in tuna-compositor tuna-session tuna-shell-host tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+            out="$("target/release/$bin" --version)"
+            echo "$out"
+            case "$out" in *"${TAG#v}"*) ;; *) echo "::error::$bin reports '$out', not ${TAG#v}"; exit 1 ;; esac
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: beta-release-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the tag and the prerelease
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      PREV: ${{ needs.plan.outputs.prev }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: beta-release-deb
+          path: dist
+      - name: Create the prerelease
+        run: |
+          set -euo pipefail
+          # main must not have moved away from the plan's commit history.
+          gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status | grep -Eqx 'ahead|identical'
+          scripts/tuna-beta-plan notes --tag "$TAG" --sha "$SHA" --prev "$PREV" > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease \
+            --title "Tuna Desktop ${TAG#v}" --notes-file notes.md dist/*.deb
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '"- released: \(.url)"' >> "$GITHUB_STEP_SUMMARY"
+          # The review issue for this tag is done.
+          title="Release $TAG: visual review needed"
+          for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
+                       | jq -r --arg t "$title" '.[]|select(.title==$t)|.number'); do
+            gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          done
