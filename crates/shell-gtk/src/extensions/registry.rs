@@ -1,0 +1,544 @@
+//! The extension lifecycle, free of GTK and processes: which extensions
+//! should run, what happens when one fails, and which tray items are
+//! superseded right now. The host ([`super::Host`]) performs the
+//! [`Action`]s and reports back.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use tuna_extension::broker::Fault;
+use tuna_extension::discovery::{Found, Installed, Origin};
+use tuna_extension::supervisor::{Decision, RestartBudget};
+use tuna_extension::tray::SupersedeRule;
+use tuna_extension::Capability;
+
+/// Where one extension is in its life this session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// Not enabled (or user extensions are turned off).
+    Off,
+    /// Launched, waiting for hello.
+    Starting,
+    /// Welcomed.
+    Running,
+    /// Failed; restarting after the backoff.
+    Restarting,
+    /// The restart budget is spent: off until the next login or a
+    /// manual restart.
+    Failed(String),
+}
+
+impl State {
+    pub fn name(&self) -> &'static str {
+        match self {
+            State::Off => "off",
+            State::Starting => "starting",
+            State::Running => "running",
+            State::Restarting => "restarting",
+            State::Failed(_) => "failed",
+        }
+    }
+
+    fn live(&self) -> bool {
+        matches!(self, State::Starting | State::Running)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub installed: Installed,
+    pub enabled: bool,
+    pub state: State,
+    /// Bumped on every launch: messages from an older connection are
+    /// ignored.
+    pub generation: u64,
+    pub budget: RestartBudget,
+    /// The last failure, kept for the Extensions window.
+    pub last_error: Option<String>,
+}
+
+/// Something the host must do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Launch {
+        id: String,
+        generation: u64,
+    },
+    /// Close the connection and end the process.
+    Stop {
+        id: String,
+        generation: u64,
+    },
+    RestartAfter {
+        id: String,
+        generation: u64,
+        delay: Duration,
+    },
+    /// Tell the user (a crash that turned an extension off).
+    Notice {
+        title: String,
+        body: String,
+    },
+    /// The tray's superseding rules changed.
+    TrayRules(Vec<SupersedeRule>),
+}
+
+/// The user's settings (`org.tuna.shell.extensions`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub enabled: BTreeSet<String>,
+    pub disable_user_extensions: bool,
+    pub revoked: BTreeMap<String, BTreeSet<Capability>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Registry {
+    entries: BTreeMap<String, Entry>,
+    settings: Settings,
+    problems: Vec<(std::path::PathBuf, String)>,
+    tray_rules: Vec<SupersedeRule>,
+}
+
+impl Registry {
+    pub fn entries(&self) -> &BTreeMap<String, Entry> {
+        &self.entries
+    }
+
+    pub fn entry(&self, id: &str) -> Option<&Entry> {
+        self.entries.get(id)
+    }
+
+    pub fn problems(&self) -> &[(std::path::PathBuf, String)] {
+        &self.problems
+    }
+
+    pub fn revoked(&self, id: &str) -> BTreeSet<Capability> {
+        self.settings.revoked.get(id).cloned().unwrap_or_default()
+    }
+
+    fn wanted(&self, e: &Entry) -> bool {
+        e.enabled
+            && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
+            && !matches!(e.state, State::Failed(_))
+    }
+
+    /// Apply a fresh scan and the user's settings.
+    pub fn reconcile(&mut self, found: Found, settings: Settings) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let old_revoked = std::mem::replace(&mut self.settings, settings).revoked;
+        self.problems = found.problems;
+        // Extensions that vanished from disk stop.
+        let gone: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|id| !found.extensions.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in gone {
+            if let Some(e) = self.entries.remove(&id) {
+                if e.state.live() {
+                    actions.push(Action::Stop {
+                        id,
+                        generation: e.generation,
+                    });
+                }
+            }
+        }
+        for (id, installed) in found.extensions {
+            let enabled = self.settings.enabled.contains(&id);
+            let entry = self.entries.entry(id.clone()).or_insert_with(|| Entry {
+                installed: installed.clone(),
+                enabled,
+                state: State::Off,
+                generation: 0,
+                budget: RestartBudget::new(),
+                last_error: None,
+            });
+            let changed_binary = entry.installed != installed;
+            entry.installed = installed;
+            entry.enabled = enabled;
+            let revoked_changed = old_revoked.get(&id) != self.settings.revoked.get(&id);
+            let live = entry.state.live();
+            let generation = entry.generation;
+            let wanted = self.wanted(&self.entries[&id]);
+            if live && (!wanted || changed_binary || revoked_changed) {
+                // Off, or relaunch with the new manifest or grant.
+                actions.push(Action::Stop {
+                    id: id.clone(),
+                    generation,
+                });
+                self.set_state(&id, State::Off);
+            }
+            let entry = &self.entries[&id];
+            if wanted && matches!(entry.state, State::Off) {
+                actions.extend(self.launch(&id));
+            } else if !wanted && matches!(entry.state, State::Restarting) {
+                self.set_state(&id, State::Off);
+            }
+        }
+        actions.extend(self.tray_changed());
+        actions
+    }
+
+    fn set_state(&mut self, id: &str, state: State) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.state = state;
+        }
+    }
+
+    fn launch(&mut self, id: &str) -> Vec<Action> {
+        let Some(e) = self.entries.get_mut(id) else {
+            return Vec::new();
+        };
+        e.generation += 1;
+        e.state = State::Starting;
+        vec![Action::Launch {
+            id: id.to_owned(),
+            generation: e.generation,
+        }]
+    }
+
+    fn current(&self, id: &str, generation: u64) -> bool {
+        self.entries
+            .get(id)
+            .is_some_and(|e| e.generation == generation)
+    }
+
+    /// The extension said hello and was welcomed.
+    pub fn welcomed(&mut self, id: &str, generation: u64) -> Vec<Action> {
+        if !self.current(id, generation) {
+            return Vec::new();
+        }
+        self.set_state(id, State::Running);
+        self.tray_changed()
+    }
+
+    /// The connection `generation` failed (crash, hang, violation).
+    pub fn failed(
+        &mut self,
+        id: &str,
+        generation: u64,
+        fault: &Fault,
+        now: Instant,
+    ) -> Vec<Action> {
+        if !self.current(id, generation) {
+            return Vec::new();
+        }
+        let Some(e) = self.entries.get_mut(id) else {
+            return Vec::new();
+        };
+        if !e.state.live() {
+            return Vec::new();
+        }
+        let reason = fault.to_string();
+        e.last_error = Some(reason.clone());
+        let name = e.installed.manifest.name.clone();
+        let mut actions = vec![Action::Stop {
+            id: id.to_owned(),
+            generation,
+        }];
+        match e.budget.failed(now) {
+            Decision::RestartAfter(delay) => {
+                e.state = State::Restarting;
+                actions.push(Action::RestartAfter {
+                    id: id.to_owned(),
+                    generation,
+                    delay,
+                });
+            }
+            Decision::Disable => {
+                e.state = State::Failed(reason.clone());
+                actions.push(Action::Notice {
+                    title: format!("“{name}” was turned off"),
+                    body: format!(
+                        "The extension {reason} and kept failing. It stays off until you \
+                         log in again or restart it in Extensions."
+                    ),
+                });
+            }
+        }
+        actions.extend(self.tray_changed());
+        actions
+    }
+
+    /// A backoff elapsed.
+    pub fn restart_due(&mut self, id: &str, generation: u64) -> Vec<Action> {
+        let due = self
+            .entries
+            .get(id)
+            .is_some_and(|e| e.generation == generation && matches!(e.state, State::Restarting));
+        if !due {
+            return Vec::new();
+        }
+        self.set_state(id, State::Off);
+        if self.entries.get(id).is_some_and(|e| self.wanted(e)) {
+            self.launch(id)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// "Restart" in the Extensions window: a fresh budget.
+    pub fn manual_restart(&mut self, id: &str) -> Vec<Action> {
+        let Some(e) = self.entries.get_mut(id) else {
+            return Vec::new();
+        };
+        e.budget.reset();
+        e.last_error = None;
+        let mut actions = Vec::new();
+        if e.state.live() {
+            actions.push(Action::Stop {
+                id: id.to_owned(),
+                generation: e.generation,
+            });
+        }
+        e.state = State::Off;
+        if self.entries.get(id).is_some_and(|e| self.wanted(e)) {
+            actions.extend(self.launch(id));
+        }
+        actions.extend(self.tray_changed());
+        actions
+    }
+
+    /// Rules of running extensions that hold `supersede-tray-items`.
+    pub fn active_tray_rules(&self) -> Vec<SupersedeRule> {
+        self.entries
+            .values()
+            .filter(|e| e.state == State::Running)
+            .filter(|e| {
+                e.installed
+                    .manifest
+                    .capabilities
+                    .contains(&Capability::SupersedeTrayItems)
+                    && !self
+                        .settings
+                        .revoked
+                        .get(&e.installed.manifest.id)
+                        .is_some_and(|r| r.contains(&Capability::SupersedeTrayItems))
+            })
+            .flat_map(|e| e.installed.manifest.supersedes_tray_items.iter().cloned())
+            .collect()
+    }
+
+    fn tray_changed(&mut self) -> Vec<Action> {
+        let rules = self.active_tray_rules();
+        if rules == self.tray_rules {
+            return Vec::new();
+        }
+        self.tray_rules = rules.clone();
+        vec![Action::TrayRules(rules)]
+    }
+}
+
+/// GNOME's `enabled-extensions` carried over once: an installed
+/// extension that replaces GNOME extensions (`gnome-uuid`) is enabled
+/// exactly when the user had one of them enabled; the rest keep their
+/// current state.
+pub fn migrate_enabled(
+    current: &BTreeSet<String>,
+    found: &Found,
+    gnome: &[String],
+) -> BTreeSet<String> {
+    let mut enabled = current.clone();
+    for (id, e) in &found.extensions {
+        if e.manifest.gnome_uuids.is_empty() {
+            continue;
+        }
+        if e.manifest.gnome_uuids.iter().any(|u| gnome.contains(u)) {
+            enabled.insert(id.clone());
+        } else {
+            enabled.remove(id);
+        }
+    }
+    enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use tuna_extension::Manifest;
+
+    fn installed(id: &str, extra: &str, origin: Origin) -> Installed {
+        let text =
+            format!("id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\n{extra}");
+        let path = PathBuf::from(format!("/x/{id}.toml"));
+        Installed {
+            manifest: Manifest::parse(&text, Path::new(&path), true).unwrap(),
+            path,
+            origin,
+        }
+    }
+
+    const TAILSCALE: &str = "capabilities = [\"supersede-tray-items\"]\ngnome-uuid = [\"ts@qs\"]\n[[supersedes-tray-item]]\nid = \"tailscale\"\nprocess = \"tailscale\"\n";
+
+    fn found(list: Vec<Installed>) -> Found {
+        Found {
+            extensions: list
+                .into_iter()
+                .map(|i| (i.manifest.id.clone(), i))
+                .collect(),
+            problems: Vec::new(),
+        }
+    }
+
+    fn enabled(ids: &[&str]) -> Settings {
+        Settings {
+            enabled: ids.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn ts() -> Found {
+        found(vec![installed(
+            "org.t.Tailscale",
+            TAILSCALE,
+            Origin::System,
+        )])
+    }
+
+    fn launched(actions: &[Action]) -> Option<u64> {
+        actions.iter().find_map(|a| match a {
+            Action::Launch { generation, .. } => Some(*generation),
+            _ => None,
+        })
+    }
+
+    fn rules(actions: &[Action]) -> Option<usize> {
+        actions.iter().find_map(|a| match a {
+            Action::TrayRules(r) => Some(r.len()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn enabling_launches_and_disabling_stops() {
+        let mut r = Registry::default();
+        assert!(r.reconcile(ts(), Settings::default()).is_empty());
+        let a = r.reconcile(ts(), enabled(&["org.t.Tailscale"]));
+        let generation = launched(&a).unwrap();
+        r.welcomed("org.t.Tailscale", generation);
+        let a = r.reconcile(ts(), Settings::default());
+        assert!(a.contains(&Action::Stop {
+            id: "org.t.Tailscale".into(),
+            generation
+        }));
+        assert_eq!(r.entry("org.t.Tailscale").unwrap().state, State::Off);
+    }
+
+    /// The owner's requirement: the Tailscale extension hides the
+    /// `tailscale systray` item while it runs, and the item comes back
+    /// when it is disabled or crashes.
+    #[test]
+    fn tray_rules_follow_running_hide_disable_and_crash() {
+        let mut r = Registry::default();
+        let a = r.reconcile(ts(), enabled(&["org.t.Tailscale"]));
+        assert_eq!(rules(&a), None, "not superseding before hello");
+        let generation = launched(&a).unwrap();
+        // Hide: welcomed.
+        assert_eq!(rules(&r.welcomed("org.t.Tailscale", generation)), Some(1));
+        // Restore: disabled.
+        assert_eq!(rules(&r.reconcile(ts(), Settings::default())), Some(0));
+        // Crash: rules go at once, come back after the restart's hello.
+        let a = r.reconcile(ts(), enabled(&["org.t.Tailscale"]));
+        let generation = launched(&a).unwrap();
+        r.welcomed("org.t.Tailscale", generation);
+        let a = r.failed(
+            "org.t.Tailscale",
+            generation,
+            &Fault::Exited("signal 11".into()),
+            Instant::now(),
+        );
+        assert_eq!(rules(&a), Some(0));
+        let next = launched(&r.restart_due("org.t.Tailscale", generation)).unwrap();
+        assert_eq!(rules(&r.welcomed("org.t.Tailscale", next)), Some(1));
+    }
+
+    #[test]
+    fn revoking_supersede_restores_the_tray_item() {
+        let mut r = Registry::default();
+        let generation = launched(&r.reconcile(ts(), enabled(&["org.t.Tailscale"]))).unwrap();
+        r.welcomed("org.t.Tailscale", generation);
+        let mut s = enabled(&["org.t.Tailscale"]);
+        s.revoked.insert(
+            "org.t.Tailscale".into(),
+            [Capability::SupersedeTrayItems].into(),
+        );
+        let a = r.reconcile(ts(), s);
+        assert_eq!(rules(&a), Some(0));
+        assert!(launched(&a).is_some(), "relaunched with the reduced grant");
+    }
+
+    #[test]
+    fn crash_loop_turns_off_with_a_notice_until_manual_restart() {
+        let mut r = Registry::default();
+        let mut generation = launched(&r.reconcile(ts(), enabled(&["org.t.Tailscale"]))).unwrap();
+        let now = Instant::now();
+        for _ in 0..3 {
+            let a = r.failed("org.t.Tailscale", generation, &Fault::MissedHeartbeat, now);
+            assert!(a.iter().any(|a| matches!(a, Action::RestartAfter { .. })));
+            generation = launched(&r.restart_due("org.t.Tailscale", generation)).unwrap();
+        }
+        let a = r.failed("org.t.Tailscale", generation, &Fault::MissedHeartbeat, now);
+        assert!(a.iter().any(|a| matches!(a, Action::Notice { .. })));
+        assert!(matches!(
+            r.entry("org.t.Tailscale").unwrap().state,
+            State::Failed(_)
+        ));
+        // Settings churn does not resurrect it this session.
+        assert!(launched(&r.reconcile(ts(), enabled(&["org.t.Tailscale"]))).is_none());
+        assert!(launched(&r.manual_restart("org.t.Tailscale")).is_some());
+    }
+
+    #[test]
+    fn stale_generations_are_ignored() {
+        let mut r = Registry::default();
+        let first = launched(&r.reconcile(ts(), enabled(&["org.t.Tailscale"]))).unwrap();
+        let second = launched(&r.manual_restart("org.t.Tailscale")).unwrap();
+        assert!(r.welcomed("org.t.Tailscale", first).is_empty());
+        assert!(r
+            .failed(
+                "org.t.Tailscale",
+                first,
+                &Fault::MissedHeartbeat,
+                Instant::now()
+            )
+            .is_empty());
+        assert_eq!(rules(&r.welcomed("org.t.Tailscale", second)), Some(1));
+    }
+
+    #[test]
+    fn user_extensions_can_be_turned_off_wholesale() {
+        let mut r = Registry::default();
+        let f = || found(vec![installed("org.u.Mine", "", Origin::User)]);
+        let mut s = enabled(&["org.u.Mine"]);
+        s.disable_user_extensions = true;
+        assert!(launched(&r.reconcile(f(), s)).is_none());
+        assert!(launched(&r.reconcile(f(), enabled(&["org.u.Mine"]))).is_some());
+    }
+
+    #[test]
+    fn gnome_enabled_list_migrates() {
+        let f = found(vec![
+            installed(
+                "org.t.Tailscale",
+                "gnome-uuid = [\"ts@qs\"]\n",
+                Origin::System,
+            ),
+            installed(
+                "org.t.Gsconnect",
+                "gnome-uuid = [\"gsconnect@andyholmes.github.io\"]\n",
+                Origin::System,
+            ),
+            installed("org.t.New", "", Origin::System),
+        ]);
+        let current: BTreeSet<String> = ["org.t.Gsconnect".into(), "org.t.New".into()].into();
+        let out = migrate_enabled(&current, &f, &["ts@qs".into()]);
+        assert!(out.contains("org.t.Tailscale"), "enabled in GNOME");
+        assert!(!out.contains("org.t.Gsconnect"), "disabled in GNOME");
+        assert!(
+            out.contains("org.t.New"),
+            "no GNOME counterpart keeps its state"
+        );
+    }
+}
