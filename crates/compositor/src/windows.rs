@@ -8479,17 +8479,23 @@ impl WindowManager {
     }
 
     /// Track Super/Shift hold state for workspace keybindings. The
-    /// modifier events themselves still forward to clients. Every
-    /// transition is logged: a press the harness never sent (or a
-    /// release it never delivered) shows up here first.
+    /// modifier events themselves still forward to clients. Under
+    /// `TUNA_MODIFIER_TRACE` every transition is logged once: a press
+    /// the harness never sent (or a release it never delivered) shows
+    /// up here first. An event reaches this twice (`note_modifiers`
+    /// runs before `on_input`), so only a change of state is a line.
     fn track_workspace_modifiers(&mut self, keycode: u32, pressed: bool) {
-        if keycode == SUPER_LEFT_KEYCODE || keycode == SUPER_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier super keycode={keycode} pressed={pressed}");
-            self.super_held = pressed;
+        let (name, held) = if keycode == SUPER_LEFT_KEYCODE || keycode == SUPER_RIGHT_KEYCODE {
+            ("super", &mut self.super_held)
         } else if keycode == SHIFT_LEFT_KEYCODE || keycode == SHIFT_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier shift keycode={keycode} pressed={pressed}");
-            self.shift_held = pressed;
+            ("shift", &mut self.shift_held)
+        } else {
+            return;
+        };
+        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
+            eprintln!("{line}");
         }
+        *held = pressed;
     }
 
     /// Focus the topmost window on `workspace`, or unfocus when empty.
@@ -8684,6 +8690,26 @@ pub enum ManagerInput {
 /// normalizes back to evdev in [`translate_input`] so every table in
 /// this file stays in evdev keycodes on all backends.
 pub const XKB_X11_OFFSET: u32 = 8;
+
+/// Per-keypress modifier tracing is a proof aid, not a session log line:
+/// stderr reaches the journal at warning priority through
+/// gdm-wayland-session, where himachal's journal had every Super and
+/// Shift press and release twice. Proofs that count Super releases set `TUNA_MODIFIER_TRACE`.
+static MODIFIER_TRACE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TUNA_MODIFIER_TRACE").is_some());
+
+/// The trace line for a Super/Shift event, when tracing is on and the
+/// event changes the held state.
+fn modifier_trace_line(
+    enabled: bool,
+    name: &str,
+    keycode: u32,
+    held: bool,
+    pressed: bool,
+) -> Option<String> {
+    (enabled && held != pressed)
+        .then(|| format!("tuna-compositor: modifier {name} keycode={keycode} pressed={pressed}"))
+}
 
 /// Overview trigger keycodes (evdev, 002 R1).
 pub const SUPER_LEFT_KEYCODE: u32 = 125;
@@ -10592,6 +10618,25 @@ fn reaches_panel(panel: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modifier_trace_is_opt_in_and_one_line_per_transition() {
+        // Off by default: no per-keypress line reaches the journal.
+        assert_eq!(modifier_trace_line(false, "super", 125, false, true), None);
+        // On: a press and a release are one line each; the second
+        // sighting of the same event (note_modifiers, then on_input) is
+        // not a transition.
+        assert_eq!(
+            modifier_trace_line(true, "super", 125, false, true).as_deref(),
+            Some("tuna-compositor: modifier super keycode=125 pressed=true")
+        );
+        assert_eq!(modifier_trace_line(true, "super", 125, true, true), None);
+        assert_eq!(
+            modifier_trace_line(true, "shift", 42, true, false).as_deref(),
+            Some("tuna-compositor: modifier shift keycode=42 pressed=false")
+        );
+        assert_eq!(modifier_trace_line(true, "shift", 42, false, false), None);
+    }
+
     use super::*;
 
     #[test]
