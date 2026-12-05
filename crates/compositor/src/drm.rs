@@ -569,8 +569,8 @@ pub struct DrmBackend {
     corner_pressure: crate::corner_pressure::CornerPressure,
     hot_corner_active: bool,
     relative_motion_events: u64,
-    ctrl: bool,
-    alt: bool,
+    /// Ctrl+Alt+F<n> VT switching (Mutter's `switch-to-session-<n>`).
+    vt_chord: VtChord,
     /// libinput devices, for GNOME's touchpad and mouse settings (#60).
     devices: Vec<smithay::reexports::input::Device>,
     /// Mutter's seat touch-mode and the last pointing device, for the
@@ -662,6 +662,84 @@ pub fn vt_for_key(keycode: u32) -> Option<i32> {
         KEY_F11 => Some(11),
         KEY_F12 => Some(12),
         _ => None,
+    }
+}
+
+/// What the backend does with one key for Ctrl+Alt+F<n> VT switching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VtKey {
+    /// The chord: switch to this VT and deliver the key to nobody.
+    Switch(i32),
+    /// The release of a function key whose press switched VT.
+    Swallow,
+    /// Not the chord: the key goes on to the seat.
+    Forward,
+}
+
+/// Ctrl+Alt+F1..F12, Mutter 51's non-maskable `switch-to-session-<n>`
+/// bindings: it works locked, in the overview and under a client's
+/// shortcut inhibitor. It tracks each physical Ctrl and Alt key, so
+/// releasing one of two held Ctrl keys keeps the chord armed, and it
+/// swallows the release of a function key whose press switched VT, as a
+/// Mutter binding consumes its release; the focused client never gets an
+/// unpaired release.
+#[derive(Debug, Default)]
+pub struct VtChord {
+    /// Bit 0 left, bit 1 right.
+    ctrl: u8,
+    alt: u8,
+    /// Function keys pressed as a chord whose release is still due.
+    switched: Vec<u32>,
+}
+
+impl VtChord {
+    /// One evdev key event.
+    pub fn key(&mut self, code: u32, pressed: bool) -> VtKey {
+        let set = |mask: &mut u8, bit: u8| {
+            if pressed {
+                *mask |= bit;
+            } else {
+                *mask &= !bit;
+            }
+        };
+        match code {
+            KEY_LEFTCTRL => set(&mut self.ctrl, 1),
+            KEY_RIGHTCTRL => set(&mut self.ctrl, 2),
+            KEY_LEFTALT => set(&mut self.alt, 1),
+            KEY_RIGHTALT => set(&mut self.alt, 2),
+            _ => {}
+        }
+        if pressed {
+            if self.ctrl != 0 && self.alt != 0 {
+                if let Some(vt) = vt_for_key(code) {
+                    if !self.switched.contains(&code) {
+                        self.switched.push(code);
+                    }
+                    return VtKey::Switch(vt);
+                }
+            }
+            // A plain press of a key whose chord release never came: its
+            // own release belongs to the client again.
+            self.switched.retain(|&k| k != code);
+            return VtKey::Forward;
+        }
+        match self.switched.iter().position(|&k| k == code) {
+            Some(i) => {
+                self.switched.swap_remove(i);
+                VtKey::Swallow
+            }
+            None => VtKey::Forward,
+        }
+    }
+
+    /// The session paused: Ctrl and Alt are released on the other VT,
+    /// out of our sight, and a resumed device reports no key held when it
+    /// came back, so no modifier stays armed for the next F-key. A
+    /// switching key's release is still swallowed: libinput reports it as
+    /// the revoked device goes away, before or after the pause.
+    pub fn session_paused(&mut self) {
+        self.ctrl = 0;
+        self.alt = 0;
     }
 }
 
@@ -900,8 +978,7 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
-            ctrl: false,
-            alt: false,
+            vt_chord: VtChord::default(),
             devices: Vec::new(),
             touch_mode: Default::default(),
             input_settings: Default::default(),
@@ -1668,6 +1745,8 @@ impl DrmBackend {
             SessionEvent::PauseSession => {
                 eprintln!("tuna-compositor: drm: session paused");
                 self.active = false;
+                // Ctrl and Alt go up on the other VT, out of our sight.
+                self.vt_chord.session_paused();
                 self.libinput.suspend();
                 self.drm.pause();
                 // Another VT owns the screen now.
@@ -2035,18 +2114,16 @@ impl DrmBackend {
             InputEvent::Keyboard { event } => {
                 let code = u32::from(event.key_code()).saturating_sub(XKB_OFFSET);
                 let pressed = event.state() == KeyState::Pressed;
-                match code {
-                    KEY_LEFTCTRL | KEY_RIGHTCTRL => self.ctrl = pressed,
-                    KEY_LEFTALT | KEY_RIGHTALT => self.alt = pressed,
-                    _ => {}
-                }
-                if pressed && self.ctrl && self.alt {
-                    if let Some(vt) = vt_for_key(code) {
+                match self.vt_chord.key(code, pressed) {
+                    VtKey::Switch(vt) => {
+                        eprintln!("tuna-compositor: drm: switching to VT {vt}");
                         if let Err(e) = self.session.change_vt(vt) {
                             eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
                         }
                         return Vec::new();
                     }
+                    VtKey::Swallow => return Vec::new(),
+                    VtKey::Forward => {}
                 }
                 crate::windows::translate_input::<LibinputInputBackend>(
                     InputEvent::Keyboard { event },
@@ -2427,6 +2504,96 @@ mod tests {
         assert_eq!(vt_for_key(KEY_F11), Some(11));
         assert_eq!(vt_for_key(KEY_F12), Some(12));
         assert_eq!(vt_for_key(30), None);
+    }
+
+    const KEY_F2: u32 = KEY_F1 + 1;
+    const KEY_F3: u32 = KEY_F1 + 2;
+
+    #[test]
+    fn ctrl_alt_function_key_switches_and_swallows_its_release() {
+        let mut chord = VtChord::default();
+        assert_eq!(chord.key(KEY_LEFTCTRL, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_LEFTALT, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+        // The client saw no press, so it gets no release either.
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Swallow);
+        assert_eq!(chord.key(KEY_LEFTALT, false), VtKey::Forward);
+        assert_eq!(chord.key(KEY_LEFTCTRL, false), VtKey::Forward);
+        // A plain F3 afterwards is the client's, press and release.
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Forward);
+    }
+
+    #[test]
+    fn the_chord_needs_both_ctrl_and_alt() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_RIGHTCTRL, true);
+        assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F2, false), VtKey::Forward);
+        chord.key(KEY_RIGHTCTRL, false);
+        chord.key(KEY_RIGHTALT, true);
+        assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+        chord.key(KEY_RIGHTCTRL, true);
+        // Right-hand modifiers count as GNOME's <Primary><Alt>.
+        assert_eq!(chord.key(KEY_F12, true), VtKey::Switch(12));
+        // Not a function key: no VT, the key goes on.
+        assert_eq!(chord.key(30, true), VtKey::Forward);
+    }
+
+    #[test]
+    fn releasing_one_of_two_ctrl_keys_keeps_the_chord() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_LEFTCTRL, true);
+        chord.key(KEY_RIGHTCTRL, true);
+        chord.key(KEY_LEFTALT, true);
+        chord.key(KEY_LEFTCTRL, false);
+        assert_eq!(chord.key(KEY_F1, true), VtKey::Switch(1));
+    }
+
+    #[test]
+    fn a_pause_drops_the_modifiers_released_on_the_other_vt() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_LEFTCTRL, true);
+        chord.key(KEY_LEFTALT, true);
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+        // logind pauses us; Ctrl and Alt go up on VT 3.
+        chord.session_paused();
+        // Back on our VT: a plain F-key is not the chord.
+        assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F2, false), VtKey::Forward);
+        // libinput's late release of the switching key is still swallowed.
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Swallow);
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Forward);
+    }
+
+    #[test]
+    fn a_fresh_press_reclaims_a_switching_key_whose_release_was_lost() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_LEFTCTRL, true);
+        chord.key(KEY_LEFTALT, true);
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+        chord.session_paused();
+        // The release never came (the device went away first). The next
+        // plain F3 and its release are the client's, never half-swallowed.
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Forward);
+    }
+
+    #[test]
+    fn repeated_round_trips_never_latch_the_chord() {
+        let mut chord = VtChord::default();
+        for _ in 0..5 {
+            chord.key(KEY_LEFTCTRL, true);
+            chord.key(KEY_LEFTALT, true);
+            assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+            chord.session_paused();
+            // Back again: libinput's suspend releases arrive late.
+            assert_eq!(chord.key(KEY_F3, false), VtKey::Swallow);
+            chord.key(KEY_LEFTALT, false);
+            chord.key(KEY_LEFTCTRL, false);
+            assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+            assert_eq!(chord.key(KEY_F2, false), VtKey::Forward);
+        }
     }
 
     #[test]
