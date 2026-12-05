@@ -1331,6 +1331,10 @@ sleep 1.5
 CSTATE="$ARTIFACTS/compositor-state.json"
 TUNA_COMPOSITOR_STATE="$CSTATE"
 export TUNA_COMPOSITOR_STATE
+# Super/Shift transitions are traced only on request (they are per
+# keypress); G-INPUT-SOURCE-MRU counts the Super releases.
+TUNA_MODIFIER_TRACE=1
+export TUNA_MODIFIER_TRACE
 # The marker exists only during the unlocked media sequence, not lock proofs.
 TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
@@ -7102,6 +7106,10 @@ for mru_expected in "English (US)" "German"; do
         fail G-INPUT-SOURCE-MRU "the compositor never saw Super released"
     cstate ".keyboard.layout == \"$mru_expected\"" "late-grab tap to $mru_expected" ||
         fail G-INPUT-SOURCE-MRU "a tap released before the switcher held the keyboard did not pick $mru_expected"
+    # One release, one trace line: the compositor sees each key event in
+    # note_modifiers and again in on_input, and once logged both (himachal).
+    [ "$(grep -c 'modifier super keycode=[0-9]* pressed=false' "$LOG")" -eq "$((mru_releases + 1))" ] ||
+        fail G-INPUT-SOURCE-MRU "one Super release was traced $(($(grep -c 'modifier super keycode=[0-9]* pressed=false' "$LOG") - mru_releases)) times"
 done
 # Held: the popup lists the sources most recent first; a second press
 # steps to the third, releasing Super picks it.

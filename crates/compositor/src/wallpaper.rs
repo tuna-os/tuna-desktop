@@ -273,6 +273,8 @@ pub struct Wallpaper {
     card_pending: Vec<PendingCard>,
     /// The lock screen's blurred, dimmed copy, by URI and output size.
     locked: Vec<(String, Size<i32, Logical>, MemoryRenderBuffer)>,
+    /// Lock-screen blurs running on worker threads (see [`LockBlurs`]).
+    lock_blurs: LockBlurs,
     /// What each output size last showed, with the picture it is fading
     /// out of (GNOME's background crossfade).
     shown: Vec<Shown<MemoryRenderBuffer>>,
@@ -285,6 +287,94 @@ pub struct Wallpaper {
     fades: FadeStats,
     /// The picture the last desktop refresh asked for (see [`Shown`]).
     picture: String,
+}
+
+/// The lock screen's blur (`tuna_wallpaper::blur_dim_argb`, a CPU box
+/// blur of the whole output) off the event loop. Run inline it held the
+/// loop for 100-200 ms the first time a lock showed a picture: on
+/// himachal (1920x1200) Super+L's key release reached the compositor
+/// 195 ms late ("event processing lagging behind by 195ms") right after
+/// the lock picture decoded. Until the blur is ready the lock clears to
+/// the dimmed primary colour, as it already does while the picture is
+/// decoding. GNOME blurs on the GPU and never stalls its frame clock.
+#[derive(Debug, Default)]
+struct LockBlurs {
+    jobs: Vec<LockBlurJob>,
+}
+
+#[derive(Debug)]
+struct LockBlurJob {
+    uri: String,
+    size: Size<i32, Logical>,
+    result: std::sync::mpsc::Receiver<Option<Vec<u8>>>,
+}
+
+impl LockBlurs {
+    /// The blurred copy of `full` once its worker has finished, else
+    /// `None` after starting (or while waiting for) that worker. Never
+    /// runs `blur` on the calling thread and never waits for it.
+    fn poll<F>(
+        &mut self,
+        uri: &str,
+        size: Size<i32, Logical>,
+        full: Option<std::sync::Arc<[u8]>>,
+        wake: &crate::wake::Wake,
+        blur: F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnOnce(std::sync::Arc<[u8]>, Size<i32, Logical>) -> Option<Vec<u8>> + Send + 'static,
+    {
+        if let Some(index) = self
+            .jobs
+            .iter()
+            .position(|job| job.uri == uri && job.size == size)
+        {
+            return match self.jobs[index].result.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Ok(pixels) => {
+                    self.jobs.remove(index);
+                    pixels
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.jobs.remove(index);
+                    None
+                }
+            };
+        }
+        let full = full?;
+        self.forget_finished();
+        // Bounded like the decodes: each job holds a full-output copy.
+        if self.jobs.len() >= MAX_WALLPAPER_SLOTS {
+            return None;
+        }
+        let (send, result) = std::sync::mpsc::channel();
+        let completion = wake.completion();
+        let spawned = std::thread::Builder::new()
+            .name("tuna-lock-blur".into())
+            .spawn(move || {
+                let _completion = completion;
+                let result_sender = send;
+                let _ = result_sender.send(blur(full, size));
+            });
+        if spawned.is_ok() {
+            self.jobs.push(LockBlurJob {
+                uri: uri.to_owned(),
+                size,
+                result,
+            });
+        }
+        None
+    }
+
+    /// Drop jobs whose result nobody will collect (a layout change).
+    fn forget_finished(&mut self) {
+        self.jobs.retain(|job| {
+            !matches!(
+                job.result.try_recv(),
+                Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected)
+            )
+        });
+    }
 }
 
 /// The picture one output size shows, and the one it replaced while
@@ -818,6 +908,7 @@ impl Wallpaper {
     pub fn monitors_changed(&mut self) {
         self.loaded.clear();
         self.locked.clear();
+        self.lock_blurs.forget_finished();
         self.animation_samples.clear();
         if let Ok(mut placed) = self.image_cache.placed.lock() {
             placed.clear();
@@ -1279,14 +1370,18 @@ impl Wallpaper {
                 .loaded
                 .iter()
                 .find(|l| l.uri == uri && l.size == Some(output))
-                .and_then(|l| l.pixels.as_deref())?;
-            let pixels = tuna_wallpaper::blur_dim_argb(
-                full,
-                w as u32,
-                h as u32,
-                tuna_wallpaper::LOCK_BLUR_SIGMA,
-                tuna_wallpaper::LOCK_BRIGHTNESS,
-            )?;
+                .and_then(|l| l.pixels.clone());
+            let pixels = self
+                .lock_blurs
+                .poll(&uri, output, full, &self.wake, |full, size| {
+                    tuna_wallpaper::blur_dim_argb(
+                        &full,
+                        size.w as u32,
+                        size.h as u32,
+                        tuna_wallpaper::LOCK_BLUR_SIGMA,
+                        tuna_wallpaper::LOCK_BRIGHTNESS,
+                    )
+                })?;
             if self.locked.len() >= MAX_CARDS {
                 self.locked.remove(0);
             }
@@ -2466,6 +2561,7 @@ mod tests {
     }
     use super::*;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     /// `XDG_RUNTIME_DIR` is process-global: every test that points it
     /// at a temp dir holds this lock and restores the prior value, so
@@ -2493,6 +2589,90 @@ mod tests {
                 None => std::env::remove_var("XDG_RUNTIME_DIR"),
             }
         }
+    }
+
+    #[test]
+    fn the_lock_blur_runs_off_the_loop_and_is_collected_once_ready() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut blurs = LockBlurs::default();
+        let wake = crate::wake::Wake::default();
+        let size = Size::<i32, Logical>::from((4, 2));
+        let full: std::sync::Arc<[u8]> = vec![9u8; 4 * 2 * 4].into();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(Some(gate));
+        let started = std::sync::Arc::new(AtomicUsize::new(0));
+        let blocking = |started: std::sync::Arc<AtomicUsize>,
+                        gate: std::sync::mpsc::Receiver<()>| {
+            move |full: std::sync::Arc<[u8]>, _: Size<i32, Logical>| {
+                started.fetch_add(1, Ordering::SeqCst);
+                gate.recv().ok()?;
+                Some(full.iter().map(|b| b / 3).collect::<Vec<u8>>())
+            }
+        };
+        // The blur blocks until released: the poll must still return at
+        // once (an inline blur would hang this test).
+        let begun = std::time::Instant::now();
+        let first = blurs.poll(
+            "file:///a.png",
+            size,
+            Some(full.clone()),
+            &wake,
+            blocking(started.clone(), gate.lock().unwrap().take().unwrap()),
+        );
+        assert!(first.is_none());
+        assert!(begun.elapsed() < Duration::from_secs(1));
+        // A frame while it runs neither waits nor starts a second blur.
+        let (_unused, idle) = std::sync::mpsc::channel::<()>();
+        assert!(blurs
+            .poll(
+                "file:///a.png",
+                size,
+                Some(full.clone()),
+                &wake,
+                blocking(started.clone(), idle)
+            )
+            .is_none());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let ready = loop {
+            let (_unused, idle) = std::sync::mpsc::channel::<()>();
+            if let Some(pixels) = blurs.poll(
+                "file:///a.png",
+                size,
+                Some(full.clone()),
+                &wake,
+                blocking(started.clone(), idle),
+            ) {
+                break pixels;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "lock blur never finished"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(ready, vec![3u8; 4 * 2 * 4]);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "one blur per picture");
+        assert!(blurs.jobs.is_empty());
+        // No decoded picture yet: nothing to blur, nothing started.
+        assert!(blurs
+            .poll("file:///b.png", size, None, &wake, |_, _| unreachable!())
+            .is_none());
+        assert!(blurs.jobs.is_empty());
+    }
+
+    #[test]
+    fn lock_element_never_blurs_on_the_calling_thread() {
+        // The render path asks LockBlurs, which spawns; the blur itself
+        // must not appear inline in lock_element again.
+        let source = include_str!("wallpaper.rs");
+        let start = source.find("pub fn lock_element(").unwrap();
+        let end = start + source[start..].find("\n    }\n").unwrap();
+        let body = &source[start..end];
+        assert!(body.contains(".lock_blurs") && body.contains(".poll(&uri, output, full"));
+        assert_eq!(body.matches("blur_dim_argb(").count(), 1);
+        let closure = body.find("|full, size|").unwrap();
+        assert!(body.find("blur_dim_argb(").unwrap() > closure);
     }
 
     #[test]

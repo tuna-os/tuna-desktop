@@ -102,6 +102,26 @@ def action(name, generation):
     temp = art / "command.tmp"
     temp.write_text(json.dumps(dict(action=name, generation=generation)))
     temp.replace(command)
+def portal_capture(path):
+    """org.gnome.Shell.Screenshot.Screenshot from inside the installed
+    xdg-desktop-portal-gnome (scripts/lib/tuna-service-identity-probe.c)."""
+    backend = next((Path(b) for b in ("/usr/libexec/xdg-desktop-portal-gnome", "/usr/lib/xdg-desktop-portal-gnome") if Path(b).exists()), None)
+    assert backend, "installed GNOME portal backend missing"
+    probe = art / "identity-probe.so"
+    if not probe.exists():
+        flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0"], text=True).split()
+        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", str(probe),
+                        str(root / "scripts/lib/tuna-service-identity-probe.c"), *flags], check=True)
+    out = art / "portal-probe.txt"
+    out.unlink(missing_ok=True)
+    with (art / "portal-probe.log").open("w") as log:
+        subprocess.run([str(backend)], env=env | {
+            "TUNA_PROBE_OUT": str(out), "TUNA_PROBE_NAME": "org.freedesktop.impl.portal.desktop.gnome",
+            "TUNA_PROBE_DEST": "org.gnome.Shell.Screenshot", "TUNA_PROBE_PATH": "/org/gnome/Shell/Screenshot",
+            "TUNA_PROBE_METHOD": "org.gnome.Shell.Screenshot.Screenshot",
+            "TUNA_PROBE_ARGS": f"(false, false, '{path}')", "LD_PRELOAD": str(probe),
+        }, stdout=log, stderr=subprocess.STDOUT, timeout=30, check=True)
+    return out.read_text().strip()
 def require_owned_cleanup(cleanup):
     if not cleanup["runtime_removed"] or not cleanup["accessibility_processes_stopped"] or not cleanup["accessibility_identity_verified"]:
         raise AssertionError("owned proof session cleanup failed")
@@ -210,6 +230,19 @@ try:
     # edges survive, not a window-geometry-sized crop of the buffer.
     edge_points = [(x+w-4,y+h//2+50),(x+w//2+70,y+h-4)]
     assert all(retained.getpixel(q) == mapped.getpixel(q) for q in [point, top_point, *edge_points]), "last frame lost/flipped/cropped after client exit"
+    # WL-CAPTURE-GONE: a screenshot taken while the closed window's retained
+    # frame is still on screen leaves that window out. On himachal the
+    # portal's "Allow Apps to Take Screenshots?" dialog, closed by the click
+    # that starts the capture, came out half faded over the picture. The
+    # caller is the installed GNOME portal backend's own executable, the
+    # identity xdg-desktop-portal's Screenshot reaches the compositor with.
+    portal_shot = art / "04-destroy-portal-capture.png"
+    portal_reply = portal_capture(portal_shot)
+    assert portal_reply.startswith("accepted (true, "), f"portal identity Screenshot failed: {portal_reply}"
+    captured = Image.open(portal_shot).convert("RGB")
+    assert retained.getpixel(point) != baseline.getpixel(point), "retained close frame not on screen for the capture check"
+    assert captured.getpixel(point) == baseline.getpixel(point), f"screenshot kept the closed window: {captured.getpixel(point)} != desktop {baseline.getpixel(point)}"
+    assert captured.getpixel(top_point) == baseline.getpixel(top_point), "screenshot kept the closed window's top half"
     move(675)
     wait(lambda d: d["window_lifecycle"]["destroying"][0]["elapsed_ms"] == 75, "normal-destroy-half")
     faded = screenshot("05-destroy-half")
@@ -309,5 +342,5 @@ finally:
 
 require_owned_cleanup(manifest["owned_cleanup"])
 if success:
-    (art / "assertions.txt").write_text("WL-NORMAL-MAP pass 150ms scale/fade rendered\nWL-DIALOG pass 100ms map/destroy native transient\nWL-DESTROY pass retained frame after client exit; fade and cleanup\nWL-REDUCED pass scale disabled, normal fades retained\nWL-OFF pass immediate map/destroy, no retained content\nWL-INTERRUPTED pass exit during map skips unsafe raw snapshot\nWL-CLEANUP pass private runtime and accessibility processes removed\n")
+    (art / "assertions.txt").write_text("WL-NORMAL-MAP pass 150ms scale/fade rendered\nWL-DIALOG pass 100ms map/destroy native transient\nWL-DESTROY pass retained frame after client exit; fade and cleanup\nWL-CAPTURE-GONE pass a screenshot during the close effect leaves the closed window out\nWL-REDUCED pass scale disabled, normal fades retained\nWL-OFF pass immediate map/destroy, no retained content\nWL-INTERRUPTED pass exit during map skips unsafe raw snapshot\nWL-CLEANUP pass private runtime and accessibility processes removed\n")
     print(f"window lifecycle proof passed: {art}")

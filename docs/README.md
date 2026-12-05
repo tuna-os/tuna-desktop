@@ -90,6 +90,9 @@ and plans under `.spektacular/` are historical records, not current state
   changing a D-Bus interface or portal backend.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
+- [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
+  Shell extensions lives in Tuna (built-in, Tuna extension or elsewhere)
+  and how its settings carry over.
 - [ci-runners.md](ci-runners.md) — the self-hosted CI runners and fork
   isolation.
 - [ci-fast-iteration.md](ci-fast-iteration.md) — trying guest-side changes
