@@ -117,6 +117,7 @@ mod events;
 mod fd_watch;
 mod folder_dialog;
 mod folders;
+mod fonts;
 mod grid_animation;
 mod grid_pager;
 mod group_animation;
@@ -2190,61 +2191,16 @@ fn build(app: &adw::Application) {
     accessibility::start_focus_policy();
     magnifier_sync::start_sync();
     let provider = gtk::CssProvider::new();
-    // Shell CSS has GNOME's baseline face/size, but follows the user's font live.
+    // Shell CSS starts from the user's interface font, as St's theme
+    // context does, and sizes text in GNOME 51's em of it (fonts.rs).
     let apply_font = {
         let provider = provider.clone();
         move |iface: Option<&gio::Settings>| {
             let name = iface
                 .filter(|i| i.settings_schema().is_some_and(|s| s.has_key("font-name")))
                 .map(|i| i.string("font-name").to_string())
-                .unwrap_or_else(|| "Adwaita Sans 11".into());
-            let font = gtk::pango::FontDescription::from_string(&name);
-            let family = font
-                .family()
-                .unwrap_or_else(|| "Adwaita Sans".into())
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"");
-            let size = if font.size() > 0 {
-                f64::from(font.size()) / f64::from(gtk::pango::SCALE)
-            } else {
-                11.0
-            };
-            let unit = if font.is_size_absolute() { "px" } else { "pt" };
-            let weight = gtk::glib::translate::IntoGlib::into_glib(font.weight());
-            let style = match font.style() {
-                gtk::pango::Style::Italic => "italic",
-                gtk::pango::Style::Oblique => "oblique",
-                _ => "normal",
-            };
-            let stretch = match font.stretch() {
-                gtk::pango::Stretch::UltraCondensed => "ultra-condensed",
-                gtk::pango::Stretch::ExtraCondensed => "extra-condensed",
-                gtk::pango::Stretch::Condensed => "condensed",
-                gtk::pango::Stretch::SemiCondensed => "semi-condensed",
-                gtk::pango::Stretch::SemiExpanded => "semi-expanded",
-                gtk::pango::Stretch::Expanded => "expanded",
-                gtk::pango::Stretch::ExtraExpanded => "extra-expanded",
-                gtk::pango::Stretch::UltraExpanded => "ultra-expanded",
-                _ => "normal",
-            };
-            // The shell's style and the on-screen keyboard's, in the
-            // user's interface font.
-            let css = [include_str!("style.css"), tuna_osk::STYLE]
-                .concat()
-                .replace(
-                    "font-family: \"Adwaita Sans\", \"Cantarell\", sans-serif;",
-                    &format!(
-                        "font-family: \"{family}\", sans-serif; font-weight: {weight}; font-style: {style}; font-stretch: {stretch};"
-                    ),
-                )
-                .replace("font-size: 11pt;", &format!("font-size: {size}{unit};"))
-                .replace("font-weight: normal;", &format!("font-weight: {weight};"))
-                .replace("font-weight: 400;", &format!("font-weight: {weight};"))
-                // Preserve semantic emphasis without weakening a heavy user font.
-                .replace("font-weight: bold;", &format!("font-weight: {};", weight.max(700)))
-                .replace("font-weight: 700;", &format!("font-weight: {};", weight.max(700)))
-                .replace("font-weight: 800;", &format!("font-weight: {};", weight.max(800)));
-            provider.load_from_string(&css);
+                .unwrap_or_else(|| fonts::DEFAULT_FONT.into());
+            provider.load_from_string(&fonts::shell_css(&name));
         }
     };
     let iface = settings(INTERFACE_SCHEMA);
@@ -2278,33 +2234,71 @@ fn build(app: &adw::Application) {
         // Keep the live subscription for the shell process lifetime.
         std::mem::forget(iface);
     }
-    // Text renders with GNOME's font hinting and antialiasing keys
-    // (slight, grayscale by default), mapped the way
-    // gnome-settings-daemon's xsettings plugin maps them for GTK.
+    // Text renders as Clutter renders GNOME Shell's: the font hinting,
+    // antialiasing and subpixel-order keys (mutter 51
+    // clutter/clutter/clutter-settings.c
+    // `clutter_settings_update_font_options`) with hinted metrics and
+    // rounded glyph positions (clutter-backend.c sets
+    // CAIRO_HINT_METRICS_ON; Pango rounds positions by default). GTK
+    // only reads its xft settings under the "manual" font rendering;
+    // its automatic mode (the default since 4.16) draws unhinted
+    // metrics in grayscale whatever the keys say, which made shell text
+    // narrower and lighter than GNOME's (#1481). The text scaling
+    // factor is Mutter's font dpi, 96 x the factor, which CSS points
+    // and the em sizes built on them resolve at.
     if let Some(gtk_settings) = gtk::Settings::default() {
         let apply = {
             let gtk_settings = gtk_settings.clone();
             move |iface: Option<&gio::Settings>| {
-                let (hinting, antialias) = iface
-                    .map(|i| {
-                        (
-                            i.string("font-hinting").to_string(),
-                            i.string("font-antialiasing").to_string(),
-                        )
-                    })
-                    .unwrap_or_else(|| ("slight".into(), "grayscale".into()));
-                let (hint, style, aa, rgba) = logic::font_rendering(&hinting, &antialias);
+                // Re-asserted on every font key: GDK's Wayland settings
+                // also map org.gnome.desktop.interface font-rendering,
+                // which is for apps; GNOME Shell never reads it.
+                if let Some(rendering) = gtk_settings
+                    .find_property("gtk-font-rendering")
+                    .and_then(|p| glib::EnumClass::with_type(p.value_type()))
+                    .and_then(|class| class.to_value_by_nick("manual"))
+                {
+                    gtk_settings.set_property_from_value("gtk-font-rendering", &rendering);
+                }
+                if gtk_settings
+                    .find_property("gtk-hint-font-metrics")
+                    .is_some()
+                {
+                    gtk_settings.set_property("gtk-hint-font-metrics", true);
+                }
+                let key = |name: &str, default: &str| {
+                    iface
+                        .filter(|i| i.settings_schema().is_some_and(|s| s.has_key(name)))
+                        .map(|i| i.string(name).to_string())
+                        .unwrap_or_else(|| default.to_owned())
+                };
+                let (hint, style, aa, rgba) = logic::font_rendering(
+                    &key("font-hinting", "slight"),
+                    &key("font-antialiasing", "grayscale"),
+                    &key("font-rgba-order", "rgb"),
+                );
                 gtk_settings.set_property("gtk-xft-hinting", hint);
                 gtk_settings.set_property("gtk-xft-hintstyle", style);
                 gtk_settings.set_property("gtk-xft-antialias", aa);
                 gtk_settings.set_property("gtk-xft-rgba", rgba);
+                let scale = iface
+                    .filter(|i| {
+                        i.settings_schema()
+                            .is_some_and(|s| s.has_key("text-scaling-factor"))
+                    })
+                    .map(|i| i.double("text-scaling-factor"))
+                    .unwrap_or(1.0);
+                let dpi = fonts::xft_dpi(scale);
+                if gtk_settings.gtk_xft_dpi() != dpi {
+                    gtk_settings.set_gtk_xft_dpi(dpi);
+                }
             }
         };
         let iface = settings(INTERFACE_SCHEMA);
         apply(iface.as_ref());
         if let Some(iface) = iface {
             iface.connect_changed(None, move |i, key| {
-                if key.starts_with("font-") {
+                if key.starts_with("font-") || key == "text-scaling-factor" {
                     apply(Some(i));
                 }
             });

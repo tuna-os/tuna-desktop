@@ -2,6 +2,18 @@
    (docs: parity ledger P-PN-*). Libadwaita supplies the widget look;
    these rules only shape the shell-specific surfaces. */
 
+/* GNOME's stage: St's theme context starts every node from the
+   interface font (org.gnome.desktop.interface font-name, at
+   text-scaling-factor x 96 dpi), and gnome-shell 51's stylesheet sizes
+   text in em of it (its fontsize() mixin: 9pt is 0.818em, 15pt 1.364em
+   at the default 11pt). Every shell window starts there too; build()
+   swaps in the user's font (fonts.rs) and GTK's dpi follows the text
+   scaling factor, so the em sizes below follow both live. */
+window {
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+
 window.tuna-panel {
   background-color: #000000;
   /* GNOME's #panel eases between black and see-through over 250 ms
@@ -210,7 +222,7 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 .tuna-qs .qs-subtitle {
-  font-size: 9pt;
+  font-size: 0.818em;
   font-weight: normal;
 }
 
@@ -278,7 +290,7 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 .tuna-qs .qs-menu-title {
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: bold;
 }
 
@@ -327,7 +339,7 @@ popover.tuna-cal > contents {
 
 .tuna-cal .message-list-placeholder {
   color: rgba(255, 255, 255, 0.45);
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: bold;
 }
 
@@ -412,7 +424,7 @@ popover.tuna-cal > contents {
 }
 
 .tuna-cal .datemenu-today-button .date-label {
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: 800;
 }
 
@@ -447,7 +459,7 @@ popover.tuna-cal > contents {
   min-width: 20px;
   margin: 4px;
   padding: 3px 6px;
-  font-size: 9pt;
+  font-size: 0.818em;
   font-weight: bold;
   color: rgba(255, 255, 255, 0.5);
 }
@@ -458,7 +470,7 @@ popover.tuna-cal > contents {
   margin: 2px;
   padding: 0;
   border-radius: 999px;
-  font-size: 9pt;
+  font-size: 0.818em;
   font-weight: bold;
   font-feature-settings: "tnum";
   background-color: #36363a;
@@ -856,7 +868,7 @@ window.tuna-banners {
 }
 
 .message-header .event-time {
-  font-size: 9pt;
+  font-size: 0.818em;
 }
 
 /* The header's round buttons: expand (banners) and close. Expanded, the
@@ -1139,7 +1151,7 @@ window.tuna-audio-device-selection {
 .tuna-end-session .message-dialog-title,
 .tuna-audio-device-selection .message-dialog-title,
 .tuna-close-dialog .message-dialog-title {
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: 800;
 }
 
@@ -1203,7 +1215,7 @@ window.tuna-close-dialog {
 }
 
 .tuna-end-session .dialog-list-item-description {
-  font-size: 9pt;
+  font-size: 0.818em;
   color: #f2f2f2;
 }
 
@@ -1235,7 +1247,7 @@ window.tuna-close-dialog {
   box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
 }
 .tuna-run-dialog .run-dialog-description {
-  font-size: 9pt;
+  font-size: 0.818em;
   color: #c4c4c7;
 }
 
@@ -1343,12 +1355,12 @@ window.tuna-lock .unlock-screen-panel .system-status-icon {
 
 /* .unlock-dialog-clock: spacing 2em between time and date. */
 window.tuna-lock .unlock-dialog-clock-time {
-  font-size: 96px;
+  font-size: 6.546em;
   font-weight: 800;
   font-feature-settings: "tnum";
 }
 window.tuna-lock .unlock-dialog-clock-date {
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 400;
   margin-top: 29px;
 }
@@ -1373,7 +1385,7 @@ window.tuna-lock .user-icon {
   color: #fafafb;
 }
 window.tuna-lock .user-widget-label {
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 400;
   margin-top: 24px;
   margin-bottom: 20px;
@@ -1437,6 +1449,7 @@ window.tuna-lock button.next-button {
   filter: none;
 }
 window.tuna-lock .caps-lock-warning-label {
+  font-size: 0.818em;
   color: #cd9309;
   margin-top: 9px;
   padding-bottom: 8px;
@@ -1689,7 +1702,7 @@ window.tuna-screenshot-ui button.screenshot-ui-type-button {
   color: #ffffff;
 }
 window.tuna-screenshot-ui .screenshot-ui-type-label {
-  font-size: 12px;
+  font-size: 0.818em;
   font-weight: normal;
 }
 window.tuna-screenshot-ui button.screenshot-ui-type-button:hover {
@@ -1839,7 +1852,7 @@ window.tuna-folder-dialog .folder-name-container {
   min-height: 51px;
 }
 window.tuna-folder-dialog .folder-name-label {
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 800;
 }
 window.tuna-folder-dialog entry.folder-name-entry {
@@ -1847,7 +1860,7 @@ window.tuna-folder-dialog entry.folder-name-entry {
   min-height: 33px;
   padding: 9px;
   border-radius: 8px;
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 800;
   background-color: #404045;
   color: #fafafb;
@@ -1896,6 +1909,10 @@ window.tuna-folder-dialog button.folder-tile:hover {
 .tuna-polkit .polkit-dialog-user-layout {
   margin-bottom: 6px;
 }
+.tuna-polkit .polkit-dialog-user-label,
+.tuna-polkit .polkit-dialog-user-root-label {
+  font-size: 1.182em;
+}
 .tuna-polkit .polkit-dialog-user-root-label {
   color: #cd9309;
 }
@@ -1915,6 +1932,7 @@ window.tuna-folder-dialog button.folder-tile:hover {
 }
 .tuna-polkit .prompt-dialog-error-label,
 .tuna-polkit .prompt-dialog-info-label {
+  font-size: 0.818em;
   padding: 9px;
   border-radius: 8px;
   margin: 4px 0;

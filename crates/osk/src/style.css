@@ -1,7 +1,7 @@
 /* GNOME 51's on-screen keyboard (gnome-shell 51.0
    data/theme/gnome-shell-sass/widgets/_keyboard.scss, dark variant, #349):
    #keyboard on $osd_bg_color (#2e2e33) with a 1px inset top edge;
-   .key-container 4px padding; .keyboard-key 16pt bold (11pt + 5pt), 8px
+   .key-container 4px padding; .keyboard-key 1.455em bold (16pt at the default 11pt font), 8px
    corners and a 1px shadow on darken($osd_fg_color, 70%) (#4d4d4d);
    .default-key (actions and keysyms) on #333333, :latched in the accent;
    24px key icons; the long-press popup on the OSD colour with 18px
@@ -21,7 +21,7 @@ window.tuna-osk {
 }
 #keyboard .keyboard-key,
 popover.keyboard-subkeys .keyboard-key {
-  font-size: 16pt;
+  font-size: 1.455em;
   font-weight: bold;
   min-width: 0;
   min-height: 0;
