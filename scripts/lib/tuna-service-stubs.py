@@ -64,6 +64,8 @@ from gi.repository import Gio, GLib
 
 BACKLIGHT = sys.argv[1]
 POWER_LOG = sys.argv[2] if len(sys.argv) > 2 else None
+# Serial of the weak inhibitors logind handed out.
+INHIBITS = [0]
 
 XML = """
 <node>
@@ -202,6 +204,11 @@ XML = """
     <method name="ListSessions"><arg type="a(susso)" direction="out"/></method>
     <method name="GetSessionByPID">
       <arg type="u" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="Inhibit">
+      <arg type="s" direction="in"/><arg type="s" direction="in"/>
+      <arg type="s" direction="in"/><arg type="s" direction="in"/>
+      <arg type="h" direction="out"/>
     </method>
     <method name="CanRebootToBootLoaderMenu"><arg type="s" direction="out"/></method>
     <method name="SetRebootToBootLoaderMenu"><arg type="t" direction="in"/></method>
@@ -529,6 +536,33 @@ def method_call(c, sender, path, iface, method, params, invocation):
             [(sid, uid, user, seat, path) for sid, uid, user, seat, path, *_ in SESSIONS],)))
     elif method == "GetSessionByPID":
         invocation.return_value(GLib.Variant("(o)", (SESSION,)))
+    elif method == "Inhibit" and params.unpack()[3] == "block-weak":
+        # gnome-session's weak inhibitor (the session manager's logout and
+        # suspend flags). The caller holds the write end of a pipe; its
+        # close is the release, logged as logind drops the inhibitor.
+        # Other modes stay unserved, as before: the sleep delay inhibitor
+        # proofs never asked logind for keeps behaving as it did.
+        what, who, why, mode = params.unpack()
+        read_end, write_end = os.pipe()
+        log = os.environ.get("TUNA_STUB_INHIBIT_LOG")
+        serial = INHIBITS[0] = INHIBITS[0] + 1
+
+        def note(line):
+            if log:
+                with open(log, "a") as fh:
+                    fh.write(line + "\n")
+
+        note(f"inhibit {serial} what={what} who={who} why={why} mode={mode}")
+
+        def released(fd, _condition):
+            note(f"release {serial} what={what}")
+            os.close(fd)
+            return False
+
+        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, read_end, GLib.IOCondition.HUP | GLib.IOCondition.ERR,
+                              released)
+        fds = Gio.UnixFDList.new_from_array([write_end])
+        invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (0,)), fds)
     elif method == "CanRebootToBootLoaderMenu":
         invocation.return_value(GLib.Variant("(s)", ("yes",)))
     elif method == "FindUserByName":

@@ -42,10 +42,12 @@
 //! `_gsm_manager_set_active_session`): GNOME Settings then hides its
 //! "Reopen Windows After Login" switch, and window restoration is what
 //! clients opt into through `xdg_session_manager_v1`
-//! ([`crate::xdg_session`]). Not provided: client `Stop`/`QueryInteraction` choreography, presence,
-//! the weak logind inhibitors gnome-session takes for the logout and
-//! suspend flags, and the `RegisterRestore` family that only a session
-//! supporting restore is asked.
+//! ([`crate::xdg_session`]). The logout and suspend flags also hold
+//! gnome-session's weak logind inhibitor
+//! ([`crate::session_system_inhibitor`]). Not provided: client
+//! `Stop`/`QueryInteraction` choreography, presence, and the
+//! `RegisterRestore` family that only a session supporting restore is
+//! asked.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -281,6 +283,9 @@ pub struct Share {
     /// poll them, and an idle inhibitor taken or dropped changes what is
     /// drawn (a blanked screen lights again).
     wake: crate::wake::Wake,
+    /// gnome-session's weak logind inhibitor follows every change
+    /// ([`crate::session_system_inhibitor`]).
+    system: Arc<std::sync::OnceLock<std::sync::mpsc::Sender<u32>>>,
 }
 
 impl Share {
@@ -299,6 +304,9 @@ impl Share {
         let changed = self.inhibited.swap(actions, Ordering::AcqRel) != actions;
         if changed {
             self.wake.signal();
+            if let Some(system) = self.system.get() {
+                let _ = system.send(actions);
+            }
         }
         changed
     }
@@ -1441,6 +1449,9 @@ pub fn start() -> Share {
                 }
             };
             let active = follow_logind_session(conn.clone());
+            if let Some(system) = crate::session_system_inhibitor::start() {
+                let _ = served.system.set(system);
+            }
             let registry = Arc::new(Mutex::new(Registry::default()));
             let watcher = match serve_on(&conn, registry, served, active) {
                 Ok(watcher) => watcher,
