@@ -124,12 +124,17 @@ Comma-separated references, checked by `scripts/tuna-ledger` in CI
   listed test is a passing test.
 - `journey:<ID>` names a state assertion recorded as `<ID> pass` in a
   journey's `assertions.txt` (see `scripts/lib/tuna-introspect.sh`).
-- `proof:<ID>` names a stage recorded as `<ID> pass` by the GTK shell
-  proof (`scripts/tuna-gtk-shell-proof`), the screen magnifier proof
-  (`scripts/tuna-magnifier-proof`), the on-screen keyboard proof
-  (`scripts/tuna-osk-proof`), the DRM smoke test
-  (`scripts/tuna-drm-smoke`) or the remote desktop reference
-  (`tests/remote-desktop-reference/run.sh`, `R-*`).
+- `proof:<ID>` names a stage recorded as `<ID> pass` by any proof whose
+  `assertions.txt` the `parity-ledger` job reads: the GTK shell proofs, the
+  screen magnifier, on-screen keyboard and lock-auth proofs, the Orca speech
+  proofs, the DRM smoke test, the output hotplug stress gates (`H-*`), the
+  remote desktop reference (`R-*`), and the marlin-vm installed-image lanes
+  (`V-*`).
+  `journey:` and `proof:` share one pool, so either prefix resolves any such
+  ID. The `--assertions` list in the `parity-ledger` job of
+  `.github/workflows/ci.yml` is authoritative. The
+  published-image nightly, the Corral `manifest.json` and
+  `native-minimize-proof` are not inputs.
 
 A row whose status starts with `pass` must cite at least one test, and
 every cited test must exist and pass. CI fails otherwise.
