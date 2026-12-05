@@ -186,6 +186,8 @@
 #                    secured network asks for its password in GNOME's dialog
 #   G-QS-SOUND-MENU  the volume slider's menu lists the outputs and makes
 #                    the picked one the default
+#   G-QS-SOUND-HIDE-RENAME hidden outputs leave the sound menu, renamed
+#                    ones show their custom name, the one in use stays
 #   G-QS-WIFI        the Wi-Fi tile turns NetworkManager's radio off
 #   G-QS-BT-MENU     the Bluetooth menu lists paired devices as GNOME does
 #                    and connects one
@@ -1432,6 +1434,13 @@ if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Tuna's own shell settings (org.tuna.shell.*), as the packages install
+# them: G-QS-SOUND-HIDE-RENAME drives org.tuna.shell.audio-devices.
+mkdir -p "$ARTIFACTS/tuna-schemas"
+cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/tuna-schemas/"
+glib-compile-schemas --strict "$ARTIFACTS/tuna-schemas"
+GSETTINGS_SCHEMA_DIR="$ARTIFACTS/tuna-schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+export GSETTINGS_SCHEMA_DIR
 # The dash shows only the proof's own windows: pin a favourite no
 # runner has, so the host's apps (GitHub's runners now ship Firefox,
 # which GNOME's default favourites name) never reach the a11y goldens.
@@ -5925,6 +5934,42 @@ qs_press "Tuna Desktop HDMI Output" sound-hdmi || fail G-QS-SOUND-MENU "could no
 for _ in $(seq 1 10); do [ "$(cat "$SINK_FILE")" = 52 ] && break; sleep 0.3; done
 [ "$(cat "$SINK_FILE")" = 52 ] || fail G-QS-SOUND-MENU "the default sink is $(cat "$SINK_FILE"), not 52"
 pass G-QS-SOUND-MENU "the volume slider's menu lists the outputs and makes the picked one the default"
+
+# The built-in Audio Devices Hider and Renamer (audio_devices.rs): the
+# shell lists the original names, a hidden output leaves the menu, a
+# renamed one shows its custom name, and the output in use stays even
+# when hidden.
+sleep 1
+avail=""
+for _ in $(seq 1 20); do
+    avail="$(gsettings get org.tuna.shell.audio-devices available-output-names 2>/dev/null || true)"
+    case "$avail" in *"Speakers – Built-in Audio Analog Stereo"*"Tuna Desktop HDMI Output"*|*"Tuna Desktop HDMI Output"*"Speakers – Built-in Audio Analog Stereo"*) break ;; esac
+    sleep 0.2
+done
+case "$avail" in *"Speakers – Built-in Audio Analog Stereo"*) ;; *)
+    fail G-QS-SOUND-HIDE-RENAME "available-output-names does not list the outputs: $avail" ;; esac
+gsettings set org.tuna.shell.audio-devices excluded-output-names \
+    "['Speakers – Built-in Audio Analog Stereo', 'Tuna Desktop HDMI Output']"
+gsettings set org.tuna.shell.audio-devices output-names-map "{'Tuna Desktop HDMI Output': 'Living Room TV'}"
+sleep 1
+open_qs
+qs_press "Open sound output menu" sound-menu-hidden || fail G-QS-SOUND-HIDE-RENAME "could not open the sound output menu"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-sound-hidden.json" 20 ||
+    fail G-QS-SOUND-HIDE-RENAME "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-qs-sound-hidden.json" "Speakers – Built-in Audio Analog Stereo" ||
+    fail G-QS-SOUND-HIDE-RENAME "the hidden Speakers output is still listed"
+showing "$ARTIFACTS/a11y-qs-sound-hidden.json" "Headphones – Built-in Audio Analog Stereo" ||
+    fail G-QS-SOUND-HIDE-RENAME "an output nobody hid is gone"
+showing "$ARTIFACTS/a11y-qs-sound-hidden.json" "Living Room TV" ||
+    fail G-QS-SOUND-HIDE-RENAME "the output in use is not listed under its custom name"
+hidden "$ARTIFACTS/a11y-qs-sound-hidden.json" "Tuna Desktop HDMI Output" ||
+    fail G-QS-SOUND-HIDE-RENAME "the renamed output still shows its original name"
+scrot "$ARTIFACTS/15f-sound-hide-rename.png" >/dev/null 2>&1 || true
+qs_press "Living Room TV" sound-renamed || fail G-QS-SOUND-HIDE-RENAME "could not press the renamed output"
+gsettings reset org.tuna.shell.audio-devices excluded-output-names
+gsettings reset org.tuna.shell.audio-devices output-names-map
+pass G-QS-SOUND-HIDE-RENAME "hidden outputs leave the sound menu, renamed ones show their custom name, and the output in use stays"
 sleep 1
 open_qs
 

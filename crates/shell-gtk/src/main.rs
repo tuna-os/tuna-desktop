@@ -101,6 +101,7 @@ mod anim_clock;
 mod app_favorites;
 mod app_integration;
 mod app_menu;
+mod audio_devices;
 mod audio_selection;
 mod audio_state;
 mod background_settings;
