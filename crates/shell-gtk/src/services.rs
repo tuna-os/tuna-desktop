@@ -565,16 +565,50 @@ fn bluetooth(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     });
 }
 
+/// GNOME Shell's settings, when its schema has the last-profile key.
+fn last_profile_settings() -> Option<gio::Settings> {
+    let source = gio::SettingsSchemaSource::default()?;
+    let schema = source.lookup("org.gnome.shell", true)?;
+    schema
+        .has_key("last-selected-power-profile")
+        .then(|| gio::Settings::new("org.gnome.shell"))
+}
+
 fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
     let Some(&(name, path, iface)) = PPD.get(which) else {
         return;
     };
     let ppd = Remote::new(conn, name, path, iface);
     let profile = Rc::new(RefCell::new(String::from(logic::BALANCED)));
+    // GNOME remembers the last non-balanced profile in
+    // `org.gnome.shell last-selected-power-profile`; fall back to memory
+    // when the schema lacks the key.
+    let last_key = last_profile_settings();
+    let last = Rc::new(RefCell::new(
+        last_key
+            .as_ref()
+            .map(|s| s.string("last-selected-power-profile").to_string())
+            .unwrap_or_default(),
+    ));
+    let remember: Rc<dyn Fn(&str)> = {
+        let last = last.clone();
+        Rc::new(move |name: &str| {
+            if name == logic::BALANCED {
+                return;
+            }
+            if *last.borrow() != name {
+                *last.borrow_mut() = name.to_string();
+                if let Some(s) = &last_key {
+                    let _ = s.set_string("last-selected-power-profile", name);
+                }
+            }
+        })
+    };
     let refresh: Rc<dyn Fn()> = {
-        let (ppd, w, profile) = (ppd.clone(), w.clone(), profile.clone());
+        let (ppd, w, profile, remember) =
+            (ppd.clone(), w.clone(), profile.clone(), remember.clone());
         Rc::new(move || {
-            let (w, profile) = (w.clone(), profile.clone());
+            let (w, profile, remember) = (w.clone(), profile.clone(), remember.clone());
             ppd.get_all(move |props| {
                 let Some(active) = props.and_then(|p| dict_string(&p, "ActiveProfile")) else {
                     return;
@@ -599,6 +633,8 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
                 for (name, _, ornament) in &w.power_items {
                     ornament.set_visible(*name == active);
                 }
+                // Picks made elsewhere (menu, powerprofilesctl) count too.
+                remember(&active);
                 *profile.borrow_mut() = active;
             });
         })
@@ -627,13 +663,17 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
         });
     }
     for (name, button, _) in &w.power_items {
-        let (ppd, name) = (ppd.clone(), *name);
-        button.connect_clicked(move |_| ppd.set("ActiveProfile", name.to_variant()));
+        let (ppd, name, remember) = (ppd.clone(), *name, remember.clone());
+        button.connect_clicked(move |_| {
+            remember(name);
+            ppd.set("ActiveProfile", name.to_variant());
+        });
     }
     {
         let ppd = ppd.clone();
         w.power_mode.on_user_toggle(move |_| {
-            let next = logic::power_mode_after_click(&profile.borrow());
+            let next = logic::power_mode_after_click(&profile.borrow(), &last.borrow());
+            remember(&next);
             ppd.set("ActiveProfile", next.to_variant());
         });
     }

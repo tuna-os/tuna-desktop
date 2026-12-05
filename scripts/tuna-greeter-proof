@@ -703,9 +703,17 @@ gsettings get org.gnome.login-screen enable-password-authentication >/dev/null |
     fail SETUP "org.gnome.login-screen is not readable"
 # ada's avatar (solid yellow): a colour the screenshots find.
 "$PY" - "$FIXTURE" <<'IMAGES' || fail SETUP "the avatar fixture could not be drawn"
-import sys
-from PIL import Image
-Image.new('RGB', (96, 96), (255, 255, 0)).save(f'{sys.argv[1]}/ada.png')
+import struct, sys, zlib
+# Plain stdlib PNG: the speech lane's runner has no python3-pil.
+def chunk(tag, data):
+    body = tag + data
+    return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body))
+row = b'\x00' + bytes((255, 255, 0)) * 96
+png = (b'\x89PNG\r\n\x1a\n'
+       + chunk(b'IHDR', struct.pack('>IIBBBBB', 96, 96, 8, 2, 0, 0, 0))
+       + chunk(b'IDAT', zlib.compress(row * 96))
+       + chunk(b'IEND', b''))
+open(f'{sys.argv[1]}/ada.png', 'wb').write(png)
 IMAGES
 
 # speech-dispatcher, autospawned by the compositor's Orca with this
