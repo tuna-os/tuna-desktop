@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fork pull requests never reach the self-hosted runners (docs/ci-runners.md).
+"""Fork pull requests never reach the self-hosted runners (docs/ci-runners.md),
+and drafts and bot pull requests reach them only with the `self-hosted` label.
 
 Evaluates every `runs-on` expression in ci.yml for each event shape and runs
 the runner image's job-started hook against the same events.
@@ -23,24 +24,42 @@ CONTEXT = {
     'github.event_name': 'event_name',
     'github.event.pull_request.head.repo.full_name': 'head_repo',
     'github.repository': 'repository',
+    'github.event.pull_request.draft': 'draft',
+    'github.event.pull_request.labels.*.name': 'labels',
+    'github.event.pull_request.user.login': 'author',
 }
+FUNCTIONS = {'contains': 'contains', 'fromJSON': 'from_json'}
+BOTS = ('renovate[bot]', 'dependabot[bot]', 'hanthor-hive-agent[bot]', 'tuna-reef-hive[bot]')
 
 
-def evaluate(expression, ci_runners, event_name, head_repo):
-    """GitHub expression semantics for the subset used: ==, !=, &&, || return operands."""
+def contains(haystack, needle):
+    # GitHub compares strings case-insensitively; only arrays are searched here.
+    return needle.lower() in [item.lower() for item in haystack]
+
+
+def evaluate(expression, ci_runners, event_name, head_repo, draft=False, labels=(), author='hanthor'):
+    """GitHub expression semantics for the subset used: ==, !=, !, &&, || return
+    operands; contains(array, item) and fromJSON(string)."""
     body = re.fullmatch(r'\$\{\{(.*)\}\}', expression.strip()).group(1)
-    tokens = re.findall(r"'[^']*'|[A-Za-z_][\w.-]*|&&|\|\||==|!=|\(|\)|\S", body)
+    tokens = re.findall(r"'[^']*'|[A-Za-z_][\w-]*(?:\.(?:[\w-]+|\*))*|&&|\|\||==|!=|\(|\)|\S", body)
     python = []
     for token in tokens:
         if token in ('&&', '||'):
             python.append(' and ' if token == '&&' else ' or ')
-        elif token in ('==', '!=', '(', ')') or token.startswith("'"):
+        elif token == '!':
+            python.append(' not ')
+        elif token in ('==', '!=', '(', ')', ',') or token.startswith("'"):
             python.append(token)
         elif token in CONTEXT:
             python.append(CONTEXT[token])
+        elif token in FUNCTIONS:
+            python.append(FUNCTIONS[token])
         else:
             raise AssertionError(f'unexpected token {token!r} in runs-on expression')
-    names = {'ci_runners': ci_runners, 'event_name': event_name, 'head_repo': head_repo, 'repository': REPO}
+    pull_request = event_name == 'pull_request'
+    names = {'ci_runners': ci_runners, 'event_name': event_name, 'head_repo': head_repo, 'repository': REPO,
+             'draft': draft if pull_request else None, 'labels': list(labels) if pull_request else None,
+             'author': author if pull_request else None, 'contains': contains, 'from_json': json.loads}
     return eval(''.join(python), {'__builtins__': {}}, names)  # tokens are whitelisted above
 
 
@@ -99,6 +118,31 @@ class RunsOnExpression(unittest.TestCase):
                     self.assertEqual(result, label)
                     if head == FORK:
                         self.assertNotIn(result, SELF_HOSTED)
+
+    def test_drafts_and_bots_stay_hosted_unless_labelled(self):
+        for name, expression in expressions().items():
+            hosted = 'ubuntu-24.04' if name == 'runner-24' else 'ubuntu-26.04'
+            own = 'tuna-ci-24.04' if name == 'runner-24' else 'tuna-ci-26.04'
+            cases = [
+                # (head repository, draft, labels, author) -> label
+                (REPO, False, (), 'hanthor', own),
+                (REPO, True, (), 'hanthor', hosted),
+                (REPO, True, ('self-hosted',), 'hanthor', own),
+                (REPO, False, ('area/shell',), 'hanthor', own),
+                (REPO, True, ('area/shell',), 'hanthor', hosted),
+                *((REPO, False, (), bot, hosted) for bot in BOTS),
+                *((REPO, False, ('self-hosted',), bot, own) for bot in BOTS),
+                (REPO, True, ('self-hosted',), 'renovate[bot]', own),
+                # The label never lets a fork onto the pool.
+                (FORK, False, ('self-hosted',), 'hanthor', hosted),
+                (FORK, True, ('self-hosted',), 'renovate[bot]', hosted),
+            ]
+            for head, draft, labels, author, label in cases:
+                with self.subTest(alias=name, head=head, draft=draft, labels=labels, author=author):
+                    self.assertEqual(evaluate(expression, '', 'pull_request', head, draft, labels, author), label)
+                    # The rollback switch still wins.
+                    self.assertEqual(evaluate(expression, 'hosted', 'pull_request', head, draft, labels, author),
+                                     hosted)
 
 
 class JobStartedHook(unittest.TestCase):

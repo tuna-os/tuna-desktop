@@ -112,7 +112,14 @@ jobs:
     # variable is `hosted`, and a merge group's two jobs (check,
     # gtk-shell-smoke), so the queue never waits behind pull request runs
     # for a self-hosted slot.
-    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    # A same-repository pull request gets the self-hosted pool only when it
+    # is ready for review and not opened by a bot (renovate, dependabot, the
+    # hive agents); drafts and bot pull requests run hosted unless they carry
+    # the `self-hosted` label. ci.yml ran 728 times in the 7 days to
+    # 2026-12-04 (~3 job-hours each) on 7 runners shared with tunaOS,
+    # iso-builder and icefish (tuna-os/hive#248). The draft flag and labels
+    # are the event's: a label takes effect from the next push.
+    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (!github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
       actions: read
@@ -444,7 +451,7 @@ jobs:
 
   journey:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
-    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
+    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (!github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
     # Runs beside check: self-hosted minutes are free, and a red check still
     # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
     # behind check: they check out its tested_sha output.)

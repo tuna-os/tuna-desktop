@@ -30,15 +30,41 @@ The `runs-on` of a moved job is a YAML alias (`*runner-24` / `*runner-26`)
 of the expressions anchored on `check` and `journey` in
 `.github/workflows/ci.yml`. They pick the self-hosted scale set when the
 repository variable `CI_RUNNERS` is not `hosted` **and** the event is a push,
-schedule, dispatch or a pull request whose head repository is
-`tuna-os/tuna-desktop`; otherwise the original GitHub-hosted label. A merge
-group's `*runner-24` jobs use GitHub-hosted `ubuntu-24.04`
-([below](#what-a-merge-group-runs)).
+schedule, dispatch or an eligible pull request; otherwise the original
+GitHub-hosted label. A merge group's `*runner-24` jobs use GitHub-hosted
+`ubuntu-24.04` ([below](#what-a-merge-group-runs)).
+
+A pull request is eligible when its head repository is `tuna-os/tuna-desktop`
+and either it carries the `self-hosted` label, or it is ready for review
+(not a draft) and its author is not one of the bots `renovate[bot]`,
+`dependabot[bot]`, `hanthor-hive-agent[bot]` or `tuna-reef-hive[bot]`. Fork
+pull requests never reach the pool, label or not.
+
+| Pull request | Runners |
+| --- | --- |
+| Ready for review, human author | self-hosted |
+| Draft | GitHub-hosted (and only `check` runs) |
+| Opened by one of the bots above | GitHub-hosted |
+| Draft or bot, with the `self-hosted` label | self-hosted |
+| From a fork | GitHub-hosted |
+
+The seven karnataka runners are shared with tunaOS, iso-builder and icefish,
+on a host that also runs the org's hive agents. In the 7 days to 2026-12-04
+`ci` ran 728 times at about 3 job-hours each (1,600-2,100 job-hours a week),
+and 23 of 146 sampled runs were re-runs. Bots opened 22 of the 97 pull
+requests created that week (18 of them Renovate); neither their runs nor
+drafts need the pool's lower queue time
+([tuna-os/hive#248](https://github.com/tuna-os/hive/issues/248)).
+
+The draft flag and labels come from the event that started the run, and a
+re-run keeps them. Adding the `self-hosted` label takes effect from the next
+push (or close and reopen the pull request); adding a label does not start a
+run by itself, so labelling never cancels a run in progress.
 
 | Runner | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke |
-| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity |
+| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
 | GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, and the short coordination jobs select-lanes, native-reference-context, parity-ledger, docs-shots and ci-gate (`ubuntu-24.04`) |
 
 Why the always-hosted lanes stay hosted:
@@ -192,7 +218,8 @@ Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
 - `select-lanes` and `check` always run; a **draft** pull request runs nothing
-  else (marking it ready for review starts the proof lanes).
+  else (marking it ready for review starts the proof lanes), and its `check`
+  runs GitHub-hosted ([What runs where](#what-runs-where)).
 - The GitHub-hosted lanes (`arch-package`, `drm-smoke`,
   `gdm51-native-package`, and through them `marlin-vm`, `marlin-image` and
   the `arch-package` consumers) wait for `check`, so a red `check` does not
