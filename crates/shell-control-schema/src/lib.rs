@@ -279,9 +279,12 @@ impl ProtocolVersion {
     /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
     /// xkb-model`) to InputSettings (#346). Positional postcard peers must
     /// ship together.
+    /// `0.66` appends the `Smartcard` lock-screen authentication service
+    /// (GDM's `gdm-smartcard`, #366): a new `AuthService` variant.
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 65,
+        minor: 66,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -730,6 +733,11 @@ pub enum AuthService {
     Password,
     /// fprintd verification of an enrolled print.
     Fingerprint,
+    /// Since 0.66: smart-card login (`pam_sss`, GDM's `gdm-smartcard`): the
+    /// card's PIN, asked by the PAM conversation. Shares the password
+    /// conversation's relay and its Slot, so it excludes the password
+    /// service while it runs.
+    Smartcard,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -3028,11 +3036,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_65() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 65));
-        // A 0.64 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 66).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_66() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 66));
+        // A 0.65 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 65).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 67).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4330,6 +4338,18 @@ mod on_screen_keyboard_wire_tests {
 #[cfg(test)]
 mod auth_conversation_wire_tests {
     use super::*;
+
+    #[test]
+    fn smartcard_service_is_appended_after_fingerprint() {
+        // 0.66 appends the variant: the older two keep their wire index.
+        let index = |service: AuthService| {
+            let mut buffer = [0_u8; 8];
+            postcard::to_slice(&service, &mut buffer).unwrap()[0]
+        };
+        assert_eq!(index(AuthService::Password), 0);
+        assert_eq!(index(AuthService::Fingerprint), 1);
+        assert_eq!(index(AuthService::Smartcard), 2);
+    }
 
     #[test]
     fn auth_conversation_is_appended_and_round_trips() {

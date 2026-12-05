@@ -1073,7 +1073,9 @@ impl<'a> Session<'a> {
                 // ends. One owed result per service; the password service
                 // shares the legacy unlock slot, so the two exclude each other.
                 let pending = match service {
-                    tuna_shell_control::AuthService::Password => &mut self.unlock_pending,
+                    // Smartcard shares the password conversation's Slot.
+                    tuna_shell_control::AuthService::Password
+                    | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
                 };
                 if pending.is_some() || self.peer_minor < 44 {

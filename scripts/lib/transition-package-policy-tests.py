@@ -478,7 +478,8 @@ package
                      pkgdir=str(stage), srcdir=str(self.root)), text=True, capture_output=True, timeout=30, umask=0o002)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ['etc/pam.d/tuna-lock', 'etc/pam.d/tuna-lock-fingerprint', 'etc/pam.d/roost-lock'])
+                         ['etc/pam.d/tuna-lock', 'etc/pam.d/tuna-lock-fingerprint',
+                          'etc/pam.d/tuna-lock-smartcard', 'etc/pam.d/roost-lock'])
         for name in ('usr', 'usr/share', 'usr/share/wayland-sessions', 'etc', 'etc/pam.d'):
             self.assertEqual((stage / name).stat().st_mode & 0o7777, 0o755, name)
         self.assertEqual({str(path.relative_to(stage)) for path in stage.rglob('*') if 'roost' in path.name.lower()},
