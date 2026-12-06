@@ -461,8 +461,120 @@ impl Dispatch<WpCommitTimerV1, Weak<WlSurface>> for State {
     }
 }
 
+/// The refresh-rate cap for a device whose page flips do not wait for a
+/// vblank (#1542). On real displays (and vkms) a flip completes at the
+/// next vblank, so successive completions are a refresh interval or more
+/// apart and the one-frame-in-flight rule alone paces the loop at the
+/// display rate. A virtual GPU with nothing scanning out (virtio-gpu
+/// under `qemu -display none`) completes a flip as soon as it is
+/// submitted, and that rule then renders as fast as the CPU allows: on
+/// llvmpipe, several times the display rate through an overview
+/// transition. Mutter's frame clock never draws faster than the refresh
+/// rate; this does the same, and only for such a device.
+///
+/// Called on each completed flip with the previous completion, when the
+/// frame that just flipped started rendering, the refresh interval and
+/// whether the output was already found to flip at once. A flip that
+/// completes less than three quarters of a refresh after the previous one
+/// shows the device does not wait for vblank; vblank-paced flips never
+/// do, since one frame is in flight at a time. Once found, the finding
+/// stays (paced frames no longer come early). Returns the finding and the
+/// earliest the next frame may start rendering: one refresh interval
+/// after this one started, so frames are presented at the display rate.
+pub fn pace_early_flip(
+    previous_flip: Option<std::time::Instant>,
+    flipped: std::time::Instant,
+    render_started: Option<std::time::Instant>,
+    refresh: Duration,
+    flips_at_once: bool,
+) -> (bool, Option<std::time::Instant>) {
+    let early = previous_flip
+        .and_then(|previous| flipped.checked_duration_since(previous))
+        .is_some_and(|interval| interval < refresh * 3 / 4);
+    let flips_at_once = flips_at_once || early;
+    let due = render_started
+        .filter(|_| flips_at_once)
+        .and_then(|started| started.checked_add(refresh))
+        .filter(|due| *due > flipped);
+    (flips_at_once, due)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn early_flips_are_capped_at_the_refresh_rate() {
+        use std::time::Instant;
+        let refresh = DEFAULT_REFRESH;
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        // A virtual GPU: the frame started at t0, took 3 ms, and its
+        // flip completed 4 ms after the previous one. The next frame
+        // waits until a refresh after this one started.
+        assert_eq!(
+            pace_early_flip(Some(t0 - ms(1)), t0 + ms(3), Some(t0), refresh, false),
+            (true, Some(t0 + refresh))
+        );
+        // Found once, the cap stays although paced flips are no longer early.
+        assert_eq!(
+            pace_early_flip(Some(t0 - refresh), t0 + ms(3), Some(t0), refresh, true),
+            (true, Some(t0 + refresh))
+        );
+        // vblank-paced flips (a refresh apart, or one skipped vblank
+        // more) are never capped: real displays and vkms keep their pace.
+        for interval in [refresh, refresh * 2, refresh * 3 / 4] {
+            assert_eq!(
+                pace_early_flip(
+                    Some(t0),
+                    t0 + interval,
+                    Some(t0 + interval - ms(5)),
+                    refresh,
+                    false
+                ),
+                (false, None),
+                "{interval:?}"
+            );
+        }
+        // The first flip after a pause has nothing to compare with.
+        assert_eq!(
+            pace_early_flip(None, t0, Some(t0), refresh, false),
+            (false, None)
+        );
+        // A render that already took a refresh or longer is not delayed.
+        assert_eq!(
+            pace_early_flip(
+                Some(t0),
+                t0 + ms(2),
+                Some(t0 + ms(2) - refresh),
+                refresh,
+                true
+            ),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn a_device_that_flips_at_once_renders_at_most_the_refresh_rate() {
+        // Simulate one second of continuous motion on an instant-flip
+        // device with a 4 ms render: unpaced it would draw 250 frames.
+        use std::time::Instant;
+        let refresh = DEFAULT_REFRESH;
+        let render = Duration::from_millis(4);
+        let start = Instant::now();
+        let (mut now, mut previous, mut frames, mut at_once) = (start, None, 0, false);
+        while now < start + Duration::from_secs(1) {
+            let started = now;
+            now += render; // the flip completes as soon as it is queued
+            frames += 1;
+            let due;
+            (at_once, due) = pace_early_flip(previous, now, Some(started), refresh, at_once);
+            previous = Some(now);
+            if let Some(due) = due {
+                now = due;
+            }
+        }
+        assert!((59..=61).contains(&frames), "{frames} frames in a second");
+    }
+
     use super::*;
     use smithay::output::{Mode, PhysicalProperties, Subpixel};
     use wp_presentation_feedback::Kind;
