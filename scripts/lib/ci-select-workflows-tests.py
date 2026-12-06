@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""ci-select-workflows picks the reusable workflows ci.yml calls on a pull request."""
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+_loader = importlib.machinery.SourceFileLoader("ci_select_workflows", str(ROOT / "scripts/ci-select-workflows"))
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+m = importlib.util.module_from_spec(_spec)
+_loader.exec_module(m)
+
+
+def load(name):
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+def triggers(workflow):
+    # PyYAML reads the key `on` as True.
+    return workflow.get("on", workflow.get(True))
+
+
+class Globs(unittest.TestCase):
+    def test_star_stops_at_a_slash_and_double_star_does_not(self):
+        self.assertTrue(m.matches("site/a/b.html", ["site/**"]))
+        self.assertTrue(m.matches("Cargo.lock", ["Cargo.*"]))
+        self.assertFalse(m.matches("scripts/lib/fixtures/gnome51-a/b", ["scripts/lib/fixtures/gnome51-*"]))
+        self.assertTrue(m.matches("scripts/lib/fixtures/gnome51-a", ["scripts/lib/fixtures/gnome51-*"]))
+        self.assertTrue(m.matches(".github/workflows/x.yml", ["**/.github/**"]))
+        self.assertTrue(m.matches("vendor/a/.github/x.yml", ["**/.github/**"]))
+        self.assertTrue(m.matches("action.yml", ["**/action.yml"]))
+        self.assertFalse(m.matches("Cargo.toml.orig/x", ["Cargo.*"]))
+
+
+class Selection(unittest.TestCase):
+    def test_docs_run_only_the_every_pull_request_workflows(self):
+        self.assertEqual(m.select(["README.md"]), ["ratchet"])
+
+    def test_paths_pick_their_workflow(self):
+        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage"])
+        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]), ["ratchet", "coverage", "fuzz"])
+        self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
+        self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
+        self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])
+        self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
+        self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
+
+    def test_the_selector_edit_runs_every_workflow(self):
+        self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))
+
+    def test_cli_prints_a_github_output_line(self):
+        out = subprocess.run([str(ROOT / "scripts/ci-select-workflows")], input="site/a.css\n",
+                             capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out, 'workflows=["ratchet","site"]\n')
+
+
+class WorkflowSync(unittest.TestCase):
+    def setUp(self):
+        self.jobs = load("ci.yml")["jobs"]
+        self.callers = {name: job for name, job in self.jobs.items() if "uses" in job}
+
+    def test_every_selected_workflow_has_one_caller_and_back(self):
+        self.assertEqual(set(self.callers), set(m.WORKFLOWS))
+
+    def test_callers_run_on_pull_requests_when_selected(self):
+        for name, job in self.callers.items():
+            with self.subTest(job=name):
+                self.assertEqual(job["needs"], "select-lanes")
+                self.assertEqual(
+                    job["if"],
+                    "${{ github.event_name == 'pull_request' && "
+                    f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}') }}}}")
+                self.assertIn(name, self.jobs["ci-gate"]["needs"])
+
+    def test_select_lanes_outputs_the_selection(self):
+        job = self.jobs["select-lanes"]
+        self.assertEqual(job["outputs"]["workflows"], "${{ steps.workflows.outputs.workflows }}")
+        step = next(step for step in job["steps"] if step.get("id") == "workflows")
+        self.assertIn("scripts/ci-select-workflows", step["run"])
+        self.assertIn("workflows=[]", step["run"])
+
+    def test_called_workflows_take_no_pull_request_trigger_of_their_own(self):
+        for name, job in self.callers.items():
+            path = job["uses"].removeprefix("./.github/workflows/")
+            with self.subTest(workflow=path):
+                on = triggers(load(path))
+                self.assertIn("workflow_call", on)
+                self.assertNotIn("pull_request", on)
+                self.assertNotIn("pull_request_target", on)
+
+    def test_called_concurrency_groups_never_use_the_callers_name(self):
+        # Called from ci.yml, github.workflow is "ci": a group built on it
+        # collides with ci.yml's own group and the other called workflows.
+        for name, job in self.callers.items():
+            path = job["uses"].removeprefix("./.github/workflows/")
+            with self.subTest(workflow=path):
+                group = str((load(path).get("concurrency") or {}).get("group", ""))
+                self.assertNotIn("github.workflow", group)
+
+    def test_callers_grant_every_permission_their_jobs_declare(self):
+        rank = {"none": 0, "read": 1, "write": 2}
+        for name, job in self.callers.items():
+            path = job["uses"].removeprefix("./.github/workflows/")
+            workflow = load(path)
+            granted = job.get("permissions", {})
+            declared = [workflow.get("permissions") or {}]
+            declared += [called.get("permissions") or {} for called in workflow["jobs"].values()]
+            for scopes in declared:
+                for scope, level in scopes.items():
+                    with self.subTest(job=name, scope=scope):
+                        self.assertGreaterEqual(rank[granted.get(scope, "none")], rank[level])
+
+    def test_no_other_workflow_triggers_on_pull_requests(self):
+        # One workflow run, one required check: ci.yml.
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            if path.name == "ci.yml":
+                continue
+            with self.subTest(workflow=path.name):
+                on = triggers(yaml.safe_load(path.read_text())) or {}
+                if isinstance(on, (str, list)):
+                    on = {key: None for key in ([on] if isinstance(on, str) else on)}
+                self.assertNotIn("pull_request", on)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,18 +20,9 @@ on:
         required: false
         type: boolean
         default: false
-  pull_request:
-    # Draft pull requests skip the stress jobs; marking one ready starts them.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'scripts/tuna-stress'
-      - 'scripts/tuna-hotplug-stress'
-      - 'scripts/tuna-wayland-adversary-build'
-      - 'scripts/lib/tuna-wayland-adversary.c'
-      - 'scripts/lib/tuna-service-stubs.py'
-      - 'scripts/lib/tuna_process_metrics.py'
-      - 'scripts/lib/tuna_display_state_watch.py'
-      - '.github/workflows/stress.yml'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
 
 permissions:
   contents: read
