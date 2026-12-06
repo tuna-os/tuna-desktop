@@ -1371,6 +1371,7 @@ jobs:
       # G-WAYLAND-INFO; all required so no stage can silently skip.
       - run: python3 scripts/lib/cursor-proof-theme-tests.py
       - run: python3 scripts/lib/cursor-pixels-tests.py
+      - run: /usr/bin/python3 scripts/lib/cursor-gnome51-tests.py
       - run: /usr/bin/python3 scripts/lib/wellbeing-pixels-tests.py
       - run: /usr/bin/python3 scripts/lib/panel-dash-check-tests.py
       - run: /usr/bin/python3 scripts/lib/gtk-folder-watch-proof-tests.py
@@ -1515,7 +1516,8 @@ jobs:
         run: |
           cargo build --locked -p tuna-compositor --example tuna-subsurface-client
           scripts/tuna-gtk-shell-proof --subsurface-only --artifacts gtk-shell-artifacts/subsurface
-      # Native/X11 geometry and physical input at all required virtual scales.
+      # Native/X11 geometry and physical input at all required virtual scales;
+      # at 1 and 2 also GNOME 51's own cursor pixels (S-CURSOR-GNOME51, #1523).
       - run: |
           for scale in 1 1.25 1.5 2; do
             scripts/tuna-scale-proof --scale "$scale" --artifacts "gtk-shell-artifacts/scale-$scale"
