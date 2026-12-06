@@ -357,11 +357,14 @@ pub struct NestedSession {
     /// GNOME Shell's `gdm` session mode has none. Outputs, input and
     /// accessibility are the same as in a user session.
     pub greeter: bool,
-    /// GNOME Initial Setup's session (#1430): the login screen's
-    /// restrictions (set with `greeter`) and no supervised client at all.
-    /// gnome-session starts gnome-initial-setup itself, as GNOME Shell's
-    /// `initial-setup` mode hosts it; the account-creating
-    /// `gnome-initial-setup` user gets no shell, launcher or overview.
+    /// GNOME Initial Setup's session (#1430, #1442): the login screen's
+    /// restrictions (set with `greeter`), and the supervised client is
+    /// `tuna-greeter` in its initial-setup mode ([`GREETER_MODE_ENV`]):
+    /// only the panel of GNOME's `initial-setup` session mode, with the
+    /// accessibility menu, the keyboard indicator and quick settings.
+    /// gnome-session starts gnome-initial-setup itself; the
+    /// account-creating `gnome-initial-setup` user gets no shell, launcher
+    /// or overview.
     pub initial_setup: bool,
 }
 
@@ -617,6 +620,42 @@ pub fn resolve_greeter_bin_in(
     resolve_bin_in(&[GREETER_BINARY], configured, env_bin, exe_dir, path_var)
 }
 
+/// The variable that tells `tuna-greeter` which session it serves.
+pub const GREETER_MODE_ENV: &str = "TUNA_GREETER_MODE";
+/// [`GREETER_MODE_ENV`]'s value in GNOME Initial Setup's session.
+pub const GREETER_MODE_INITIAL_SETUP: &str = "initial-setup";
+
+/// The [`GREETER_MODE_ENV`] value the supervised greeter gets: the
+/// initial-setup panel (gnome-initial-setup 51.1 `data/initial-setup.json`)
+/// in `--initial-setup`, the login screen (no value) otherwise.
+pub fn greeter_mode(initial_setup: bool) -> Option<&'static str> {
+    initial_setup.then_some(GREETER_MODE_INITIAL_SETUP)
+}
+
+/// Whether the session ends when the supervised client's restart budget
+/// runs out: a login screen without its greeter cannot log anyone in, so
+/// GDM must restart it. In GNOME Initial Setup's session the client is
+/// only the panel: gnome-initial-setup keeps running without it.
+pub fn client_exhaustion_ends_session(greeter: bool, initial_setup: bool) -> bool {
+    greeter && !initial_setup
+}
+
+/// Whether the compositor's "shell absent" overlay covers the session
+/// while its supervised client is down. Not in GNOME Initial Setup's
+/// session: the overlay would hide gnome-initial-setup, the session's
+/// only application, behind a missing panel.
+pub fn client_absence_covers_session(initial_setup: bool) -> bool {
+    !initial_setup
+}
+
+/// Whether the overview may be open: a session without one (the login
+/// screen, GNOME Initial Setup) keeps it closed whatever its supervised
+/// client asks (`ToggleOverview`), as GNOME's `hasOverview: false` modes
+/// have no overview to show.
+pub fn overview_allowed(greeter: bool, requested: bool) -> bool {
+    requested && session_has_overview(greeter)
+}
+
 /// Whether idle, suspend and logind's `Lock` lock the session. The login
 /// screen never locks: GDM 51's greeter profile sets
 /// `org.gnome.desktop.lockdown disable-lock-screen`
@@ -816,6 +855,34 @@ mod shell_bin_tests {
     }
 
     #[test]
+    fn initial_setup_supervises_the_greeter_as_a_panel_it_can_lose() {
+        // #1442: GNOME's initial-setup mode keeps a panel; the greeter
+        // draws it when told so, and the login screen gets no mode.
+        assert_eq!(greeter_mode(true), Some("initial-setup"));
+        assert_eq!(greeter_mode(false), None);
+        assert_eq!(GREETER_MODE_ENV, "TUNA_GREETER_MODE");
+        // Losing the login screen's greeter ends the session for GDM;
+        // losing the setup panel leaves gnome-initial-setup running and
+        // uncovered.
+        assert!(client_exhaustion_ends_session(true, false));
+        assert!(!client_exhaustion_ends_session(true, true));
+        assert!(!client_exhaustion_ends_session(false, false));
+        assert!(client_absence_covers_session(false));
+        assert!(!client_absence_covers_session(true));
+    }
+
+    #[test]
+    fn a_session_without_an_overview_refuses_to_open_one() {
+        // A user session opens what its shell asks for.
+        assert!(overview_allowed(false, true));
+        assert!(!overview_allowed(false, false));
+        // The login screen and GNOME Initial Setup (both `greeter`) keep
+        // it closed even when their supervised client asks (#1442).
+        assert!(!overview_allowed(true, true));
+        assert!(!overview_allowed(true, false));
+    }
+
+    #[test]
     fn ready_is_sent_once_when_the_greeter_first_maps() {
         assert!(!greeter_ready_due(true, false, false), "nothing mapped yet");
         assert!(greeter_ready_due(true, true, false));
@@ -922,6 +989,8 @@ pub struct Runtime {
     shell: ShellDriver,
     /// [`NestedSession::greeter`]: the login screen, not a user session.
     greeter: bool,
+    /// [`NestedSession::initial_setup`]: the greeter is only a panel.
+    initial_setup: bool,
     /// Greeter mode: `READY=1` went to systemd once the greeter mapped.
     greeter_ready_sent: bool,
     orca: crate::orca::Reader,
@@ -1534,20 +1603,21 @@ impl Runtime {
             )
             .map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let shell_policy = RestartPolicy::default();
-        let mut shell = if session.initial_setup {
-            ShellDriver::without_client(shell_policy)
-        } else {
-            ShellDriver::new(
-                shell_policy,
-                if session.greeter {
-                    resolve_greeter_bin(session.shell_bin.as_deref())
-                } else {
-                    resolve_shell_bin(session.shell_bin.as_deref())
-                },
-                session.socket_name.clone(),
-                control_path,
-            )
-        };
+        let mut shell = ShellDriver::new(
+            shell_policy,
+            if session.greeter {
+                resolve_greeter_bin(session.shell_bin.as_deref())
+            } else {
+                resolve_shell_bin(session.shell_bin.as_deref())
+            },
+            session.socket_name.clone(),
+            control_path,
+        );
+        // GNOME Initial Setup's session supervises the greeter as its
+        // panel only (#1442).
+        if let Some(mode) = greeter_mode(session.initial_setup) {
+            shell.set_env(GREETER_MODE_ENV, mode);
+        }
         let overlay = Overlay::new(shell_policy.max_attempts);
 
         let backend = match backend {
@@ -1853,6 +1923,7 @@ impl Runtime {
             control,
             shell,
             greeter: session.greeter,
+            initial_setup: session.initial_setup,
             greeter_ready_sent: false,
             ime: crate::login_services::Service::IbusBridge
                 .runs(session.greeter)
@@ -6648,6 +6719,11 @@ impl Runtime {
         // their title bars while the session is locked.
         #[cfg(feature = "xwayland")]
         self.x11_frames_tick(ready_x11_display);
+        // A session without an overview refuses its client's
+        // ToggleOverview: the flag never stays up (#1442).
+        if self.control.overview_open() && !overview_allowed(self.greeter, true) {
+            self.control.set_overview(false);
+        }
         // Overview focus follows the hub flag (shell commands and
         // runtime triggers converge here); the next reconcile parks
         // or restores keyboard focus.
@@ -6686,7 +6762,9 @@ impl Runtime {
                         self.overlay.hide();
                     }
                 }
-                ShellStatus::Exhausted if self.greeter => {
+                ShellStatus::Exhausted
+                    if client_exhaustion_ends_session(self.greeter, self.initial_setup) =>
+                {
                     // No graphical login without the greeter: end the
                     // session so GDM restarts the login screen (GDM's
                     // own greeter-failure recovery) instead of leaving
@@ -6698,6 +6776,14 @@ impl Runtime {
                     }
                     self.stats.greeter_exhausted = true;
                     self.exit = true;
+                }
+                ShellStatus::Waiting { .. } | ShellStatus::Fault(_) | ShellStatus::Exhausted
+                    if !client_absence_covers_session(self.initial_setup) =>
+                {
+                    // gnome-initial-setup stays usable without its panel.
+                    if self.overlay.visible {
+                        self.overlay.hide();
+                    }
                 }
                 ShellStatus::Waiting { .. } | ShellStatus::Fault(_) | ShellStatus::Exhausted => {
                     self.refresh_overlay()

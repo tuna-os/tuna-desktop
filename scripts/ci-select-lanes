@@ -235,7 +235,9 @@ OWNED = [
     # these proofs on its frozen minimize build, against the distilled
     # capture.
     ("scripts/tuna-minimize-ci-proof", ["gtk-shell"]),
-    ("scripts/tuna-initial-setup-proof", ["gtk-shell"]),
+    # G-INITIAL-SETUP (#1430, #1442): the default run in gtk-shell, its
+    # G-INITIAL-SETUP-ORCA (--orca-only) on orca-speech's Orca 50.
+    ("scripts/tuna-initial-setup-proof", ["gtk-shell", "orca-speech"]),
     ("scripts/tuna-minimize-proof", ["gtk-shell"]),
     ("scripts/tuna-motion-pairing-proof", ["gtk-shell"]),
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),

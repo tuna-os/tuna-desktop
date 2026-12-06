@@ -1410,8 +1410,10 @@ jobs:
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
-      # G-INITIAL-SETUP (#1430): tuna-compositor --initial-setup hosts GNOME
-      # Initial Setup's session with no supervised client. Its own
+      # G-INITIAL-SETUP (#1430, #1442): tuna-compositor --initial-setup
+      # hosts GNOME Initial Setup's session with only GNOME's initial-setup
+      # panel (tuna-greeter): its accessibility menu and effects,
+      # Super+Alt+S, and nothing that launches a program. Its own
       # assertions file: the walkthrough's assertions.txt is sealed by hash.
       - name: Prove GNOME Initial Setup's restricted session
         run: /usr/bin/python3 scripts/tuna-initial-setup-proof --artifacts gtk-shell-artifacts/initial-setup
@@ -1809,6 +1811,13 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: shellcheck -x scripts/tuna-greeter-proof && scripts/tuna-greeter-proof --orca-only --artifacts orca-speech-artifacts/greeter
+      # GNOME Initial Setup's Screen Reader (#1442, G-INITIAL-SETUP-ORCA):
+      # the initial-setup panel's toggle and Super+Alt+S start and stop the
+      # compositor's Orca on this job's Orca 50.
+      - name: Prove GNOME Initial Setup's screen reader on Orca 50
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: /usr/bin/python3 scripts/tuna-initial-setup-proof --orca-only --artifacts orca-speech-artifacts/initial-setup
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -2843,6 +2852,7 @@ jobs:
           --assertions ledger-in/journey/greeter/assertions.txt
           --assertions ledger-in/orca-speech/assertions.txt
           --assertions ledger-in/orca-speech/greeter/assertions.txt
+          --assertions ledger-in/orca-speech/initial-setup/assertions.txt
           --assertions ledger-in/drm-smoke/assertions.txt
           --assertions ledger-in/hotplug/assertions.txt
           --assertions ledger-in/marlin-vm/assertions.txt

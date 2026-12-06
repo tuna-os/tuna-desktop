@@ -116,7 +116,7 @@ TimeoutStopSec=5
 `NOTIFY_SOCKET` once, when the greeter's layer first maps (`G-GREETER-READY`),
 so the settings daemon plugins start after the login screen is up.
 
-### GNOME Initial Setup (#1430)
+### GNOME Initial Setup (#1430, #1442)
 
 GDM starts GNOME Initial Setup on a system with no account, as its own
 gnome-session session run by the `gnome-initial-setup` user, which polkit
@@ -125,15 +125,76 @@ lets create accounts. gnome-initial-setup 51 installs
 requiring `org.gnome.Shell@initial-setup.service` and `gnome-initial-setup.service`.
 An image without GNOME Shell replaces that drop-in by name in `/etc` with
 `share/initial-setup/gnome-initial-setup.conf` (installed inactive as
-`/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf`), which
-requires `tuna-initial-setup.service` instead: `tuna-compositor
---initial-setup`, the login screen's restrictions (no lock, overview, Super,
-hot corner or shell gestures) and no supervised client. gnome-session starts
-gnome-initial-setup itself as an ordinary window. Running the full shell
-there would hand that privileged user a launcher and a terminal, which
-GNOME Shell's `initial-setup` mode denies. `scripts/tuna-initial-setup-proof`
-(G-INITIAL-SETUP) proves the nested session. GNOME's mode keeps a panel
-with the accessibility menu; Tuna's has none yet.
+`/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf`). The
+replacement needs `tuna-initial-setup.service` instead, which runs
+`tuna-compositor --initial-setup`. gnome-session starts gnome-initial-setup
+itself as an ordinary window.
+
+The compositor applies the login screen's restrictions: no lock, overview,
+Super, hot corner or shell gestures. It also refuses a `ToggleOverview` from
+its client. It supervises `tuna-greeter` with `TUNA_GREETER_MODE=initial-setup`,
+and the greeter then draws only the panel of GNOME Shell's `initial-setup`
+mode (`crates/greeter/src/initial_setup.rs`). The greeter does not talk to
+GDM in this mode. A full shell would give the privileged user a launcher and
+a terminal, which GNOME's mode does not give.
+
+The panel follows gnome-initial-setup 51.1's
+[`data/initial-setup.json`](https://gitlab.gnome.org/GNOME/gnome-initial-setup/-/blob/51.1/data/initial-setup.json).
+gnome-shell 51.1 loads that file over its `restrictive` mode
+([`js/ui/sessionMode.js`](https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.1/js/ui/sessionMode.js)
+`_loadMode`):
+
+```json
+{ "hasWindows": true, "components": ["networkAgent"],
+  "panel": { "left": [], "center": [], "right": ["a11y", "keyboard", "quickSettings"] } }
+```
+
+So the panel has no Activities and no clock. At the right it has the
+accessibility indicator, the keyboard indicator and quick settings, in that
+order. The `restrictive` mode gives no overview, run dialog, workspaces,
+notifications or window menus, and `allowSettings` is false. Thus the menus
+have no Accessibility Settings and no Settings button.
+gnome-initial-setup's dconf defaults set `always-show-universal-access-status`,
+`disable-lock-screen`, `disable-log-out` and `disable-user-switching`.
+
+Tuna's panel is a layer surface across the top, `PANEL_HEIGHT` (32 px)
+tall. The compositor keeps that strip out of maximized windows, so the
+gnome-initial-setup window fills the screen below the panel. The panel
+takes the keyboard only on a click, and gnome-initial-setup keeps the focus
+otherwise. It uses the login screen's chrome with no prompt:
+
+- **Accessibility:** the login screen's menu of ten toggles, behind
+  `ATIndicator`'s panel icon (`accessibility-menu-symbolic`). The indicator
+  shows while `always-show-universal-access-status` is set or a toggle is
+  on, as `_syncMenuVisibility` does. The effects are the login screen's.
+  Screen Reader starts the compositor's trusted Orca. Zoom, Visual Alerts
+  and the keyboard aids go to the compositor. High Contrast and Large Text
+  restyle the panel and set their keys. gnome-initial-setup is a GTK
+  application and follows those keys itself.
+- **Keyboard:** the login screen's input-source indicator.
+- **System:** the login screen's quick settings: battery, network and
+  logind's power actions on hardware. Restart… and Power Off… open the
+  end-session dialog on a full-screen layer of its own.
+- **Super+Alt+S** (gsd-media-keys' `screenreader`, every action mode)
+  flips `screen-reader-enabled`. The greeter asks the compositor for that
+  grab in both of its modes. Thus the login screen has the key too.
+
+Nothing in the greeter starts a program: the crate test
+`nothing_in_the_greeter_starts_a_program` rejects every process or
+application launch API in its sources. G-INITIAL-SETUP-NO-LAUNCH checks a
+live session (see Proof).
+
+If the panel's restart budget runs out, the session continues. The
+compositor does not end the session, and does not cover gnome-initial-setup
+with its "shell absent" overlay. At the login screen, an exhausted greeter
+still ends the session so that GDM restarts it.
+
+Deviation: GNOME's `initial-setup` mode keeps the shell's on-screen keyboard
+(`keyboard.js` `KeyboardManager`), which types into gnome-initial-setup.
+The panel's Screen Keyboard toggle sets `screen-keyboard-enabled`, but no
+keyboard shows yet. The session keyboard is the user shell's
+(`crates/shell-gtk/src/osk.rs`). The login screen's keyboard types only into
+its own prompt.
 
 Other greeters: no other greeter in the wild uses GDM's greeter API (LightDM
 and greetd greeters speak their own daemons); GDM's only other client of
@@ -344,7 +405,9 @@ moved to `userVerifier.js` and the auth services):
 
 ## Architecture (this slice)
 
-- `crates/compositor`: `--greeter` (`NestedSession::greeter`). The
+- `crates/compositor`: `--greeter` (`NestedSession::greeter`) and
+  `--initial-setup` (the same, with `TUNA_GREETER_MODE=initial-setup` for
+  the supervised greeter; see GNOME Initial Setup above). The
   supervised client is `tuna-greeter` (`TUNA_GREETER_BIN`, sibling, `PATH`)
   with the shell's restart budget; when the budget runs out the compositor
   exits non-zero so GDM's own greeter recovery restarts the login screen.
@@ -379,7 +442,8 @@ moved to `userVerifier.js` and the auth services):
   `quick.rs` and `power.rs` (quick settings, power menu, end-session
   dialog), `branding.rs` (banner and logo), `a11y.rs` (accessibility menu
   and its effects), `control.rs` (the compositor's control socket),
-  `i18n.rs` (gnome-shell's catalogs). `build.rs` bundles the icons the
+  `i18n.rs` (gnome-shell's catalogs). `initial_setup.rs` draws GNOME
+  Initial Setup's panel from the same chrome. `build.rs` bundles the icons the
   greeter draws (the accessibility menu's, shared with the shell, and
   gnome-control-center's `org.gnome.Settings-accessibility-symbolic`).
 - The AuthPrompt machine gained GNOME's non-entry steps (`Ask`: choice
@@ -564,6 +628,23 @@ installed smoke check the packaged layout: `tuna-greeter` runs
 (`--version`) beside the compositor, the unit and the inactive drop-in are
 installed, and no drop-in is installed at GDM's `/etc/systemd/user` path.
 
+`scripts/tuna-initial-setup-proof` (gtk-shell CI job) runs `tuna-compositor
+--initial-setup --screen-reader` and the real `tuna-greeter` nested in the
+same way, with a GTK 4 window as gnome-initial-setup. G-INITIAL-SETUP
+checks that `tuna-greeter` is the only client and that Super, the hot corner
+and Super+L do nothing. G-INITIAL-SETUP-PANEL checks the panel's position,
+the maximized window below it, its three buttons in GNOME's order, and the
+indicator's visibility rule. G-INITIAL-SETUP-A11Y toggles each effect through
+AT-SPI and presses Super+Alt+S with the window focused.
+
+G-INITIAL-SETUP-NO-LAUNCH opens every menu and presses Alt+F2, Super+A,
+Super+S, Super+V, Ctrl+Alt+T and Super+Return. After that, no
+process may start and no window or layer may map. No menu may offer
+Activities, Settings, Lock, Log Out, Switch User or a text entry. The
+orca-speech job runs `--orca-only` (G-INITIAL-SETUP-ORCA). There, Screen
+Reader in the panel's menu starts Orca 50, which says "Screen reader on.".
+Super+Alt+S then stops it and starts it again.
+
 ## Security model
 
 - The greeter runs as GDM's dynamic greeter user and holds no secret beyond
@@ -630,6 +711,8 @@ installed, and no drop-in is installed at GDM's `/etc/systemd/user` path.
 | SSSD expired password (`_resettingPassword`) | yes | yes | G-GREETER-PASSWORD-EXPIRED; cargo: `an_expired_sssd_password_is_changed_through_pam_queries`, `only_the_password_mechanism_takes_the_expiry_notice` |
 | Multi-step (2FA after the password, Back at step 2 soft-resets) | yes | yes | G-GREETER-MULTISTEP; cargo: `a_second_query_after_the_password_is_the_next_step` |
 | Accessibility menu (bottom right, GNOME's ten toggles in order) and their effects: Orca, OSK, Zoom, Large Text, High Contrast, Visual Alerts, keyboard aids | yes | yes | G-GREETER-A11Y-MENU, G-GREETER-ORCA, G-GREETER-OSK, G-GREETER-LARGE-TEXT; cargo: `a11y::tests::*` (Screen Reader → `SetScreenReader`), `control::tests::*` (the control socket's frames and dial errors), `chrome::tests::*` (the prompt keyboard's focus and layout) |
+| Super+Alt+S (gsd-media-keys' `screenreader`) | yes | yes (a compositor grab the greeter asks for) | G-INITIAL-SETUP-A11Y, G-INITIAL-SETUP-ORCA (the same code in initial-setup mode); cargo: `the_screen_reader_key_grabs_super_alt_s_in_every_mode`, `a_grabbed_accelerator_reaches_its_handler` |
+| GNOME Initial Setup's session: the `initial-setup` mode's panel (accessibility, keyboard, quick settings), no launcher | yes | yes, except the session on-screen keyboard | G-INITIAL-SETUP, G-INITIAL-SETUP-PANEL, G-INITIAL-SETUP-A11Y, G-INITIAL-SETUP-NO-LAUNCH, G-INITIAL-SETUP-ORCA; cargo: `initial_setup::tests::*`, `initial_setup_supervises_the_greeter_as_a_panel_it_can_lose`, `a_session_without_an_overview_refuses_to_open_one` |
 | Input sources before login (indicator, switching) | yes (localed) | yes (greeter user's sources, else localed's) | G-GREETER-INPUT-SOURCE; cargo: `input::tests::*`, `the_keyboard_follows_the_current_input_source` |
 | Quick settings: battery, network, Suspend/Restart…/Power Off…, end-session dialog | yes | yes (hardware only; primary connection only; no volume) | G-GREETER-POWER; cargo: `power::tests::*` (`disable-restart-buttons`, `TUNA_SESSION_KIND`), `quick::tests::*` |
 | Only the `gdm` mode's services | yes | yes | G-GREETER-SERVICES (every served and refused name); cargo: `login_services::tests::*` |
