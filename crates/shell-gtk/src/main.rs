@@ -289,6 +289,8 @@ struct Drained {
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    /// The output inventory changed: backlight capability follows it.
+    outputs_changed: bool,
 }
 
 /// One compositor message for the on-screen keyboard.
@@ -459,6 +461,7 @@ fn drain(
             // so the screen saver syncs after this drain.
             Handled::LockScreenShown(_) => {}
             Handled::RemoteAccess(handles) => out.remote_access = Some(handles),
+            Handled::Outputs { .. } => out.outputs_changed = true,
             Handled::CommandResult { id, status } => out.results.push((
                 id,
                 matches!(status, tuna_shell_control::CommandStatus::Applied),
@@ -4239,6 +4242,7 @@ fn build(app: &adw::Application) {
             let resync_after = resync_after.clone();
             let gnome_shell = gnome_shell.clone();
             let window_attention = window_attention.clone();
+            let brightness_controller = brightness_controller.clone();
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4261,7 +4265,11 @@ fn build(app: &adw::Application) {
                     window_attention: attention_updates,
                     osk_gestures,
                     remote_access: remote_access_update,
+                    outputs_changed,
                 } = drained;
+                if outputs_changed {
+                    brightness_controller.refresh_soon();
+                }
                 let mut shell = shell.borrow_mut();
                 let locked = shell.control.as_ref().is_some_and(|c| c.locked());
                 let lock_shown = shell

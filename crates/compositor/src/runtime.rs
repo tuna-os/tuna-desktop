@@ -86,6 +86,25 @@ const FRAME_BUDGET: Duration = Duration::from_millis(16);
 /// `producer_wake`.
 const IDLE_WAKE: Duration = Duration::from_millis(500);
 
+/// How many times the quiet fallback doubles before the loop stops waking
+/// on its own (#1542): idle ticks follow activity at 0.5, 1, 2 … 32 s,
+/// giving a flush that met a full client socket a few more tries, and
+/// then the loop sleeps until an event source or a producer's deadline
+/// wakes it. GNOME Shell idles the same way, with no periodic wakeup.
+const IDLE_BACKOFF_STEPS: u32 = 6;
+
+/// The wait with no timeout at all (see [`IDLE_BACKOFF_STEPS`]).
+const FOREVER: Duration = Duration::MAX;
+
+/// The quiet fallback after `streak` consecutive idle ticks.
+fn idle_fallback(streak: u32) -> Duration {
+    if streak > IDLE_BACKOFF_STEPS {
+        FOREVER
+    } else {
+        IDLE_WAKE * (1 << streak)
+    }
+}
+
 /// How long the loop may sleep, and what kind of sleep that is.
 #[derive(Debug, Clone, Copy)]
 struct NextWake {
@@ -967,6 +986,9 @@ pub struct Runtime {
     /// yet. They are not descriptors, so the idle wait cannot see one
     /// fall due: while any is armed the loop keeps dispatching.
     loop_timers: usize,
+    /// Consecutive idle ticks: ticks after a wait that nothing ended
+    /// (see [`idle_fallback`]).
+    idle_streak: u32,
     /// The DRM device's page-flip events, on a loop of their own so that a
     /// wake that brought nothing else is served without a full tick
     /// ([`FlipLoop`]).
@@ -1887,6 +1909,7 @@ impl Runtime {
             xwayland: XWaylandSupervisor::new(),
             loop_handle,
             loop_timers: 0,
+            idle_streak: 0,
             #[cfg(feature = "drm")]
             flips,
             flip_changed: false,
@@ -5981,11 +6004,20 @@ impl Runtime {
         // Timed producers are served no more often than the display
         // rate: a gate that is due but cannot act yet (the IME bridge
         // while locked, say) costs what the fixed loop did, never a spin.
-        let mut wake = IDLE_WAKE;
+        // The fallback lengthens while the loop stays idle, and ends
+        // only where nothing else can wake it (no descriptor watch on the
+        // runtime dir, a calloop timer, a clock-driven wallpaper).
+        let quiet = self.loop_timers == 0 && self.blank_watched && !self.wallpaper.follows_clock();
+        let fallback = if quiet {
+            idle_fallback(self.idle_streak)
+        } else {
+            IDLE_WAKE
+        };
+        let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
         let mut due = |after: Duration| {
-            timed |= after <= IDLE_WAKE;
+            timed |= after <= fallback;
             wake = wake.min(after.max(FRAME_BUDGET));
         };
         // An inhibited session neither blanks nor locks; its end is
@@ -6040,6 +6072,8 @@ impl Runtime {
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
             self.state.startup.next_deadline(),
+            // The shell's window activation tokens, before they expire.
+            self.control.token_deadline(self.manager.model()),
         ]
         .into_iter()
         .flatten()
@@ -6113,7 +6147,6 @@ impl Runtime {
         // draw: a pending calloop timer, shell files nobody reports (the
         // tick reads them instead) and a wallpaper that follows the clock
         // all keep the loop to its full ticks.
-        let quiet = self.loop_timers == 0 && self.blank_watched && !self.wallpaper.follows_clock();
         NextWake {
             after,
             idle: !timed && quiet,
@@ -6853,14 +6886,14 @@ impl Runtime {
         let Some(flips) = &self.flips else {
             return false;
         };
-        if !crate::wake::ready_within(&flips.events, Duration::ZERO).unwrap_or(false) {
+        if !crate::wake::ready_within(&flips.events, Some(Duration::ZERO)).unwrap_or(false) {
             return false;
         }
         let handle = events.handle();
         if handle.disable(&flips.token).is_err() {
             return false;
         }
-        let others = crate::wake::ready_within(events, Duration::ZERO);
+        let others = crate::wake::ready_within(events, Some(Duration::ZERO));
         if let Err(error) = handle.enable(&flips.token) {
             eprintln!("tuna-compositor: drm: page flips unwatched: {error}");
             return false;
@@ -10440,7 +10473,8 @@ fn run_loop(
         // they are served alone, and an idle tick follows.
         let waited = Instant::now();
         let (quiet, flips, wait) = if next.idle || next.flips {
-            match crate::wake::ready_within(&event_loop, next.after) {
+            let timeout = (next.after != FOREVER).then_some(next.after);
+            match crate::wake::ready_within(&event_loop, timeout) {
                 Ok(true) => (
                     false,
                     next.flips
@@ -10462,8 +10496,14 @@ fn run_loop(
             Ok(())
         } else {
             event_loop
-                .dispatch(Some(wait), &mut runtime)
+                .dispatch((wait != FOREVER).then_some(wait), &mut runtime)
                 .map_err(|e| RuntimeError::Loop(e.to_string()))
+        };
+        // Only a run of waits that nothing ended lengthens the fallback.
+        runtime.idle_streak = if quiet {
+            runtime.idle_streak.saturating_add(1)
+        } else {
+            0
         };
         #[cfg(feature = "drm")]
         if let Some(monitor) = &sleep_monitor {
@@ -10541,6 +10581,20 @@ fn input_time(input: &ManagerInput) -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_quiet_fallback_backs_off_to_no_timeout() {
+        // #1542: after activity the idle ticks come at 0.5, 1, 2 … 32 s,
+        // then the loop waits for an event or a deadline only.
+        let waits: Vec<Duration> = (0..=IDLE_BACKOFF_STEPS).map(idle_fallback).collect();
+        assert_eq!(waits.first(), Some(&IDLE_WAKE));
+        assert_eq!(waits.last(), Some(&Duration::from_secs(32)));
+        assert!(waits.windows(2).all(|pair| pair[1] == pair[0] * 2));
+        assert_eq!(idle_fallback(IDLE_BACKOFF_STEPS + 1), FOREVER);
+        assert_eq!(idle_fallback(u32::MAX), FOREVER);
+        // Fewer than two minutes of idle ticks in all before it stops.
+        assert!(waits.iter().sum::<Duration>() < Duration::from_secs(64));
+    }
 
     #[test]
     fn unlock_outcome_reports_only_what_the_worker_returned() {

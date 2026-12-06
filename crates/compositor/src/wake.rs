@@ -109,15 +109,16 @@ pub(crate) fn poll_fds(
 /// what lets its tick skip the work only an event could have caused
 /// (#503). Calloop's timers and idle callbacks are not descriptors and do
 /// not show here.
+/// `None` waits with no timeout.
 pub(crate) fn ready_within(
     events: impl AsFd,
-    timeout: std::time::Duration,
+    timeout: Option<std::time::Duration>,
 ) -> std::io::Result<bool> {
     let mut fds = [rustix::event::PollFd::new(
         &events,
         rustix::event::PollFlags::IN,
     )];
-    Ok(poll_fds(&mut fds, Some(timeout))? > 0)
+    Ok(poll_fds(&mut fds, timeout)? > 0)
 }
 
 #[derive(Clone, Default)]
@@ -227,7 +228,7 @@ mod tests {
 
         // Quiet: the wait runs its whole time and reports nothing.
         let started = Instant::now();
-        assert!(!ready_within(&loop_, Duration::from_millis(100)).unwrap());
+        assert!(!ready_within(&loop_, Some(Duration::from_millis(100))).unwrap());
         assert!(started.elapsed() >= Duration::from_millis(100));
 
         // A wake during the wait ends it, and nothing was dispatched.
@@ -237,7 +238,7 @@ mod tests {
             waker.signal();
         });
         let started = Instant::now();
-        assert!(ready_within(&loop_, Duration::from_secs(10)).unwrap());
+        assert!(ready_within(&loop_, Some(Duration::from_secs(10))).unwrap());
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "the wake ended the wait"
@@ -246,11 +247,11 @@ mod tests {
         assert_eq!(count, 0, "the wait dispatched nothing");
 
         // What is ready stays ready until the dispatch that delivers it.
-        assert!(ready_within(&loop_, Duration::ZERO).unwrap());
+        assert!(ready_within(&loop_, Some(Duration::ZERO)).unwrap());
         loop_.dispatch(Some(Duration::ZERO), &mut count).unwrap();
         assert_eq!(count, 1);
         assert!(
-            !ready_within(&loop_, Duration::ZERO).unwrap(),
+            !ready_within(&loop_, Some(Duration::ZERO)).unwrap(),
             "a dispatched loop is quiet again"
         );
     }
