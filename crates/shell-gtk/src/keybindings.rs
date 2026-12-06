@@ -106,6 +106,9 @@ pub enum Action {
     Workspace(Target),
     /// Move the focused window there and follow it.
     MoveToWorkspace(Target),
+    /// Tuna's own keyboard shortcuts overlay
+    /// (`org.tuna.shell.keybindings show-keyboard-shortcuts`).
+    ShowKeyboardShortcuts,
 }
 
 /// A workspace a key goes to.

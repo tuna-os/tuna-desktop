@@ -1442,6 +1442,14 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --app-menu-only --artifacts gtk-shell-artifacts/app-menu
+      # Tuna's Super+? keyboard shortcuts overlay: real keys open it, it
+      # lists the live bindings (a rebind shows at once), search, close.
+      - name: Keyboard shortcuts overlay
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --shortcuts-overlay-only --artifacts gtk-shell-artifacts/shortcuts-overlay
       # A client's drag through the overview (#1189): real GTK drags open it
       # from the hot corner and the Activities button, activate a window
       # preview after 750 ms, and return to the starting workspace.

@@ -176,6 +176,7 @@ mod screenshot_ui;
 mod services;
 mod shell_dbus;
 mod shortcut_consent;
+mod shortcuts_overlay;
 mod sound_feedback;
 mod switcher;
 mod switcheroo;
@@ -3410,6 +3411,8 @@ fn build(app: &adw::Application) {
     let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
+    // Tuna's Super+? keyboard shortcuts overlay.
+    let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
 
     // GNOME's input-source policy (#346): MRU switching with its popup,
     // per-window sources, saved order. It drives the compositor's keymap
@@ -3461,6 +3464,7 @@ fn build(app: &adw::Application) {
             let brightness_controller = brightness_controller.clone();
             let workspace_popup_keys = workspace_popup.clone();
             let run_dialog = run_dialog.clone();
+            let shortcuts_overlay = shortcuts_overlay.clone();
             let (panel_window_keys, activities_keys, panel_held_keys) =
                 (window.clone(), activities.clone(), panel_held.clone());
             Rc::new(move |action, mode| {
@@ -3584,6 +3588,7 @@ fn build(app: &adw::Application) {
                     Action::RunDialog => {
                         run_dialog.open();
                     }
+                    Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
                     Action::Screenshot => take_screenshot(false, notify.clone()),
@@ -3800,6 +3805,7 @@ fn build(app: &adw::Application) {
         let wm_settings = keybindings::wm_settings();
         let mutter_settings = keybindings::mutter_settings();
         let media_settings = keybindings::media_settings();
+        let shortcuts_settings = shortcuts_overlay::settings();
         // gsd-media-keys owns the media-keys schema's bindings whenever it
         // runs (every hardware session, tuna-session.target). Until the
         // watch has answered the shell binds none of them, so a daemon
@@ -3814,6 +3820,7 @@ fn build(app: &adw::Application) {
                 media_settings.clone(),
                 gnome_shell.clone(),
             );
+            let shortcuts_settings = shortcuts_settings.clone();
             let shell = shell.clone();
             let gsd_media_keys = gsd_media_keys.clone();
             Rc::new(move || {
@@ -3835,6 +3842,8 @@ fn build(app: &adw::Application) {
                     media_settings.as_ref(),
                     gsd_media_keys.get().unwrap_or(true),
                 );
+                let mut list = list;
+                list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -3895,9 +3904,15 @@ fn build(app: &adw::Application) {
                 move || vanished(false),
             );
         }
-        for settings in [settings, wm_settings, mutter_settings, media_settings]
-            .into_iter()
-            .flatten()
+        for settings in [
+            settings,
+            wm_settings,
+            mutter_settings,
+            media_settings,
+            shortcuts_settings,
+        ]
+        .into_iter()
+        .flatten()
         {
             let apply = apply.clone();
             settings.connect_changed(None, move |_, _| apply());
