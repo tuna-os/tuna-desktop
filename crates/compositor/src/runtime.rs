@@ -3215,6 +3215,20 @@ impl Runtime {
         } else {
             Vec::new()
         };
+        // The active workspace's window clones as drawn this frame, also
+        // mid-transition, bottom to top (#1512: a held swipe keeps them
+        // in window stacking order).
+        let transition_previews: Vec<serde_json::Value> = transition_scene
+            .iter()
+            .flat_map(|l| l.previews.iter())
+            .filter(|p| p.active)
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                })
+            })
+            .collect();
         let focused = model.focused();
         #[cfg(feature = "xwayland")]
         let x11_ready = self.state.xwm.is_some();
@@ -3342,6 +3356,7 @@ impl Runtime {
                 })
             }).collect::<Vec<_>>(),
             "previews": previews,
+            "transition_previews": transition_previews,
             "thumbnails": thumbnails,
             "workspace_placeholder": scene.as_ref().and_then(|s| s.placeholder).map(|(at, r)| serde_json::json!({
                 "workspace": at, "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],

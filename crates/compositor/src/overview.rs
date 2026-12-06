@@ -1449,8 +1449,9 @@ impl OverviewMotion {
         }
         let progress = self.progress.value();
         if progress < 1.0 {
-            return transition(&scene, progress, output, work_top, windows);
+            scene = transition(&scene, progress, output, work_top, windows);
         }
+        stack_active_previews(&mut scene, windows);
         scene
     }
 
@@ -1665,6 +1666,37 @@ pub fn transition(
         });
     }
     out
+}
+
+/// Put the active workspace's window clones in window stacking order
+/// (`windows`, bottom to top), leaving every other preview where it is
+/// drawn: neighbouring and thumbnail clones below, a dragged clone on
+/// top. The layout assigns slots in creation order (GNOME's stable
+/// sequence), but GNOME stacks the clones as the windows are stacked
+/// (workspace.js `syncStacking`, run on every restack), so while a
+/// swipe holds them over the desktop the focused window stays on top.
+/// In creation order a window opened later was drawn over the focused
+/// one at the start of a swipe, as if the focused window had vanished
+/// (#1512).
+pub fn stack_active_previews(layout: &mut OverviewLayout, windows: &[OverviewWindow]) {
+    let slots: Vec<usize> = layout
+        .previews
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.active)
+        .map(|(i, _)| i)
+        .collect();
+    let rank = |id: u64| {
+        windows
+            .iter()
+            .position(|w| w.id == id)
+            .unwrap_or(usize::MAX)
+    };
+    let mut active: Vec<Preview> = slots.iter().map(|i| layout.previews[*i]).collect();
+    active.sort_by_key(|p| rank(p.id));
+    for (slot, preview) in slots.into_iter().zip(active) {
+        layout.previews[slot] = preview;
+    }
 }
 
 /// What a press at a point means in the overview.
@@ -2617,6 +2649,56 @@ mod tests {
             workspace: ws,
             geometry: Rectangle::new((x, y).into(), (w, h).into()),
         }
+    }
+
+    #[test]
+    fn a_held_swipe_keeps_window_clones_in_stacking_order() {
+        // #1512: window 1 opened first but is focused, so it is stacked
+        // above window 2 (bottom to top: 2, 1). Both cover the same spot.
+        let windows = [win(2, 0, 300, 150, 800, 500), win(1, 0, 50, 100, 800, 600)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let mut motion = OverviewMotion::default();
+        motion.swipe_begin(0, false);
+        for (travel, progress) in [(0.0, 0.0), (30.0, 0.1), (150.0, 0.5)] {
+            motion.swipe_update(10, travel, 300.0);
+            let scene = motion.scene(&base, None, AWAY, output(), 32, &windows);
+            let drawn: Vec<u64> = scene
+                .previews
+                .iter()
+                .filter(|p| p.active)
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(
+                drawn,
+                [2, 1],
+                "clone order at progress {progress}: bottom to top"
+            );
+        }
+        // Settled open, too: GNOME restacks clones on every restack.
+        let settled = transition(&base, 1.0, output(), 32, &windows);
+        let mut stacked = settled.clone();
+        stack_active_previews(&mut stacked, &windows);
+        let ids: Vec<u64> = stacked
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, [2, 1]);
+        // A dragged clone (inactive, pushed last) stays on top.
+        let mut dragged = settled;
+        drag_preview_shrinking(
+            &mut dragged,
+            2,
+            (300.0, 300.0).into(),
+            (320.0, 320.0).into(),
+            0.0,
+        );
+        stack_active_previews(&mut dragged, &windows);
+        assert_eq!(
+            dragged.previews.last().map(|p| (p.id, p.active)),
+            Some((2, false))
+        );
     }
 
     #[test]
