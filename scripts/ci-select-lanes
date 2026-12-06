@@ -189,6 +189,9 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: G-INHIBIT-PORTAL (#1532) and its portal client.
+    ("scripts/lib/tuna-inhibit-portal-proof.sh", ["gtk-shell"]),
+    ("scripts/lib/tuna-inhibit-portal-client.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
