@@ -21,11 +21,11 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE,
-    ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE,
-    CTRL_LEFT_KEYCODE, DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
-    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    AxisStop, FocusIndicator, ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager,
+    ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
+    ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE,
+    GRAVE_KEYCODE, LEFT_BRACE_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE,
+    R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -2705,13 +2705,14 @@ fn strip_geometry_gaps_overflow_and_advertise() {
             !has_state(states, 1) && !has_state(states, 2),
             "{name} advertised maximized or fullscreen in strip mode: {states:?}"
         );
-        // niri's columns are tiled on every edge (left, right, top,
-        // bottom): CSD drops its shadow and rounded corners.
+        // Like niri's default configuration, columns are told nothing
+        // about their edges (#1497): CSD keeps its shadow and rounded
+        // corners, as in floating mode.
         assert!(
-            [5, 6, 7, 8]
-                .into_iter()
-                .all(|state| has_state(states, state)),
-            "{name} is not tiled on every edge in strip mode: {states:?}"
+            (5..=8)
+                .chain(10..=13)
+                .all(|state| !has_state(states, state)),
+            "{name} advertised tiled or constrained edges in strip mode: {states:?}"
         );
     }
 
@@ -3234,6 +3235,82 @@ fn strip_terminal_frame_is_exact_without_another_input_or_tick() {
     // No extra input, fake tick, or unrelated wake completes this observation.
     assert!(!f.manager.strip_animating());
     assert_eq!(f.manager.strip_view(), f.manager.strip_offset());
+}
+
+#[test]
+fn paperwm_selection_springs_to_the_focused_column_and_follows_it() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..400 {
+            if !f.manager.step_strip_view(0.016) && !f.manager.strip_animating() {
+                return;
+            }
+        }
+        panic!("the strip never settled");
+    };
+    settle(&mut f);
+    let focused = f.manager.model().focused().unwrap();
+    // At rest it frames the focused window exactly (the drawn shape
+    // reaches 10px past this rectangle).
+    assert_eq!(f.manager.focus_indicator(), FocusIndicator::PaperWm);
+    assert_eq!(
+        f.manager.selection_rect(),
+        f.manager.render_geometry(focused)
+    );
+    // A focus change springs it across: one frame in, it lies between
+    // the old and the new column, then lands on the new one.
+    let from = f.manager.selection_rect().unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.strip_animating());
+    f.manager.step_strip_view(0.016);
+    let mid = f.manager.selection_rect().unwrap();
+    assert_ne!(mid, from);
+    assert_ne!(Some(mid), f.manager.render_geometry(f.id_a));
+    settle(&mut f);
+    assert_eq!(
+        f.manager.selection_rect(),
+        f.manager.render_geometry(f.id_a)
+    );
+    // Reduced motion jumps.
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    f.manager.step_strip_view(0.016);
+    assert_eq!(
+        f.manager.selection_rect(),
+        f.manager.render_geometry(f.id_c)
+    );
+    assert!(!f.manager.strip_animating());
+    // Other indicators draw no selection; floating mode none at all.
+    f.manager.set_focus_indicator(FocusIndicator::Ring);
+    assert_eq!(f.manager.selection_rect(), None);
+    f.manager.set_focus_indicator(FocusIndicator::PaperWm);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.selection_rect(), None);
+    assert_eq!(FocusIndicator::from_nick("ring"), FocusIndicator::Ring);
+    assert_eq!(FocusIndicator::from_nick("none"), FocusIndicator::None);
+    assert_eq!(FocusIndicator::from_nick("bogus"), FocusIndicator::PaperWm);
+}
+
+#[test]
+fn super_shift_t_asks_for_the_mode_to_be_saved() {
+    let mut f = three_windows();
+    assert!(f.manager.take_mode_writes().is_empty());
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, T_KEYCODE);
+    release(&mut f.manager, &mut f.comp, T_KEYCODE);
+    assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
+    assert_eq!(f.manager.take_mode_writes(), vec![true]);
+    press(&mut f.manager, &mut f.comp, T_KEYCODE);
+    release(&mut f.manager, &mut f.comp, T_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
+    assert_eq!(f.manager.take_mode_writes(), vec![false]);
+    // Setting the mode directly (the key, read back) writes nothing.
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.take_mode_writes().is_empty());
 }
 
 #[test]

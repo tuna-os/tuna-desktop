@@ -1072,6 +1072,12 @@ pub struct Runtime {
     wm_preferences: crate::wm_preferences::Reader,
     /// Last reported reader status, so a change logs once.
     wm_preferences_status: Option<crate::night_light_settings::CacheStatus>,
+    /// `org.tuna.shell.strip enabled` as last read or written: the mode
+    /// follows the key only when the key itself changes (#1492).
+    strip_setting: Option<bool>,
+    /// A keyboard flip being written, and when: reads that still carry the
+    /// old value are stale until the write lands (bounded).
+    strip_written: Option<(bool, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -1870,6 +1876,8 @@ impl Runtime {
             // Mutter reads them in-process (prefs.c); changes wake the loop.
             wm_preferences: crate::wm_preferences::Reader::new(&wake),
             wm_preferences_status: None,
+            strip_setting: None,
+            strip_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -3273,6 +3281,19 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // How the focused column is marked (#1497), and where
+            // PaperWM's selection frames this frame (the window rectangle;
+            // the selection reaches 10px past it).
+            "focus_indicator": match self.manager.focus_indicator() {
+                crate::windows::FocusIndicator::PaperWm => "paperwm",
+                crate::windows::FocusIndicator::Ring => "ring",
+                crate::windows::FocusIndicator::None => "none",
+            },
+            "high_contrast": self.manager.high_contrast(),
+            "selection_rect": self
+                .manager
+                .selection_rect()
+                .map(|g| [g.loc.x, g.loc.y, g.size.w, g.size.h]),
             // Where the strip is drawn this frame: trails the target
             // on niri's view-movement spring, equal once settled.
             "strip_view": self.manager.strip_view(),
@@ -4845,7 +4866,7 @@ impl Runtime {
         if overview.is_none() {
             elements
                 .tile
-                .extend(focus_ring_elements(&self.manager, view, None));
+                .extend(focus_ring_elements(&self.manager, view, accent));
         }
         elements.top = switcher_elements(
             renderer,
@@ -7212,6 +7233,43 @@ impl Runtime {
                         .as_deref()
                         .unwrap_or_default(),
                 ));
+            let look = (self.manager.focus_indicator(), self.manager.high_contrast());
+            self.manager
+                .set_high_contrast(raw.high_contrast.unwrap_or(false));
+            if let Some(strip) = &raw.strip {
+                self.manager
+                    .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
+                        &strip.focus_indicator,
+                    ));
+                // Scroll mode follows the key (Quick Settings, gsettings,
+                // the saved choice at login) when the key changes.
+                let stale = self.strip_written.is_some_and(|(value, at)| {
+                    value != strip.enabled && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
+                });
+                if !stale {
+                    self.strip_written = None;
+                }
+                if !stale && self.strip_setting != Some(strip.enabled) {
+                    self.strip_setting = Some(strip.enabled);
+                    let scrolling =
+                        self.manager.session_mode() == crate::windows::SessionMode::Scroll;
+                    if scrolling != strip.enabled {
+                        self.manager.set_scroll(&mut self.state, strip.enabled);
+                        self.active_at = now;
+                        self.publish_state();
+                    }
+                }
+            }
+            // A new look repaints at once, even with nothing else moving.
+            if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
+                self.active_at = now;
+            }
+        }
+        // Super+Shift+T flips are written back so the choice persists.
+        for enabled in self.manager.take_mode_writes() {
+            self.strip_setting = Some(enabled);
+            self.strip_written = Some((enabled, now));
+            self.wm_preferences.write_strip_enabled(enabled);
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
@@ -7548,7 +7606,7 @@ impl Runtime {
                     if overview.is_none() && show_content {
                         elements
                             .tile
-                            .extend(focus_ring_elements(&self.manager, view, None));
+                            .extend(focus_ring_elements(&self.manager, view, accent));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -7996,7 +8054,7 @@ impl Runtime {
                     if overview.is_none() && show_content {
                         elements
                             .tile
-                            .extend(focus_ring_elements(&self.manager, view, None));
+                            .extend(focus_ring_elements(&self.manager, view, accent));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -8826,6 +8884,9 @@ fn admit_background_blur(
     supported
 }
 
+/// How long a read that predates a keyboard flip's write is ignored.
+const STRIP_WRITE_GRACE: Duration = Duration::from_secs(3);
+
 /// One output's surfaces, front to back, with GNOME's tile preview
 /// slotted in: `elements[..above]` draw over the preview (the dragged
 /// window, its popups and the shell's layers), the rest beneath it.
@@ -9112,20 +9173,95 @@ fn tile_elements(
     })
 }
 
-/// niri's focus ring in scroll mode (its default `focus-ring`): 4px of
-/// #7fc8ff around the focused column, outside its edges, where the
-/// strip's 16px gaps leave room.
+/// The focused column's mark in scroll mode, by `org.tuna.shell.strip
+/// focus-indicator` (#1497): PaperWM's selection (the default), niri's
+/// ring, or nothing. Drawn with the tile preview, beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
     view: View,
-    tint: Option<crate::night_light::ColorGains>,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    if manager.session_mode() != crate::windows::SessionMode::Scroll {
+        return Vec::new();
+    }
+    match manager.focus_indicator() {
+        crate::windows::FocusIndicator::PaperWm => {
+            selection_elements(manager, view, accent, manager.high_contrast())
+        }
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, view),
+        crate::windows::FocusIndicator::None => Vec::new(),
+    }
+}
+
+/// PaperWM's selection ([`crate::focus_selection`]): the accent, half
+/// opaque with a soft edge (opaque with a plain edge in high contrast),
+/// as a rounded rectangle 10px outside the focused window, concentric
+/// with its 15px corners.
+fn selection_elements(
+    manager: &WindowManager,
+    view: View,
+    accent: [f32; 3],
+    high_contrast: bool,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    use crate::focus_selection::{pieces, FEATHER, OPACITY, PROTRUSION, WINDOW_RADIUS};
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Id;
+    let Some(rect) = manager.selection_rect() else {
+        return Vec::new();
+    };
+    let p = PROTRUSION;
+    let outer = Rectangle::from_extremities(
+        view.physical(f64::from(rect.loc.x - p), f64::from(rect.loc.y - p)),
+        view.physical(
+            f64::from(rect.loc.x + rect.size.w + p),
+            f64::from(rect.loc.y + rect.size.h + p),
+        ),
+    );
+    let radius = (WINDOW_RADIUS + f64::from(p)) * view.scale;
+    let (ramp, opacity) = if high_contrast {
+        (1.0, 1.0)
+    } else {
+        (1.0 + FEATHER * view.scale, OPACITY)
+    };
+    let [r, g, b] = accent;
+    // Stable ids per piece index keep damage tracking quiet at rest.
+    thread_local! {
+        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let pieces = pieces(outer, radius, ramp);
+    IDS.with(|ids| {
+        let mut ids = ids.borrow_mut();
+        while ids.len() < pieces.len() {
+            ids.push(Id::new());
+        }
+        pieces
+            .into_iter()
+            .zip(ids.iter())
+            .map(|((geo, coverage), id)| {
+                // Premultiplied.
+                let a = opacity * coverage;
+                SolidColorRenderElement::new(
+                    id.clone(),
+                    geo,
+                    0usize,
+                    Color32F::new(r * a, g * a, b * a, a),
+                    Kind::Unspecified,
+                )
+            })
+            .collect()
+    })
+}
+
+/// niri's focus ring in scroll mode (its default `focus-ring`): 4px of
+/// #7fc8ff around the focused column, outside its edges, where the
+/// strip's 16px gaps leave room.
+fn niri_ring_elements(
+    manager: &WindowManager,
+    view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
     const WIDTH: i32 = 4;
-    if manager.session_mode() != crate::windows::SessionMode::Scroll {
-        return Vec::new();
-    }
     let Some(rect) = manager
         .model()
         .focused()
@@ -9144,12 +9280,7 @@ fn focus_ring_elements(
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let [fr, fg, fb] = tint
-        .map(|gains| {
-            crate::night_light::apply_gains([0x7f as f32 / 255.0, 0xc8 as f32 / 255.0, 1.0], gains)
-        })
-        .unwrap_or([0x7f as f32 / 255.0, 0xc8 as f32 / 255.0, 1.0]);
-    let color = Color32F::new(fr, fg, fb, 1.0);
+    let color = Color32F::new(0x7f as f32 / 255.0, 0xc8 as f32 / 255.0, 1.0, 1.0);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };

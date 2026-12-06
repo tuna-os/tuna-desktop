@@ -38,6 +38,13 @@ const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
 /// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
 const WAYLAND_SCHEMA: &str = "org.gnome.mutter.wayland";
 const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
+/// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`, #1497).
+pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
+const KEY_STRIP_ENABLED: &str = "enabled";
+const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
+/// GNOME's high-contrast switch, which the selection honours.
+const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
+const KEY_HIGH_CONTRAST: &str = "high-contrast";
 const WM_KEYS: [(&str, &str); 6] = [
     // An enum key's value type is its string nick.
     (KEY_FOCUS_MODE, "s"),
@@ -55,6 +62,19 @@ pub(crate) struct RawWmPreferences {
     /// `xwayland-grab-access-rules`; `None` when `org.gnome.mutter.wayland`
     /// is not installed (Mutter's built-in rules alone then apply).
     pub(crate) xwayland_grab_access_rules: Option<Vec<String>>,
+    /// `org.tuna.shell.strip`; `None` when the schema is not installed.
+    pub(crate) strip: Option<RawStripSettings>,
+    /// `high-contrast`; `None` when the schema lacks it.
+    pub(crate) high_contrast: Option<bool>,
+}
+
+/// `org.tuna.shell.strip` as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawStripSettings {
+    /// Whether the session is in scroll mode.
+    pub(crate) enabled: bool,
+    /// `focus-indicator`'s nick.
+    pub(crate) focus_indicator: String,
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +99,8 @@ struct Shared {
 }
 trait NativeReader {
     fn read(&mut self) -> Result<RawWmPreferences, ReadError>;
+    /// Write `org.tuna.shell.strip enabled` (no-op without the schema).
+    fn write_strip_enabled(&mut self, _enabled: bool) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -191,6 +213,37 @@ impl Reader {
                 .unwrap_or(now)
                 .max(now),
         )
+    }
+    /// Persist a keyboard session-mode flip on the owned worker; the
+    /// frame consumer never calls GIO itself.
+    pub(crate) fn write_strip_enabled(&self, enabled: bool) {
+        let stopped = self
+            .shared
+            .state
+            .lock()
+            .map(|s| s.stopped || s.status == CacheStatus::Quarantined)
+            .unwrap_or(true);
+        if stopped {
+            return;
+        }
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-write"),
+            glib::Priority::DEFAULT,
+            move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    LOCAL.with(|local| {
+                        if let Some(native) =
+                            local.borrow_mut().as_mut().and_then(|l| l.native.as_mut())
+                        {
+                            native.write_strip_enabled(enabled);
+                        }
+                    })
+                }));
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&self.shared.context));
+        self.shared.wake.signal();
     }
     pub(crate) fn status(&self) -> CacheStatus {
         self.shared
@@ -371,6 +424,9 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
         if key == KEY_POINTER_REST
             || key == KEY_CHECK_ALIVE_TIMEOUT
             || key == KEY_XWAYLAND_GRAB_ACCESS_RULES
+            || key == KEY_STRIP_ENABLED
+            || key == KEY_FOCUS_INDICATOR
+            || key == KEY_HIGH_CONTRAST
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
             if let Some(shared) = shared.upgrade() {
@@ -390,6 +446,10 @@ struct GioReader {
     check_alive: bool,
     /// `org.gnome.mutter.wayland`, when installed with the grab rules key.
     wayland: Option<gio::Settings>,
+    /// `org.tuna.shell.strip`, when installed with both keys.
+    strip: Option<gio::Settings>,
+    /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
+    a11y: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
 impl GioReader {
@@ -401,7 +461,39 @@ impl GioReader {
             .ok_or_else(|| ReadError("wm preferences schema unavailable".into()))?;
         let mutter = source.lookup(MUTTER_SCHEMA, true);
         let wayland = source.lookup(WAYLAND_SCHEMA, true);
-        Self::from_schemas(&wm, mutter.as_ref(), wayland.as_ref(), None, shared)
+        let mut reader =
+            Self::from_schemas(&wm, mutter.as_ref(), wayland.as_ref(), None, shared.clone())?;
+        reader.add_strip_schemas(
+            source.lookup(STRIP_SCHEMA, true).as_ref(),
+            source.lookup(A11Y_SCHEMA, true).as_ref(),
+            None,
+            shared,
+        );
+        Ok(reader)
+    }
+    /// Watch the optional scroll-mode and high-contrast keys too.
+    fn add_strip_schemas(
+        &mut self,
+        strip: Option<&gio::SettingsSchema>,
+        a11y: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.strip = strip
+            .filter(|schema| {
+                schema_matches(
+                    schema,
+                    &[(KEY_STRIP_ENABLED, "b"), (KEY_FOCUS_INDICATOR, "s")],
+                )
+            })
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.a11y = a11y
+            .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        for settings in self.strip.iter().chain(self.a11y.iter()) {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared.clone())));
+        }
     }
     fn from_schemas(
         wm: &gio::SettingsSchema,
@@ -435,6 +527,8 @@ impl GioReader {
             pointer_rest,
             check_alive,
             wayland,
+            strip: None,
+            a11y: None,
             handlers,
         })
     }
@@ -487,10 +581,40 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let strip = match &self.strip {
+            Some(strip) => Some(RawStripSettings {
+                enabled: strip
+                    .value(KEY_STRIP_ENABLED)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+                focus_indicator: strip
+                    .value(KEY_FOCUS_INDICATOR)
+                    .get::<String>()
+                    .ok_or_else(error)?,
+            }),
+            None => None,
+        };
+        let high_contrast = match &self.a11y {
+            Some(a11y) => Some(
+                a11y.value(KEY_HIGH_CONTRAST)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
+            strip,
+            high_contrast,
         })
+    }
+    fn write_strip_enabled(&mut self, enabled: bool) {
+        if let Some(strip) = &self.strip {
+            if strip.boolean(KEY_STRIP_ENABLED) != enabled {
+                let _ = strip.set_boolean(KEY_STRIP_ENABLED, enabled);
+            }
+        }
     }
 }
 impl Drop for GioReader {
