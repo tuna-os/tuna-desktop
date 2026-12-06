@@ -135,7 +135,9 @@ jobs:
 
   manifest:
     needs: capture
-    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    # !cancelled(), not always(): called from ci.yml, a superseded run
+    # must not wait on this job before the next run in its group starts.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

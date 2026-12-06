@@ -104,6 +104,16 @@ class WorkflowSync(unittest.TestCase):
                 group = str((load(path).get("concurrency") or {}).get("group", ""))
                 self.assertNotIn("github.workflow", group)
 
+    def test_called_jobs_stop_when_the_run_is_cancelled(self):
+        # A job with if: always() still waits for a runner after its run is
+        # cancelled, and ci.yml's next run in the group stays pending until
+        # it finishes (#1258 was the same for ci-gate).
+        for name, job in self.callers.items():
+            path = job["uses"].removeprefix("$/.github/workflows/")
+            for called_name, called in load(path)["jobs"].items():
+                with self.subTest(workflow=path, job=called_name):
+                    self.assertNotIn("always()", str(called.get("if", "")))
+
     def test_callers_grant_every_permission_their_jobs_declare(self):
         rank = {"none": 0, "read": 1, "write": 2}
         for name, job in self.callers.items():
