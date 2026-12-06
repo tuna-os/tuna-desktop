@@ -107,6 +107,11 @@ before decoding.
   `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
   default, and a model the installed rules lack falls back to it in the
   compositor.
+- Smart-card unlock (0.66): `AuthService::Smartcard` (appended) starts
+  the lock screen's PIN conversation on the `tuna-lock-smartcard` PAM
+  service (`pam_sss`). It uses the password conversation's relay and Slot,
+  so it excludes the password service while it runs; the compositor
+  enforces `org.gnome.login-screen enable-smartcard-authentication`.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

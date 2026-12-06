@@ -23,7 +23,7 @@ const ICON_SIZE: i32 = 64;
 const ICON_OVERLAP: f64 = 0.7;
 const ICON_TITLE_SPACING: f64 = 6.0;
 /// The close button (`.window-close`): 32px.
-const CLOSE_SIZE: i32 = 32;
+const CLOSE_SIZE: i32 = tuna_shell_control::PREVIEW_CLOSE_SIZE;
 /// The hovered preview's caption and close button fade in
 /// (`WINDOW_OVERLAY_FADE_TIME`, ease-out-quad).
 const OVERLAY_FADE_MS: f64 = 200.0;
@@ -533,7 +533,8 @@ impl PreviewChrome {
             close.add_css_class("window-close");
             close.set_focusable(false);
             close.update_property(&[gtk::accessible::Property::Label("Close")]);
-            let (x, y) = (p.x + p.width - CLOSE_SIZE / 2, p.y - CLOSE_SIZE / 2);
+            // Where the compositor keeps this preview hovered for it.
+            let (x, y, _, _) = p.close_button();
             self.fixed.put(&close, f64::from(x), f64::from(y));
             {
                 let (close_fn, id) = (self.close.clone(), p.window);

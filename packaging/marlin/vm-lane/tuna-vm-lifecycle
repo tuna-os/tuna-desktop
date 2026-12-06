@@ -3361,6 +3361,13 @@ print(json.dumps(result))
             raise ValueError("VT outside test range")
         call("chvt", str(target))
         result = {"active_vt": pathlib.Path("/sys/class/tty/tty0/active").read_text().strip()}
+    elif action == "active-vt":
+        # Read-only: the foreground VT and whether logind counts the owner's
+        # session active on it (a switch by Ctrl+Alt+F<n>, not by chvt).
+        session = owner_login_session()["Id"]
+        result = {"active_vt": pathlib.Path("/sys/class/tty/tty0/active").read_text().strip(),
+                  "session_active": call("loginctl", "show-session", session,
+                                         "--property=Active", "--value") == "yes"}
     elif action == "diagnostics":
         # Names and kernel wait sites only: no argv, environment or input data.
         processes = []

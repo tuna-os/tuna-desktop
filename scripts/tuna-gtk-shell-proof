@@ -24,8 +24,8 @@
 #   --shortcuts-overlay-only runs panel readiness and G-SHORTCUTS-OVERLAY
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
-#   route gates (G-PANEL-MENU-KEYS, G-QS-MENU-KEY, G-NOTIFICATION-KEYS,
-#   G-SCREENSHOT-CTRL-C) only.
+#   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
+#   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
 #   --x11-frames-only runs panel readiness, the P-WM-10 X11 frame gates
 #   (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD,
 #   G-X11-FRAME-RECOVERY), G-SCROLL-X11 (P-WM-07: a framed X11 strip
@@ -54,6 +54,9 @@
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
 #   cancel and drop, #1189) and G-SHELL-STABLE only.
+#   --preview-close-only runs panel readiness, G-OV-CLOSE (the overview's
+#   window preview close button closes a Wayland and an XWayland window
+#   and honours a save-changes dialog, #1530) and G-SHELL-STABLE only.
 #   --lock-menu-only runs panel readiness, G-LOCK-WITH-MENU-OPEN and
 #   G-SHELL-STABLE only (needs pam_wrapper).
 #   --app-menu-only runs panel readiness, G-APP-MENU, G-DASH-PIN-DND,
@@ -126,6 +129,8 @@
 #                   them; dragging one out of the folder dialog removes it
 #   G-APP-GRID-PAGES enough apps page the grid: indicators and arrows show,
 #                   and Next Page turns to the second page
+#   G-APP-GRID-HOME-END Home and End on a focused app icon turn the grid
+#                   to its first and last page (appDisplay.js)
 #   G-GRID-PAGE-ANIM a page switch eases over GNOME's 300 ms (each frame's
 #                   frame-clock sample on its out-cubic, the page dots
 #                   following) and the arrows fade over 200 ms; with
@@ -191,6 +196,8 @@
 #                    secured network asks for its password in GNOME's dialog
 #   G-QS-SOUND-MENU  the volume slider's menu lists the outputs and makes
 #                    the picked one the default
+#   G-QS-SOUND-HIDE-RENAME hidden outputs leave the sound menu, renamed
+#                    ones show their custom name, the one in use stays
 #   G-QS-WIFI        the Wi-Fi tile turns NetworkManager's radio off
 #   G-QS-BT-MENU     the Bluetooth menu lists paired devices as GNOME does
 #                    and connects one
@@ -460,7 +467,13 @@
 #                  Activities takes focus, Tab walks to the clock and
 #                  the system menu, Enter opens quick settings, Escape
 #                  unwinds and returns focus to the client; the
-#                  backward chord starts on the last control
+#                  backward chord picks the Top Bar too, from its first
+#                  control (ctrlAltTab.js `focusGroup`)
+#   G-CTRL-ALT-TAB GNOME's CtrlAltTabPopup: held Ctrl+Alt+Tab lists the
+#                  focus groups (Windows, Top Bar; in the overview Top
+#                  Bar, Dash, Apps, Windows, Search), Tab/Shift+Tab and
+#                  Left/Right step, releasing Alt moves the keyboard into
+#                  the group, Escape changes nothing (ctrlAltTab.js)
 #   G-PANEL-MENU-KEYS Down on a focused panel button opens its menu with
 #                  focus inside; Left/Right at an open menu's edge switch
 #                  to the neighbouring panel menu (popupMenu.js, panelMenu.js)
@@ -616,6 +629,10 @@
 #               submenu), check state, live menu/label/attention/
 #               Passive updates, middle click and scroll reach the
 #               library, and the item leaves on exit (P-TR-01, P-A11Y-02)
+#   G-TRAY-MENU-STYLE the library item's menu is GNOME's popup menu as
+#               the AppIndicator extension builds it: labels share the
+#               ornament column, submenu rows included, and separators
+#               show (P-TR-01)
 #   G-TRAY-X11  the same library item from an XWayland (GDK_BACKEND=x11)
 #               client shows and fires its menu (P-TR-01)
 #   G-SWITCHER-GROUP Alt+Above_Tab shows an app's windows as thumbnails
@@ -691,6 +708,7 @@ SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
 DND_OVERVIEW_ONLY=0
+PREVIEW_CLOSE_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
 PANEL_DASH_ONLY=0
@@ -752,6 +770,7 @@ while [ $# -gt 0 ]; do
         --folder-dnd-only) FOLDER_DND_ONLY=1; only_mode "$1" no-examples; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dnd-overview-only) DND_OVERVIEW_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --preview-close-only) PREVIEW_CLOSE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --x11-iconic-only) X11_ICONIC_ONLY=1; only_mode "$1"; shift ;;
         --protocols-only) PROTOCOLS_ONLY=1; only_mode "$1" no-media-source no-camera-policy; shift ;;
         --sound-alerts-only) SOUND_ALERTS_ONLY=1; only_mode "$1"; shift ;;
@@ -1274,6 +1293,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
+. "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
 
 folder_dnd_proof() {
 # GNOME's folder edits by drag: one app onto another makes a folder of
@@ -1451,8 +1471,9 @@ if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
-# Tuna's own shell schemas (the Caffeine toggle's), as the packages
-# install them beside GNOME's.
+# Tuna's own shell schemas (the Caffeine toggle's, and
+# org.tuna.shell.audio-devices for G-QS-SOUND-HIDE-RENAME), as the
+# packages install them beside GNOME's.
 mkdir -p "$ARTIFACTS/schemas"
 cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
 glib-compile-schemas "$ARTIFACTS/schemas"
@@ -2036,6 +2057,26 @@ if "$PY" -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Ay
     tray_checked "$ARTIFACTS/a11y-ayatana-menu.json" "Ayatana Check" true ||
         fail G-TRAY-AYATANA "the check item is not shown checked"
     hidden "$ARTIFACTS/a11y-ayatana-menu.json" "Ayatana Deep" || fail G-TRAY-AYATANA "the submenu opened by itself"
+    # GNOME's popup menu as the AppIndicator extension builds it: every
+    # row keeps the ornament column, so the submenu row's label lines up
+    # with the plain and check rows' (himachal's Tailscale "Exit Nodes"
+    # sat flush left), and the separator has height and draws a hairline
+    # between its rows (it had none). GTK reports the separator row's own
+    # bounds offset from its rows (CI: [1146,54,210,19] between rows
+    # ending at 63 and starting at 82), so the line itself is checked.
+    jq -e '
+        def label_x($n): [.[] | select(.role == "label" and .name == $n and .showing) | .bounds[0]][0];
+        def row($n): [.[] | select(.role != "label" and .name == $n and .showing and .bounds != null)][0].bounds;
+        (label_x("Ayatana Open") != null) and
+        (label_x("Ayatana Open") == label_x("Ayatana Check")) and
+        (label_x("Ayatana Open") == label_x("Ayatana More")) and
+        any(.[]; .role == "separator" and .showing and .bounds != null and .bounds[3] >= 1) and
+        (row("Ayatana Open") as $open | row("Ayatana Check") as $check |
+         any(.[]; .showing and .bounds != null and .bounds[3] >= 1 and .bounds[3] <= 2 and
+             .bounds[1] >= ($open[1] + $open[3]) and (.bounds[1] + .bounds[3]) <= $check[1]))
+    ' "$ARTIFACTS/a11y-ayatana-menu.json" >/dev/null ||
+        fail G-TRAY-MENU-STYLE "tray menu rows are not aligned on the ornament column, or the separator is missing"
+    pass G-TRAY-MENU-STYLE "tray menu labels share the ornament column, submenu rows included, and the separator shows between its rows"
     scrot "$ARTIFACTS/03e-tray-ayatana-menu.png" >/dev/null
     for _ in $(seq 1 8); do
         tray_dump a11y-ayatana-down.json
@@ -2914,6 +2955,8 @@ if [ "$KEYBOARD_ROUTES_ONLY" = 1 ]; then
         fail G-PANEL-MENU-KEYS "desktop never became ready"
     sleep 2
     keyboard_panel_menu_proof
+    keyboard_ctrl_alt_tab_proof
+    keyboard_grid_home_end_proof
     keyboard_notification_proof
     keyboard_screenshot_proof
     exit 0
@@ -2935,6 +2978,15 @@ if [ "$DND_OVERVIEW_ONLY" = 1 ]; then
     sleep 3
     dnd_overview_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$PREVIEW_CLOSE_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "preview close desktop ready" ||
+        fail G-OV-CLOSE "desktop never became ready"
+    # Let the startup cover settle before the first window.
+    sleep 3
+    preview_close_proof
     shell_stable_gate
     exit 0
 fi
@@ -6099,6 +6151,42 @@ qs_press "Tuna Desktop HDMI Output" sound-hdmi || fail G-QS-SOUND-MENU "could no
 for _ in $(seq 1 10); do [ "$(cat "$SINK_FILE")" = 52 ] && break; sleep 0.3; done
 [ "$(cat "$SINK_FILE")" = 52 ] || fail G-QS-SOUND-MENU "the default sink is $(cat "$SINK_FILE"), not 52"
 pass G-QS-SOUND-MENU "the volume slider's menu lists the outputs and makes the picked one the default"
+
+# The built-in Audio Devices Hider and Renamer (audio_devices.rs): the
+# shell lists the original names, a hidden output leaves the menu, a
+# renamed one shows its custom name, and the output in use stays even
+# when hidden.
+sleep 1
+avail=""
+for _ in $(seq 1 20); do
+    avail="$(gsettings get org.tuna.shell.audio-devices available-output-names 2>/dev/null || true)"
+    case "$avail" in *"Speakers – Built-in Audio Analog Stereo"*"Tuna Desktop HDMI Output"*|*"Tuna Desktop HDMI Output"*"Speakers – Built-in Audio Analog Stereo"*) break ;; esac
+    sleep 0.2
+done
+case "$avail" in *"Speakers – Built-in Audio Analog Stereo"*) ;; *)
+    fail G-QS-SOUND-HIDE-RENAME "available-output-names does not list the outputs: $avail" ;; esac
+gsettings set org.tuna.shell.audio-devices excluded-output-names \
+    "['Speakers – Built-in Audio Analog Stereo', 'Tuna Desktop HDMI Output']"
+gsettings set org.tuna.shell.audio-devices output-names-map "{'Tuna Desktop HDMI Output': 'Living Room TV'}"
+sleep 1
+open_qs
+qs_press "Open sound output menu" sound-menu-hidden || fail G-QS-SOUND-HIDE-RENAME "could not open the sound output menu"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-sound-hidden.json" 20 ||
+    fail G-QS-SOUND-HIDE-RENAME "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-qs-sound-hidden.json" "Speakers – Built-in Audio Analog Stereo" ||
+    fail G-QS-SOUND-HIDE-RENAME "the hidden Speakers output is still listed"
+showing "$ARTIFACTS/a11y-qs-sound-hidden.json" "Headphones – Built-in Audio Analog Stereo" ||
+    fail G-QS-SOUND-HIDE-RENAME "an output nobody hid is gone"
+showing "$ARTIFACTS/a11y-qs-sound-hidden.json" "Living Room TV" ||
+    fail G-QS-SOUND-HIDE-RENAME "the output in use is not listed under its custom name"
+hidden "$ARTIFACTS/a11y-qs-sound-hidden.json" "Tuna Desktop HDMI Output" ||
+    fail G-QS-SOUND-HIDE-RENAME "the renamed output still shows its original name"
+scrot "$ARTIFACTS/15f-sound-hide-rename.png" >/dev/null 2>&1 || true
+qs_press "Living Room TV" sound-renamed || fail G-QS-SOUND-HIDE-RENAME "could not press the renamed output"
+gsettings reset org.tuna.shell.audio-devices excluded-output-names
+gsettings reset org.tuna.shell.audio-devices output-names-map
+pass G-QS-SOUND-HIDE-RENAME "hidden outputs leave the sound menu, renamed ones show their custom name, and the output in use stays"
 sleep 1
 open_qs
 
@@ -10677,8 +10765,8 @@ xdotool key shift+ctrl+alt+Tab
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-backward.json" 20 ||
     fail G-PANEL-FOCUS "accessibility dump failed"
-focused "$ARTIFACTS/a11y-panel-backward.json" "System" ||
-    fail G-PANEL-FOCUS "the backward chord did not focus the last control"
+focused "$ARTIFACTS/a11y-panel-backward.json" "Activities" ||
+    fail G-PANEL-FOCUS "the backward chord did not focus the Top Bar's first control"
 xdotool key Escape
 sleep 1
 xdotool key super+v
@@ -10691,6 +10779,8 @@ xdotool key Escape
 sleep 1
 pass G-PANEL-FOCUS "Ctrl+Alt+Tab walks the bar, Enter opens menus, Escape unwinds and returns focus"
 keyboard_panel_menu_proof
+keyboard_ctrl_alt_tab_proof
+keyboard_grid_home_end_proof
 # Both directions are rebound, then walk every overview state.
 gsettings set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
 gsettings set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"

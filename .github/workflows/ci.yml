@@ -112,7 +112,14 @@ jobs:
     # variable is `hosted`, and a merge group's two jobs (check,
     # gtk-shell-smoke), so the queue never waits behind pull request runs
     # for a self-hosted slot.
-    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    # A same-repository pull request gets the self-hosted pool only when it
+    # is ready for review and not opened by a bot (renovate, dependabot, the
+    # hive agents); drafts and bot pull requests run hosted unless they carry
+    # the `self-hosted` label. ci.yml ran 728 times in the 7 days to
+    # 2026-12-04 (~3 job-hours each) on 7 runners shared with tunaOS,
+    # iso-builder and icefish (tuna-os/hive#248). The draft flag and labels
+    # are the event's: a label takes effect from the next push.
+    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (!github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
       actions: read
@@ -445,7 +452,7 @@ jobs:
 
   journey:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
-    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
+    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (!github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
     # Runs beside check: self-hosted minutes are free, and a red check still
     # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
     # behind check: they check out its tested_sha output.)
@@ -1221,6 +1228,13 @@ jobs:
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 cargo test --locked -p tuna-shell-gtk --test lockdown -- --include-ignored --test-threads=1
         env:
           TUNA_REQUIRE_LOCKDOWN_SCHEMA: "1"
+      # Shell text sizes (#1481): every surface's computed font against
+      # GNOME Shell 51's em sizes, at the default font and at a larger
+      # font with a 1.25 text scale, on real GTK widgets.
+      - name: Prove shell text sizes against GNOME Shell 51
+        run: |
+          cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
       - name: Prove live accessibility widgets and focus timers
         run: |
           cargo test -p tuna-shell-gtk --bin tuna-shell-gtk --no-run --message-format=json > "$RUNNER_TEMP/tuna-gtk-a11y-build.json"
@@ -1459,6 +1473,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --dnd-overview-only --artifacts gtk-shell-artifacts/dnd-overview
+      # The overview's window preview close button (#1530): a real click on
+      # the hovered preview's X closes a Wayland and an XWayland window and
+      # honours a save-changes dialog, as GNOME 51's windowPreview.js does.
+      - name: Overview preview close button
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --preview-close-only --artifacts gtk-shell-artifacts/preview-close
       # Initial DnD target focus must not wait for another physical motion.
       # Run the unchanged shared hover/reorder assertions independently of
       # unrelated full-suite assertions, using this job's just-built binaries.
@@ -2837,6 +2860,7 @@ jobs:
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
+          --assertions ledger-in/gtk-shell/preview-close/assertions.txt
           --assertions ledger-in/gtk-shell/protocols/assertions.txt
           --assertions ledger-in/gtk-shell/greeter/assertions.txt
           --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt

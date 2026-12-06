@@ -47,6 +47,8 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
 };
 use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_hold_v1::{Event as HoldEvent, ZwpPointerGestureHoldV1},
+    zwp_pointer_gesture_pinch_v1::{Event as PinchEvent, ZwpPointerGesturePinchV1},
     zwp_pointer_gesture_swipe_v1::{Event as SwipeEvent, ZwpPointerGestureSwipeV1},
     zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
@@ -126,6 +128,16 @@ struct Client {
     /// cancelled end.
     swipe_events: Vec<char>,
     swipe_fingers: Vec<u32>,
+    pinch: Option<ZwpPointerGesturePinchV1>,
+    hold: Option<ZwpPointerGestureHoldV1>,
+    /// Touchpad pinch and hold events in arrival order, as for swipes:
+    /// 'b' begin, 'u' update (pinch only), 'e' end, 'c' a cancelled end.
+    pinch_events: Vec<char>,
+    pinch_fingers: Vec<u32>,
+    /// (scale, rotation) of every pinch update.
+    pinch_updates: Vec<(f64, f64)>,
+    hold_events: Vec<char>,
+    hold_fingers: Vec<u32>,
     /// The axis of every wl_pointer.axis_stop, vertical = 0.
     axis_stops: Vec<u32>,
     /// Every xdg_wm_base ping serial, in arrival order.
@@ -162,6 +174,11 @@ impl Client {
         }
         if let (Some(gestures), Some(pointer)) = (&self.gestures, &self.pointer) {
             self.swipe = Some(gestures.get_swipe_gesture(pointer, qh, ()));
+            self.pinch = Some(gestures.get_pinch_gesture(pointer, qh, ()));
+            // Hold gestures arrived in version 3.
+            if wayland_client::Proxy::version(gestures) >= 3 {
+                self.hold = Some(gestures.get_hold_gesture(pointer, qh, ()));
+            }
         }
     }
 }
@@ -545,6 +562,60 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for Client {
             SwipeEvent::End { cancelled, .. } => {
                 state
                     .swipe_events
+                    .push(if cancelled == 0 { 'e' } else { 'c' })
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: PinchEvent,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            PinchEvent::Begin { fingers, .. } => {
+                state.pinch_events.push('b');
+                state.pinch_fingers.push(fingers);
+            }
+            PinchEvent::Update {
+                scale, rotation, ..
+            } => {
+                state.pinch_events.push('u');
+                state.pinch_updates.push((scale, rotation));
+            }
+            PinchEvent::End { cancelled, .. } => {
+                state
+                    .pinch_events
+                    .push(if cancelled == 0 { 'e' } else { 'c' })
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureHoldV1,
+        event: HoldEvent,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            HoldEvent::Begin { fingers, .. } => {
+                state.hold_events.push('b');
+                state.hold_fingers.push(fingers);
+            }
+            HoldEvent::End { cancelled, .. } => {
+                state
+                    .hold_events
                     .push(if cancelled == 0 { 'e' } else { 'c' })
             }
             _ => {}
@@ -3237,6 +3308,38 @@ fn strip_terminal_frame_is_exact_without_another_input_or_tick() {
 }
 
 #[test]
+fn strip_relayout_configures_only_columns_that_change() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    let focused = f.manager.model().focused().unwrap();
+    assert_eq!(focused, f.id_c);
+    f.client_a.configure_sizes.clear();
+    f.client_b.configure_sizes.clear();
+    f.client_c.configure_sizes.clear();
+    // Super+R widens the focused column only: the others move, but keep
+    // their size and states, so they get no configure (#1494).
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let widened = f.manager.geometry(f.id_c).unwrap().size;
+    pump(&mut f.comp, &mut f.queue_c, &mut f.client_c, |c| {
+        c.configure_sizes.last() == Some(&(widened.w, widened.h))
+    });
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert!(
+        f.client_a.configure_sizes.is_empty() && f.client_b.configure_sizes.is_empty(),
+        "unchanged columns were configured again: {:?} {:?}",
+        f.client_a.configure_sizes,
+        f.client_b.configure_sizes
+    );
+}
+
+#[test]
 fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
@@ -4857,6 +4960,108 @@ fn lock_surface_alone_hears_touchpad_swipes_and_the_scroll_stop() {
         f.client_a.swipe_events.is_empty() && f.client_a.axis_stops.is_empty(),
         "nothing behind the lock hears the swipe or the stop"
     );
+}
+
+fn pinch_and_hold(time: u32, fingers: u32) -> [ManagerInput; 6] {
+    [
+        ManagerInput::HoldBegin { fingers, time },
+        ManagerInput::HoldEnd {
+            cancelled: true,
+            time: time + 1,
+        },
+        ManagerInput::PinchBegin {
+            fingers,
+            time: time + 2,
+        },
+        ManagerInput::PinchUpdate {
+            delta: (1.0, 0.0).into(),
+            scale: 1.5,
+            rotation: 0.0,
+            time: time + 3,
+        },
+        ManagerInput::PinchUpdate {
+            delta: (0.0, 0.0).into(),
+            scale: 2.0,
+            rotation: -5.0,
+            time: time + 4,
+        },
+        ManagerInput::PinchEnd {
+            cancelled: false,
+            time: time + 5,
+        },
+    ]
+}
+
+/// GNOME 51's shell takes no touchpad pinch or hold (its swipe trackers
+/// read only TOUCHPAD_SWIPE), so Mutter hands them, at every finger count,
+/// to the client under the pointer (meta-wayland-pointer.c:999-1005): a
+/// hold that turns into a pinch ends cancelled, then the pinch carries
+/// its scale and rotation. The window not under the pointer hears none.
+#[test]
+fn pinch_and_hold_reach_the_client_under_the_pointer() {
+    let mut f = two_windows();
+    f.manager
+        .pointer_motion(&mut f.comp.state, alpha_only(), 5000);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert!(f.client_a.pinch.is_some() && f.client_a.hold.is_some());
+    for fingers in [2, 3] {
+        for input in pinch_and_hold(5001 + fingers * 10, fingers) {
+            f.manager.on_input(&mut f.comp.state, input);
+        }
+    }
+    pump(&mut f.comp, &mut f.queue_a, &mut f.client_a, |c| {
+        c.pinch_events.len() >= 8 && c.hold_events.len() >= 4
+    });
+    assert_eq!(f.client_a.hold_events, ['b', 'c', 'b', 'c']);
+    assert_eq!(f.client_a.hold_fingers, [2, 3]);
+    assert_eq!(
+        f.client_a.pinch_events,
+        ['b', 'u', 'u', 'e', 'b', 'u', 'u', 'e']
+    );
+    assert_eq!(f.client_a.pinch_fingers, [2, 3], "three fingers too");
+    assert_eq!(f.client_a.pinch_updates[..2], [(1.5, 0.0), (2.0, -5.0)]);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert!(f.client_b.pinch_events.is_empty() && f.client_b.hold_events.is_empty());
+}
+
+/// The pinch follows the pointer focus it began under: leaving the
+/// surface mid-pinch ends it cancelled there, as Mutter's
+/// `meta_wayland_pointer_client_maybe_cancel_gesture` does on a focus
+/// change.
+#[test]
+fn a_pinch_cut_by_a_focus_change_ends_cancelled() {
+    let mut f = two_windows();
+    f.manager
+        .pointer_motion(&mut f.comp.state, alpha_only(), 5000);
+    let [_, _, begin, update, ..] = pinch_and_hold(5001, 2);
+    f.manager.on_input(&mut f.comp.state, begin);
+    f.manager.on_input(&mut f.comp.state, update);
+    f.manager
+        .pointer_motion(&mut f.comp.state, beta_only(), 5010);
+    pump(&mut f.comp, &mut f.queue_a, &mut f.client_a, |c| {
+        c.pinch_events.len() >= 3
+    });
+    assert_eq!(f.client_a.pinch_events, ['b', 'u', 'c']);
+}
+
+/// GNOME's lock screen is the shell's own and takes no pinch or hold:
+/// while locked neither the lock surface nor a window behind it hears one.
+#[test]
+fn no_client_hears_a_pinch_or_hold_while_locked() {
+    let mut f = two_windows();
+    f.manager
+        .pointer_motion(&mut f.comp.state, alpha_only(), 5000);
+    let lock_surface = f.manager.surface_of(f.id_b).unwrap();
+    for input in pinch_and_hold(5001, 2) {
+        f.manager
+            .lock_input(&mut f.comp.state, &lock_surface, input);
+    }
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    for client in [&f.client_a, &f.client_b] {
+        assert!(client.pinch_events.is_empty() && client.hold_events.is_empty());
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@
 # Sourced by tuna-gtk-shell-proof, also used by its focused
 # --keyboard-routes-only run (P-A11Y-02, #591). Requires that harness's
 # private bus, GTK shell, AT-SPI and assertion helpers (pass, fail,
-# showing, hidden, focused, cstate, $PY, $ROOT, $ARTIFACTS).
+# showing, hidden, focused, cstate, $PY, $ROOT, $ARTIFACTS, $CSTATE).
 #
 # Every step sends real X11 keys through the nested window and reads the
 # result back from the shell's AT-SPI tree or the notification bus; no
@@ -272,4 +272,293 @@ keyboard_screenshot_proof() {
     cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui") | not' "screenshot overlay gone" ||
         fail G-SCREENSHOT-CTRL-C "the screenshot UI stayed open after Ctrl+C"
     pass G-SCREENSHOT-CTRL-C "C picks Screen and Ctrl+C captures the whole screen, as screenshot.js binds them"
+}
+
+# G-CTRL-ALT-TAB: GNOME 51's CtrlAltTabPopup (ctrlAltTab.js on
+# switcherPopup.js). With Ctrl+Alt held the chord lists the focus groups
+# sorted as `_sortItems` sorts them, the second selected (the last going
+# backward); the chord, Shift with it, Left and Right step; releasing Alt
+# (the binding's primary modifier) moves the keyboard into the group;
+# Escape closes and changes nothing. Read from the shell's AT-SPI tree:
+# each group is a list item named for it, the selection marked selected.
+KR_CAT_GROUPS='["Windows","Top Bar","Dash","Apps","Search"]'
+
+# The popup's groups in dump $1, in order, comma-separated.
+kr_cat_items() {
+    jq -r --argjson g "$KR_CAT_GROUPS" \
+        '[.[] | select(.role == "list item" and .showing and (.name as $n | $g | index($n)))] | map(.name) | join(",")' "$1"
+}
+
+# The selected group in dump $1.
+kr_cat_selected() {
+    jq -r --argjson g "$KR_CAT_GROUPS" \
+        '[.[] | select(.role == "list item" and .showing and .selected and (.name as $n | $g | index($n)))] | first | .name // empty' "$1"
+}
+
+# Hold Ctrl+Alt and tap Tab ($1: shift+Tab for the backward chord).
+kr_cat_hold() {
+    xdotool keydown Control_L keydown Alt_L
+    sleep 0.3
+    xdotool key "${1:-Tab}"
+}
+
+kr_cat_release() {
+    xdotool keyup Alt_L keyup Control_L
+}
+
+# Wait for the popup to list $1 with $2 selected ($3: dump name).
+kr_cat_wait() {
+    kr_end=$(($(date +%s) + 6))
+    while :; do
+        kr_dump "$ARTIFACTS/$3.json" || fail G-CTRL-ALT-TAB "accessibility dump failed ($3)"
+        [ "$(kr_cat_items "$ARTIFACTS/$3.json")" = "$1" ] &&
+            [ "$(kr_cat_selected "$ARTIFACTS/$3.json")" = "$2" ] && return 0
+        [ "$(date +%s)" -lt "$kr_end" ] || break
+        sleep 0.3
+    done
+    kr_cat_release
+    fail G-CTRL-ALT-TAB "$3: the popup lists '$(kr_cat_items "$ARTIFACTS/$3.json")' with '$(kr_cat_selected "$ARTIFACTS/$3.json")' selected, not '$1' with '$2'"
+}
+
+# Wait for the popup to close ($1: dump name).
+kr_cat_closed() {
+    kr_until "[.[] | select(.role == \"list item\" and .showing and (.name as \$n | $KR_CAT_GROUPS | index(\$n)))] | length == 0" 5 \
+        "$ARTIFACTS/$1.json" || fail G-CTRL-ALT-TAB "$1: the popup stayed open"
+    cstate '.layers | any(.namespace == "tuna-ctrl-alt-tab") | not' "popup unmapped" 5 ||
+        fail G-CTRL-ALT-TAB "$1: the popup's surface stayed mapped"
+}
+
+# The focused control in the window picker in dump $1.
+kr_cat_picker_focus() {
+    jq -r '[foreach .[] as $n (null; if $n.role == "frame" then $n.name else . end; [., $n])]
+        | map(select(.[0] == "Window Previews") | .[1] | select(.focused)) | first | .name // empty' "$1"
+}
+
+# Wait until the picker's first preview, in the compositor's order (the
+# chrome's `enter_keynav` focuses `focusable().first()`, as GNOME's
+# TAB_FORWARD into the workspace does), holds the focus ($1: dump name).
+# Other gates' windows may share the picker, so the focused preview is
+# matched to `.previews[0]` by its centre relative to the probe's: the
+# chrome surface is offset from the output by its allocation's origin.
+# AT-SPI names a GtkButton "push button" or, on newer stacks, "button".
+kr_cat_first_preview_focused() {
+    kr_end=$(($(date +%s) + 10))
+    while :; do
+        kr_dump "$ARTIFACTS/$1.json" || return 1
+        jq -e --slurpfile s "$CSTATE" '
+            def c(r): [r[0] + r[2] / 2, r[1] + r[3] / 2];
+            def near(a; b): (a - b) | fabs <= 2;
+            $s[0].previews as $p
+            | ($p | map(select(.app_id == "tuna-cat-probe")) | first) as $probe
+            | [foreach .[] as $n (null; if $n.role == "frame" then $n.name else . end; [., $n])]
+            | map(select(.[0] == "Window Previews") | .[1] | select((.role == "push button" or .role == "button") and .showing)) as $b
+            | ($b | map(select(.name == "Ctrl Alt Tab Probe")) | first) as $q
+            | ($b | map(select(.focused)) | first) as $f
+            | ($p | length) > 0 and $probe != null and $q != null and $f != null
+            and near(c($f.bounds)[0] - c($q.bounds)[0]; c($p[0].rect)[0] - c($probe.rect)[0])
+            and near(c($f.bounds)[1] - c($q.bounds)[1]; c($p[0].rect)[1] - c($probe.rect)[1])' \
+            "$ARTIFACTS/$1.json" >/dev/null 2>&1 && return 0
+        [ "$(date +%s)" -lt "$kr_end" ] || return 1
+        sleep 0.4
+    done
+}
+
+# A focused control inside the frame named $2 in dump $1.
+kr_focus_in() {
+    jq -r --arg frame "$2" '[foreach .[] as $n (null; if $n.role == "frame" then $n.name else . end; [., $n])]
+        | map(select(.[0] == $frame) | .[1] | select(.focused and .role != "frame"))
+        | first | .name // empty' "$1"
+}
+
+keyboard_ctrl_alt_tab_proof() {
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_APP_ID=tuna-cat-probe "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+        "Ctrl Alt Tab Probe" "#1c71d8" >"$ARTIFACTS/kr-cat-window.log" 2>&1 &
+    kr_cat_pid=$!
+    cstate '.focused_app_id == "tuna-cat-probe"' "probe focused" 30 ||
+        fail G-CTRL-ALT-TAB "the probe window never took the focus"
+    sleep 1
+
+    # Outside the overview: Windows, then the Top Bar, which is selected.
+    kr_cat_hold
+    kr_cat_wait "Windows,Top Bar" "Top Bar" a11y-cat-session
+    cstate '.layers | any(.namespace == "tuna-ctrl-alt-tab")' "popup mapped" 5 ||
+        { kr_cat_release; fail G-CTRL-ALT-TAB "the popup's surface never mapped"; }
+    sleep 0.4
+    scrot "$ARTIFACTS/ctrl-alt-tab-session.png" >/dev/null
+    xdotool key Tab
+    kr_cat_wait "Windows,Top Bar" "Windows" a11y-cat-tab
+    xdotool key shift+Tab
+    kr_cat_wait "Windows,Top Bar" "Top Bar" a11y-cat-shift-tab
+    xdotool key Right
+    kr_cat_wait "Windows,Top Bar" "Windows" a11y-cat-right
+    xdotool key Left
+    kr_cat_wait "Windows,Top Bar" "Top Bar" a11y-cat-left
+    # Releasing Alt focuses the Top Bar's first control.
+    kr_cat_release
+    kr_cat_closed a11y-cat-released
+    kr_until 'any(.[]; .name == "Activities" and .focused)' 5 "$ARTIFACTS/a11y-cat-topbar.json" ||
+        fail G-CTRL-ALT-TAB "releasing Alt on Top Bar did not focus Activities"
+    xdotool key Escape
+    sleep 1
+
+    # Windows: the focused window keeps the keyboard; the bar does not.
+    kr_cat_hold
+    kr_cat_wait "Windows,Top Bar" "Top Bar" a11y-cat-session2
+    xdotool key Tab
+    kr_cat_wait "Windows,Top Bar" "Windows" a11y-cat-windows
+    kr_cat_release
+    kr_cat_closed a11y-cat-windows-closed
+    jq -e 'any(.[]; .name == "Activities" and .focused) | not' "$ARTIFACTS/a11y-cat-windows-closed.json" >/dev/null ||
+        fail G-CTRL-ALT-TAB "choosing Windows focused the top bar"
+    cstate '.focused_app_id == "tuna-cat-probe"' "probe still focused" 5 ||
+        fail G-CTRL-ALT-TAB "choosing Windows did not leave the keyboard on the focused window"
+    # Session chords run again: the bar does not hold the keyboard.
+    xdotool key super+v
+    kr_until 'any(.[]; .name == "Previous month" and .showing)' 5 "$ARTIFACTS/a11y-cat-chords.json" ||
+        fail G-CTRL-ALT-TAB "Super+V did not open the date menu after Windows was chosen"
+    xdotool key Escape
+    sleep 1
+
+    # Escape closes the popup and changes nothing.
+    kr_cat_hold
+    kr_cat_wait "Windows,Top Bar" "Top Bar" a11y-cat-escape-open
+    xdotool key Escape
+    kr_cat_closed a11y-cat-escaped
+    kr_cat_release
+    sleep 0.5
+    kr_dump "$ARTIFACTS/a11y-cat-escaped-after.json" || fail G-CTRL-ALT-TAB "accessibility dump failed"
+    jq -e 'any(.[]; .name == "Activities" and .focused) | not' "$ARTIFACTS/a11y-cat-escaped-after.json" >/dev/null ||
+        fail G-CTRL-ALT-TAB "Escape in the popup still focused the top bar"
+    cstate '.focused_app_id == "tuna-cat-probe"' "probe focused after Escape" 5 ||
+        fail G-CTRL-ALT-TAB "Escape in the popup moved the keyboard off the focused window"
+
+    # A quick backward press: the last group, the Top Bar, from its first
+    # control (`focusGroup` navigates TAB_FORWARD).
+    xdotool key ctrl+alt+shift+Tab
+    kr_until 'any(.[]; .name == "Activities" and .focused)' 5 "$ARTIFACTS/a11y-cat-quick-back.json" ||
+        fail G-CTRL-ALT-TAB "a quick Ctrl+Alt+Shift+Tab did not focus Activities"
+    xdotool key Escape
+    sleep 1
+
+    # The overview: the Top Bar, then the Dash, Apps and Windows at the
+    # controls' left edge in the order they register, then Search, whose
+    # entry is centred. The Dash is selected.
+    xdotool key super
+    cstate '.overview_open' "overview" || fail G-CTRL-ALT-TAB "Super did not open the overview"
+    sleep 1.5
+    kr_cat_hold
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Dash" a11y-cat-overview
+    sleep 0.4
+    scrot "$ARTIFACTS/ctrl-alt-tab-overview.png" >/dev/null
+    kr_cat_release
+    kr_cat_closed a11y-cat-dash-closed
+    kr_until "[foreach .[] as \$n (null; if \$n.role == \"frame\" then \$n.name else . end; [., \$n])] | any(.[0] == \"Dash\" and .[1].focused and .[1].role != \"frame\")" 5 \
+        "$ARTIFACTS/a11y-cat-dash.json" ||
+        fail G-CTRL-ALT-TAB "releasing on Dash did not focus a dash item"
+    cstate '.overview_open' "overview kept" 2 || fail G-CTRL-ALT-TAB "choosing the Dash closed the overview"
+
+    # Quick backward press: Search, the last group.
+    xdotool key ctrl+alt+shift+Tab
+    kr_until 'any(.[]; .name == "Search" and .focused and .role != "frame")' 5 "$ARTIFACTS/a11y-cat-search.json" ||
+        fail G-CTRL-ALT-TAB "a quick Ctrl+Alt+Shift+Tab in the overview did not focus the search entry"
+
+    # Apps: the app grid, its first icon focused.
+    kr_cat_hold
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Dash" a11y-cat-apps-open
+    xdotool key Tab
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Apps" a11y-cat-apps-selected
+    kr_cat_release
+    kr_cat_closed a11y-cat-apps-closed
+    cstate '.overview_open and .overview_app_grid' "app grid" 5 ||
+        fail G-CTRL-ALT-TAB "choosing Apps did not show the app grid"
+    kr_until "[foreach .[] as \$n (null; if \$n.role == \"frame\" then \$n.name else . end; [., \$n])] | any(.[0] == \"App Grid\" and .[1].focused and .[1].role != \"frame\")" 5 \
+        "$ARTIFACTS/a11y-cat-apps.json" ||
+        fail G-CTRL-ALT-TAB "choosing Apps did not focus an app grid icon"
+
+    # Windows: the window picker, its first preview focused.
+    kr_cat_hold
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Dash" a11y-cat-picker-open
+    xdotool key Tab
+    xdotool key Tab
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Windows" a11y-cat-picker-selected
+    kr_cat_release
+    kr_cat_closed a11y-cat-picker-closed
+    cstate '.overview_open and (.overview_app_grid | not)' "window picker" 5 ||
+        fail G-CTRL-ALT-TAB "choosing Windows did not leave the app grid for the window picker"
+    kr_cat_first_preview_focused a11y-cat-picker ||
+        fail G-CTRL-ALT-TAB "choosing Windows focused '$(kr_cat_picker_focus "$ARTIFACTS/a11y-cat-picker.json")', not the picker's first preview ($(jq -r '.previews[0].app_id // "none"' "$CSTATE"))"
+
+    # Top Bar from the overview: Left from the Dash.
+    kr_cat_hold
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Dash" a11y-cat-bar-open
+    xdotool key Left
+    kr_cat_wait "Top Bar,Dash,Apps,Windows,Search" "Top Bar" a11y-cat-bar-selected
+    kr_cat_release
+    kr_cat_closed a11y-cat-bar-closed
+    kr_until 'any(.[]; .name == "Activities" and .focused)' 5 "$ARTIFACTS/a11y-cat-bar.json" ||
+        fail G-CTRL-ALT-TAB "choosing the Top Bar in the overview did not focus Activities"
+    cstate '.overview_open' "overview kept" 2 || fail G-CTRL-ALT-TAB "choosing the Top Bar closed the overview"
+    xdotool key Escape
+    sleep 0.8
+    xdotool key Escape
+    cstate '.overview_open | not' "overview closed" 5 ||
+        { xdotool key Escape; cstate '.overview_open | not' "overview closed" 5 || fail G-CTRL-ALT-TAB "the overview stayed open"; }
+    kill "$kr_cat_pid" 2>/dev/null || true
+    wait "$kr_cat_pid" 2>/dev/null || true
+    cstate '.windows | any(.app_id == "tuna-cat-probe") | not' "probe closed" 10 ||
+        fail G-CTRL-ALT-TAB "the probe window never closed"
+    pass G-CTRL-ALT-TAB "held Ctrl+Alt+Tab lists 'Windows,Top Bar' (overview: 'Top Bar,Dash,Apps,Windows,Search') with the second selected; Tab, Shift+Tab, Left and Right step; releasing Alt focuses the group (Activities, the focused window, a dash item, an app icon, the picker's first window preview), a quick backward press the last (Top Bar, Search), and Escape changes nothing"
+}
+
+# G-APP-GRID-HOME-END: GNOME's AppDisplay binds Home and End to its first
+# and last page (appDisplay.js `first`/`last` binding-pool closures,
+# goToPage); the focused icon keeps the key focus. Forty more apps give
+# the grid more than one page. Real keys: Super+A, Tab from the entry
+# focuses the first icon, End turns to the last page, Home back to the
+# first, Up from that icon's row returns to the entry.
+keyboard_grid_home_end_proof() {
+    for kr_n in $(seq -w 1 40); do
+        printf '[Desktop Entry]\nName=Tuna Home End %s\nExec=true\nType=Application\n' "$kr_n" \
+            >"$XDG_DATA_HOME/applications/tuna-home-end-$kr_n.desktop"
+    done
+    sleep 1.5
+    kr_grid_focus=$(
+        cat <<'JQ'
+[foreach .[] as $n (null; if $n.role == "frame" then $n.name else . end; [., $n])] | any(.[0] == "App Grid" and .[1].focused and .[1].role != "frame")
+JQ
+    )
+    kr_first_page='(any(.[]; .showing and .name == "Previous Page") | not) and any(.[]; .showing and .name == "Next Page")'
+    kr_last_page='any(.[]; .showing and .name == "Previous Page") and (any(.[]; .showing and .name == "Next Page") | not)'
+    xdotool key super+a
+    cstate '.overview_open and .overview_app_grid' "app grid" || fail G-APP-GRID-HOME-END "Super+A did not show the app grid"
+    kr_until "$kr_first_page" 5 "$ARTIFACTS/a11y-kr-grid-pages.json" ||
+        fail G-APP-GRID-HOME-END "the grid did not open on its first of several pages"
+    xdotool key Tab
+    kr_until "($kr_grid_focus) and ($kr_first_page)" 5 "$ARTIFACTS/a11y-kr-grid-tab.json" ||
+        fail G-APP-GRID-HOME-END "Tab from the entry did not focus an app icon"
+    kr_icon="$(jq -r '[.[] | select(.focused and .showing and .role != "frame")] | first | .name // empty' "$ARTIFACTS/a11y-kr-grid-tab.json")"
+    xdotool key End
+    kr_until "$kr_last_page" 5 "$ARTIFACTS/a11y-kr-grid-end.json" ||
+        fail G-APP-GRID-HOME-END "End did not turn the grid to its last page"
+    sleep 0.5
+    kr_dump "$ARTIFACTS/a11y-kr-grid-end.json" || fail G-APP-GRID-HOME-END "accessibility dump failed"
+    focused "$ARTIFACTS/a11y-kr-grid-end.json" "$kr_icon" ||
+        fail G-APP-GRID-HOME-END "End moved the key focus off '$kr_icon'"
+    scrot "$ARTIFACTS/kr-grid-end.png" >/dev/null
+    xdotool key Home
+    kr_until "$kr_first_page" 5 "$ARTIFACTS/a11y-kr-grid-home.json" ||
+        fail G-APP-GRID-HOME-END "Home did not turn the grid to its first page"
+    sleep 0.5
+    kr_dump "$ARTIFACTS/a11y-kr-grid-home.json" || fail G-APP-GRID-HOME-END "accessibility dump failed"
+    focused "$ARTIFACTS/a11y-kr-grid-home.json" "$kr_icon" ||
+        fail G-APP-GRID-HOME-END "Home moved the key focus off '$kr_icon'"
+    xdotool key Up
+    kr_until 'any(.[]; .name == "Search" and .focused and .role != "frame")' 5 "$ARTIFACTS/a11y-kr-grid-back.json" ||
+        fail G-APP-GRID-HOME-END "Up from the first row did not return to the search entry"
+    xdotool key Escape
+    cstate '.overview_open | not' "overview closed" 5 ||
+        { xdotool key Escape; cstate '.overview_open | not' "overview closed" 5 || fail G-APP-GRID-HOME-END "the overview stayed open"; }
+    rm -f "$XDG_DATA_HOME"/applications/tuna-home-end-*.desktop
+    sleep 1
+    pass G-APP-GRID-HOME-END "with '$kr_icon' focused, End turns the grid to its last page and Home to its first, the icon keeping the key focus (appDisplay.js)"
 }

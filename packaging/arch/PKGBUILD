@@ -72,7 +72,7 @@ optdepends=(
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
 )
 options=('!lto' '!debug')
-backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/roost-lock')  # tuna-rename: keep
+backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
 
 if [[ -n "${TUNA_LOCAL_SRC:-}" ]]; then
     source=()
@@ -153,6 +153,10 @@ package() {
         "$pkgdir/usr/lib/systemd/user/tuna-initial-setup.service"
     install -Dm0644 "$root/share/initial-setup/gnome-initial-setup.conf" \
         "$pkgdir/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf"
+    # The early tray watcher (P-TR-01): items started before the shell
+    # activate org.kde.StatusNotifierWatcher; the shell adopts them.
+    install -Dm0644 "$root/share/dbus-1/services/org.kde.StatusNotifierWatcher.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.kde.StatusNotifierWatcher.service"
     install -Dm0644 "$root/share/xdg-desktop-portal/portals/tuna.portal" \
         "$pkgdir/usr/share/xdg-desktop-portal/portals/tuna.portal"
     install -Dm0644 "$root/packaging/marlin/tuna-portals.conf" \
@@ -176,6 +180,8 @@ package() {
     # here; fingerprint unlock runs tuna-lock-fingerprint (pam_fprintd).
     install -Dm0644 "$root/share/pam.d/tuna-lock" "$pkgdir/etc/pam.d/tuna-lock"
     install -Dm0644 "$root/share/pam.d/tuna-lock-fingerprint" "$pkgdir/etc/pam.d/tuna-lock-fingerprint"
+    # Smart-card unlock runs tuna-lock-smartcard (pam_sss, #366).
+    install -Dm0644 "$root/share/pam.d/tuna-lock-smartcard" "$pkgdir/etc/pam.d/tuna-lock-smartcard"
     # Every PAM service uses pacman backup handling; no migration hooks.
     # tuna-rename: keep-begin
     install -Dm0644 "$root/share/compat/pam.d/roost-lock" "$pkgdir/etc/pam.d/roost-lock"

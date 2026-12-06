@@ -61,6 +61,8 @@ and plans under `.spektacular/` are historical records, not current state
   installing, logging in and test failures.
 - [session-operations.md](session-operations.md) — how a session starts and
   ends, where logs go, diagnostics.
+- [suspend-resume-hardware.md](suspend-resume-hardware.md) — the real-hardware
+  suspend/resume and locked-on-resume check for the daily-driver beta.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [environment.md](environment.md) — every environment variable the code
   reads.

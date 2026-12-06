@@ -404,7 +404,7 @@ name and no object, and each refusal is logged once at startup
 |---|---|---|
 | `org.gnome.Mutter.DisplayConfig`, `IdleMonitor`, `ServiceChannel`, `ColorManager`, `org.freedesktop.a11y.Manager` (KeyboardMonitor) | served | Mutter 51.1 serves them in every mode |
 | `org.gnome.Shell.Introspect`, `org.gnome.Shell.Screenshot` | served | gnome-shell keeps them, restricted to allowed callers (the compositor has equivalent caller checks) |
-| `org.gnome.ScreenSaver` | served as GNOME's login screen answers it while not idle: `GetActive` false, `GetActiveTime` 0, `SetActive(false)` succeeds and emits `WakeUpScreen`; `Lock` and `SetActive(true)` refused at once (`login_screen_saver.rs`; deviations below) | gnome-shell creates its screen shield in the `gdm` mode too (`main.js:237`, `LoginManager.canLock()`), and its activatable service forwards to the shield's `org.gnome.Shell.ScreenShield` (`shellDBus.js` `ScreenSaverDBus`), which wakes the screen on every `deactivate` (`screenShield.js` `_continueDeactivate`). Nothing owns `org.gnome.Shell` in Tuna's login session, so that service bails out and exits 0, and when it exits before its name request lands, dbus-broker keeps the activation pending (bus1/dbus-broker#209): gsd-power, gsd-usb-protection and xdg-desktop-portal-gtk's inhibit backend then waited 25 s, and the login screen with them |
+| `org.gnome.ScreenSaver` | served as GNOME's idle shield answers it: `GetActive`/`GetActiveTime` follow the shield, `SetActive(true)` activates it (curtain, beat, short fade, `ActiveChanged(true)`), `SetActive(false)` wakes the screen and deactivates it (`WakeUpScreen`, `ActiveChanged(false)`); `Lock` refused at once (`login_screen_saver.rs`; deviations below) | gnome-shell creates its screen shield in the `gdm` mode too (`main.js:237`, `LoginManager.canLock()`), and its activatable service forwards to the shield's `org.gnome.Shell.ScreenShield` (`shellDBus.js` `ScreenSaverDBus`), which wakes the screen on every `deactivate` (`screenShield.js` `_continueDeactivate`). Nothing owns `org.gnome.Shell` in Tuna's login session, so that service bails out and exits 0, and when it exits before its name request lands, dbus-broker keeps the activation pending (bus1/dbus-broker#209): gsd-power, gsd-usb-protection and xdg-desktop-portal-gtk's inhibit backend then waited 25 s, and the login screen with them |
 | `org.gnome.Mutter.ScreenCast`, `RemoteDesktop`, `InputCapture` | refused | gnome-shell inhibits remote access in a mode without `allowScreencast` (`main.js`); the `gdm` mode has none |
 | `org.gnome.SettingsDaemon.Color` | refused | GDM's login session starts no colour plugin |
 | `org.gnome.SessionManager` | refused | gnome-session (`--session gnome-login`) owns it |
@@ -488,15 +488,23 @@ What the greeter itself reads, on the system bus unless noted:
   timeout. That is the 25 s stall class this service removes, so the
   compositor answers `NotSupported` at once instead, deliberately; the
   outcome (no lock at the login screen) is GNOME's.
-- **No idle shield yet (#1382).** GNOME's login-screen shield fades to
-  black on gnome-session presence idle (`screenShield.js`
-  `_onStatusChanged`) and on `SetActive(true)` (which gsd-power sends on lid
-  close with `lock-enabled` off, `gsd-power-manager.c:1646`), then goes
-  active (`ActiveChanged(true)`, `GetActiveTime` counting), and
-  gsd-power DPMS-blanks only while the screensaver is active
-  (`gsd-power-manager.c:2052`). Tuna's login screen has no shield: the
-  compositor's idle blank policy comes from the user shell, so the login
-  screen never fades or blanks, and `SetActive(true)` is refused.
+- **Idle shield (#1382).** GNOME's login-screen shield fades to black on
+  gnome-session presence idle (`screenShield.js` `_onStatusChanged`),
+  cancelling the login dialog first (`_maybeCancelDialog`), and on
+  `SetActive(true)` from inactive (which gsd-power sends on lid close with
+  `lock-enabled` off, `gsd-power-manager.c:1646`): `ActiveChanged(true)`
+  with `GetActiveTime` counting from the idle, on which gsd-power
+  DPMS-blanks (`gsd-power-manager.c:2052`) through the compositor's
+  existing `PowerSaveMode` path. `SetActive(true)` on an already-active
+  shield is a no-op, as in GNOME (`_resetLockScreen` resets only a hidden
+  shield). Input lifts the fade
+  (`_onUserBecameActive`'s locked branch, `_isLocked` set by `showDialog`
+  and never cleared at login): the shield stays active, the waking key
+  reaching the focused login dialog while pointer and touch only lift the
+  fade. Only `SetActive(false)` deactivates (`_continueDeactivate`'s
+  greeter branch: `WakeUpScreen`, `ActiveChanged(false)`), and resume
+  wakes an active shield. The fades follow the greeter user's motion
+  policy (GNOME's `adjustAnimationTime`).
 
 ## Proof
 
@@ -523,7 +531,7 @@ and the compositor's state; `A-1-user-list.png`, `C-1-prompt.png`,
 `G-3-timeout.png`, `H-1-insert.png`, `H-2-choice.png`, `I-2-web-login.png`,
 `P-2-pin.png`, `P-3-touch.png`, `S-1-identity.png`, `X-2-new.png`,
 `J-1-policy.png`, `K-1-timed.png` and `L-1-prompt-timed.png` for the flows.
-Gates: `G-GREETER-READY`, `-USER-LIST`, `-NO-SHELL`, `-SERVICES`, `-LOGO`,
+Gates: `G-GREETER-READY`, `-USER-LIST`, `-NO-SHELL`, `-SERVICES`, `-IDLE-SHIELD`, `-LOGO`,
 `-INPUT-SOURCE`, `-A11Y-MENU`, `-LARGE-TEXT`, `-OSK`, `-POWER`,
 `-NOT-LISTED`, `-GIVE-UP`, `-SESSION`, `-WRONG-PASSWORD`, `-PASSWORD`,
 `-START`, `-MULTISTEP`, `-SWITCH-RETURN`, `-CONFLICT`,
@@ -610,7 +618,7 @@ installed, and no drop-in is installed at GDM's `/etc/systemd/user` path.
 | Banner (text and file), logo, `disable-restart-buttons` | yes | yes, read at start and followed live | G-GREETER-POLICY (at start), G-GREETER-LOGO, G-GREETER-POWER (live); cargo: `the_banner_shows_gnomes_text_or_file`, `the_logo_shows_only_when_named`, `disable_restart_buttons_hides_every_action_and_the_button` |
 | `disable-user-list` | yes | read at start | G-GREETER-POLICY; cargo: `login_screen_keys_make_the_policy` |
 | Wiggle, fades | yes | no | — |
-| Idle shield: fade to black on presence idle, `ActiveChanged`, DPMS blank via gsd-power, wake on input | yes | no (#1382); `org.gnome.ScreenSaver` answers as GNOME's while not idle | G-GREETER-SERVICES; cargo: `the_login_screen_takes_the_name_and_answers_inactive_without_a_lock` |
+| Idle shield: fade to black on presence idle, `ActiveChanged`, DPMS blank via gsd-power, wake on input | yes | yes (#1382): the prompt cancels on idle, the long fade goes active with `GetActiveTime` counting, input lifts the fade with the shield staying active (the waking key reaches the dialog), `SetActive(false)` wakes and deactivates | G-GREETER-IDLE-SHIELD, G-GREETER-SERVICES; cargo: `presence_idle_fades_to_black_then_activates`, `input_lifts_the_black_and_the_shield_stays_active`, `presence_idle_and_set_active_drive_the_bus`, `set_active_false_wakes_and_deactivates`, `the_login_screen_takes_the_name_and_refuses_a_lock` |
 | Fingerprint | re-auth only in 51; not on the login dialog | not offered (as GNOME) | not applicable; see Login flows |
 | Smartcard (`gdm-smartcard`, gsd-smartcard insertion, PIN) | yes | yes | G-GREETER-SMARTCARD; cargo: `smartcard_changes_restart_only_the_smartcard_mechanism`, `tokens_report_insertions_like_smartcard_manager` |
 | Authentication policy keys (`enable-password-/smartcard-/switchable-authentication`, `allowed-failures`) | yes | yes (followed live) | G-GREETER-POLICY-AUTH; cargo: `password_policy_leaves_smartcard_without_a_username`, `the_schemas_defaults_are_the_default_policy`, `allowed_failures_leaves_at_least_one_try`, `failures_allow_one_try_and_mistyped_keys_read_as_zero`, `a_reset_lands_on_the_list_the_question_or_no_user` |

@@ -35,6 +35,28 @@ fn main() -> ExitCode {
         println!("tuna-shell-host {}", release_version());
         return ExitCode::SUCCESS;
     }
+    // D-Bus activation of org.kde.StatusNotifierWatcher before the shell
+    // runs (share/dbus-1/services): keep item registrations until the
+    // shell takes the name over, then exit.
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--status-notifier-watcher")
+    {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        if !tuna_shell_host::watcher::early_watcher_wanted(desktop.as_deref()) {
+            return ExitCode::SUCCESS;
+        }
+        return match tuna_shell_host::watcher::serve_until_replaced(
+            None,
+            std::time::Duration::from_secs(10),
+        ) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("tuna-shell-host: status notifier watcher: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // Set by the supervised compositor child recipe (ADR 0003); absent
     // when run by hand against any compositor.
     let control_path = std::env::var_os("TUNA_CONTROL_SOCKET").map(std::path::PathBuf::from);

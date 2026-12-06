@@ -329,9 +329,15 @@ pub fn workspace_pills(workspaces: &[u32], active: u32, occupied: &[u32]) -> Vec
 }
 
 /// GTK's font settings (`gtk-xft-hinting`, `-hintstyle`, `-antialias`,
-/// `-rgba`) for GNOME's `font-hinting` and `font-antialiasing` keys, the
-/// mapping gnome-settings-daemon's xsettings plugin uses.
-pub fn font_rendering(hinting: &str, antialiasing: &str) -> (i32, &'static str, i32, &'static str) {
+/// `-rgba`) for GNOME's `font-hinting`, `font-antialiasing` and
+/// `font-rgba-order` keys, the mapping gnome-settings-daemon's xsettings
+/// plugin uses (subpixel order only under rgba antialiasing; Clutter
+/// reads `rgba` as rgb too).
+pub fn font_rendering(
+    hinting: &str,
+    antialiasing: &str,
+    rgba_order: &str,
+) -> (i32, &'static str, i32, &'static str) {
     let style = match hinting {
         "none" => "hintnone",
         "medium" => "hintmedium",
@@ -341,7 +347,15 @@ pub fn font_rendering(hinting: &str, antialiasing: &str) -> (i32, &'static str, 
     let hint = i32::from(hinting != "none");
     let (aa, rgba) = match antialiasing {
         "none" => (0, "none"),
-        "rgba" => (1, "rgb"),
+        "rgba" => (
+            1,
+            match rgba_order {
+                "bgr" => "bgr",
+                "vrgb" => "vrgb",
+                "vbgr" => "vbgr",
+                _ => "rgb",
+            },
+        ),
         _ => (1, "none"),
     };
     (hint, style, aa, rgba)
@@ -559,11 +573,25 @@ mod tests {
     #[test]
     fn font_rendering_follows_gnome_keys() {
         assert_eq!(
-            font_rendering("slight", "grayscale"),
+            font_rendering("slight", "grayscale", "rgb"),
             (1, "hintslight", 1, "none")
         );
-        assert_eq!(font_rendering("none", "rgba"), (0, "hintnone", 1, "rgb"));
-        assert_eq!(font_rendering("full", "none"), (1, "hintfull", 0, "none"));
+        assert_eq!(
+            font_rendering("none", "rgba", "rgb"),
+            (0, "hintnone", 1, "rgb")
+        );
+        assert_eq!(
+            font_rendering("slight", "rgba", "bgr"),
+            (1, "hintslight", 1, "bgr")
+        );
+        assert_eq!(
+            font_rendering("slight", "rgba", "rgba"),
+            (1, "hintslight", 1, "rgb")
+        );
+        assert_eq!(
+            font_rendering("full", "none", "vrgb"),
+            (1, "hintfull", 0, "none")
+        );
     }
 
     #[test]

@@ -440,21 +440,31 @@ pub fn exclusive_popup_keyboard_layer(state: &State) -> Option<WlSurface> {
 /// Shell overview surfaces that take the keyboard from the search
 /// surface while they ask for it exclusively: GNOME's keyboard
 /// navigation from the search entry into the app grid or the window
-/// picker's previews (overviewControls.js `vfunc_navigate_focus`).
-const OVERVIEW_KEYNAV_NAMESPACES: [&str; 2] = [
+/// picker's previews (overviewControls.js `vfunc_navigate_focus`), and
+/// on into the dash.
+const OVERVIEW_KEYNAV_NAMESPACES: [&str; 3] = [
     tuna_shell_control::APP_GRID_NAMESPACE,
     tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+    tuna_shell_control::DASH_NAMESPACE,
 ];
 
 /// Every shell overview surface that holds the keyboard while it asks for
 /// it exclusively, first match wins: the app folder dialog (a grid tile
 /// opened by keyboard keeps the keyboard in the folder, as GNOME's
 /// AppFolderDialog grabs key focus) over the keyboard-navigated grid or
-/// window picker. The folder dialog keeps its popup accelerator mode.
-const OVERVIEW_KEYBOARD_PRIORITY: [&str; 3] = [
+/// window picker or the dash. The folder dialog keeps its popup
+/// accelerator mode.
+/// Ctrl+Alt+Tab comes first: its popup holds the keyboard while open
+/// (SwitcherPopup's modal grab), and its Top Bar group moves the
+/// keyboard into the panel while the overview stays open
+/// (ctrlAltTab.js).
+const OVERVIEW_KEYBOARD_PRIORITY: [&str; 6] = [
+    tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
+    tuna_shell_control::GTK_PANEL_NAMESPACE,
     tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
     tuna_shell_control::APP_GRID_NAMESPACE,
     tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+    tuna_shell_control::DASH_NAMESPACE,
 ];
 
 /// Whether a press on a layer surface with this keyboard interactivity
@@ -598,10 +608,11 @@ impl State {
         })
     }
 
-    /// Where the open overview parks the keyboard: the app folder dialog,
-    /// or the app grid or window picker while the shell navigates them by
-    /// keyboard (each asks for exclusive keyboard meanwhile), otherwise
-    /// the search surface. `None` without a mapped search surface.
+    /// Where the open overview parks the keyboard: the Ctrl+Alt+Tab popup
+    /// or the top bar it focused, the app folder dialog, or the app grid,
+    /// window picker or dash while the shell navigates them by keyboard
+    /// (each asks for exclusive keyboard meanwhile), otherwise the search
+    /// surface. `None` without a mapped search surface.
     pub fn overview_keyboard_surface(&self) -> Option<WlSurface> {
         let search = self.overview_surface()?;
         let placed = layer_layout(self);
@@ -645,7 +656,22 @@ impl State {
 mod tests {
     use super::{
         front_to_back, hit_layer_rect, is_shell_peer, press_takes_keyboard, KeyboardInteractivity,
+        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
     };
+
+    #[test]
+    fn ctrl_alt_tab_and_the_bar_it_focuses_hold_the_overview_keyboard_first() {
+        assert_eq!(
+            OVERVIEW_KEYBOARD_PRIORITY[..2],
+            [
+                tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
+                tuna_shell_control::GTK_PANEL_NAMESPACE
+            ]
+        );
+        // The dash's Ctrl+Alt+Tab group navigates it like the grid.
+        assert!(OVERVIEW_KEYBOARD_PRIORITY.contains(&tuna_shell_control::DASH_NAMESPACE));
+        assert!(OVERVIEW_KEYNAV_NAMESPACES.contains(&tuna_shell_control::DASH_NAMESPACE));
+    }
 
     #[test]
     fn only_the_held_shell_child_is_a_shell_peer() {

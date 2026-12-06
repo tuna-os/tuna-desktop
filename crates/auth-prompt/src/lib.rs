@@ -263,6 +263,7 @@ fn service_name(service: AuthService) -> &'static str {
     match service {
         AuthService::Password => "password",
         AuthService::Fingerprint => "fingerprint",
+        AuthService::Smartcard => "smartcard",
     }
 }
 
@@ -597,6 +598,9 @@ impl AuthMachine {
         let current = match service {
             AuthService::Password => self.password,
             AuthService::Fingerprint => self.fingerprint,
+            // The lock prompt never begins the smart-card service yet (the
+            // auth-method menu, #366), so no request of it is current.
+            AuthService::Smartcard => None,
         };
         if current != Some(request) || self.status == Status::Succeeded {
             return;
@@ -693,6 +697,7 @@ impl AuthMachine {
             let other = match service {
                 AuthService::Password => self.fingerprint.take(),
                 AuthService::Fingerprint => self.password.take(),
+                AuthService::Smartcard => None,
             };
             self.retiring.extend(other);
             self.password = None;
@@ -721,6 +726,9 @@ impl AuthMachine {
                     self.fingerprint_unavailable,
                 )
             }
+            // Unreachable: the service is derived from a request this
+            // machine began, and it begins none for the smart card.
+            AuthService::Smartcard => (false, true),
         };
         // `_onConversationStopped` filters the service's messages.
         self.filter_service_messages(host, service, MessageKind::Error);

@@ -2,7 +2,12 @@
 //!
 //! The shell owns the `org.kde.StatusNotifierWatcher` name (GNOME
 //! sessions run no watcher, so nothing fights for it) and tracks the
-//! items that register. Icons paint into the bar's right edge beside
+//! items that register. Before the shell runs, the name is D-Bus
+//! activatable: `tuna-shell-host --status-notifier-watcher`
+//! ([`serve_until_replaced`]) holds it, replaceable, so an item started
+//! ahead of the shell (a `default.target` unit such as `tailscale
+//! systray`, whose library never retries) still registers; the shell then
+//! takes the name over and adopts the items the early watcher kept. Icons paint into the bar's right edge beside
 //! the service tiles; a press opens the item's dbusmenu as a popup.
 //!
 //! The core ([`IndicatorHost`], layout, paint) is wire-free. The
@@ -658,6 +663,9 @@ fn spec_item_name(name: &str) -> bool {
 #[derive(Debug)]
 struct Watcher {
     state: Arc<Mutex<WatcherState>>,
+    /// Whether a host shows the items: the shell's watcher, not the
+    /// early one that only keeps registrations until the shell comes.
+    host: bool,
 }
 
 #[zbus::interface(interface = "org.kde.StatusNotifierWatcher")]
@@ -724,10 +732,12 @@ impl Watcher {
             .unwrap_or_default()
     }
 
-    /// This shell is the host.
+    /// The shell is the host; the early watcher has none yet, and items
+    /// that wait for one (libayatana-appindicator) hear
+    /// `StatusNotifierHostRegistered` once the shell takes over.
     #[zbus(property)]
     fn is_status_notifier_host_registered(&self) -> bool {
-        true
+        self.host
     }
 
     /// Watcher protocol version (always zero per the spec).
@@ -819,6 +829,158 @@ fn menu_path_of(props: &Props) -> Option<String> {
     (!path.is_empty() && path != "/" && path != "/NO_DBUSMENU").then_some(path)
 }
 
+/// The unique name owning `name`, if any.
+async fn name_owner(conn: &zbus::Connection, name: &str) -> Option<String> {
+    let name = zbus::names::BusName::try_from(name).ok()?;
+    let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
+    dbus.get_name_owner(name)
+        .await
+        .ok()
+        .map(|owner| owner.to_string())
+}
+
+/// `RegisteredStatusNotifierItems` of the watcher object served by
+/// `owner` (a unique name): what an early watcher kept for the shell.
+/// Only ids of the `bus/path` form the watcher itself records are taken.
+async fn registered_at(conn: &zbus::Connection, owner: &str) -> Vec<String> {
+    let Ok(reply) = conn
+        .call_method(
+            Some(owner),
+            WATCHER_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(WATCHER_NAME, "RegisteredStatusNotifierItems"),
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = reply.body().deserialize::<zbus::OwnedVariant>() else {
+        return Vec::new();
+    };
+    let Ok(items) = Vec::<String>::try_from(value) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter(|id| {
+            let (bus, path) = split_service(id);
+            id.contains('/')
+                && zbus::names::UniqueName::try_from(bus.as_str()).is_ok()
+                && zbus::ObjectPath::try_from(path.as_str()).is_ok()
+        })
+        .collect()
+}
+
+/// Whether the early watcher should run in a session with this
+/// `XDG_CURRENT_DESKTOP`: a Tuna Desktop session (`Tuna:GNOME`), or one
+/// whose activation environment does not name a desktop yet. Another
+/// desktop's activation of the name (GNOME with the AppIndicator
+/// extension, Plasma) is left to that desktop's own watcher.
+pub fn early_watcher_wanted(current_desktop: Option<&str>) -> bool {
+    match current_desktop {
+        None => true,
+        Some(desktops) if desktops.trim().is_empty() => true,
+        Some(desktops) => desktops.split(':').any(|d| d.eq_ignore_ascii_case("Tuna")),
+    }
+}
+
+/// The D-Bus activated early watcher (`org.kde.StatusNotifierWatcher`
+/// before the shell runs): owns the name, replaceable, keeps every
+/// registration and forgets an item that leaves the bus. When the shell
+/// takes the name it keeps answering on its unique name for `grace`, so
+/// the shell can read what it kept, then returns. `Ok(false)` when the
+/// name was already owned (a watcher is there; nothing to do).
+pub fn serve_until_replaced(
+    address: Option<&str>,
+    grace: std::time::Duration,
+) -> zbus::Result<bool> {
+    let replaced = zbus::block_on(async move {
+        let state = Arc::new(Mutex::new(WatcherState::default()));
+        let watcher = Watcher {
+            state: state.clone(),
+            host: false,
+        };
+        let builder = match address {
+            Some(address) => zbus::connection::Builder::address(address),
+            None => zbus::connection::Builder::session(),
+        };
+        let conn = builder
+            .method_timeout(CALL_TIMEOUT)
+            .serve_at(WATCHER_PATH, watcher)
+            .build()
+            .await?;
+        let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
+        let mut lost = dbus.receive_name_lost().await?;
+        let mut owners = dbus.receive_name_owner_changed().await?;
+        let reply = conn
+            .request_name_with_flags(
+                WATCHER_NAME,
+                zbus::fdo::RequestNameFlags::DO_NOT_QUEUE
+                    | zbus::fdo::RequestNameFlags::ALLOW_REPLACEMENT,
+            )
+            .await?;
+        if reply != zbus::fdo::RequestNameReply::PrimaryOwner {
+            return zbus::Result::Ok(None);
+        }
+        let replaced = async {
+            while let Some(signal) = lost.next().await {
+                if signal.args().is_ok_and(|a| a.name() == WATCHER_NAME) {
+                    break;
+                }
+            }
+        };
+        // An item that leaves the bus is forgotten, so the shell never
+        // adopts a stale registration.
+        let prune = async {
+            while let Some(signal) = owners.next().await {
+                let Ok(args) = signal.args() else {
+                    continue;
+                };
+                let name = args.name().to_string();
+                let new_owner = args
+                    .new_owner()
+                    .as_ref()
+                    .map(|owner| owner.to_string())
+                    .unwrap_or_default();
+                let gone: Vec<String> = match state.lock() {
+                    Ok(mut state) if vanished_item(&state.items, &name, &new_owner) => {
+                        let (gone, kept) = state
+                            .items
+                            .drain(..)
+                            .partition(|id| split_service(id).0 == name);
+                        state.items = kept;
+                        gone
+                    }
+                    _ => continue,
+                };
+                let server = conn.object_server();
+                if let Ok(watcher) = server.interface::<_, Watcher>(WATCHER_PATH).await {
+                    let emitter = watcher.signal_emitter();
+                    for id in &gone {
+                        let _ = Watcher::status_notifier_item_unregistered(emitter, id).await;
+                    }
+                    let _ = watcher
+                        .get()
+                        .await
+                        .registered_status_notifier_items_changed(emitter)
+                        .await;
+                }
+            }
+        };
+        futures_lite::future::or(replaced, prune).await;
+        Ok(Some(conn))
+    })?;
+    let Some(conn) = replaced else {
+        return Ok(false);
+    };
+    // Replaced: the connection keeps answering on its unique name long
+    // enough for the new owner to read the registrations, then leaves.
+    std::thread::sleep(grace);
+    drop(conn);
+    Ok(true)
+}
+
 /// D-Bus edge behind the host: owns the watcher role when the name
 /// is free and talks to the registered items.
 pub struct WatcherBus {
@@ -860,6 +1022,7 @@ impl WatcherBus {
         }
         let watcher = Watcher {
             state: self.state.clone(),
+            host: true,
         };
         let builder = match address {
             Some(address) => zbus::connection::Builder::address(address),
@@ -875,11 +1038,29 @@ impl WatcherBus {
                 return false;
             }
         };
-        let reply = zbus::block_on(
-            conn.request_name_with_flags(WATCHER_NAME, zbus::fdo::RequestNameFlags::DO_NOT_QUEUE),
-        );
+        // The early watcher, if it ran, allows replacement: the shell
+        // takes over from it and adopts what it kept. Any other owner
+        // keeps the name and the bar shows no items, as before.
+        let previous = zbus::block_on(name_owner(&conn, WATCHER_NAME));
+        let reply = zbus::block_on(conn.request_name_with_flags(
+            WATCHER_NAME,
+            zbus::fdo::RequestNameFlags::DO_NOT_QUEUE
+                | zbus::fdo::RequestNameFlags::REPLACE_EXISTING,
+        ));
         match reply {
             Ok(zbus::fdo::RequestNameReply::PrimaryOwner) => {
+                if let Some(previous) =
+                    previous.filter(|p| Some(p.as_str()) != conn.unique_name().map(|u| u.as_str()))
+                {
+                    let adopted = zbus::block_on(registered_at(&conn, &previous));
+                    if let Ok(mut state) = self.state.lock() {
+                        for id in adopted {
+                            if !state.items.contains(&id) {
+                                state.items.push(id);
+                            }
+                        }
+                    }
+                }
                 // Items waiting for a host (KStatusNotifierItem,
                 // libayatana-appindicator) register on this signal.
                 zbus::block_on(async {
@@ -2399,6 +2580,85 @@ mod tests {
             drop(observer);
 
             let _ = daemon.kill();
+        }
+
+        /// Item 3 on himachal: `tailscale systray` (a `default.target`
+        /// unit) asked for the watcher before the shell ran and failed
+        /// "not provided by any .service files". The activated early
+        /// watcher keeps that registration, the shell replaces it and
+        /// adopts the item, and the early watcher then leaves.
+        #[test]
+        fn shell_adopts_items_registered_with_the_early_watcher() {
+            let Some((address, mut daemon)) = private_bus() else {
+                eprintln!("SKIP live indicator test: no usable dbus-daemon on PATH");
+                return;
+            };
+            let early = {
+                let address = address.clone();
+                std::thread::spawn(move || {
+                    super::super::serve_until_replaced(Some(&address), Duration::from_secs(3))
+                })
+            };
+            let item = zbus::block_on(zbus::connection::Builder::address(address.as_str()).build())
+                .expect("item connects");
+            let watcher = || {
+                zbus::block_on(zbus::Proxy::new(
+                    &item,
+                    WATCHER_NAME,
+                    WATCHER_PATH,
+                    WATCHER_NAME,
+                ))
+                .expect("watcher proxy builds")
+            };
+            let start = std::time::Instant::now();
+            let registered = loop {
+                let attempt = zbus::block_on(
+                    watcher().call::<&str, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,)),
+                );
+                if attempt.is_ok() || start.elapsed() > Duration::from_secs(10) {
+                    break attempt;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            registered.expect("an item registers with the early watcher");
+            let service = format!("{}{ITEM_PATH}", item.unique_name().expect("unique name"));
+            let host: bool =
+                zbus::block_on(watcher().get_property("IsStatusNotifierHostRegistered"))
+                    .expect("host property reads");
+            assert!(!host, "the early watcher is not a host");
+
+            let mut bus = WatcherBus::new();
+            assert!(
+                bus.connect(Some(&address)),
+                "the shell takes the name from the early watcher"
+            );
+            assert_eq!(
+                bus.registered(),
+                vec![service.clone()],
+                "the shell adopts the early registration"
+            );
+            let items: Vec<String> =
+                zbus::block_on(watcher().get_property("RegisteredStatusNotifierItems"))
+                    .expect("items property reads");
+            assert_eq!(items, vec![service]);
+            assert_eq!(
+                early.join().expect("early watcher thread"),
+                Ok(true),
+                "the replaced early watcher exits"
+            );
+            drop(item);
+            let _ = daemon.kill();
+        }
+
+        #[test]
+        fn the_early_watcher_stays_out_of_other_desktops() {
+            assert!(super::super::early_watcher_wanted(Some("Tuna:GNOME")));
+            assert!(super::super::early_watcher_wanted(Some("tuna")));
+            assert!(super::super::early_watcher_wanted(None));
+            assert!(super::super::early_watcher_wanted(Some("")));
+            assert!(!super::super::early_watcher_wanted(Some("GNOME")));
+            assert!(!super::super::early_watcher_wanted(Some("KDE")));
+            assert!(!super::super::early_watcher_wanted(Some("ubuntu:GNOME")));
         }
     }
 }

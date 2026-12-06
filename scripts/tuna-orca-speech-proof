@@ -20,6 +20,10 @@
 #   G-ORCA-SPEECH-PANEL    Ctrl+Alt+Tab focuses the top bar: Activities is
 #                         a toggle button, Date and Time a menu
 #                         (panelMenu.js's MENU role)
+#   G-ORCA-SPEECH-CTRL-ALT-TAB held Ctrl+Alt+Tab names each selected
+#                         group (Top Bar, Windows; in the overview Dash,
+#                         Apps), and releasing Alt reads where the keyboard
+#                         went (ctrlAltTab.js)
 #   G-ORCA-SPEECH-SEARCH   Super opens the overview on the search entry;
 #                         typing then Down reaches the app result
 #   G-ORCA-SPEECH-PREVIEWS Tab from the entry walks the window previews by
@@ -58,7 +62,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,40p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,43p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -335,6 +339,44 @@ said G-ORCA-SPEECH-PANEL panel-next "Date and Time" "menu."
 step panel-leave Escape
 said G-ORCA-SPEECH-PANEL panel-leave "Beta button"
 pass G-ORCA-SPEECH-PANEL "Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.'; Right: 'Date and Time', 'menu.'; Escape back to 'Beta button'"
+
+# ---- G-ORCA-SPEECH-CTRL-ALT-TAB: GNOME's CtrlAltTabPopup (ctrlAltTab.js).
+# Held, it names each selected group; releasing Alt moves the keyboard
+# into the group, which Orca then reads.
+mark cat
+xdotool keydown ctrl keydown alt key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat "Top Bar"
+mark cat-next
+xdotool key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-next "Windows"
+mark cat-release
+xdotool keyup alt keyup ctrl
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-release "Beta button"
+cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta kept" ||
+    fail G-ORCA-SPEECH-CTRL-ALT-TAB "choosing Windows moved the keyboard off Beta"
+step cat-overview super
+cstate '.overview_open == true' "overview open" ||
+    fail G-ORCA-SPEECH-CTRL-ALT-TAB "Super did not open the overview"
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-overview "Search" "entry" "Type to search."
+mark cat-dash
+xdotool keydown ctrl keydown alt key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-dash "Dash"
+mark cat-apps
+xdotool key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-apps "Apps"
+mark cat-grid
+xdotool keyup alt keyup ctrl
+cstate '.overview_open == true and .overview_app_grid == true' "app grid" ||
+    fail G-ORCA-SPEECH-CTRL-ALT-TAB "choosing Apps did not show the app grid"
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-grid "App Grid" "Speech Probe" "button."
+step cat-close Escape
+cstate '.overview_open == false' "overview closed" 5 || {
+    xdotool key --clearmodifiers Escape
+    cstate '.overview_open == false' "overview closed" ||
+        fail G-ORCA-SPEECH-CTRL-ALT-TAB "Escape did not close the overview"
+}
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-close "Beta button"
+pass G-ORCA-SPEECH-CTRL-ALT-TAB "held Ctrl+Alt+Tab: 'Top Bar'; Tab: 'Windows'; release: back to 'Beta button'; in the overview: 'Dash'; Tab: 'Apps'; release: 'App Grid', 'Speech Probe', 'button.'"
 
 # ---- G-ORCA-SPEECH-SEARCH
 step search super

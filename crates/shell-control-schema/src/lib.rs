@@ -41,13 +41,14 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DISPLAY_CHANGE_NAMESPACE,
-    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
-    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
-    NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE,
-    PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
-    SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
-    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE,
+    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_NAMESPACE, END_SESSION_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE,
+    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
+    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
+    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
+    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -280,9 +281,12 @@ impl ProtocolVersion {
     /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
     /// xkb-model`) to InputSettings (#346). Positional postcard peers must
     /// ship together.
+    /// `0.66` appends the `Smartcard` lock-screen authentication service
+    /// (GDM's `gdm-smartcard`, #366): a new `AuthService` variant.
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 65,
+        minor: 66,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -731,6 +735,11 @@ pub enum AuthService {
     Password,
     /// fprintd verification of an enrolled print.
     Fingerprint,
+    /// Since 0.66: smart-card login (`pam_sss`, GDM's `gdm-smartcard`): the
+    /// card's PIN, asked by the PAM conversation. Shares the password
+    /// conversation's relay and its Slot, so it excludes the password
+    /// service while it runs.
+    Smartcard,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1479,6 +1488,25 @@ pub struct PreviewInfo {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+/// The hovered preview's close button (windowPreview.js `.window-close`,
+/// 32px), centred on the preview's top-right corner.
+pub const PREVIEW_CLOSE_SIZE: i32 = 32;
+
+impl PreviewInfo {
+    /// Where the shell's preview chrome puts this preview's close button,
+    /// `(x, y, width, height)`. The compositor keeps the preview hovered
+    /// while the pointer is on it, as GNOME's close button is a child of
+    /// the preview it closes.
+    pub fn close_button(&self) -> (i32, i32, i32, i32) {
+        (
+            self.x + self.width - PREVIEW_CLOSE_SIZE / 2,
+            self.y - PREVIEW_CLOSE_SIZE / 2,
+            PREVIEW_CLOSE_SIZE,
+            PREVIEW_CLOSE_SIZE,
+        )
+    }
 }
 
 /// GNOME sound and window-manager bell preferences, consumed by the compositor.
@@ -3029,11 +3057,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_65() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 65));
-        // A 0.64 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 64).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 66).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_66() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 66));
+        // A 0.65 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 65).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 67).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -4331,6 +4359,18 @@ mod on_screen_keyboard_wire_tests {
 #[cfg(test)]
 mod auth_conversation_wire_tests {
     use super::*;
+
+    #[test]
+    fn smartcard_service_is_appended_after_fingerprint() {
+        // 0.66 appends the variant: the older two keep their wire index.
+        let index = |service: AuthService| {
+            let mut buffer = [0_u8; 8];
+            postcard::to_slice(&service, &mut buffer).unwrap()[0]
+        };
+        assert_eq!(index(AuthService::Password), 0);
+        assert_eq!(index(AuthService::Fingerprint), 1);
+        assert_eq!(index(AuthService::Smartcard), 2);
+    }
 
     #[test]
     fn auth_conversation_is_appended_and_round_trips() {

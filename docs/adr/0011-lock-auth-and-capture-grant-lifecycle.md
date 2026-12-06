@@ -191,8 +191,9 @@ clears the flag and hands the keyboard back through
 
 **VT switch.** Switching VTs is allowed while locked, as in GNOME 51. The
 flag is untouched by libseat's pause and activate events
-(`Runtime::on_session_event`). Evidence: VM gates `V-VT` and
-`V-VT-FAIL-CLOSED`.
+(`Runtime::on_session_event`). Evidence: VM gates `V-VT`,
+`V-VT-FAIL-CLOSED` and `V-VT-KEYS-LOCKED` (Ctrl+Alt+F<n> on the lock
+screen).
 
 **Sleep.** On `PrepareForSleep(true)` the logind signal thread advances the
 auth epoch at once, so a PAM success from before sleep cannot unlock

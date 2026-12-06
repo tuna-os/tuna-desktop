@@ -57,6 +57,68 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.audio-devices" path="/org/tuna/shell/audio-devices/">
+    <!-- Keys named as the Quick Settings Audio Devices Hider and Renamer
+         extensions name theirs (MIT, Marcin Jahn), so their dconf values
+         carry over unchanged. -->
+    <key name="excluded-output-names" type="as">
+      <default>[]</default>
+      <summary>Hidden sound outputs</summary>
+      <description>
+        Names of sound outputs left out of the Quick Settings sound output
+        menu, as available-output-names lists them. The output in use is
+        always listed.
+      </description>
+    </key>
+    <key name="available-output-names" type="as">
+      <default>[]</default>
+      <summary>Known sound outputs</summary>
+      <description>
+        Written by the shell: the original name of every sound output the
+        menu would list, to copy into excluded-output-names or
+        output-names-map.
+      </description>
+    </key>
+    <key name="output-names-map" type="a{ss}">
+      <default>{}</default>
+      <summary>Renamed sound outputs</summary>
+      <description>
+        Custom menu names for sound outputs, keyed by their original name.
+        An empty custom name is ignored.
+      </description>
+    </key>
+    <key name="excluded-input-names" type="as">
+      <default>[]</default>
+      <summary>Hidden sound inputs</summary>
+      <description>
+        Kept from the Audio Devices Hider extension. Quick Settings has no
+        sound input menu yet, so this has no effect.
+      </description>
+    </key>
+    <key name="available-input-names" type="as">
+      <default>[]</default>
+      <summary>Known sound inputs</summary>
+      <description>
+        Kept from the Audio Devices Hider extension; not written yet.
+      </description>
+    </key>
+    <key name="input-names-map" type="a{ss}">
+      <default>{}</default>
+      <summary>Renamed sound inputs</summary>
+      <description>
+        Kept from the Audio Devices Renamer extension. Quick Settings has
+        no sound input menu yet, so this has no effect.
+      </description>
+    </key>
+    <key name="migrated" type="b">
+      <default>false</default>
+      <summary>Extension settings imported</summary>
+      <description>
+        Whether the shell has imported the Audio Devices Hider and Renamer
+        extensions' settings from dconf. It does that once.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.caffeine" path="/org/tuna/shell/caffeine/">
     <!-- Keys mirror the Caffeine extension's (org.gnome.shell.extensions.caffeine)
          names and types, so a Dakota user's values copy over 1:1. -->

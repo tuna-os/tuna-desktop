@@ -17,6 +17,10 @@ and acknowledges each new generation in FILE.ack: R is fullscreen,
 unfullscreen, maximize, unmaximize or present (gtk_window_present: a
 window already shown asks for focus through xdg-activation with a token
 GTK mints itself, from its focused surface if it has one).
+TUNA_TEST_CONFIRM_CLOSE=LOG makes it an app with unsaved changes: a close
+request (xdg_toplevel.close) is refused and asks "Save changes?" in a
+modal Gtk.AlertDialog, a separate toplevel transient for the window, and
+each step (close-request, dialog, cancel, discard) is appended to LOG.
 """
 import os
 import sys
@@ -43,7 +47,45 @@ COLOR = sys.argv[2] if len(sys.argv) > 2 else "#3584e4"
 def build(loop):
     # No Gtk.Application: harness windows must not need a session bus.
     win = Adw.Window(title=TITLE)
-    win.connect("close-request", lambda *_: loop.quit() or False)
+    if confirm_log := os.environ.get("TUNA_TEST_CONFIRM_CLOSE"):
+        def confirm_note(line):
+            with open(confirm_log, "a") as log:
+                log.write(line + "\n")
+
+        discarded = [False]
+
+        def answered(dialog, result):
+            try:
+                choice = dialog.choose_finish(result)
+            except GLib.Error:
+                choice = 0
+            if choice == 1:
+                confirm_note("discard")
+                discarded[0] = True
+                win.close()
+            else:
+                confirm_note("cancel")
+
+        def close_request(*_):
+            confirm_note("close-request")
+            if discarded[0]:
+                loop.quit()
+                return False
+            dialog = Gtk.AlertDialog(
+                message="Save changes?",
+                detail="Unsaved changes will be lost.",
+                buttons=["Cancel", "Close Without Saving"],
+                cancel_button=0,
+                default_button=0,
+                modal=True,
+            )
+            dialog.choose(win, None, answered)
+            confirm_note("dialog")
+            return True
+
+        win.connect("close-request", close_request)
+    else:
+        win.connect("close-request", lambda *_: loop.quit() or False)
     width, height = (int(n) for n in os.environ.get("TUNA_TEST_SIZE", "640x420").split("x"))
     win.set_default_size(width, height)
     css = Gtk.CssProvider()

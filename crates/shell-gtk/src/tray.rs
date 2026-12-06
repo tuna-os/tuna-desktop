@@ -655,7 +655,10 @@ impl Tray {
         let siblings: Rc<RefCell<Vec<(i32, gtk::Button, gtk::Revealer)>>> = Rc::default();
         for node in nodes {
             if node.separator {
-                let separator = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let separator = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .accessible_role(gtk::AccessibleRole::Separator)
+                    .build();
                 separator.add_css_class("popup-separator-menu-item");
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 line.add_css_class("popup-separator-menu-item-separator");
@@ -669,7 +672,9 @@ impl Tray {
             let label = gtk::Label::new(Some(&node.label));
             label.set_xalign(0.0);
             label.set_hexpand(true);
+            let ornament = ornament_icon(node.toggle);
             if node.submenu {
+                content.append(&ornament);
                 content.append(&label);
                 let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
                 arrow.add_css_class("popup-menu-arrow");
@@ -680,6 +685,9 @@ impl Tray {
                     .build();
                 header.add_css_class("popup-menu-item");
                 header.add_css_class("popup-submenu-menu-item");
+                if Ornament::of(node.toggle).ornamented() {
+                    header.add_css_class("popup-ornamented-menu-item");
+                }
                 header.set_sensitive(node.enabled);
                 header.update_property(&[gtk::accessible::Property::Label(&node.label)]);
                 let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -787,36 +795,23 @@ impl Tray {
                 parent.append(&revealer);
                 continue;
             }
-            let ornament = gtk::Image::new();
-            ornament.add_css_class("popup-menu-ornament");
-            ornament.set_pixel_size(16);
             let (role, checked) = match node.toggle {
                 Toggle::None => (gtk::AccessibleRole::MenuItem, None),
-                Toggle::Check(on) => {
-                    if on {
-                        ornament.set_icon_name(Some("ornament-check-symbolic"));
-                    }
-                    (gtk::AccessibleRole::MenuItemCheckbox, Some(on))
-                }
-                Toggle::Radio(on) => {
-                    if on {
-                        ornament.set_icon_name(Some("ornament-dot-checked-symbolic"));
-                    }
-                    (gtk::AccessibleRole::MenuItemRadio, Some(on))
-                }
+                Toggle::Check(on) => (gtk::AccessibleRole::MenuItemCheckbox, Some(on)),
+                Toggle::Radio(on) => (gtk::AccessibleRole::MenuItemRadio, Some(on)),
             };
             content.append(&ornament);
             content.append(&label);
             if !node.icon_name.is_empty() {
                 let icon = gtk::Image::from_icon_name(&node.icon_name);
-                icon.add_css_class("popup-menu-icon");
+                menu_icon(&icon);
                 content.append(&icon);
             } else if !node.icon_data.is_empty() {
                 if let Ok(texture) =
                     gtk::gdk::Texture::from_bytes(&glib::Bytes::from(&node.icon_data))
                 {
                     let icon = gtk::Image::from_paintable(Some(&texture));
-                    icon.add_css_class("popup-menu-icon");
+                    menu_icon(&icon);
                     content.append(&icon);
                 }
             }
@@ -825,6 +820,9 @@ impl Tray {
                 .accessible_role(role)
                 .build();
             button.add_css_class("popup-menu-item");
+            if Ornament::of(node.toggle).ornamented() {
+                button.add_css_class("popup-ornamented-menu-item");
+            }
             button.set_sensitive(node.enabled);
             button.update_property(&[gtk::accessible::Property::Label(&node.label)]);
             if let Some(on) = checked {
@@ -889,6 +887,61 @@ impl Tray {
         self.row.set_visible(!slots.is_empty());
         *self.slots.borrow_mut() = slots;
     }
+}
+
+/// `PopupMenu.Ornament` as the AppIndicator extension sets it
+/// (`dbusMenu.js` `_updateOrnament`) on every row, submenu rows
+/// included: a set check is `CHECK`, a set radio `DOT`, anything else
+/// `NONE`, which keeps the ornament's empty column so labels line up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ornament {
+    None,
+    Check,
+    Dot,
+}
+
+impl Ornament {
+    fn of(toggle: Toggle) -> Self {
+        match toggle {
+            Toggle::Check(true) => Self::Check,
+            Toggle::Radio(true) => Self::Dot,
+            Toggle::None | Toggle::Check(false) | Toggle::Radio(false) => Self::None,
+        }
+    }
+
+    fn icon_name(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Check => Some("ornament-check-symbolic"),
+            Self::Dot => Some("ornament-dot-checked-symbolic"),
+        }
+    }
+
+    /// `PopupBaseMenuItem._updateOrnamentStyle`: `CHECK` and `NONE`
+    /// rows take `.popup-ornamented-menu-item` (6px start padding
+    /// instead of 12px); `DOT` rows do not.
+    fn ornamented(self) -> bool {
+        matches!(self, Self::None | Self::Check)
+    }
+}
+
+/// The ornament column (`.popup-menu-ornament`, 16px), shown empty for
+/// `NONE`.
+fn ornament_icon(toggle: Toggle) -> gtk::Image {
+    let ornament = gtk::Image::new();
+    ornament.add_css_class("popup-menu-ornament");
+    ornament.set_pixel_size(16);
+    ornament.set_icon_name(Ornament::of(toggle).icon_name());
+    ornament
+}
+
+/// A row's `icon-name`/`icon-data` image: `.popup-menu-icon`, 16px at
+/// the row's end after the expanding label (`PopupMenuItem` with the
+/// extension's `St.Icon` `x_align: END`).
+fn menu_icon(icon: &gtk::Image) {
+    icon.add_css_class("popup-menu-icon");
+    icon.set_pixel_size(16);
+    icon.set_halign(gtk::Align::End);
 }
 
 fn set_expanded(header: &gtk::Button, open: bool) {
@@ -961,6 +1014,70 @@ mod tests {
         assert_eq!(
             tooltip_text("Title", "Body"),
             Some("Title\nBody".to_owned())
+        );
+    }
+
+    /// Every row keeps the ornament column as the AppIndicator extension
+    /// sets it, submenu rows included: Tailscale's "Exit Nodes" (no
+    /// toggle) lines up with "Disconnect", and "Mullvad VPN" (a
+    /// checkmark submenu) shows its check like a plain row.
+    #[test]
+    fn rows_take_the_extensions_ornaments() {
+        use super::{Ornament, Toggle};
+        for (toggle, ornament, icon, ornamented) in [
+            (Toggle::None, Ornament::None, None, true),
+            (Toggle::Check(false), Ornament::None, None, true),
+            (
+                Toggle::Check(true),
+                Ornament::Check,
+                Some("ornament-check-symbolic"),
+                true,
+            ),
+            (Toggle::Radio(false), Ornament::None, None, true),
+            (
+                Toggle::Radio(true),
+                Ornament::Dot,
+                Some("ornament-dot-checked-symbolic"),
+                false,
+            ),
+        ] {
+            assert_eq!(Ornament::of(toggle), ornament, "{toggle:?}");
+            assert_eq!(ornament.icon_name(), icon, "{toggle:?}");
+            assert_eq!(ornament.ornamented(), ornamented, "{toggle:?}");
+        }
+    }
+
+    /// The tray popover is styled as GNOME's popup menu: flat rows, the
+    /// ornamented start padding and visible separators. Without these
+    /// rules libadwaita drew each row as a raised button and the
+    /// separator boxes had no height (himachal's Tailscale menu).
+    #[test]
+    fn tray_menus_are_styled_as_gnome_popup_menus() {
+        let css = include_str!("style.css");
+        let rule = |selector: &str| {
+            let start = css
+                .find(&format!("{selector} {{"))
+                .unwrap_or_else(|| panic!("no rule for {selector}"));
+            let body = &css[start..];
+            body[..body.find('}').expect("rule closes")].to_owned()
+        };
+        let row = rule("popover.tuna-tray-menu button.popup-menu-item");
+        for property in [
+            "background: none;",
+            "box-shadow: none;",
+            "padding: 9px 12px;",
+            "border-radius: 12px;",
+        ] {
+            assert!(row.contains(property), "row lacks {property}");
+        }
+        assert!(
+            rule("popover.tuna-tray-menu button.popup-menu-item.popup-ornamented-menu-item")
+                .contains("padding-left: 6px;")
+        );
+        let line = rule("popover.tuna-tray-menu .popup-separator-menu-item-separator");
+        assert!(line.contains("min-height: 1px;") && line.contains("background-color"));
+        assert!(
+            rule("popover.tuna-tray-menu .popup-separator-menu-item").contains("min-height: 19px;")
         );
     }
 }

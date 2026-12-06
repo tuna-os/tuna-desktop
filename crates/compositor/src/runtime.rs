@@ -1122,6 +1122,11 @@ pub struct Runtime {
     /// A press on an overview preview: the window and where it was
     /// grabbed, and whether it has become a drag (GNOME DnD).
     overview_drag: Option<(u64, Point<f64, Logical>, bool)>,
+    /// Windows the overview's preview close button asked to close, each
+    /// with the windows there were then (windowPreview.js
+    /// `_closeRequested`): a modal dialog of one that maps later is its
+    /// close confirmation, and the overview leaves for it.
+    overview_close_requests: Vec<(u64, std::collections::HashSet<u64>)>,
     /// The Alt+Tab switcher's window thumbnails (frames from the shell).
     switcher_thumbnails: Vec<tuna_shell_control::SwitcherThumbnail>,
     /// What each output's last drawn frame cost, by output name (#503).
@@ -1187,6 +1192,9 @@ pub struct Runtime {
     auth: auth::Conversations,
     /// org.gnome.Mutter.IdleMonitor.
     idle_monitor: crate::idle_monitor::IdleMonitor,
+    /// The login screen's `org.gnome.ScreenSaver` and idle shield
+    /// (`--greeter` only).
+    login_screen_saver: Option<crate::login_screen_saver::LoginScreenSaver>,
     /// org.gnome.SessionManager's inhibitors and session activity.
     session_manager: crate::session_manager::Share,
     /// Screen magnifier (#349): Settings file cache plus each
@@ -1292,9 +1300,9 @@ impl Runtime {
     ) -> Result<(Self, EventLoop<'static, Self>), RuntimeError> {
         // First: gsd-power, gsd-usb-protection and the portals ask for it
         // while the outputs come up (login_screen_saver.rs).
-        if session.greeter {
-            crate::login_screen_saver::start();
-        }
+        let login_screen_saver = session
+            .greeter
+            .then(crate::login_screen_saver::LoginScreenSaver::start);
         let display: Display<State> =
             Display::new().map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let dh = display.handle();
@@ -1919,6 +1927,7 @@ impl Runtime {
             overview_search: false,
             overview_app_grid: false,
             overview_drag: None,
+            overview_close_requests: Vec::new(),
             switcher_thumbnails: Vec::new(),
             frame_costs: std::collections::BTreeMap::new(),
             winit_tracker: None,
@@ -1985,6 +1994,7 @@ impl Runtime {
             sleep_delay: crate::sleep::Delay::default(),
             auth: auth::Conversations::default(),
             idle_monitor: crate::idle_monitor::start(),
+            login_screen_saver,
             // gnome-session owns the name at the login screen.
             session_manager: if crate::login_services::Service::SessionManager.runs(session.greeter)
             {
@@ -2016,6 +2026,9 @@ impl Runtime {
         color_share.set_wake(&runtime.wake);
         runtime.orca.set_wake(&runtime.wake);
         runtime.idle_monitor.set_wake(&runtime.wake);
+        if let Some(saver) = &runtime.login_screen_saver {
+            saver.set_wake(&runtime.wake);
+        }
         runtime.session_manager.set_wake(&runtime.wake);
         if let Some(ime) = &runtime.ime {
             ime.set_wake(&runtime.wake);
@@ -2169,7 +2182,18 @@ impl Runtime {
     }
 
     fn blank_alpha(&self) -> f32 {
+        // The login screen's black is its shield's (no shell, no policy).
+        if let Some(saver) = &self.login_screen_saver {
+            return saver.alpha(Instant::now());
+        }
         self.blank.alpha(self.lock.idle_ms(self.lock_now_ms()))
+    }
+
+    /// Input the login screen's shield sees (`_onUserBecameActive`).
+    fn login_screen_activity(&self) {
+        if let Some(saver) = &self.login_screen_saver {
+            saver.user_active();
+        }
     }
 
     /// GNOME's ripples out of the hot corner of the monitor under `pos`
@@ -2207,6 +2231,10 @@ impl Runtime {
             self.engage_lock();
         }
         if wake {
+            // GNOME's shield wakes the screen on resume (`_prepareForSleep`).
+            if let Some(saver) = &self.login_screen_saver {
+                saver.wake_up_screen();
+            }
             // Lock is compositor-owned even if the supervised shell died.
             self.engage_lock();
             #[cfg(feature = "drm")]
@@ -2678,6 +2706,7 @@ impl Runtime {
                 self.lock.note_input(input_time(&input));
                 self.idle_since = Instant::now();
                 self.idle_monitor.activity();
+                self.login_screen_activity();
                 self.state.protocols.idle_notifier.activity(Instant::now());
                 self.active_at = Instant::now();
                 return;
@@ -2701,6 +2730,7 @@ impl Runtime {
         self.lock.note_input(input_time(&input));
         self.idle_since = Instant::now();
         self.idle_monitor.activity();
+        self.login_screen_activity();
         self.state.protocols.idle_notifier.activity(Instant::now());
         self.active_at = Instant::now();
         if self.is_locked() {
@@ -2784,7 +2814,10 @@ impl Runtime {
             }
             return;
         }
-        if waking_blank {
+        // The login screen's lightbox takes pointer and touch input, but
+        // a key still reaches the focused login dialog: in gnome-shell
+        // the dialog's modal grab keeps the key focus under the shield.
+        if waking_blank && !(self.greeter && matches!(input, ManagerInput::Key { .. })) {
             self.manager.discard_key_input(&mut self.state, &input);
             // Activity cancels the idle shield; the wake event belongs to
             // that shield, not the previously focused application.
@@ -3215,6 +3248,13 @@ impl Runtime {
         } else {
             Vec::new()
         };
+        let preview_close = {
+            let (shown, hovered) = self.control.overview_previews();
+            hovered
+                .and_then(|id| shown.iter().find(|p| p.window == id))
+                .map(|p| p.close_button())
+                .map(|(x, y, w, h)| [x, y, w, h])
+        };
         let focused = model.focused();
         #[cfg(feature = "xwayland")]
         let x11_ready = self.state.xwm.is_some();
@@ -3342,6 +3382,11 @@ impl Runtime {
                 })
             }).collect::<Vec<_>>(),
             "previews": previews,
+            // What the shell's preview chrome was last told: the hovered
+            // preview, whose caption and close button it shows, and that
+            // close button's rect (#1530).
+            "preview_hovered": self.control.overview_previews().1,
+            "preview_close": preview_close,
             "thumbnails": thumbnails,
             "workspace_placeholder": scene.as_ref().and_then(|s| s.placeholder).map(|(at, r)| serde_json::json!({
                 "workspace": at, "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
@@ -5751,6 +5796,9 @@ impl Runtime {
         // Orientation lock (#345): tracking stops (the sensor thread
         // releases its claim, as mutter does); the rotation stays.
         self.set_orientation_lock(settings.orientation_lock);
+        if let Some(saver) = &self.login_screen_saver {
+            saver.set_motion(settings.motion);
+        }
         self.input_settings = settings;
     }
 
@@ -5793,7 +5841,13 @@ impl Runtime {
             let mut scene = self.overview_base();
             match self.overview_dragged() {
                 Some((id, _)) => scene.previews.retain(|p| p.id != id),
-                None => crate::overview::grow_hovered(&mut scene, self.manager.pointer_pos()),
+                // The preview the drawn scene hovers keeps its hover
+                // while the pointer is on its close button.
+                None => crate::overview::grow_hovered_holding(
+                    &mut scene,
+                    self.manager.pointer_pos(),
+                    self.overview_motion.hovered(),
+                ),
             }
             let list: Vec<tuna_shell_control::PreviewInfo> = scene
                 .previews
@@ -5812,6 +5866,44 @@ impl Runtime {
             (Vec::new(), None)
         };
         self.control.set_overview_previews(previews, hovered);
+    }
+
+    /// windowPreview.js `addDialog`: a dialog that attaches to a window
+    /// after its preview's close button asked it to close is taken for a
+    /// close confirmation ("save changes?"), so the overview activates that
+    /// window (`_activate`, `Main.activateWindow`: its workspace, focus
+    /// on its modal dialog) and leaves. The requests go with the overview.
+    fn follow_overview_close_requests(&mut self) {
+        if !self.control.overview_open() {
+            self.overview_close_requests.clear();
+            return;
+        }
+        if self.overview_close_requests.is_empty() {
+            return;
+        }
+        let model = self.manager.model();
+        let ids: Vec<u64> = model.windows().map(|w| w.id).collect();
+        self.overview_close_requests
+            .retain(|(id, _)| ids.contains(id));
+        let confirming = ids.iter().find_map(|&dialog| {
+            let parent = self.manager.attached_dialog_root(dialog)?;
+            self.overview_close_requests
+                .iter()
+                .any(|(id, before)| *id == parent && !before.contains(&dialog))
+                .then_some(parent)
+        });
+        let Some(parent) = confirming else {
+            return;
+        };
+        self.overview_close_requests.clear();
+        let workspace = self.manager.model().window(parent).map(|w| w.workspace);
+        if let Some(workspace) = workspace {
+            if workspace != self.manager.model().active_workspace() {
+                self.manager.switch_to_workspace(&mut self.state, workspace);
+            }
+            self.manager.focus(&mut self.state, Some(parent));
+        }
+        self.control.set_overview(false);
     }
 
     /// Whether a window reaches the GTK top bar (`WindowNearPanel`), for
@@ -6004,6 +6096,14 @@ impl Runtime {
                     due(FRAME_BUDGET);
                 }
             }
+        }
+        // The login screen's shield: its fades, curtain and beat.
+        if let Some(at) = self
+            .login_screen_saver
+            .as_ref()
+            .and_then(|saver| saver.next_deadline(now))
+        {
+            due(at.saturating_duration_since(now));
         }
         for deadline in [
             self.idle_monitor.next_deadline(),
@@ -6366,6 +6466,10 @@ impl Runtime {
                 .queue_message(tuna_shell_control::Message::ShortcutConsent { request });
         }
         for id in outcome.closed {
+            if self.control.overview_open() {
+                let before = self.manager.model().windows().map(|w| w.id).collect();
+                self.overview_close_requests.push((id, before));
+            }
             self.manager.close_window(id);
         }
         if let Some(active) = outcome.overview_search {
@@ -6556,6 +6660,9 @@ impl Runtime {
         }
         crate::grid_trace::stage(&self.state, "control_outcome");
         self.idle_monitor.tick();
+        if let Some(saver) = &self.login_screen_saver {
+            saver.tick(Instant::now());
+        }
         // Idle timeout from input timestamps: lock the untouched session.
         // An idle inhibitor on a surface the user sees (video,
         // presentation) counts as activity, and so does its end: the loop
@@ -6789,6 +6896,7 @@ impl Runtime {
         self.privacy_screen_tick();
         self.publish_display_state();
         crate::grid_trace::stage(&self.state, "publish_display_state");
+        self.follow_overview_close_requests();
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_panel_proximity();
@@ -6932,6 +7040,7 @@ impl Runtime {
             self.lock.note_input(u64::from(time));
             self.idle_since = Instant::now();
             self.idle_monitor.activity();
+            self.login_screen_activity();
             self.state.protocols.idle_notifier.activity(Instant::now());
             self.active_at = Instant::now();
         }
@@ -10528,6 +10637,11 @@ fn input_time(input: &ManagerInput) -> u64 {
         | ManagerInput::SwipeBegin { time, .. }
         | ManagerInput::SwipeUpdate { time, .. }
         | ManagerInput::SwipeEnd { time, .. }
+        | ManagerInput::PinchBegin { time, .. }
+        | ManagerInput::PinchUpdate { time, .. }
+        | ManagerInput::PinchEnd { time, .. }
+        | ManagerInput::HoldBegin { time, .. }
+        | ManagerInput::HoldEnd { time, .. }
         | ManagerInput::TouchDown { time, .. }
         | ManagerInput::TouchMotion { time, .. }
         | ManagerInput::TouchUp { time, .. }

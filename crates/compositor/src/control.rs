@@ -1073,7 +1073,9 @@ impl<'a> Session<'a> {
                 // ends. One owed result per service; the password service
                 // shares the legacy unlock slot, so the two exclude each other.
                 let pending = match service {
-                    tuna_shell_control::AuthService::Password => &mut self.unlock_pending,
+                    // Smartcard shares the password conversation's Slot.
+                    tuna_shell_control::AuthService::Password
+                    | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
                 };
                 if pending.is_some() || self.peer_minor < 44 {
@@ -2475,6 +2477,11 @@ impl ControlHub {
         hovered: Option<u64>,
     ) {
         self.previews = (previews, hovered);
+    }
+
+    /// The previews and hovered preview last handed to the shell's chrome.
+    pub fn overview_previews(&self) -> (&[tuna_shell_control::PreviewInfo], Option<u64>) {
+        (&self.previews.0, self.previews.1)
     }
 
     /// Whether `origin`'s authentication result is still owed to a live,

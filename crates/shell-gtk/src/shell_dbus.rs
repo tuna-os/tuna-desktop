@@ -36,6 +36,8 @@ const XML: &str = r#"<node>
     <method name="ShowOSD"><arg type="a{sv}" direction="in" name="params"/></method>
     <method name="FocusSearch"/>
     <method name="ShowApplications"/>
+    <method name="ShowMonitorLabels"><arg type="a{sv}" direction="in" name="params"/></method>
+    <method name="HideMonitorLabels"/>
     <method name="GrabAccelerator">
       <arg type="s" direction="in" name="accelerator"/>
       <arg type="u" direction="in" name="modeFlags"/>
@@ -74,6 +76,9 @@ pub trait ShellActions {
     fn focus_search(&self);
     fn show_applications(&self);
     fn overview_active(&self) -> bool;
+    /// Show these labels (connector to label) over their monitors,
+    /// replacing whatever was shown; empty hides them all.
+    fn set_monitor_labels(&self, labels: &BTreeMap<String, String>);
     /// Hand the compositor the full set of grabs with their flags: its
     /// connection generation and request id, or `None` if nothing was sent.
     fn set_accelerator_grabs(
@@ -258,6 +263,8 @@ pub struct Service {
     actions: Rc<dyn ShellActions>,
     /// NameOwnerChanged, to drop a departed caller's grabs.
     watch: RefCell<Option<gio::SignalSubscription>>,
+    /// Monitor labels each caller asked for (osdMonitorLabeler's clients).
+    labels: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     /// External mutations are serialized and committed only on their own
     /// compositor acknowledgement. Later tables never contain a failed call.
     calls: RefCell<VecDeque<GrabCall>>,
@@ -520,7 +527,27 @@ impl Service {
         }
     }
 
+    /// Replace `sender`'s labels (`None` drops them) and show the union.
+    fn set_sender_labels(&self, sender: &str, labels: Option<BTreeMap<String, String>>) {
+        let merged = {
+            let mut all = self.labels.borrow_mut();
+            let changed = match labels {
+                Some(l) => {
+                    all.insert(sender.to_owned(), l);
+                    true
+                }
+                None => all.remove(sender).is_some(),
+            };
+            if !changed {
+                return;
+            }
+            merge_labels(&all)
+        };
+        self.actions.set_monitor_labels(&merged);
+    }
+
     fn forget_sender(&self, sender: &str) {
+        self.set_sender_labels(sender, None);
         let changed = self.grabs.borrow_mut().forget(sender);
         let mut cancelled = false;
         if let Some(call) = self.pending_call.borrow_mut().as_mut() {
@@ -719,6 +746,48 @@ fn accelerator_signal_body(action: u32, time: u32, mode: u32) -> glib::Variant {
     glib::Variant::tuple_from_iter([action.to_variant(), params.end()])
 }
 
+/// The union of every caller's labels; a connector two callers label
+/// shows the one from the first sender in bus-name order.
+fn merge_labels(all: &BTreeMap<String, BTreeMap<String, String>>) -> BTreeMap<String, String> {
+    let mut merged = BTreeMap::new();
+    for labels in all.values() {
+        for (connector, label) in labels {
+            merged
+                .entry(connector.clone())
+                .or_insert_with(|| label.clone());
+        }
+    }
+    merged
+}
+
+/// Unpack ShowMonitorLabels' `a{sv}` (connector to label) as
+/// osdMonitorLabeler.js does: GNOME Settings sends each number as an
+/// int32; a string label is shown as is, other types are skipped.
+pub fn parse_monitor_labels(params: &glib::Variant) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for i in 0..params.n_children() {
+        let entry = params.child_value(i);
+        let Some(key) = entry.child_value(0).str().map(str::to_owned) else {
+            continue;
+        };
+        let value = entry.child_value(1);
+        let value = value.as_variant().unwrap_or(value);
+        let label = if let Some(s) = value.str() {
+            s.to_owned()
+        } else if let Some(n) = value.get::<i32>() {
+            n.to_string()
+        } else if let Some(n) = value.get::<u32>() {
+            n.to_string()
+        } else if let Some(n) = value.get::<i64>() {
+            n.to_string()
+        } else {
+            continue;
+        };
+        out.insert(key, label);
+    }
+    out
+}
+
 /// Unpack ShowOSD's `a{sv}` the way shellDBus.js does.
 pub fn parse_osd(params: &glib::Variant) -> OsdRequest {
     let dict = glib::VariantDict::new(Some(params));
@@ -768,6 +837,7 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
         pending_internal: RefCell::new(VecDeque::new()),
         actions: actions.clone(),
         watch: RefCell::new(None),
+        labels: RefCell::new(BTreeMap::new()),
         calls: RefCell::new(VecDeque::new()),
         pending_call: RefCell::new(None),
         push_deferred: Cell::new(false),
@@ -820,6 +890,18 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
                         }
                         "ShowApplications" => {
                             calls.show_applications();
+                            None
+                        }
+                        "ShowMonitorLabels" => {
+                            let labels = params
+                                .try_child_value(0)
+                                .map(|p| parse_monitor_labels(&p))
+                                .unwrap_or_default();
+                            grabs_svc.set_sender_labels(&sender, Some(labels));
+                            None
+                        }
+                        "HideMonitorLabels" => {
+                            grabs_svc.set_sender_labels(&sender, None);
                             None
                         }
                         "GrabAccelerator" => {
@@ -933,6 +1015,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn monitor_labels_unpack_settings_numbers_and_strings() {
+        let mut dict: BTreeMap<String, glib::Variant> = BTreeMap::new();
+        dict.insert("DP-1".into(), 1i32.to_variant());
+        dict.insert("HDMI-1".into(), "2".to_variant());
+        dict.insert("bad".into(), 1.5f64.to_variant());
+        let params = glib::Variant::array_from_iter_with_type(
+            glib::VariantTy::new("{sv}").unwrap(),
+            dict.iter().map(|(k, v)| {
+                glib::Variant::from_dict_entry(&k.to_variant(), &glib::Variant::from_variant(v))
+            }),
+        );
+        let got = parse_monitor_labels(&params);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["DP-1"], "1");
+        assert_eq!(got["HDMI-1"], "2");
+    }
+
+    #[test]
+    fn monitor_labels_are_per_caller_and_leave_with_them() {
+        let one = |c: &str, l: &str| BTreeMap::from([(c.to_owned(), l.to_owned())]);
+        let mut all = BTreeMap::new();
+        all.insert(":1.5".to_owned(), one("DP-1", "1"));
+        all.insert(":1.9".to_owned(), one("DP-1", "9"));
+        all.insert(":1.2".to_owned(), one("DP-2", "2"));
+        let merged = merge_labels(&all);
+        assert_eq!(merged["DP-1"], "1");
+        assert_eq!(merged["DP-2"], "2");
+        all.remove(":1.5");
+        assert_eq!(merge_labels(&all)["DP-1"], "9");
+        all.clear();
+        assert!(merge_labels(&all).is_empty());
+    }
+
+    #[test]
     fn show_osd_params_unpack_like_gnome() {
         let dict = glib::VariantDict::new(None);
         dict.insert("icon", "audio-volume-medium-symbolic");
@@ -1028,6 +1144,7 @@ mod tests {
         fn overview_active(&self) -> bool {
             false
         }
+        fn set_monitor_labels(&self, _: &BTreeMap<String, String>) {}
         fn set_accelerator_grabs(
             &self,
             grabs: Vec<tuna_shell_control::AcceleratorGrab>,
@@ -1054,6 +1171,7 @@ mod tests {
             pending_internal: RefCell::new(VecDeque::new()),
             actions,
             watch: RefCell::new(None),
+            labels: RefCell::new(BTreeMap::new()),
             calls: RefCell::new(VecDeque::new()),
             pending_call: RefCell::new(None),
             push_deferred: Cell::new(false),

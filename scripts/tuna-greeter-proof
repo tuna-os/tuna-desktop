@@ -125,6 +125,14 @@
 #                        and the login screen's ScreenSaver; no ScreenCast,
 #                        RemoteDesktop, InputCapture, SettingsDaemon.Color,
 #                        SessionManager, IBus bridge)
+#   G-GREETER-IDLE-SHIELD a fixture gnome-session presence with a short
+#                        idle-delay goes idle on ada's prompt: the prompt
+#                        cancels to the user list, the long fade goes active
+#                        (GetActive, GetActiveTime counting, I-1-black.png);
+#                        motion lifts the fade with the shield staying
+#                        active; SetActive(true) fades over the prompt and
+#                        the black screen's Escape backs out of it, still
+#                        active; SetActive(false) wakes and deactivates
 #   G-GREETER-LOGO       banner text, banner file and logo follow
 #                        org.gnome.login-screen live (F-0-chrome.png)
 #   G-GREETER-INPUT-SOURCE localed's us,de make the compositor's keymap and
@@ -384,7 +392,7 @@ receipt = {
         'F-2-code.png', 'G-2-conflict.png', 'H-1-insert.png', 'H-2-choice.png',
         'I-2-web-login.png', 'J-1-policy.png', 'K-1-timed.png', 'P-2-pin.png', 'P-3-touch.png',
         'S-1-identity.png', 'X-2-new.png', 'G-3-timeout.png', 'L-1-prompt-timed.png',
-        'P-1-policy.png', 'G-1-i18n.png'],
+        'I-1-black.png', 'I-3-black.png', 'P-1-policy.png', 'G-1-i18n.png'],
     'cleanup': {'swept_pids': swept,
                 'leftover_pids': (out / 'leftover-pids.txt').read_text().split()},
     'scope': 'nested winit session on Xvfb; GDM 51 greeter API and AccountsService as a D-Bus '
@@ -980,18 +988,50 @@ for name in org.gnome.Mutter.ScreenCast org.gnome.Mutter.RemoteDesktop org.gnome
         fail G-GREETER-SERVICES "the compositor did not say it refuses $name"
 done
 # login_screen_saver.rs: the compositor itself answers org.gnome.ScreenSaver
-# as GNOME's login screen does while not idle, so no caller waits on
-# gnome-shell's bailing activatable service. Lock and SetActive(true) are
-# refused at once (NotSupported), never left to a caller's timeout.
+# as GNOME's idle shield does, so no caller waits on gnome-shell's bailing
+# activatable service. Lock is refused at once (NotSupported), never left
+# to a caller's timeout; SetActive(true) activates the shield (the
+# curtain's ease, a beat, the short fade) and SetActive(false) wakes the
+# screen and deactivates it.
 saver_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
     --method org.freedesktop.DBus.GetConnectionUnixProcessID org.gnome.ScreenSaver)" ||
     fail G-GREETER-SERVICES "org.gnome.ScreenSaver is not served at the login screen"
 [ "$saver_pid" = "(uint32 $COMPOSITOR_PID,)" ] ||
     fail G-GREETER-SERVICES "org.gnome.ScreenSaver is owned by $saver_pid, not the compositor ($COMPOSITOR_PID)"
-saver_active="$(gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
-    --method org.gnome.ScreenSaver.GetActive)"
-[ "$saver_active" = "(false,)" ] ||
-    fail G-GREETER-SERVICES "the login screen's GetActive answered $saver_active"
+saver_active_is() {
+    [ "$(gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+        --method org.gnome.ScreenSaver.GetActive)" = "($1,)" ]
+}
+saver_time_is() {
+    [ "$(gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+        --method org.gnome.ScreenSaver.GetActiveTime)" = "($1,)" ]
+}
+saver_active_is false || fail G-GREETER-SERVICES "the login screen's GetActive is not false"
+saver_time_is "uint32 0" || fail G-GREETER-SERVICES "the login screen's GetActiveTime is not 0"
+# SetActive(true) activates the idle shield with GetActiveTime counting;
+# motion then lifts the fade with the shield staying active, and
+# SetActive(false) wakes the screen and deactivates it again.
+gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.SetActive true >/dev/null ||
+    fail G-GREETER-SERVICES "the login screen's SetActive(true) failed"
+for _ in $(seq 1 50); do saver_active_is true && break; sleep 0.2; done
+saver_active_is true || fail G-GREETER-SERVICES "SetActive(true) never activated the shield"
+[ "$(gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.GetActiveTime)" != "(uint32 0,)" ] ||
+    fail G-GREETER-SERVICES "GetActiveTime is 0 on the active shield"
+# The pointer may already sit at the target (the NO-SHELL gate left it
+# at the centre): mousemove to the same position emits no motion, so go
+# via the corner first to guarantee an event (run 46418669593).
+xdotool mousemove --window "$WID" 0 0
+sleep 0.5
+xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+sleep 1
+saver_active_is true || fail G-GREETER-SERVICES "lifting the fade deactivated the shield"
+gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.SetActive false >/dev/null ||
+    fail G-GREETER-SERVICES "the login screen's SetActive(false) failed"
+saver_active_is false || fail G-GREETER-SERVICES "SetActive(false) never deactivated the shield"
+saver_time_is "uint32 0" || fail G-GREETER-SERVICES "GetActiveTime is not 0 after deactivation"
 saver_refused() {
     local refusal
     refusal="$(gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
@@ -1003,12 +1043,140 @@ saver_refused() {
     esac
 }
 saver_refused Lock
-saver_refused SetActive true
 pgrep -P "$COMPOSITOR_PID" -f tuna-ibus-bridge >/dev/null &&
     fail G-GREETER-SERVICES "tuna-ibus-bridge runs at the login screen"
 grep -qF "tuna-compositor: greeter: not serving tuna-ibus-bridge (" "$LOG" ||
     fail G-GREETER-SERVICES "the compositor did not say it starts no IBus bridge"
-pass G-GREETER-SERVICES "DisplayConfig, IdleMonitor, a11y.Manager, ServiceChannel, ColorManager, Introspect and Screenshot are owned; the compositor answers org.gnome.ScreenSaver inactive and refuses Lock and SetActive(true) at once; ScreenCast, RemoteDesktop, InputCapture, SettingsDaemon.Color and SessionManager are not, each refusal logged; no tuna-ibus-bridge"
+pass G-GREETER-SERVICES "DisplayConfig, IdleMonitor, a11y.Manager, ServiceChannel, ColorManager, Introspect and Screenshot are owned; the compositor answers org.gnome.ScreenSaver inactive at first, SetActive(true) activates with GetActiveTime counting, motion lifts the fade with the shield staying active, SetActive(false) deactivates, and Lock is refused at once; ScreenCast, RemoteDesktop, InputCapture, SettingsDaemon.Color and SessionManager are not, each refusal logged; no tuna-ibus-bridge"
+CURRENT_GATE=G-GREETER-IDLE-SHIELD
+# login_screen_saver.rs: GNOME's idle shield at the login screen
+# (screenShield.js _onStatusChanged with _isLocked, set by showDialog):
+# presence idle cancels the prompt, then the long fade goes active; input
+# lifts the fade with the shield staying active (the waking key reaches
+# the focused dialog); only SetActive(false) deactivates (WakeUpScreen,
+# ActiveChanged(false)). No gnome-session runs in the nested proof, so a
+# fixture presence with a short idle-delay drives it.
+# On ada's prompt, so the idle cancels it back to the user list.
+m="$(mark)"; g="$(gmark)"
+pick_user 0
+twait "$m" "greeter page prompt user=ada" 10 >/dev/null || fail G-GREETER-IDLE-SHIELD "the prompt did not open for ada"
+await_password_prompt "$g" I-0-prompt
+"$PY" - 3 >"$ARTIFACTS/presence-fixture.log" 2>&1 <<'PRESENCE' &
+from gi.repository import Gio, GLib
+import sys
+delay = int(sys.argv[1])
+def on_bus(conn, name):
+    pass
+def on_acquired(conn, name):
+    GLib.timeout_add_seconds(delay, emit, conn)
+def emit(conn):
+    conn.emit_signal(None, '/org/gnome/SessionManager/Presence',
+                     'org.gnome.SessionManager.Presence', 'StatusChanged',
+                     GLib.Variant('(u)', (3,)))
+    print('presence fixture: idle', flush=True)
+    return False
+Gio.bus_own_name(Gio.BusType.SESSION, 'org.gnome.SessionManager',
+                 Gio.BusNameOwnerFlags.NONE, on_bus, on_acquired,
+                 lambda conn, name: None)
+GLib.MainLoop().run()
+PRESENCE
+FIXTURE_PID=$!
+"$PY" - "$ARTIFACTS/idle-shield-signals.log" <<'MONITOR' &
+from gi.repository import Gio, GLib
+import sys
+log = open(sys.argv[1], 'a', buffering=1)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def on_signal(conn, sender, path, iface, member, params, data):
+    log.write(f'{member} {params.unpack()}\n')
+bus.signal_subscribe(None, 'org.gnome.ScreenSaver', None,
+                      '/org/gnome/ScreenSaver', None,
+                      Gio.DBusSignalFlags.NONE, on_signal, None)
+GLib.MainLoop().run()
+MONITOR
+MONITOR_PID=$!
+for _ in $(seq 1 30); do
+    dump I-0-list || fail G-GREETER-IDLE-SHIELD "accessibility dump I-0-list failed"
+    showing I-0-list "Ada Lovelace" && hidden I-0-list "Password" && break
+    sleep 0.5
+done
+showing I-0-list "Ada Lovelace" || fail G-GREETER-IDLE-SHIELD "the idle did not cancel ada's prompt to the user list"
+hidden I-0-list "Password" || fail G-GREETER-IDLE-SHIELD "the password entry is still showing after the idle"
+# Then the long fade goes active, GetActiveTime counting from the idle.
+for _ in $(seq 1 150); do saver_active_is true && break; sleep 0.2; done
+saver_active_is true || fail G-GREETER-IDLE-SHIELD "presence idle never activated the shield"
+[ "$(gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.GetActiveTime)" != "(uint32 0,)" ] ||
+    fail G-GREETER-IDLE-SHIELD "GetActiveTime is 0 on the active shield"
+grep -q "^ActiveChanged (True,)$" "$ARTIFACTS/idle-shield-signals.log" ||
+    fail G-GREETER-IDLE-SHIELD "no ActiveChanged(true) reached the bus"
+sleep 0.5
+shot I-1-black
+[ "$(colour_pixels I-1-black 0 0 0)" -ge 900000 ] ||
+    fail G-GREETER-IDLE-SHIELD "the shield did not fade the login screen to black"
+# Pointer motion lifts the fade; the shield stays active: no WakeUpScreen,
+# no ActiveChanged(false).
+# Via the corner first: the pointer already sits at the centre from the
+# SERVICES gate, and a mousemove to its own position emits no motion.
+xdotool mousemove --window "$WID" 0 0
+sleep 0.5
+xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+sleep 1.5
+shot I-2-woke
+[ "$(pixels_differ I-1-black I-2-woke 0 0 $WIDTH $HEIGHT)" -ge 200000 ] ||
+    fail G-GREETER-IDLE-SHIELD "pointer motion did not lift the fade"
+saver_active_is true || fail G-GREETER-IDLE-SHIELD "lifting the fade deactivated the shield"
+# A waking key reaches the focused dialog even under the shield.
+# SetActive(true) while the shield is already active is a no-op: GNOME's
+# _resetLockScreen resets only a hidden shield (screenShield.js), so the
+# lifted screen stays as it is instead of fading again. Assert exactly
+# that: no new fade, ada's prompt still showing, shield still active.
+m="$(mark)"; g="$(gmark)"
+pick_user 0
+twait "$m" "greeter page prompt user=ada" 10 >/dev/null || fail G-GREETER-IDLE-SHIELD "the prompt did not open for ada while active"
+gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.SetActive true >/dev/null ||
+    fail G-GREETER-IDLE-SHIELD "SetActive(true) failed while active"
+sleep 1.5
+dump I-3-lifted
+showing I-3-lifted "Password" || fail G-GREETER-IDLE-SHIELD "SetActive(true) cancelled ada's prompt"
+shot I-3-lifted
+[ "$(pixels_differ I-2-woke I-3-lifted 0 0 $WIDTH $HEIGHT)" -lt 200000 ] ||
+    fail G-GREETER-IDLE-SHIELD "SetActive(true) re-faded the lifted login screen"
+saver_active_is true || fail G-GREETER-IDLE-SHIELD "SetActive(true) deactivated the shield"
+# ... and Escape still backs out of the prompt to the list, staying active.
+xdotool key Escape
+sleep 1
+dump I-4-list || fail G-GREETER-IDLE-SHIELD "accessibility dump I-4-list failed"
+showing I-4-list "Ada Lovelace" || fail G-GREETER-IDLE-SHIELD "the waking key did not reach the dialog"
+hidden I-4-list "Password" || fail G-GREETER-IDLE-SHIELD "the dialog did not back out on Escape"
+shot I-4-list
+# The prompt card and the user list differ only in the centre (35k pixels
+# on this run); the a11y assertions above carry the state change, pixels
+# prove it is visible. (The 200000 fade-lift threshold does not apply.)
+[ "$(pixels_differ I-3-lifted I-4-list 0 0 $WIDTH $HEIGHT)" -ge 20000 ] ||
+    fail G-GREETER-IDLE-SHIELD "backing out of the prompt showed no screen change"
+saver_active_is true || fail G-GREETER-IDLE-SHIELD "the waking key deactivated the shield"
+grep -q WakeUpScreen "$ARTIFACTS/idle-shield-signals.log" &&
+    fail G-GREETER-IDLE-SHIELD "input woke the screen while the shield was active"
+# Only SetActive(false) deactivates: WakeUpScreen, then inactive, no time.
+gdbus call --session --timeout 5 --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.SetActive false >/dev/null ||
+    fail G-GREETER-IDLE-SHIELD "SetActive(false) failed"
+for _ in $(seq 1 25); do saver_active_is false && break; sleep 0.2; done
+saver_active_is false || fail G-GREETER-IDLE-SHIELD "SetActive(false) never deactivated the shield"
+for _ in $(seq 1 25); do
+    grep -q "^WakeUpScreen ()$" "$ARTIFACTS/idle-shield-signals.log" &&
+    grep -q "^ActiveChanged (False,)$" "$ARTIFACTS/idle-shield-signals.log" && break
+    sleep 0.2
+done
+grep -q "^WakeUpScreen ()$" "$ARTIFACTS/idle-shield-signals.log" ||
+    fail G-GREETER-IDLE-SHIELD "SetActive(false) sent no WakeUpScreen"
+grep -q "^ActiveChanged (False,)$" "$ARTIFACTS/idle-shield-signals.log" ||
+    fail G-GREETER-IDLE-SHIELD "SetActive(false) sent no ActiveChanged(false)"
+saver_time_is "uint32 0" || fail G-GREETER-IDLE-SHIELD "GetActiveTime is not 0 after deactivation"
+stop_pid "$MONITOR_PID"
+stop_pid "$FIXTURE_PID"
+pass G-GREETER-IDLE-SHIELD "presence idle cancelled ada's prompt to the list, the long fade went active with GetActiveTime counting (I-1-black.png); motion lifted the fade with the shield staying active; SetActive(true) on the lifted shield changed nothing and kept the prompt; Escape backed out to the list, still active; SetActive(false) woke the screen and deactivated (WakeUpScreen, ActiveChanged(false), GetActiveTime 0)"
 
 CURRENT_GATE=G-GREETER-LOGO
 twait 0 "greeter logo path=" 5 >/dev/null || fail G-GREETER-LOGO "the greeter did not read the logo key"
