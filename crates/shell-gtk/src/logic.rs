@@ -794,6 +794,7 @@ mod search_tests {
             icon: None,
             categories: Vec::new(),
             new_window: Default::default(),
+            terminal: false,
         }
     }
 
