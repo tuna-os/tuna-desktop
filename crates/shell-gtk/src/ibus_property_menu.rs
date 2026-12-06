@@ -7,7 +7,7 @@ use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tuna_shell_host::ibus_properties::{self as wire, Kind, Properties, Property, Token};
+use tuna_ibus::ibus_properties::{self as wire, Kind, Properties, Property, Token};
 use unicode_segmentation::UnicodeSegmentation;
 
 const PANEL: &str = "org.freedesktop.IBus.Panel";
@@ -560,7 +560,7 @@ impl PropertyMenu {
             }
             _ => return Ok(()),
         }
-        let diagnostic = (tuna_shell_host::ibus::debug() && !(self.locked)()).then(|| {
+        let diagnostic = (tuna_ibus::debug() && !(self.locked)()).then(|| {
             (
                 model.epoch(),
                 model
@@ -1129,6 +1129,6 @@ mod tests {
         );
         assert!(engine_name(&value("")).is_none());
         assert!(engine_name(&value(&"x".repeat(wire::MAX_TEXT + 1))).is_none());
-        assert!(engine_name(&tuna_shell_host::ibus::text_variant("bad")).is_none());
+        assert!(engine_name(&tuna_ibus::text_variant("bad")).is_none());
     }
 }

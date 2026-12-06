@@ -8,6 +8,7 @@ members = [
     "crates/compositor",
     "crates/gdm",
     "crates/greeter",
+    "crates/ibus",
     "crates/osk",
     "crates/output",
     "crates/shell-control-schema",
