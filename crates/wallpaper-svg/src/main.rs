@@ -2,6 +2,8 @@
 //! single-use process decodes a stream without a base URI, like GNOME's loader:
 //! SVG/SVGZ, and the formats the compositor's own codecs do not read (AVIF,
 //! HEIF) where the native loaders provide them.
+//! `--cursor` instead rasterizes scalable cursor frames as GNOME Shell's
+//! `st-cursor.c` does (see `cursor.rs`).
 
 /// Writes a complete, newline-terminated stderr record with one `write_all`,
 /// so this helper cannot split another process's record on the proof log.
@@ -21,6 +23,7 @@ macro_rules! eprintln {
     }};
 }
 
+mod cursor;
 mod hash;
 mod modern;
 mod provenance;
@@ -158,6 +161,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let argument = std::env::args().nth(1);
     let identity = matches!(argument.as_deref(), Some("--identity" | "--receipt"));
     limits()?;
+    if argument.as_deref() == Some("--cursor") {
+        // The compositor's scalable cursors, rasterized as GNOME Shell does.
+        // librsvg renders in this process, so keep the in-process bounds.
+        loader_limits(false, false)?;
+        return cursor::run(MAX_INPUT);
+    }
     let mut bytes = Vec::new();
     if identity {
         // Exercise the actual font/text path so the receipt includes its loaded

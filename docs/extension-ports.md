@@ -152,6 +152,14 @@ ranking: name first, then keywords, weighted 1.0 and 0.9. Port the
 TextMate-style scorer the extension uses (0BSD), and keep results
 grouped by equal score.
 
+The switch is `org.tuna.shell.search fuzzy-app-search`. It is off by
+default, because GNOME matches substrings only. Ohio turns it on, as
+Dakota enables the extension:
+
+```sh
+gsettings set org.tuna.shell.search fuzzy-app-search true
+```
+
 ### Bazaar (built-in)
 
 In the app menu, App Details for a Flatpak app opens

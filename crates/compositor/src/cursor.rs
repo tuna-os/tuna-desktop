@@ -510,6 +510,22 @@ fn edge_distance(poly: &[(f64, f64)], (px, py): (f64, f64)) -> f64 {
     best
 }
 
+/// Rasterize a scalable cursor the way GNOME Shell does, off the frame
+/// thread: the helper process can take tens of milliseconds.
+fn spawn_librsvg(metadata: PathBuf, raster: u32) -> Librsvg {
+    let (sender, result) = std::sync::mpsc::channel();
+    let path = metadata.clone();
+    let spawned = std::thread::Builder::new()
+        .name("cursor-librsvg".into())
+        .spawn(move || {
+            let _ = sender.send(crate::cursor_svg::load_frames_librsvg(&path, raster));
+        });
+    match spawned {
+        Ok(_) => Librsvg::Pending { metadata, result },
+        Err(_) => Librsvg::Settled,
+    }
+}
+
 /// A decoded frame and its reusable renderer buffer.
 struct LoadedFrame {
     image: CursorImage,
@@ -522,14 +538,23 @@ struct Loaded {
     delays: Vec<u32>,
     theme: Option<String>,
     name: String,
+    /// Where the pixels came from: `librsvg` (GNOME Shell's own SVG
+    /// path), `resvg` (the in-process SVG fallback while or when librsvg
+    /// is unavailable), `xcursor`, or `builtin`.
+    rasterizer: &'static str,
 }
 
 impl Loaded {
     fn new(image: CursorImage, theme: Option<String>, name: String) -> Self {
-        Self::from_frames(vec![(image, 0)], theme, name)
+        Self::from_frames(vec![(image, 0)], theme, name, "builtin")
     }
 
-    fn from_frames(frames: Vec<(CursorImage, u32)>, theme: Option<String>, name: String) -> Self {
+    fn from_frames(
+        frames: Vec<(CursorImage, u32)>,
+        theme: Option<String>,
+        name: String,
+        rasterizer: &'static str,
+    ) -> Self {
         let mut delays = Vec::with_capacity(frames.len());
         let frames = frames
             .into_iter()
@@ -551,8 +576,19 @@ impl Loaded {
             delays,
             theme,
             name,
+            rasterizer,
         }
     }
+}
+
+/// GNOME Shell's rasterization of one scalable cursor, in flight on a
+/// worker thread or settled.
+enum Librsvg {
+    Pending {
+        metadata: PathBuf,
+        result: std::sync::mpsc::Receiver<Option<Vec<(CursorImage, u32)>>>,
+    },
+    Settled,
 }
 
 /// What the pointer showed last on the output under it, for the state
@@ -571,6 +607,8 @@ struct Shown {
     theme: Option<String>,
     /// The theme file's name (`left_ptr` for a theme without `default`).
     file: Option<String>,
+    /// `librsvg`, `resvg`, `xcursor` or `builtin` (see [`Loaded`]).
+    rasterizer: Option<&'static str>,
     /// Image buffer size in pixels.
     image: Option<(u32, u32)>,
     /// Drawn size in logical pixels.
@@ -655,6 +693,9 @@ pub struct Cursor {
     chain: Vec<String>,
     /// Images by load size and shape; `None` caches a miss.
     cache: HashMap<(u32, CursorIcon), Option<Loaded>>,
+    /// Scalable cache entries drawn with resvg until GNOME Shell's librsvg
+    /// rasterization of them arrives (#1523).
+    librsvg: HashMap<(u32, CursorIcon), Librsvg>,
     builtin: HashMap<u32, Loaded>,
     shown: Option<Shown>,
     pub locate: LocatePointer,
@@ -676,6 +717,7 @@ impl Cursor {
             dirs: Vec::new(),
             chain: Vec::new(),
             cache: HashMap::new(),
+            librsvg: HashMap::new(),
             builtin: HashMap::new(),
             shown: None,
             locate: LocatePointer::default(),
@@ -703,7 +745,7 @@ impl Cursor {
         self.size = size;
         self.dirs = search_path(|k| std::env::var(k).ok());
         self.chain = theme_chain(&self.dirs, &self.theme);
-        self.cache.clear();
+        self.clear_cache();
         self.builtin.clear();
         self.animation_icon = None;
         eprintln!(
@@ -717,9 +759,50 @@ impl Cursor {
         self.locate.set_enabled(enabled);
     }
 
+    fn clear_cache(&mut self) {
+        self.cache.clear();
+        // Dropping a pending receiver discards that worker's late answer.
+        self.librsvg.clear();
+    }
+
+    /// Swap in every librsvg rasterization that has arrived. A failed or
+    /// abandoned one leaves resvg's frames in place.
+    fn poll_librsvg(&mut self) {
+        for (key, job) in self.librsvg.iter_mut() {
+            let Librsvg::Pending { metadata, result } = job else {
+                continue;
+            };
+            let frames = match result.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                Ok(frames) => frames,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            let Some(Some(current)) = self.cache.get_mut(key) else {
+                *job = Librsvg::Settled;
+                continue;
+            };
+            match frames {
+                Some(frames) if frames.len() == current.frames.len() => {
+                    *current = Loaded::from_frames(
+                        frames,
+                        current.theme.take(),
+                        std::mem::take(&mut current.name),
+                        "librsvg",
+                    );
+                }
+                _ => eprintln!(
+                    "tuna-compositor: cursor {}: GNOME's librsvg rasterization unavailable; drawing resvg's",
+                    metadata.display()
+                ),
+            }
+            *job = Librsvg::Settled;
+        }
+    }
+
     /// The image for `icon` at an output `scale`: from the theme chain,
     /// else the theme's default arrow, else the built-in one.
     fn loaded(&mut self, icon: CursorIcon, scale: f64) -> &Loaded {
+        self.poll_librsvg();
         let wanted = load_size(self.size, scale);
         let raster_size = crate::cursor_svg::raster_size(self.size, scale);
         for icon in [icon, CursorIcon::Default] {
@@ -732,7 +815,19 @@ impl Cursor {
                     wanted,
                     raster_size,
                 )
-                .map(|(found, frames)| Loaded::from_frames(frames, Some(found.theme), found.name));
+                .map(|(found, frames)| {
+                    let scalable = found.path.file_name() == Some("metadata.json".as_ref());
+                    if scalable {
+                        // GNOME Shell draws these with librsvg; resvg's
+                        // anti-aliasing and blur differ visibly (#1523).
+                        // Ask the isolated helper and draw resvg's frames
+                        // until its answer lands (`poll_librsvg`).
+                        self.librsvg
+                            .insert(key, spawn_librsvg(found.path.clone(), raster_size));
+                    }
+                    let rasterizer = if scalable { "resvg" } else { "xcursor" };
+                    Loaded::from_frames(frames, Some(found.theme), found.name, rasterizer)
+                });
                 let bytes = |loaded: &Loaded| {
                     loaded
                         .frames
@@ -745,7 +840,9 @@ impl Cursor {
                 if self.cache.len() >= MAX_CACHE_ENTRIES
                     || used.saturating_add(incoming) > MAX_CACHE_BYTES
                 {
-                    self.cache.clear();
+                    let pending = self.librsvg.remove(&key);
+                    self.clear_cache();
+                    self.librsvg.extend(pending.map(|job| (key, job)));
                 }
                 self.cache.insert(key, loaded);
             }
@@ -850,6 +947,7 @@ impl Cursor {
             source: "client",
             theme: None,
             file: None,
+            rasterizer: None,
             image: None,
             logical: None,
             scale,
@@ -898,6 +996,7 @@ impl Cursor {
                     source,
                     theme: Some(loaded.theme.clone().unwrap_or_else(|| "builtin".into())),
                     file: Some(loaded.name.clone()),
+                    rasterizer: Some(loaded.rasterizer),
                     image: Some((frame.image.width, frame.image.height)),
                     logical: Some((w, h)),
                     scale,
@@ -933,6 +1032,7 @@ impl Cursor {
                     source: "client",
                     theme: None,
                     file: None,
+                    rasterizer: None,
                     image: size.map(|(_, buffer)| buffer),
                     logical: size.map(|(logical, _)| logical),
                     scale,
@@ -978,6 +1078,11 @@ impl Cursor {
     /// frame must be repainted even without input.
     pub fn animating(&self, now: Duration) -> bool {
         self.locate.active(now)
+            // Repaint until a pending librsvg rasterization is swapped in.
+            || self
+                .librsvg
+                .values()
+                .any(|job| matches!(job, Librsvg::Pending { .. }))
             || self
                 .shown
                 .as_ref()
@@ -1013,6 +1118,7 @@ impl Cursor {
             "source": shown.map(|s| s.source),
             "image_theme": shown.and_then(|s| s.theme.clone()),
             "file": shown.and_then(|s| s.file.clone()),
+            "rasterizer": shown.and_then(|s| s.rasterizer),
             "image": shown.and_then(|s| s.image).map(|(w, h)| [w, h]),
             "logical": shown.and_then(|s| s.logical).map(|(w, h)| [w, h]),
             "scale": shown.map(|s| s.scale),
@@ -1740,6 +1846,73 @@ mod tests {
             resolve_frames(dirs, chain, &["default", "left_ptr"], 24, 24).unwrap();
         assert!(found.path.ends_with("metadata.json"));
         assert_eq!(&frames[0].0.pixels[..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn scalable_cursors_switch_to_gnome_librsvg_frames_when_they_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg = dir.path().join("Fixture/cursors_scalable/default");
+        std::fs::create_dir_all(&svg).unwrap();
+        std::fs::write(svg.join("default.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="red"/></svg>"#).unwrap();
+        std::fs::write(
+            svg.join("metadata.json"),
+            r#"[{"filename":"default.svg","nominal_size":24}]"#,
+        )
+        .unwrap();
+        let mut cursor = Cursor::new();
+        cursor.dirs = vec![dir.path().into()];
+        cursor.chain = vec!["Fixture".into()];
+        cursor.clear_cache();
+        let key = (24, CursorIcon::Default);
+        // resvg draws at once; GNOME's librsvg rasterization is requested.
+        assert_eq!(cursor.loaded(CursorIcon::Default, 1.0).rasterizer, "resvg");
+        assert!(cursor.librsvg.contains_key(&key));
+        let answer = |cursor: &mut Cursor| {
+            let (sender, result) = std::sync::mpsc::channel();
+            cursor.librsvg.insert(
+                key,
+                Librsvg::Pending {
+                    metadata: svg.join("metadata.json"),
+                    result,
+                },
+            );
+            sender
+        };
+        let sender = answer(&mut cursor);
+        // Pending work keeps frames coming so the swap reaches the screen.
+        assert!(cursor.animating(Duration::ZERO));
+        let green = CursorImage {
+            nominal: 24,
+            width: 24,
+            height: 24,
+            hotspot: (0.0, 0.0),
+            pixels: [0, 255, 0, 255].repeat(24 * 24),
+        };
+        sender.send(Some(vec![(green.clone(), 0)])).unwrap();
+        let loaded = cursor.loaded(CursorIcon::Default, 1.0);
+        assert_eq!(loaded.rasterizer, "librsvg");
+        assert_eq!(loaded.theme.as_deref(), Some("Fixture"));
+        assert_eq!(loaded.frames[0].image, green);
+        assert!(!cursor.animating(Duration::ZERO));
+        // A failed or mismatched answer leaves resvg's frames.
+        for frames in [None, Some(vec![(green.clone(), 0), (green, 0)])] {
+            cursor.clear_cache();
+            cursor.loaded(CursorIcon::Default, 1.0);
+            let sender = answer(&mut cursor);
+            sender.send(frames).unwrap();
+            let loaded = cursor.loaded(CursorIcon::Default, 1.0);
+            assert_eq!(loaded.rasterizer, "resvg");
+            assert_eq!(&loaded.frames[0].image.pixels[..4], &[0, 0, 255, 255]);
+        }
+        // Legacy themes are not sent to librsvg.
+        theme(dir.path(), "Legacy", None, &["default"]);
+        cursor.chain = vec!["Legacy".into()];
+        cursor.clear_cache();
+        assert_eq!(
+            cursor.loaded(CursorIcon::Default, 1.0).rasterizer,
+            "xcursor"
+        );
+        assert!(cursor.librsvg.is_empty());
     }
 
     #[test]

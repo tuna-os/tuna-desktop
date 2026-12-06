@@ -55,6 +55,11 @@ static const struct { const char *name; uint32_t shape; } shape_names[] = {
     { "text", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT },
     { "pointer", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER },
     { "wait", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_WAIT },
+    { "ew-resize", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE },
+    { "ns-resize", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE },
+    { "nwse-resize", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE },
+    { "nesw-resize", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE },
+    { "not-allowed", WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED },
 };
 
 static struct wl_buffer *buffer(struct client *c, int width, int height, uint32_t argb) {

@@ -11,6 +11,10 @@
 #   S-WINDOW   the window paints at its scaled physical position
 #   S-INPUT    a click at a control's physical position reaches it (the
 #              window's menu opens): input maps physical to logical
+#   S-CURSOR-GNOME51 (scales 1 and 2) the Adwaita cursor shapes a client
+#              requests are drawn with GNOME 51's own pixels: each capture
+#              matches tests/gnome-reference/cursor (GNOME Shell 51's
+#              librsvg sprites) at the hotspot within 2 levels (#1523)
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -43,7 +47,13 @@ ASSERTIONS="$ARTIFACTS/assertions.txt"
 CSTATE="$ARTIFACTS/compositor-state.json"
 TUNA_COMPOSITOR_STATE="$CSTATE"
 TUNA_SCALE="$SCALE"
-export TUNA_COMPOSITOR_STATE TUNA_SCALE
+# Frozen only for the wait cursor's capture (S-CURSOR-GNOME51).
+TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
+rm -f "$TUNA_ANIMATION_CLOCK"
+# The packaged GNOME Shell 51 Adwaita cursors (/usr/share/tuna-desktop/icons
+# once installed) from this checkout, ahead of the host's older Adwaita.
+XCURSOR_PATH="$ROOT/share/tuna-desktop/icons:/usr/share/icons:/usr/share/pixmaps"
+export TUNA_COMPOSITOR_STATE TUNA_SCALE TUNA_ANIMATION_CLOCK XCURSOR_PATH
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 
@@ -51,8 +61,10 @@ OWNED_XVFB=""
 COMPOSITOR_PID=""
 NATIVE_PID=""
 X11_PID=""
+CURSOR_PID=""
 OWNED_RUNTIME=""
 cleanup() {
+    if [ -n "$CURSOR_PID" ]; then kill "$CURSOR_PID" 2>/dev/null || true; fi
     if [ -n "$X11_PID" ]; then kill "$X11_PID" 2>/dev/null || true; fi
     if [ -n "$NATIVE_PID" ]; then kill "$NATIVE_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
@@ -109,7 +121,8 @@ fi
 
 # tuna-x11-frames sits beside the compositor: the X11 window below gets
 # its title bar from it, at this scale.
-cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-x11-frames
+# tuna-wallpaper-svg rasterizes the scalable cursors as GNOME Shell does.
+cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-x11-frames -p tuna-wallpaper-svg
 "$ROOT/target/debug/tuna-compositor" --backend winit --socket "tuna-scale-proof-$$" \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 &
 COMPOSITOR_PID=$!
@@ -209,6 +222,71 @@ sleep 0.5
 scrot "$ARTIFACTS/05-x11-click.png" >/dev/null
 snapshot_state "$CSTATE" "$ARTIFACTS/scaled-native-x11-state.json"
 pass S-X11-INPUT "physical pointer coordinates reached the X11 button at scale $SCALE"
+
+# GNOME 51's cursor pixels (#1523): GNOME Shell rasterizes the Adwaita
+# cursors with librsvg (st-cursor.c); tests/gnome-reference/cursor holds
+# the sprites GNOME 51 itself drew at scales 1 and 2 (cursor.js). Each
+# shape a client requests over a solid window must match them.
+case "$SCALE" in
+    1 | 1.0) CURSOR_SCALE=1 ;;
+    2 | 2.0) CURSOR_SCALE=2 ;;
+    *) CURSOR_SCALE="" ;;
+esac
+if [ -n "$CURSOR_SCALE" ]; then
+    kill "$X11_PID" "$NATIVE_PID" 2>/dev/null || true
+    X11_PID="" NATIVE_PID=""
+    cstate '[.windows[] | select(.app_id == "tuna-scale-x11" or .app_id == "tuna-test-alpha")] | length == 0' "probe windows closed" ||
+        fail S-CURSOR-GNOME51 "the earlier windows did not close"
+    "$ROOT/scripts/tuna-cursor-client-build" "$ARTIFACTS/cursor-client" >"$ARTIFACTS/cursor-client-build.log" 2>&1 ||
+        fail S-CURSOR-GNOME51 "the cursor probe did not build: $(tail -3 "$ARTIFACTS/cursor-client-build.log")"
+    cstate '.cursor.theme == "Adwaita" and .cursor.size == 24' "Adwaita at 24" ||
+        fail S-CURSOR-GNOME51 "the session's cursor is not GNOME's default Adwaita at 24"
+    for shape in default text pointer wait ew-resize ns-resize nwse-resize nesw-resize crosshair not-allowed; do
+        # Off the probe's spot until it has mapped, so its shape first
+        # shows when the pointer enters below.
+        xdotool mousemove --window "$WID" 8 "$((HEIGHT - 8))"
+        WAYLAND_DISPLAY="$SOCKET_NAME" "$ARTIFACTS/cursor-client/tuna-cursor-client" shape "$shape" \
+            >"$ARTIFACTS/cursor-probe-$shape.log" 2>&1 &
+        CURSOR_PID=$!
+        cstate 'any(.windows[]; .app_id == "tuna-cursor-probe")' "$shape probe mapped" ||
+            fail S-CURSOR-GNOME51 "the $shape cursor probe did not map"
+        # The map effect settles before the window is the backdrop.
+        sleep 1
+        probe_x="$(jq -r '.windows[] | select(.app_id == "tuna-cursor-probe") | .rect | .[0] + .[2] / 2 | floor' "$CSTATE")"
+        probe_y="$(jq -r '.windows[] | select(.app_id == "tuna-cursor-probe") | .rect | .[1] + .[3] / 2 | floor' "$CSTATE")"
+        cx="$(phys "$probe_x")"
+        cy="$(phys "$probe_y")"
+        # The wait cursor animates: freeze the clock before it first shows,
+        # so it holds its first frame.
+        [ "$shape" != wait ] || printf '0\n' >"$TUNA_ANIMATION_CLOCK"
+        [ "$shape" != wait ] || cstate '.animation_clock_manual' "frozen clock" ||
+            fail S-CURSOR-GNOME51 "the animation clock did not freeze"
+        xdotool mousemove --window "$WID" "$cx" "$cy"
+        for _ in $(seq 1 20); do
+            grep -q enter "$ARTIFACTS/cursor-probe-$shape.log" && break
+            xdotool mousemove_relative 1 0
+            sleep 0.25
+        done
+        grep -q enter "$ARTIFACTS/cursor-probe-$shape.log" ||
+            fail S-CURSOR-GNOME51 "the pointer never entered the $shape probe"
+        cstate ".cursor.name == \"$shape\" and .cursor.source == \"client\" and .cursor.image_theme == \"Adwaita\" and .cursor.rasterizer == \"librsvg\" and .cursor.animation_frame == 0" "$shape from librsvg" ||
+            fail S-CURSOR-GNOME51 "the $shape cursor was not rasterized by GNOME's librsvg path: $(jq -c .cursor "$CSTATE")"
+        snapshot_state "$CSTATE" "$ARTIFACTS/cursor-gnome51-$shape.json"
+        "$PY" "$ROOT/scripts/lib/cursor-gnome51.py" "$ARTIFACTS/cursor-gnome51-$shape.png" \
+            "$ROOT/tests/gnome-reference/cursor/cursor-$shape-$CURSOR_SCALE.png" "$shape-$CURSOR_SCALE" 143,63,208 \
+            >"$ARTIFACTS/cursor-gnome51-$shape.log" 2>&1 ||
+            fail S-CURSOR-GNOME51 "the drawn $shape cursor differs from GNOME 51's at scale $SCALE: $(tail -1 "$ARTIFACTS/cursor-gnome51-$shape.log")"
+        rm -f "$TUNA_ANIMATION_CLOCK"
+        cstate '.animation_clock_manual | not' "real clock" ||
+            fail S-CURSOR-GNOME51 "the animation clock did not resume"
+        kill "$CURSOR_PID" 2>/dev/null || true
+        wait "$CURSOR_PID" 2>/dev/null || true
+        CURSOR_PID=""
+        cstate '[.windows[] | select(.app_id == "tuna-cursor-probe")] | length == 0' "$shape probe closed" ||
+            fail S-CURSOR-GNOME51 "the $shape cursor probe did not close"
+    done
+    pass S-CURSOR-GNOME51 "default, text, pointer, wait, the four resize shapes, crosshair and not-allowed match GNOME 51's sprites at scale $SCALE"
+fi
 
 grep -q panicked "$LOG" && fail S-NOPANIC "panic in nested log"
 echo "tuna-scale-proof: OK, artifacts in $ARTIFACTS"

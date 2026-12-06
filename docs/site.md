@@ -18,6 +18,13 @@ expire after 14 days). It downloads the artifact through the REST API and
 keeps only the files the site reads. `sources.json` records the run behind
 each artifact, or why none was found.
 
+A run counts as a run on `main` only when its head repository is this
+repository, its head branch is `main` and its event is `push`, `schedule` or
+`workflow_dispatch`. The API's `branch=main` filter alone matches the head
+branch by name, so it also lists a fork pull request's run when the fork's
+branch is called `main`, and that run's workflow file and artifacts are the
+fork's.
+
 | Artifact | Workflow | Section |
 | --- | --- | --- |
 | `marlin-performance` | `performance-baseline.yml` | hero frames, overview/desktop/banner/top-bar pairs, benchmarks |

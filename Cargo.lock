@@ -4389,6 +4389,7 @@ dependencies = [
  "image",
  "jxl-oxide",
  "libc",
+ "rustix 1.1.6",
  "tuna-background",
 ]
 

@@ -8,5 +8,7 @@ description = "Wallpaper decoding for Tuna Desktop: any image format plus JPEG X
 [dependencies]
 image.workspace = true
 libc = "0.2"
+# Nonblocking helper pipes without unsafe fcntl.
+rustix.workspace = true
 jxl-oxide.workspace = true
 tuna-background = { path = "../background", version = "0.1.0" }

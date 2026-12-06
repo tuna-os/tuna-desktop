@@ -393,9 +393,6 @@ pub struct ShellDriver {
     /// returns the error on every poll once exhausted, so without this
     /// every tick would log a duplicate exhaustion.
     reported_exhausted: bool,
-    /// Supervise no client at all (`--initial-setup`): gnome-session
-    /// starts the session's only application itself.
-    clientless: bool,
 }
 
 impl ShellDriver {
@@ -415,22 +412,7 @@ impl ShellDriver {
             events: Vec::new(),
             reported_down: false,
             reported_exhausted: false,
-            clientless: false,
         }
-    }
-
-    /// A driver that never spawns anything and always reports
-    /// [`ShellStatus::Running`], so no "shell absent" overlay covers the
-    /// session and no process is admitted as the shell (#1430).
-    pub fn without_client(policy: RestartPolicy) -> Self {
-        let mut driver = Self::new(
-            policy,
-            std::path::PathBuf::new(),
-            String::new(),
-            std::path::PathBuf::new(),
-        );
-        driver.clientless = true;
-        driver
     }
 
     /// Set one variable for every shell this driver spawns from now on.
@@ -440,9 +422,6 @@ impl ShellDriver {
     }
 
     pub fn poll(&mut self, now_ms: u64) -> ShellStatus {
-        if self.clientless {
-            return ShellStatus::Running;
-        }
         let supervisor = &mut self.supervisor;
         let bin = &self.bin;
         let wayland_display = &self.wayland_display;
@@ -661,21 +640,6 @@ mod tests {
         );
         assert_eq!(driver.poll(0), ShellStatus::Running);
         assert!(driver.has_child());
-        assert!(driver.drain_events().is_empty());
-        assert_eq!(driver.restarts_used(), 0);
-    }
-
-    #[test]
-    fn a_clientless_driver_never_spawns_and_always_runs() {
-        // #1430: GNOME Initial Setup's session supervises nothing, so no
-        // overlay covers it and no process is admitted as the shell.
-        let mut driver = ShellDriver::without_client(RestartPolicy::default());
-        for now in [0, 1_000, 60_000] {
-            assert_eq!(driver.poll(now), ShellStatus::Running);
-        }
-        assert!(!driver.has_child());
-        assert_eq!(driver.child_pid(), None);
-        assert_eq!(driver.child_generation(), None);
         assert!(driver.drain_events().is_empty());
         assert_eq!(driver.restarts_used(), 0);
     }

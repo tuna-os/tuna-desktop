@@ -6,9 +6,11 @@
 //! are the control protocol's commands, as the shell sends them for a
 //! user: `SetScreenReader` (the compositor runs the trusted Orca, as for
 //! the lock screen), `SetInputSettings` (the greeter user's keymap,
-//! keyboard and pointer aids and bell) and `SwitchInputSource`. Nothing
-//! the compositor sends is needed: frames are read and dropped so the
-//! socket never backs up.
+//! keyboard and pointer aids and bell), `SwitchInputSource` and
+//! `SetAcceleratorGrabs` (gsd-media-keys' screen reader key, which GNOME
+//! grabs in every session mode). Of what the compositor sends only
+//! `AcceleratorActivated` is used; every other frame is read and dropped
+//! so the socket never backs up.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -18,11 +20,46 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gtk4::glib;
-use tuna_shell_control::{CommandKind, InputSettings, Message, CURRENT_VERSION};
+use tuna_shell_control::{AcceleratorGrab, CommandKind, InputSettings, Message, CURRENT_VERSION};
+
+/// What runs when a grabbed accelerator fires: its action id.
+type AcceleratorHandler = Box<dyn Fn(u32)>;
 
 pub struct Control {
     stream: RefCell<Option<UnixStream>>,
     next_id: Cell<u64>,
+    /// The compositor's bytes not yet a whole frame.
+    frames: RefCell<Frames>,
+    on_accelerator: RefCell<Option<AcceleratorHandler>>,
+}
+
+/// Length-prefixed frames as they arrive in pieces.
+#[derive(Default)]
+pub struct Frames(Vec<u8>);
+
+impl Frames {
+    /// Add `bytes` and take every whole frame's message. A frame that does
+    /// not decode (a message this build does not know) is skipped; a
+    /// length over the protocol's limit drops what is buffered.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<Message> {
+        self.0.extend_from_slice(bytes);
+        let mut messages = Vec::new();
+        while let Some(prefix) = self.0.get(..4) {
+            let len = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
+            if len > tuna_shell_control::framing::MAX_FRAME_BYTES {
+                self.0.clear();
+                break;
+            }
+            if self.0.len() < 4 + len {
+                break;
+            }
+            let frame: Vec<u8> = self.0.drain(..4 + len).collect();
+            if let Ok(message) = tuna_shell_control::decode_frame(&frame) {
+                messages.push(message);
+            }
+        }
+        messages
+    }
 }
 
 impl Control {
@@ -38,6 +75,8 @@ impl Control {
         let control = Rc::new(Self {
             stream: RefCell::new(None),
             next_id: Cell::new(1),
+            frames: RefCell::default(),
+            on_accelerator: RefCell::default(),
         });
         if let Some(path) = path {
             match dial(Path::new(&path)) {
@@ -87,22 +126,48 @@ impl Control {
         crate::trace("greeter control-connected");
     }
 
-    /// Read what the compositor sent; `false` once the socket is gone.
+    /// Read what the compositor sent and act on it; `false` once the
+    /// socket is gone.
     fn drain(&self) -> bool {
-        let mut stream = self.stream.borrow_mut();
-        let Some(stream) = stream.as_mut() else {
-            return false;
+        let (open, messages) = {
+            let mut stream = self.stream.borrow_mut();
+            let Some(stream) = stream.as_mut() else {
+                return false;
+            };
+            let mut frames = self.frames.borrow_mut();
+            let mut messages = Vec::new();
+            let mut chunk = [0u8; 16384];
+            let open = loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break false,
+                    Ok(n) => messages.extend(frames.push(&chunk[..n])),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break true,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break false,
+                }
+            };
+            (open, messages)
         };
-        let mut chunk = [0u8; 16384];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => return false,
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
+        // The handlers may send commands: the stream is free again here.
+        for message in messages {
+            if let Message::AcceleratorActivated { action, .. } = message {
+                if let Some(handler) = self.on_accelerator.borrow().as_ref() {
+                    handler(action);
+                }
             }
         }
+        open
+    }
+
+    /// Run `handler` with the action id of every grabbed accelerator the
+    /// compositor reports.
+    pub fn connect_accelerator(&self, handler: impl Fn(u32) + 'static) {
+        *self.on_accelerator.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// The accelerators the compositor keeps from clients and reports.
+    pub fn set_accelerator_grabs(&self, grabs: Vec<AcceleratorGrab>) {
+        self.send(CommandKind::SetAcceleratorGrabs { grabs });
     }
 
     fn send(&self, kind: CommandKind) {
@@ -319,5 +384,69 @@ mod tests {
         assert!(control.drain());
         drop(compositor);
         assert!(!control.drain());
+    }
+
+    #[test]
+    fn frames_are_whole_messages_however_they_arrive() {
+        let fired = Message::AcceleratorActivated {
+            action: 3,
+            time: 9,
+            mode: tuna_shell_control::MODE_NORMAL,
+        };
+        let frame = tuna_shell_control::encode_frame(&fired);
+        let mut frames = Frames::default();
+        // A byte at a time: nothing until the frame is whole.
+        for byte in &frame[..frame.len() - 1] {
+            assert!(frames.push(std::slice::from_ref(byte)).is_empty());
+        }
+        assert_eq!(frames.push(&frame[frame.len() - 1..]), vec![fired.clone()]);
+        // Two frames and an unknown body in one read: the known ones.
+        let mut bytes = frame.clone();
+        bytes.extend_from_slice(&[3, 0, 0, 0, 0xff, 0xff, 0xff]);
+        bytes.extend_from_slice(&frame);
+        assert_eq!(frames.push(&bytes), vec![fired.clone(), fired]);
+        // An impossible length is dropped, not waited for.
+        assert!(frames.push(&[0xff, 0xff, 0xff, 0x7f, 1]).is_empty());
+        assert!(frames.0.is_empty());
+    }
+
+    #[test]
+    fn a_grabbed_accelerator_reaches_its_handler() {
+        let (control, mut compositor) = pair();
+        assert_eq!(read_message(&mut compositor), hello());
+        let grab = AcceleratorGrab {
+            accelerator: tuna_shell_control::Accelerator {
+                action: 1,
+                keysym: 's' as u32,
+                mods: tuna_shell_control::MOD_ALT | tuna_shell_control::MOD_LOGO,
+                modes: tuna_shell_control::MODE_NORMAL,
+            },
+            flags: 0,
+        };
+        control.set_accelerator_grabs(vec![grab]);
+        assert_eq!(
+            read_message(&mut compositor),
+            Message::Command {
+                id: 1,
+                kind: CommandKind::SetAcceleratorGrabs { grabs: vec![grab] },
+            }
+        );
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let sink = heard.clone();
+        control.connect_accelerator(move |action| sink.borrow_mut().push(action));
+        for frame in [
+            Message::Overview { open: false },
+            Message::AcceleratorActivated {
+                action: 1,
+                time: 5,
+                mode: tuna_shell_control::MODE_NORMAL,
+            },
+        ] {
+            compositor
+                .write_all(&tuna_shell_control::encode_frame(&frame))
+                .unwrap();
+        }
+        assert!(control.drain());
+        assert_eq!(*heard.borrow(), [1]);
     }
 }

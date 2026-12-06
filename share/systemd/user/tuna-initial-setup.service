@@ -2,11 +2,12 @@
 # gnome-initial-setup session on a system with no account; its drop-in
 # requires this unit in place of org.gnome.Shell@initial-setup.service once
 # an image installs share/initial-setup/gnome-initial-setup.conf. The
-# compositor runs the login screen's restrictions with no supervised
-# client: gnome-session starts gnome-initial-setup.service itself, and the
-# account-creating gnome-initial-setup user gets no shell, launcher or
-# overview, as GNOME Shell's initial-setup mode gives it none. Mirrors
-# tuna-greeter.service.
+# compositor runs the login screen's restrictions and supervises
+# tuna-greeter as the panel of GNOME Shell's initial-setup mode only (the
+# accessibility menu, keyboard and system menus, #1442): gnome-session
+# starts gnome-initial-setup.service itself, and the account-creating
+# gnome-initial-setup user gets no shell, launcher or overview, as GNOME
+# Shell's initial-setup mode gives it none. Mirrors tuna-greeter.service.
 [Unit]
 Description=Tuna Desktop for GNOME Initial Setup
 OnFailure=gnome-session-shutdown.target

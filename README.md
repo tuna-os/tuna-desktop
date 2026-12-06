@@ -33,9 +33,9 @@ today.
 
 ## Status
 
-**Beta, not yet a daily driver.** The latest prerelease is
-[v1.0.0-beta.3](https://github.com/tuna-os/tuna-desktop/releases/tag/v1.0.0-beta.3)
-([release notes](docs/releases/v1.0.0-beta.3.md)). v1 has not been declared:
+**Beta, not yet a daily driver.** The latest prerelease is the newest
+`v1.0.0-beta.N` on the [releases page](https://github.com/tuna-os/tuna-desktop/releases),
+with its notes in [docs/releases/](docs/releases/). v1 has not been declared:
 [docs/v1.md](docs/v1.md) is the public v1 checklist with the current
 evidence for each item, and the [parity ledger](docs/parity-ledger.md)
 records, capability by capability, how Tuna Desktop measures against

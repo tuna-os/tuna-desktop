@@ -131,3 +131,39 @@ Negative unit controls cover hidden/overridden requests, off-output trees with
 an empty gap across the display, and visible fractional-scale subsurfaces.
 These are source/unit controls awaiting CI; they do not measure an installed
 session idle loop or hardware power.
+
+
+## GNOME 51's own cursor pixels (#1523)
+
+GNOME Shell 51 draws every compositor cursor through its `StCursor`
+extension (`st-cursor.c`, registered at priority 99 against Mutter's
+Xcursor backend at 0): librsvg renders the theme's `cursors_scalable` frame
+into a Cairo ARGB32 surface of the intrinsic size times
+`cursor-size / nominal_size * scale`. For Adwaita at size 24 that is a
+32x32 sprite at 100% (hotspot 8,7 for `default`) and 64x64 at 200%.
+
+Tuna Desktop drew the same SVGs with resvg/tiny-skia. Its coverage and
+blur differ from librsvg's: the `default` arrow's mitred tip lost its top
+row, edges along the diagonal came out a third lighter, and the drop
+shadow spread wider. Against the sprites GNOME 51 drew, resvg's rasters
+differed by up to 251 levels per channel in the sprite images and, composited
+over a window, 110 to 208 of 1024 pixels differed by more than 2 levels.
+
+Scalable cursors now go to `tuna-wallpaper-svg --cursor`, which renders
+each frame the way `st-cursor.c` does, with librsvg and Cairo, in the
+existing isolated helper so that neither library loads in the compositor.
+The compositor draws resvg's frames only until the helper answers, or if
+librsvg is unavailable. The state file's `cursor.rasterizer` reports
+which path drew the shown image.
+
+`tests/gnome-reference/cursor.js` captures the reference sprites in the
+GNOME 51 reference container (`scripts/tuna-gnome-reference`'s image, run
+with `GREF_SCRIPT=cursor.js GREF_SIZE=1920x1200`).
+`tests/gnome-reference/cursor/manifest.json` records the provenance and
+hash of each sprite. GNOME animates `wait`, so its reference is librsvg
+2.63.4's render of `wait-01` (GNOME's own captures equalled frames 22 and
+53 exactly). `tuna-scale-proof` gate S-CURSOR-GNOME51 checks ten shapes
+at 100% and 200%. It requires the librsvg path, freezes the clock for
+`wait`, composites each GNOME sprite over the probe window's colour, and
+compares it with the X capture at the hotspot, with a tolerance of 2
+levels and a 2 px background ring.

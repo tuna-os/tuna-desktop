@@ -94,6 +94,12 @@ def write_zip(path, members):
             zf.writestr(name, data)
 
 
+def main_run(run_id, event="push", **fields):
+    """A run of o/r's own main, as the runs API describes one."""
+    return {"id": run_id, "event": event, "head_branch": "main",
+            "head_repository": {"full_name": "o/r"}, **fields}
+
+
 class Fetch(unittest.TestCase):
     def fake_api(self, runs, artifacts):
         calls = []
@@ -107,7 +113,7 @@ class Fetch(unittest.TestCase):
         return get, calls
 
     def test_newest_run_with_an_unexpired_artifact_wins(self):
-        runs = [{"id": 3}, {"id": 2}, {"id": 1}]
+        runs = [main_run(3), main_run(2, "schedule"), main_run(1, "workflow_dispatch")]
         artifacts = {3: [], 2: [{"id": 20, "name": "gtk-shell", "expired": True}],
                      1: [{"id": 10, "name": "gtk-shell", "expired": False}]}
         get, calls = self.fake_api(runs, artifacts)
@@ -116,8 +122,32 @@ class Fetch(unittest.TestCase):
         self.assertIn("branch=main&status=success", calls[0])
 
     def test_no_run_holds_it(self):
-        get, _ = self.fake_api([{"id": 1}], {1: [{"id": 5, "name": "other", "expired": False}]})
+        get, _ = self.fake_api([main_run(1)], {1: [{"id": 5, "name": "other", "expired": False}]})
         self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
+
+    def test_only_this_repositorys_own_main_runs_count(self):
+        # branch=main matches the head branch by name: a fork pull request
+        # from a branch called main is listed too, with the fork's artifacts.
+        held = {"name": "gtk-shell", "expired": False}
+        others = [
+            main_run(9, "pull_request", head_repository={"full_name": "fork/r"}),
+            main_run(8, head_repository={"full_name": "fork/r"}),
+            main_run(7, "pull_request"),
+            main_run(6, head_repository=None),
+            main_run(5, head_branch="gh-readonly-queue/main/pr-1"),
+            {"id": 4},
+        ]
+        artifacts = {run["id"]: [{"id": run["id"] * 10, **held}] for run in others}
+        get, calls = self.fake_api(others, artifacts)
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
+        self.assertEqual(len(calls), 1, "no artifact of another repository's run is even listed")
+        artifacts[1] = [{"id": 10, **held}]
+        get, _ = self.fake_api(others + [main_run(1)], artifacts)
+        run, artifact = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")
+        self.assertEqual((run["id"], artifact["id"]), (1, 10))
+        # GitHub compares repository names without case.
+        get, _ = self.fake_api([main_run(1)], artifacts)
+        self.assertEqual(S.newest_artifact(get, "O/R", "ci.yml", "gtk-shell")[0]["id"], 1)
 
     def test_extract_keeps_listed_members_and_refuses_escapes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,8 +161,8 @@ class Fetch(unittest.TestCase):
             self.assertFalse((dest / "motion-pairing/big.png").exists())
 
     def test_fetch_records_runs_and_missing_artifacts_without_raising(self):
-        runs = [{"id": 7, "run_number": 70, "html_url": "https://x/7", "event": "push",
-                 "head_sha": "abc1234def", "created_at": "2026-11-27T08:49:10Z"}]
+        runs = [main_run(7, run_number=70, html_url="https://x/7",
+                         head_sha="abc1234def", created_at="2026-11-27T08:49:10Z")]
         artifacts = {7: [{"id": 99, "name": "gtk-shell", "expired": False}]}
         get, _ = self.fake_api(runs, artifacts)
 
@@ -150,7 +180,7 @@ class Fetch(unittest.TestCase):
             self.assertEqual(json.loads((out / "sources.json").read_text()), sources)
 
     def test_fetch_survives_a_bad_zip(self):
-        get, _ = self.fake_api([{"id": 1}], {1: [{"id": 2, "name": n, "expired": False}
+        get, _ = self.fake_api([main_run(1)], {1: [{"id": 2, "name": n, "expired": False}
                                                  for _, n, _ in S.ARTIFACTS.values()]})
         with tempfile.TemporaryDirectory() as tmp:
             sources = S.fetch(Path(tmp), "o/r", None, get=get,
