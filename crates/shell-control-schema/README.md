@@ -107,6 +107,10 @@ before decoding.
   `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
   default, and a model the installed rules lack falls back to it in the
   compositor.
+- Dock overlap (0.67): `Message::DockOverlap { output, any, focused_app,
+  maximized, fullscreen }` (peers >=67 only) says which windows on the
+  active workspace intersect the shell's dock surface on `output`, for
+  Dash to Dock's intellihide modes, on change and in each handshake.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

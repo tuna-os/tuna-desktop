@@ -29,6 +29,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Every keyboard shortcut | [keymap.md](keymap.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
+| A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
 | Performance budgets and the regression gate | [perf/README.md](perf/README.md#regression-gate-315), [`perf/budgets.json`](perf/budgets.json) |
 | Trust boundaries and security release gates | [security-model.md](security-model.md); report vulnerabilities per [SECURITY.md](../SECURITY.md) |
@@ -117,6 +118,9 @@ and plans under `.spektacular/` are historical records, not current state
   element by element.
 - [settings-map.md](settings-map.md) — how GNOME 51 GSettings schemas map
   to Tuna Desktop behaviour.
+- [dock-and-blur.md](dock-and-blur.md) — the built-in Dash to Dock and
+  Blur my Shell: how to turn them on, which of the extensions' keys are
+  honoured, and how they work.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.
