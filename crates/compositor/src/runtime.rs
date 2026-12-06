@@ -2017,6 +2017,8 @@ impl Runtime {
         // them, so no second wake source or thread is needed.
         night_light_share.set_wake(&runtime.wake);
         night_light_share.start_reader(&runtime.wake);
+        // GeoClue feeds `night-light-last-coordinates` like gsd 51 (#1204).
+        crate::night_light_geoclue::start();
         color_share.set_wake(&runtime.wake);
         runtime.orca.set_wake(&runtime.wake);
         runtime.idle_monitor.set_wake(&runtime.wake);
