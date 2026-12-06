@@ -54,7 +54,7 @@ jiff = "1.0"
 xkbcommon = "=0.9.0"
 zbus = "6"
 image = "0.25"
-jxl-oxide = { version = "0.12", default-features = false, features = ["rayon"] }
+jxl-oxide = { version = "0.12", default-features = false, features = ["rayon", "moxcms"] }
 resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
 rhai = "1.26"
 

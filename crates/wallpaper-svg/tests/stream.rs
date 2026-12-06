@@ -13,21 +13,28 @@ fn helper(bytes: &[u8]) -> std::process::Output {
     child.wait_with_output().unwrap()
 }
 
-fn rgba(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// Version 2: the retained size, then the intrinsic size placement uses.
+fn rgba_sized(bytes: &[u8], width: u32, height: u32, intrinsic: [u32; 2]) -> Vec<u8> {
     let output = helper(bytes);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(&output.stdout[..8], b"RSVG0001");
+    assert_eq!(&output.stdout[..8], b"RSVG0002");
     assert_eq!(&output.stdout[8..12], &width.to_le_bytes());
     assert_eq!(&output.stdout[12..16], &height.to_le_bytes());
+    assert_eq!(&output.stdout[16..20], &intrinsic[0].to_le_bytes());
+    assert_eq!(&output.stdout[20..24], &intrinsic[1].to_le_bytes());
     assert_eq!(
         output.stdout.len(),
-        16 + width as usize * height as usize * 4
+        24 + width as usize * height as usize * 4
     );
-    output.stdout[16..].to_vec()
+    output.stdout[24..].to_vec()
+}
+
+fn rgba(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
+    rgba_sized(bytes, width, height, [width, height])
 }
 
 #[test]
@@ -100,6 +107,24 @@ fn actual_svg_stream_accepts_embedded_image_but_has_no_file_base() {
         .0
         .iter()
         .all(|p| *p == [200, 10, 20, 255]));
+}
+
+/// Bluefin's November pictures (11-bluefin-day.svg) are 5652x3000: 68 MB
+/// as RGBA8, 4% over the retained budget. GNOME renders them; the helper
+/// renders them at the largest size within the budget instead of refusing,
+/// and reports the intrinsic size for placement.
+#[test]
+fn actual_svg_beyond_the_retained_budget_renders_at_the_retained_size() {
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='5652' height='3000'><rect width='5652' height='3000' fill='rgb(42,127,212)'/><rect x='2826' width='2826' height='3000' fill='rgb(212,106,42)'/></svg>";
+    // tuna_wallpaper::retained_size(5652, 3000).
+    let (w, h) = (5622, 2984);
+    let pixels = rgba_sized(svg, w, h, [5652, 3000]);
+    let at = |x: u32, y: u32| {
+        let i = (y * w + x) as usize * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_eq!(at(10, 10), [42, 127, 212, 255]);
+    assert_eq!(at(w - 10, h - 10), [212, 106, 42, 255]);
 }
 
 #[test]

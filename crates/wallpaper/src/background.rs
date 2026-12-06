@@ -2,6 +2,34 @@
 use image::RgbaImage;
 use tuna_background::{PictureSettings, Placement, Shading};
 
+/// A decoded picture: the pixels kept for rendering, and the intrinsic
+/// size GNOME places it at. A source larger than the retained budget
+/// keeps fewer pixels than its intrinsic size (`crate::decode_picture`);
+/// placement still uses the intrinsic size, so `centered` and `wallpaper`
+/// (tiled) draw it at its real size, as GNOME does, and only sampling
+/// reads the retained pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub pixels: RgbaImage,
+    pub intrinsic: [u32; 2],
+}
+impl From<RgbaImage> for Picture {
+    fn from(pixels: RgbaImage) -> Self {
+        Self {
+            intrinsic: [pixels.width(), pixels.height()],
+            pixels,
+        }
+    }
+}
+impl Picture {
+    fn usable(&self) -> bool {
+        self.pixels.width() > 0
+            && self.pixels.height() > 0
+            && self.intrinsic[0] > 0
+            && self.intrinsic[1] > 0
+    }
+}
+
 /// Actual physical output dimensions and logical layout, including gaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Geometry {
@@ -28,19 +56,15 @@ impl Geometry {
 
 /// Render an opaque, fully composed B,G,R,A output. Image transparency reveals
 /// the selected gradient; `none` suppresses only the image, not that gradient.
-pub fn render(
-    image: Option<&RgbaImage>,
-    settings: PictureSettings,
-    g: Geometry,
-) -> Option<Vec<u8>> {
+pub fn render(image: Option<&Picture>, settings: PictureSettings, g: Geometry) -> Option<Vec<u8>> {
     render_blend(image, None, 0.0, settings, g)
 }
 
 /// Place each keyframe independently, blend premultiplied contributions, then
 /// add the selected pattern under the resulting transparency (Mutter ordering).
 pub fn render_blend(
-    from: Option<&RgbaImage>,
-    to: Option<&RgbaImage>,
+    from: Option<&Picture>,
+    to: Option<&Picture>,
     progress: f64,
     settings: PictureSettings,
     g: Geometry,
@@ -49,8 +73,8 @@ pub fn render_blend(
         return None;
     }
     let [w, h] = g.physical;
-    let from = from.filter(|im| im.width() > 0 && im.height() > 0);
-    let to = to.filter(|im| im.width() > 0 && im.height() > 0);
+    let from = from.filter(|im| im.usable());
+    let to = to.filter(|im| im.usable());
     let mut result = vec![0; w as usize * h as usize * 4];
     for y in 0..h {
         for x in 0..w {
@@ -60,9 +84,9 @@ pub fn render_blend(
             for (image, weight) in [(from, 1.0 - progress), (to, progress)] {
                 if let Some(im) = image {
                     if let Some((sx, sy, repeat)) =
-                        source_coordinate(settings.placement, g, im.width(), im.height(), x, y)
+                        source_coordinate(settings.placement, g, im, x, y)
                     {
-                        let sample = sample(im, sx, sy, repeat);
+                        let sample = sample(&im.pixels, sx, sy, repeat);
                         let alpha = sample[3] / 255.0 * weight;
                         coverage += alpha;
                         for channel in 0..3 {
@@ -98,11 +122,11 @@ impl PlacedImage {
         self.pixels.len() * std::mem::size_of::<[f64; 4]>()
     }
 }
-pub fn place(image: &RgbaImage, placement: Placement, g: Geometry) -> Option<PlacedImage> {
+pub fn place(image: &Picture, placement: Placement, g: Geometry) -> Option<PlacedImage> {
     // Validate BEFORE any multiplication: huge invalid u32
     // dimensions would overflow `w * h * 32` (and panic under
     // checked arithmetic) instead of returning None.
-    if !g.valid() || image.width() == 0 || image.height() == 0 {
+    if !g.valid() || !image.usable() {
         return None;
     }
     let count = u64::from(g.physical[0]).checked_mul(u64::from(g.physical[1]))?;
@@ -113,10 +137,8 @@ pub fn place(image: &RgbaImage, placement: Placement, g: Geometry) -> Option<Pla
     let mut pixels = vec![[0.0; 4]; count as usize];
     for y in 0..g.physical[1] {
         for x in 0..g.physical[0] {
-            if let Some((sx, sy, repeat)) =
-                source_coordinate(placement, g, image.width(), image.height(), x, y)
-            {
-                let value = sample(image, sx, sy, repeat);
+            if let Some((sx, sy, repeat)) = source_coordinate(placement, g, image, x, y) {
+                let value = sample(&image.pixels, sx, sy, repeat);
                 let alpha = value[3] / 255.0;
                 pixels[(y * g.physical[0] + x) as usize] =
                     [value[0] * alpha, value[1] * alpha, value[2] * alpha, alpha];
@@ -185,19 +207,24 @@ fn pattern(settings: PictureSettings, g: Geometry, x: u32, y: u32) -> [f64; 3] {
     color
 }
 
+/// Place by the picture's intrinsic size; return the sample position in
+/// its retained pixels.
 fn source_coordinate(
     p: Placement,
     g: Geometry,
-    iw: u32,
-    ih: u32,
+    picture: &Picture,
     x: u32,
     y: u32,
 ) -> Option<(f64, f64, bool)> {
     let (w, h, iw, ih) = (
         f64::from(g.physical[0]),
         f64::from(g.physical[1]),
-        f64::from(iw),
-        f64::from(ih),
+        f64::from(picture.intrinsic[0]),
+        f64::from(picture.intrinsic[1]),
+    );
+    let (pw, ph) = (
+        f64::from(picture.pixels.width()),
+        f64::from(picture.pixels.height()),
     );
     let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
     let (left, top, dw, dh, repeat) = match p {
@@ -252,8 +279,8 @@ fn source_coordinate(
         return None;
     }
     Some((
-        (x - left) / dw * iw - 0.5,
-        (y - top) / dh * ih - 0.5,
+        (x - left) / dw * pw - 0.5,
+        (y - top) / dh * ph - 0.5,
         repeat,
     ))
 }
@@ -328,26 +355,26 @@ mod tests {
             scale_bits: 1.0f64.to_bits(),
         };
         assert!(!huge.valid());
-        assert!(place(&image, Placement::Centered, huge).is_none());
+        assert!(place(&image.clone().into(), Placement::Centered, huge).is_none());
         // Zero and negative-extent geometry likewise.
-        assert!(place(&image, Placement::Centered, geometry(0, 64)).is_none());
+        assert!(place(&image.clone().into(), Placement::Centered, geometry(0, 64)).is_none());
         let negative = Geometry {
             physical: [64, 64],
             origin: [0, 0],
             desktop: [0, 0, -64, 64],
             scale_bits: 1.0f64.to_bits(),
         };
-        assert!(place(&image, Placement::Centered, negative).is_none());
+        assert!(place(&image.clone().into(), Placement::Centered, negative).is_none());
         // Empty image rejects even with valid geometry.
         let empty = RgbaImage::new(0, 0);
-        assert!(place(&empty, Placement::Centered, geometry(64, 64)).is_none());
+        assert!(place(&empty.clone().into(), Placement::Centered, geometry(64, 64)).is_none());
         // Valid geometry over the 64 MiB placed budget refuses the
         // cache (7680 * 4320 * 32 bytes of f64 pixels).
         let big = geometry(7680, 4320);
         assert!(big.valid());
-        assert!(place(&image, Placement::Centered, big).is_none());
+        assert!(place(&image.clone().into(), Placement::Centered, big).is_none());
         // Small valid placements still work.
-        let placed = place(&image, Placement::Centered, geometry(4, 2)).unwrap();
+        let placed = place(&image.clone().into(), Placement::Centered, geometry(4, 2)).unwrap();
         assert_eq!(placed.pixels.len(), 8);
     }
 
@@ -356,8 +383,8 @@ mod tests {
         let a = RgbaImage::from_pixel(2, 2, image::Rgba([240, 0, 0, 128]));
         let b = RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 240, 255]));
         let bytes = render_blend(
-            Some(&a),
-            Some(&b),
+            Some(&a.clone().into()),
+            Some(&b.clone().into()),
             0.5,
             settings(Placement::Centered),
             geometry(4, 2),
@@ -367,8 +394,8 @@ mod tests {
         assert_eq!(pixel(&bytes, 4, 0, 0), [120, 128, 0, 255]);
         // Center includes separately placed translucent A and opaque B.
         assert_eq!(pixel(&bytes, 4, 1, 0), [120, 64, 60, 255]);
-        let placed_a = place(&a, Placement::Centered, geometry(4, 2)).unwrap();
-        let placed_b = place(&b, Placement::Centered, geometry(4, 2)).unwrap();
+        let placed_a = place(&a.clone().into(), Placement::Centered, geometry(4, 2)).unwrap();
+        let placed_b = place(&b.clone().into(), Placement::Centered, geometry(4, 2)).unwrap();
         assert_eq!(
             render_placed_blend(
                 Some(&placed_a),
@@ -382,17 +409,21 @@ mod tests {
         );
         assert_eq!(
             render_blend(
-                Some(&a),
-                Some(&b),
+                Some(&a.clone().into()),
+                Some(&b.clone().into()),
                 0.0,
                 settings(Placement::Centered),
                 geometry(4, 2)
             ),
-            render(Some(&a), settings(Placement::Centered), geometry(4, 2))
+            render(
+                Some(&a.clone().into()),
+                settings(Placement::Centered),
+                geometry(4, 2)
+            )
         );
         assert!(render_blend(
-            Some(&a),
-            Some(&b),
+            Some(&a.clone().into()),
+            Some(&b.clone().into()),
             f64::NAN,
             settings(Placement::Zoom),
             geometry(4, 2)
@@ -408,18 +439,18 @@ mod tests {
             }
         }
         let g = geometry(8, 8);
-        let none = render(Some(&im), settings(Placement::None), g).unwrap();
+        let none = render(Some(&im.clone().into()), settings(Placement::None), g).unwrap();
         assert_eq!(pixel(&none, 8, 4, 4), [0, 255, 0, 255]);
-        let centered = render(Some(&im), settings(Placement::Centered), g).unwrap();
+        let centered = render(Some(&im.clone().into()), settings(Placement::Centered), g).unwrap();
         assert_eq!(pixel(&centered, 8, 0, 0), [0, 255, 0, 255]);
         assert_eq!(pixel(&centered, 8, 2, 3), [0, 0, 255, 255]);
         assert_eq!(pixel(&centered, 8, 5, 4), [255, 0, 0, 255]);
-        let scaled = render(Some(&im), settings(Placement::Scaled), g).unwrap();
+        let scaled = render(Some(&im.clone().into()), settings(Placement::Scaled), g).unwrap();
         assert_eq!(pixel(&scaled, 8, 0, 0), [0, 255, 0, 255]);
         assert_eq!(pixel(&scaled, 8, 0, 2), [0, 0, 255, 255]);
         assert_eq!(pixel(&scaled, 8, 7, 5), [255, 0, 0, 255]);
         for mode in [Placement::Stretched, Placement::Zoom] {
-            let rendered = render(Some(&im), settings(mode), g).unwrap();
+            let rendered = render(Some(&im.clone().into()), settings(mode), g).unwrap();
             assert_eq!(pixel(&rendered, 8, 0, 0), [0, 0, 255, 255]);
             assert_eq!(pixel(&rendered, 8, 7, 7), [255, 0, 0, 255]);
         }
@@ -441,7 +472,7 @@ mod tests {
         s.placement = Placement::Centered;
         s.shading = Shading::Solid;
         s.primary = [200, 0, 0];
-        let blended = render(Some(&im), s, geometry(1, 1)).unwrap();
+        let blended = render(Some(&im.clone().into()), s, geometry(1, 1)).unwrap();
         assert_eq!(pixel(&blended, 1, 0, 0), [128, 0, 100, 255]);
     }
     #[test]
@@ -457,14 +488,74 @@ mod tests {
         left.desktop = [-4, 0, 8, 2];
         let mut right = left;
         right.origin = [0, 0];
-        let a = render(Some(&im), settings(Placement::Spanned), left).unwrap();
-        let b = render(Some(&im), settings(Placement::Spanned), right).unwrap();
+        let a = render(Some(&im.clone().into()), settings(Placement::Spanned), left).unwrap();
+        let b = render(
+            Some(&im.clone().into()),
+            settings(Placement::Spanned),
+            right,
+        )
+        .unwrap();
         assert_eq!(pixel(&a, 4, 3, 1), [0, 0, 255, 255]);
         assert_eq!(pixel(&b, 4, 0, 1), [255, 0, 0, 255]);
         right.physical = [8, 4];
         right.scale_bits = 2.0f64.to_bits();
-        let b = render(Some(&im), settings(Placement::Spanned), right).unwrap();
+        let b = render(
+            Some(&im.clone().into()),
+            settings(Placement::Spanned),
+            right,
+        )
+        .unwrap();
         assert_eq!(pixel(&b, 8, 7, 3), [255, 0, 0, 255]);
+    }
+    #[test]
+    fn shrunk_pictures_keep_their_intrinsic_placement() {
+        // An 8x2 picture retained as 4x1: left half red, right half blue.
+        let mut pixels = RgbaImage::from_pixel(4, 1, image::Rgba([255, 0, 0, 255]));
+        for x in 2..4 {
+            pixels.put_pixel(x, 0, image::Rgba([0, 0, 255, 255]));
+        }
+        let shrunk = Picture {
+            pixels,
+            intrinsic: [8, 2],
+        };
+        let full = {
+            let mut im = RgbaImage::from_pixel(8, 2, image::Rgba([255, 0, 0, 255]));
+            for y in 0..2 {
+                for x in 4..8 {
+                    im.put_pixel(x, y, image::Rgba([0, 0, 255, 255]));
+                }
+            }
+            Picture::from(im)
+        };
+        // Centered on 12x4 at its intrinsic 8x2: columns 2..10, rows 1..3,
+        // exactly where the full-size picture lands (BGRA pixels).
+        let g = geometry(12, 4);
+        for picture in [&shrunk, &full] {
+            let centered = render(Some(picture), settings(Placement::Centered), g).unwrap();
+            assert_eq!(pixel(&centered, 12, 1, 1), [0, 255, 0, 255]);
+            assert_eq!(pixel(&centered, 12, 2, 1), [0, 0, 255, 255]);
+            assert_eq!(pixel(&centered, 12, 9, 2), [255, 0, 0, 255]);
+            assert_eq!(pixel(&centered, 12, 10, 2), [0, 255, 0, 255]);
+            assert_eq!(pixel(&centered, 12, 5, 0), [0, 255, 0, 255]);
+            // Tiled repeats with the intrinsic 8-pixel period from x = 2
+            // (BGRA: red is [0, 0, 255], blue [255, 0, 0]); samples stay
+            // inside a half so retained-texel seams cannot blend.
+            let tiled = render(Some(picture), settings(Placement::Wallpaper), g).unwrap();
+            assert_eq!(pixel(&tiled, 12, 3, 0), [0, 0, 255, 255]);
+            assert_eq!(pixel(&tiled, 12, 11, 0), [0, 0, 255, 255]);
+            assert_eq!(pixel(&tiled, 12, 7, 0), [255, 0, 0, 255]);
+        }
+        assert!(render(
+            Some(&Picture {
+                pixels: RgbaImage::new(1, 1),
+                intrinsic: [0, 1],
+            }),
+            settings(Placement::Zoom),
+            g
+        )
+        .unwrap()
+        .chunks(4)
+        .all(|p| p == [0, 255, 0, 255]));
     }
     #[test]
     fn tiles_share_global_phase_across_monitor_origins() {
@@ -474,8 +565,18 @@ mod tests {
         left.desktop = [0, 0, 6, 1];
         let mut right = left;
         right.origin = [3, 0];
-        let a = render(Some(&im), settings(Placement::Wallpaper), left).unwrap();
-        let b = render(Some(&im), settings(Placement::Wallpaper), right).unwrap();
+        let a = render(
+            Some(&im.clone().into()),
+            settings(Placement::Wallpaper),
+            left,
+        )
+        .unwrap();
+        let b = render(
+            Some(&im.clone().into()),
+            settings(Placement::Wallpaper),
+            right,
+        )
+        .unwrap();
         assert_eq!(pixel(&a, 3, 0, 0), [0, 0, 255, 255]);
         assert_eq!(pixel(&b, 3, 0, 0), [255, 0, 0, 255]);
     }

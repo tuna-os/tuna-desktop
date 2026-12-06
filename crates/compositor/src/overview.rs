@@ -2427,9 +2427,7 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
 }
 
 /// Thumbnail scale of the work area in the app grid state.
-pub const THUMBNAIL_SCALE: f64 = 0.15;
-/// Thumbnail row top as a fraction of the output height.
-pub const THUMBNAIL_TOP: f64 = 0.1275;
+pub const THUMBNAIL_SCALE: f64 = tuna_shell_control::app_grid::SMALL_WORKSPACE_RATIO;
 
 /// GNOME's app grid state (`ControlsState.APP_GRID`, workspacesView.js
 /// fit-all mode): every workspace as a small card along the top, 0.15 of
@@ -2483,12 +2481,16 @@ pub fn app_grid_layout_directed(
     };
     let work_h = workarea.size.h;
     let w = (f64::from(output.size.w) * THUMBNAIL_SCALE).round();
-    let h = (f64::from(work_h) * THUMBNAIL_SCALE).round();
+    // The strip sits a fixed band below the work area's top, as GNOME's
+    // workspaces box does; the shell places the icon grid below it with
+    // the same numbers (`tuna_shell_control::app_grid`).
+    let (strip_top, strip_h) = tuna_shell_control::app_grid::workspace_strip(work_h);
+    let h = f64::from(strip_h);
     let spacing = f64::from(WORKSPACE_SPACING);
     let n = shown.len() as f64;
     let total = n * w + (n - 1.0) * spacing;
     let start = f64::from(output.loc.x) + f64::from(output.size.w) / 2.0 - total / 2.0;
-    let top = f64::from(output.loc.y) + (f64::from(output.size.h) * THUMBNAIL_TOP).round();
+    let top = f64::from(workarea.loc.y + strip_top);
     for (i, &workspace) in shown.iter().enumerate() {
         let is_active = workspace == active;
         let slot = if rtl { shown.len() - 1 - i } else { i };
@@ -3037,6 +3039,38 @@ mod tests {
             l.previews.iter().all(|p| !p.active),
             "thumbnails are not window pickers"
         );
+    }
+
+    #[test]
+    fn app_grid_strip_stays_above_the_shells_icon_grid() {
+        // himachal (1920x1200 at scale 1) drew 288x175 cards at y 153..328
+        // while the shell's grid started at 32 + 200: the first icon row
+        // sat under the strip. GNOME keeps the strip a fixed band below the
+        // bar and the grid below the strip, at every height.
+        for (w, h, top, card_h) in [
+            (1920, 1200, 102, 175),
+            (1366, 768, 102, 110),
+            (1280, 720, 102, 103),
+            (1280, 800, 102, 115),
+        ] {
+            let out = Rectangle::new((0, 0).into(), (w, h).into());
+            let l = app_grid_layout(out, 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
+            let active = l.cards[0];
+            assert!(active.active);
+            assert_eq!(
+                (active.rect.loc.y, active.rect.size.h),
+                (top, card_h),
+                "{w}x{h}"
+            );
+            let grid = 32 + tuna_shell_control::app_grid::grid_top(h - 32);
+            for card in &l.cards {
+                assert!(
+                    card.rect.loc.y + card.rect.size.h <= grid,
+                    "{w}x{h}: card {:?} reaches the grid at {grid}",
+                    card.rect
+                );
+            }
+        }
     }
 
     #[test]

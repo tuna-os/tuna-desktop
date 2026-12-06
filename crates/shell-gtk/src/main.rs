@@ -108,6 +108,7 @@ mod blur;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
+mod caffeine;
 mod calendar;
 mod captive_portal;
 mod close_dialog;
@@ -1219,6 +1220,7 @@ struct PanelIcons {
     location: gtk::Image,
     dnd: gtk::Image,
     airplane: gtk::Image,
+    caffeine: gtk::Image,
     volume: gtk::Image,
     power_profile: gtk::Image,
     battery: gtk::Box,
@@ -1687,6 +1689,14 @@ fn quick_settings_popover(
     // indicator.
     let airplane_tile = qs_tile(rfkill::ICON, rfkill::TITLE, None);
     let airplane = rfkill::Airplane::new(airplane_tile.clone(), icons.airplane);
+    // Caffeine, built in for Dakota's default extension (caffeine.rs).
+    let caffeine_menu_ui = QsMenu::new(caffeine::ICON_ON, caffeine::MENU_TITLE);
+    let caffeine_tile = qs_menu_tile(caffeine::ICON_OFF, caffeine::TITLE, None, &caffeine_menu_ui);
+    let caffeine = caffeine::Caffeine::new(
+        caffeine_tile.clone(),
+        icons.caffeine,
+        caffeine_menu_ui.section.clone(),
+    );
     // Location services: the GeoClue2 agent behind the panel's in-use
     // indicator. GNOME puts the master switch in Settings, not quick
     // settings, so there is no tile: Settings (and the proof) writes
@@ -1715,6 +1725,7 @@ fn quick_settings_popover(
     grid.add(&airplane_tile, None);
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
     grid.add(&auto_rotate, None);
+    grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
     let (
         wifi_outer,
         wired_outer,
@@ -1768,6 +1779,7 @@ fn quick_settings_popover(
         &wwan_menu_ui.revealer,
         &kbd_menu_ui.revealer,
         &sound_menu_ui.revealer,
+        &caffeine_menu_ui.revealer,
     ] {
         {
             let popover = popover.clone();
@@ -1955,6 +1967,8 @@ fn quick_settings_popover(
     }));
     keyboard.attach();
     airplane.attach();
+    // The toggle and its settings live for the session.
+    std::mem::forget(caffeine);
     // Do Not Disturb drives the shell's notification store (banners
     // held back) and mirrors GNOME's show-banners key.
     let notes_settings = settings(NOTIFICATIONS_SCHEMA).filter(|notes| {
@@ -2028,6 +2042,7 @@ fn quick_settings_popover(
         &dnd_outer,
         &kbd_tile.outer,
         &airplane_tile.outer,
+        &caffeine_tile.outer,
     ] {
         tile.add_css_class("qs-dimmable");
     }
@@ -2444,6 +2459,7 @@ fn build(app: &adw::Application) {
     // GNOME 51 rfkill.js `Indicator`: shown while Airplane Mode is on.
     let panel_airplane = status_icon(rfkill::ICON, false);
     panel_airplane.update_property(&[gtk::accessible::Property::Label(rfkill::TITLE)]);
+    let panel_caffeine = status_icon(caffeine::ICON_ON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
     let panel_power_profile = status_icon("power-profile-balanced-symbolic", false);
     let panel_battery = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2646,6 +2662,7 @@ fn build(app: &adw::Application) {
             location: panel_location,
             dnd: panel_dnd,
             airplane: panel_airplane,
+            caffeine: panel_caffeine,
             volume: panel_volume,
             power_profile: panel_power_profile,
             battery: panel_battery,
@@ -3166,6 +3183,16 @@ fn build(app: &adw::Application) {
     // org.gnome.Shell for the rest of GNOME: the OSD gnome-settings-daemon
     // shows for volume and brightness keys, search and the app grid.
     let osd_ui = osd::OsdUi::new(app.upcast_ref());
+    {
+        let osd = osd_ui.clone();
+        caffeine::set_osd(Rc::new(move |icon, label| {
+            osd.show(&osd::OsdRequest {
+                icon: Some(icon.into()),
+                label: Some(label.into()),
+                ..Default::default()
+            });
+        }));
+    }
     let media_keys = media_keys::MediaKeys::new({
         let osd = osd_ui.clone();
         let sound = media_keys::sound_settings();

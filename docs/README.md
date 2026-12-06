@@ -90,6 +90,9 @@ and plans under `.spektacular/` are historical records, not current state
   changing a D-Bus interface or portal backend.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
+- [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
+  Shell extensions lives in Tuna (built-in, Tuna extension or elsewhere)
+  and how its settings carry over.
 - [ci-runners.md](ci-runners.md) — the self-hosted CI runners and fork
   isolation.
 - [ci-fast-iteration.md](ci-fast-iteration.md) — trying guest-side changes
@@ -262,6 +265,13 @@ format. Architecture decisions are recorded there, not in other documents.
   capture grant lifecycle. Proposed.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
+
+Design proposals, not yet decisions:
+
+- [design/accounts-collab-office.md](design/accounts-collab-office.md) —
+  Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
+  to the Matrix ID, an accounts portal, and the TunaOS office suite in
+  Ohio. Accepted.
 
 ## Releases
 
