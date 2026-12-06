@@ -266,6 +266,13 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
 
+Design proposals, not yet decisions:
+
+- [design/accounts-collab-office.md](design/accounts-collab-office.md) —
+  Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
+  to the Matrix ID, an accounts portal, and the TunaOS office suite in
+  Ohio. Accepted.
+
 ## Releases
 
 - [release.md](release.md) — the release runbook and notes template.
