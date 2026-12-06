@@ -107,6 +107,14 @@ before decoding.
   `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
   default, and a model the installed rules lack falls back to it in the
   compositor.
+- OSK text features (0.66, #1201): `Message::OskAutoShift { shift }`
+  (peers >=66 only) carries the shift level of GNOME's
+  `_updateLevelFromHints` for the focused field. `Some(true)` is a
+  sentence start, `Some(false)` is not, and `None` is a field without the
+  hint. The text of the field stays in the compositor. The
+  shell-to-compositor `OskInput::Delete { enabled }` is
+  `KeyboardController.toggleDelete`. The compositor refuses it from a
+  shell with an older minor.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
