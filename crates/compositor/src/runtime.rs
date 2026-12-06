@@ -893,6 +893,17 @@ struct RemoteHeld {
     /// NotifyKeyboardKeysym presses: keysym to its key and the level
     /// modifier this grant pressed around it (evdev).
     keysyms: std::collections::HashMap<u32, (u32, Option<u32>)>,
+    /// Touch contacts this grant holds, by compositor slot.
+    touches: std::collections::HashSet<u32>,
+}
+
+/// A remote contact's compositor slot: a prefix no physical device
+/// reports, then the session, then the caller's slot, so two grants (or a
+/// grant and the touchscreen) never share a contact.
+fn remote_touch_slot(session_id: u64, slot: u32) -> u32 {
+    0x4000_0000
+        | (((session_id & 0x3fff) as u32) << 16)
+        | (slot & crate::mutter::remote_desktop::MAX_TOUCH_SLOT)
 }
 
 struct PendingScreenshotReply {
@@ -5372,6 +5383,14 @@ impl Runtime {
                 },
             );
         }
+        if !held.touches.is_empty() {
+            for slot in held.touches {
+                self.manager
+                    .on_input(&mut self.state, ManagerInput::TouchUp { slot, time });
+            }
+            self.manager
+                .on_input(&mut self.state, ManagerInput::TouchFrame { time });
+        }
     }
 
     fn remote_input(
@@ -5397,6 +5416,7 @@ impl Runtime {
                 keys: Default::default(),
                 buttons: Default::default(),
                 keysyms: Default::default(),
+                touches: Default::default(),
             });
         let input = match input {
             RemoteInput::Key { evdev, pressed } => {
@@ -5467,8 +5487,46 @@ impl Runtime {
                 stop: crate::windows::AxisStop::NONE,
                 time,
             },
+            RemoteInput::TouchDown { slot, x, y } => {
+                let slot = remote_touch_slot(session_id, slot);
+                if !held.touches.insert(slot) {
+                    return;
+                }
+                ManagerInput::TouchDown {
+                    slot,
+                    pos: (x, y).into(),
+                    time,
+                }
+            }
+            RemoteInput::TouchMotion { slot, x, y } => {
+                let slot = remote_touch_slot(session_id, slot);
+                if !held.touches.contains(&slot) {
+                    return;
+                }
+                ManagerInput::TouchMotion {
+                    slot,
+                    pos: (x, y).into(),
+                    time,
+                }
+            }
+            RemoteInput::TouchUp { slot } => {
+                let slot = remote_touch_slot(session_id, slot);
+                if !held.touches.remove(&slot) {
+                    return;
+                }
+                ManagerInput::TouchUp { slot, time }
+            }
         };
+        let touch = matches!(
+            input,
+            ManagerInput::TouchDown { .. }
+                | ManagerInput::TouchMotion { .. }
+                | ManagerInput::TouchUp { .. }
+        );
         self.on_manager_input(input);
+        if touch {
+            self.on_manager_input(ManagerInput::TouchFrame { time });
+        }
     }
 
     /// mutter's `notify_keyval` (meta-virtual-input-device-native.c):
