@@ -133,6 +133,86 @@ pub fn label_tween(drawn: f64, shown: bool, start: Duration, policy: Motion) -> 
     Tween::new(drawn, to, start, ms, policy.allows_fades(), policy)
 }
 
+/// The dash's fade while a window preview is dragged in the overview
+/// (`_onWindowDragBegin`/`_onWindowDragEnd`, dash.js): 125 ms
+/// ease-out-quad to opacity 128 of 255 and back to 255.
+pub const DRAG_FADE_MS: f64 = 125.0;
+pub const DRAG_OPACITY: f64 = 128.0 / 255.0;
+
+/// The dash's opacity eases toward dimmed (a window drag runs) or whole
+/// from `drawn`; a fade, so Reduced Motion keeps it and animations off
+/// land it at once.
+pub fn drag_fade_tween(drawn: f64, dragging: bool, start: Duration, policy: Motion) -> Tween {
+    let to = if dragging { DRAG_OPACITY } else { 1.0 };
+    Tween::new(
+        drawn,
+        to,
+        start,
+        DRAG_FADE_MS,
+        policy.allows_fades(),
+        policy,
+    )
+}
+
+/// Drives a widget's opacity through [`drag_fade_tween`].
+#[derive(Default)]
+pub struct DragFade {
+    tween: Cell<Option<Tween>>,
+    /// The opacity drawn, exactly (GTK keeps a widget's in 1/255 steps).
+    drawn: Cell<Option<f64>>,
+    ticking: Rc<Cell<bool>>,
+}
+
+impl DragFade {
+    /// A window drag began (`dragging`) or ended: fade `widget` there
+    /// from the opacity drawn now.
+    pub fn set(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, dragging: bool) {
+        let widget = widget.as_ref();
+        let drawn = self.drawn.get().unwrap_or_else(|| widget.opacity());
+        let animate = widget.is_mapped();
+        let start = if animate {
+            crate::anim_clock::now()
+        } else {
+            Duration::ZERO
+        };
+        let mut tween = drag_fade_tween(drawn, dragging, start, crate::motion::current());
+        if !animate {
+            tween.duration_ms = 0.0;
+        }
+        trace(format_args!(
+            "drag fade {} from={drawn:.4} ms={:.0}",
+            if dragging { "dim" } else { "restore" },
+            tween.duration_ms
+        ));
+        self.tween.set(Some(tween));
+        if self.step(widget) && !self.ticking.replace(true) {
+            let me = self.clone();
+            widget.add_tick_callback(move |widget, _| {
+                if me.step(widget) {
+                    glib::ControlFlow::Continue
+                } else {
+                    me.ticking.set(false);
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+    }
+
+    /// One frame: false once the opacity has landed.
+    fn step(&self, widget: &gtk::Widget) -> bool {
+        let Some(tween) = self.tween.get() else {
+            return false;
+        };
+        let (value, done) = tween.at(crate::anim_clock::now());
+        self.drawn.set(Some(value));
+        widget.set_opacity(value);
+        if done {
+            self.tween.set(None);
+        }
+        !done
+    }
+}
+
 /// `_syncLabel`'s wait before showing a hovered item's label: none while
 /// labels are already showing (the pointer moved on from another item).
 pub fn label_delay_ms(labels_showing: bool) -> u64 {
@@ -792,6 +872,29 @@ mod tests {
         let again = label_tween(0.25, true, ms(50), FULL);
         assert_eq!(again.at(ms(50)), (0.25, false));
         assert!(close(again.at(ms(125)).0, 0.25 + 0.75 * 0.75));
+    }
+
+    #[test]
+    fn a_window_drag_dims_the_dash_to_128_over_125_ms_and_restores_it() {
+        let dim = drag_fade_tween(1.0, true, ms(0), FULL);
+        assert_eq!(dim.at(ms(0)), (1.0, false));
+        assert!(close(dim.at(ms(125)).0, DRAG_OPACITY));
+        assert_eq!(dim.at(ms(125)), (DRAG_OPACITY, true));
+        // Ease-out-quad: three quarters of the way at the halfway mark.
+        assert!(close(
+            dim.at(Duration::from_micros(62_500)).0,
+            1.0 - (1.0 - DRAG_OPACITY) * 0.75
+        ));
+        // Released half way down, it fades back up from where it stands.
+        let up = drag_fade_tween(0.75, false, ms(62), FULL);
+        assert_eq!(up.at(ms(62)), (0.75, false));
+        assert_eq!(up.at(ms(187)), (1.0, true));
+        // Animations off: it lands at once.
+        let off = Motion::from_gnome(false, false, 1.0);
+        assert_eq!(
+            drag_fade_tween(1.0, true, ms(0), off).at(ms(0)),
+            (DRAG_OPACITY, true)
+        );
     }
 
     #[test]

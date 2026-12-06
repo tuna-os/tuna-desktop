@@ -749,6 +749,16 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send whether an overview window drag is running. Peers older than
+    /// 0.66 cannot decode it and receive nothing.
+    pub fn send_overview_window_drag(&mut self, dragging: bool) -> Result<(), ControlError> {
+        if self.peer_minor < 66 {
+            return Ok(());
+        }
+        self.conn
+            .write_frame(&Message::OverviewWindowDrag { dragging })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -1515,6 +1525,7 @@ impl<'a> Session<'a> {
             | Message::HideInputPanel
             | Message::WindowNearPanel { .. }
             | Message::WindowAttention { .. }
+            | Message::OverviewWindowDrag { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1588,6 +1599,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::HideInputPanel => "HideInputPanel",
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
+        Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2061,6 +2073,9 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     panel_near: bool,
     panel_near_sent: Option<bool>,
+    /// A window preview is being dragged in the overview (0.66).
+    window_drag: bool,
+    window_drag_sent: bool,
     /// Each flagged window's attention flags `(demands_attention,
     /// urgent)`, as last set by the runtime, and what every live session
     /// holds.
@@ -2177,6 +2192,8 @@ impl ControlHub {
             // message.
             panel_near: false,
             panel_near_sent: Some(false),
+            window_drag: false,
+            window_drag_sent: false,
             attention: Default::default(),
             attention_sent: Default::default(),
             lock_shown: false,
@@ -2359,6 +2376,7 @@ impl ControlHub {
             || self.osk_sent != Some(self.osk)
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
+            || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.lock_shown_sent != Some(self.lock_shown)
             || self.remote_access != self.remote_access_sent
@@ -2439,6 +2457,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_window_near_panel(&mut self, near: bool) {
         self.panel_near = near;
+    }
+
+    /// Refresh whether an overview window drag is running; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_overview_window_drag(&mut self, dragging: bool) {
+        self.window_drag = dragging;
     }
 
     /// Refresh the flagged windows' attention flags; the next
@@ -3007,6 +3031,17 @@ impl ControlHub {
                 self.panel_near_sent = Some(self.panel_near);
             }
         }
+        if self.window_drag_sent != self.window_drag {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_overview_window_drag(self.window_drag).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.window_drag_sent = self.window_drag;
+            }
+        }
         if self.attention != self.attention_sent {
             let changed: Vec<(u64, (bool, bool))> = self
                 .attention
@@ -3170,6 +3205,9 @@ impl ControlHub {
                 }
                 if self.panel_near {
                     let _ = session.send_window_near_panel(true);
+                }
+                if self.window_drag {
+                    let _ = session.send_overview_window_drag(true);
                 }
                 for (id, flags) in &self.attention {
                     let _ = session.send_window_attention(*id, *flags);
