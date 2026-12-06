@@ -81,6 +81,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.search" path="/org/tuna/shell/search/">
+    <key name="fuzzy-app-search" type="b">
+      <default>false</default>
+      <summary>Fuzzy application search</summary>
+      <description>
+        Also find applications whose name or keywords contain the typed
+        characters in order (for example "fx" finds Firefox), ranked after
+        GNOME's own matches, as the Fuzzy Application Search extension
+        does. Off by default: GNOME Shell 51 matches substrings only.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.audio-devices" path="/org/tuna/shell/audio-devices/">
     <!-- Keys named as the Quick Settings Audio Devices Hider and Renamer
          extensions name theirs (MIT, Marcin Jahn), so their dconf values

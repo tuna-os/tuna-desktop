@@ -928,10 +928,12 @@ impl NotificationCenter {
         // A sender never rewrites a notice the shell filed itself: its
         // action keys run shell callbacks, which would stay armed under
         // the sender's text. Such an update is filed as a new arrival.
+        // A disabled app's notice is the shell's in the hidden store too.
         n.replaces_id = n.replaces_id.filter(|replaces| {
             !self
                 .history
                 .iter()
+                .chain(&self.hidden)
                 .any(|e| e.id == *replaces && e.shell_owned)
         });
         let app_id = self
@@ -1271,6 +1273,13 @@ mod tests {
         let chat = ready(&mut c, "org.example.Chat");
         assert!(c.history().iter().all(|n| n.id != chat));
         assert!(c.hidden().iter().any(|n| n.id == chat));
+        // Hidden, it is still the shell's: an enabled sender's update is
+        // filed as a new arrival and the notice stays where it was.
+        let mut sender = incoming("org.example.Mail", "Spoof", Urgency::Normal);
+        sender.replaces_id = Some(chat);
+        assert_ne!(c.deliver(sender), chat);
+        assert!(c.hidden().iter().any(|n| n.id == chat));
+        assert!(c.history().iter().all(|n| n.id != chat));
         c.remove(chat);
         assert!(c.hidden().iter().all(|n| n.id != chat));
         // No installed app: the generic policy.

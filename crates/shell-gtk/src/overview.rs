@@ -1126,9 +1126,10 @@ impl OverviewUi {
                 let first = {
                     let me = ui.borrow();
                     let apps = me.apps.get();
-                    let first = crate::logic::rank_apps(apps.apps(), &entry.text(), 1)
-                        .first()
-                        .map(|e| (*e).clone());
+                    let first =
+                        crate::logic::rank_apps(apps.apps(), &entry.text(), 1, fuzzy_app_search())
+                            .first()
+                            .map(|e| (*e).clone());
                     first
                 };
                 if let Some(app) = first {
@@ -1464,7 +1465,7 @@ impl OverviewUi {
             self.results.remove(&child);
         }
         let apps = self.apps.get();
-        let hits = crate::logic::rank_apps(apps.apps(), query, MAX_RESULTS);
+        let hits = crate::logic::rank_apps(apps.apps(), query, MAX_RESULTS, fuzzy_app_search());
         for (i, hit) in hits.iter().enumerate() {
             let button = app_button(hit, 96, true);
             // GNOME's 145px result tile; the first is Enter's target.
@@ -3914,6 +3915,17 @@ fn dash_icon_origin(
         monitor_x + (monitor_width - dash.0) / 2 + icon.0.round() as i32,
         monitor_y + monitor_height - dash.1 - 12 + icon.1.round() as i32,
     )
+}
+
+/// `org.tuna.shell.search fuzzy-app-search`: Fuzzy Application Search's
+/// ranking (docs/extension-ports.md). Off by default, as GNOME has none;
+/// an image such as Ohio turns it on for its Dakota heritage. Read live,
+/// so a change applies to the next query.
+fn fuzzy_app_search() -> bool {
+    thread_local! {
+        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.search");
+    }
+    SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("fuzzy-app-search")))
 }
 
 #[cfg(test)]

@@ -1,29 +1,61 @@
 #!/usr/bin/python3
-"""G-INITIAL-SETUP: Tuna Desktop hosting GNOME Initial Setup's session (#1430).
+"""G-INITIAL-SETUP: Tuna Desktop hosting GNOME Initial Setup's session (#1430, #1442).
 
 Usage:
-  scripts/tuna-initial-setup-proof [--artifacts DIR] [--assertions FILE]
+  scripts/tuna-initial-setup-proof [--artifacts DIR] [--assertions FILE] [--orca-only]
 
 GDM runs GNOME Initial Setup as its own gnome-session session, as the
 `gnome-initial-setup` system user that polkit lets create accounts. GNOME
-Shell's `initial-setup` mode hosts it with no overview, launcher or lock.
-`tuna-compositor --initial-setup` replaces it with the login screen's
-restrictions and no supervised client. This proof runs that compositor nested
-on Xvfb (winit) and asserts:
+Shell's `initial-setup` mode (gnome-initial-setup 51.1 data/initial-setup.json
+over gnome-shell 51.1's `restrictive` defaults) hosts it with no overview,
+launcher, run dialog or lock, and a panel holding only the accessibility
+indicator, the keyboard indicator and quick settings.
+`tuna-compositor --initial-setup` replaces it: the login screen's restrictions,
+with tuna-greeter supervised in its initial-setup mode as that panel. This
+proof runs the real compositor and greeter nested on Xvfb (winit) on a private
+session bus, AT-SPI bus and keyfile settings, and asserts:
 
-  - no supervised client runs: no tuna-shell-gtk, tuna-shell-host or
-    tuna-greeter child, and no layer surface (no panel, no dock);
-  - an ordinary GTK 4 window, standing in for gnome-initial-setup, maps and
-    takes the focus;
-  - Super, the top-left hot corner and Super+L leave the overview closed and
-    the session unlocked.
+  G-INITIAL-SETUP           the only supervised client is tuna-greeter (no
+                            tuna-shell-*); a GTK 4 window, standing in for
+                            gnome-initial-setup, maps and takes the focus;
+                            Super, the hot corner and Super+L leave the
+                            overview closed and the session unlocked.
+  G-INITIAL-SETUP-PANEL     the only layer surface is the panel, across the
+                            top and 32 px tall, and a maximized window fills
+                            the screen below it; the panel shows
+                            Accessibility, Keyboard and System, in that order,
+                            and nothing else (no Activities, no clock);
+                            Accessibility hides with
+                            always-show-universal-access-status off and every
+                            toggle off, as ATIndicator does.
+  G-INITIAL-SETUP-A11Y      the Accessibility menu lists GNOME's ten toggles
+                            in order and no Accessibility Settings; High
+                            Contrast, Large Text, Zoom, Visual Alerts and the
+                            keyboard aids reach their keys and the compositor
+                            as at the login screen; Screen Reader and
+                            Super+Alt+S turn the compositor's screen reader
+                            on and off.
+  G-INITIAL-SETUP-NO-LAUNCH (negative) with every panel menu opened and
+                            Alt+F2, Super+A, Super+S, Super+V, Ctrl+Alt+T and
+                            Super+Return pressed, no process starts, no
+                            window or layer surface maps, the overview stays
+                            closed, and the panel offers no Activities,
+                            Settings, Lock, Log Out, Switch User or text
+                            entry.
+  G-INITIAL-SETUP-ORCA      (--orca-only, needs Orca 50 or later) Screen
+                            Reader in the panel's menu starts the compositor's
+                            Orca, which says "Screen reader on."; Super+Alt+S
+                            stops it and starts it again.
 
-The line "G-INITIAL-SETUP pass|fail <detail>" is appended to FILE (default
-DIR/assertions.txt). Exits nonzero on failure.
+The default run proves every gate except G-INITIAL-SETUP-ORCA. Lines
+"<GATE> pass|fail <detail>" are appended to FILE (default DIR/assertions.txt).
+Binaries: $TUNA_PROOF_BIN_DIR when set, else a cargo build of tuna-compositor
+and tuna-greeter (${CARGO_TARGET_DIR:-target}/debug). Exits nonzero on failure.
 """
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,18 +64,35 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
-GATE = "G-INITIAL-SETUP"
+PY = "/usr/bin/python3" if os.access("/usr/bin/python3", os.X_OK) else "python3"
 PROBE_APP = "org.tuna.InitialSetupProbe"
-SHELL_CLIENTS = ("tuna-shell-gtk", "tuna-shell-host", "tuna-greeter")
+PANEL_NAMESPACE = "tuna-initial-setup-panel"
+PANEL_HEIGHT = 32
+WIDTH, HEIGHT = 1280, 800
+TOGGLES = ["High Contrast", "Zoom", "Large Text", "Screen Reader", "Screen Keyboard",
+           "Visual Alerts", "Sticky Keys", "Slow Keys", "Bounce Keys", "Mouse Keys"]
+# What GNOME's initial-setup mode leaves out of its panel and menus
+# (`restrictive`: no activities or dateMenu, allowSettings false) and
+# gnome-initial-setup's lockdown keys hide (lock, log out, switch user).
+FORBIDDEN = ["Activities", "Show Apps", "Applications", "Settings", "Accessibility Settings",
+             "Lock", "Log Out", "Log Out…", "Switch User…", "Run a Command", "Terminal",
+             "Show Keyboard Layout"]
+ENTRY_ROLES = {"text", "entry", "password text", "terminal"}
+# Keys that open an app, a terminal, a run dialog or the overview in a
+# GNOME user session.
+LAUNCH_KEYS = ["alt+F2", "super+a", "super+s", "super+v", "ctrl+alt+t", "super+Return", "super"]
 PROBE = r'''
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 app = Gtk.Application(application_id="org.tuna.InitialSetupProbe")
 def activate(app):
     window = Gtk.ApplicationWindow(application=app, title="Tuna Initial Setup Probe")
     window.set_default_size(640, 480)
     window.present()
+    # Maximized once mapped, as gnome-initial-setup's assistant fills the
+    # screen: the work area is what the panel leaves.
+    GLib.timeout_add(500, lambda: window.maximize() and False)
     print("ready", flush=True)
 app.connect("activate", activate)
 app.run([])
@@ -51,13 +100,16 @@ app.run([])
 
 
 class GateFailure(Exception):
-    pass
+    def __init__(self, gate, detail):
+        super().__init__(detail)
+        self.gate = gate
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--artifacts", default="initial-setup-artifacts")
     parser.add_argument("--assertions")
+    parser.add_argument("--orca-only", action="store_true")
     args = parser.parse_args()
     out = Path(args.artifacts).resolve()
     if out.exists() and any(out.iterdir()):
@@ -65,31 +117,47 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     assertions = Path(args.assertions).resolve() if args.assertions else out / "assertions.txt"
 
-    def record(ok, detail):
-        line = f"{GATE} {'pass' if ok else 'fail'} {detail}"
+    def record(gate, ok, detail):
+        line = f"{gate} {'pass' if ok else 'fail'} {detail}"
         with assertions.open("a") as stream:
             stream.write(line + "\n")
         print(f"tuna-initial-setup-proof: {line}", flush=True)
 
-    for tool in ("Xvfb", "xdotool", "dbus-daemon"):
+    tools = ["Xvfb", "xdotool", "dbus-daemon", "gsettings"]
+    if args.orca_only:
+        tools += ["orca", "speech-dispatcher"]
+    for tool in tools:
         if shutil.which(tool) is None:
             raise SystemExit(f"tuna-initial-setup-proof: {tool} is required")
+    if not os.access("/usr/libexec/at-spi-bus-launcher", os.X_OK):
+        raise SystemExit("tuna-initial-setup-proof: at-spi-bus-launcher is required")
 
-    subprocess.run(["cargo", "build", "--quiet", "--manifest-path", str(ROOT / "Cargo.toml"),
-                    "-p", "tuna-compositor"], check=True)
-    compositor_bin = ROOT / "target/debug/tuna-compositor"
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+    bin_dir = Path(os.environ["TUNA_PROOF_BIN_DIR"]) if os.environ.get("TUNA_PROOF_BIN_DIR") else target / "debug"
+    if not os.environ.get("TUNA_PROOF_BIN_DIR"):
+        subprocess.run(["cargo", "build", "--quiet", "--manifest-path", str(ROOT / "Cargo.toml"),
+                        "-p", "tuna-compositor", "-p", "tuna-greeter"], check=True)
+    compositor_bin = bin_dir / "tuna-compositor"
+    greeter_bin = bin_dir / "tuna-greeter"
+    for binary in (compositor_bin, greeter_bin):
+        if not os.access(binary, os.X_OK):
+            raise SystemExit(f"tuna-initial-setup-proof: {binary} is missing")
+    (out / "manifest.txt").write_text(subprocess.run(
+        ["sha256sum", str(compositor_bin), str(greeter_bin)], capture_output=True, text=True).stdout)
 
-    runtime = Path(tempfile.mkdtemp(prefix="tuna-initial-setup-"))
+    runtime = Path(tempfile.mkdtemp(prefix="tuna-isp-"))
     os.chmod(runtime, 0o700)
-    state_path = out / "state.json"
+    state_path = out / "compositor-state.json"
+    nested_log = out / "nested.log"
+    spoken = out / "spoken.log"
     processes = []
     logs = []
 
     def launch(command, name, env, **kwargs):
-        log = (out / f"{name}.log").open("w")
+        log = (out / f"{name}.log").open("a")
         logs.append(log)
-        process = subprocess.Popen(command, env=env, stdout=kwargs.pop("stdout", log), stderr=log,
-                                   start_new_session=True, **kwargs)
+        process = subprocess.Popen(command, env=env, stdout=kwargs.pop("stdout", log),
+                                   stderr=kwargs.pop("stderr", log), start_new_session=True, **kwargs)
         processes.append(process)
         return process
 
@@ -100,26 +168,55 @@ def main():
             return {}
 
     compositor = None
+    gate = "G-INITIAL-SETUP"
 
     def wait_for(what, predicate, timeout=30):
         deadline = time.monotonic() + timeout
         while True:
             if compositor is not None and compositor.poll() is not None:
-                raise GateFailure(f"the compositor exited with {compositor.returncode} while waiting for {what}")
+                raise GateFailure(gate, f"the compositor exited with {compositor.returncode} while waiting for {what}")
             value = predicate()
             if value:
                 return value
             if time.monotonic() > deadline:
-                raise GateFailure(f"timed out after {timeout}s: {what}")
+                raise GateFailure(gate, f"timed out after {timeout}s: {what}")
             time.sleep(0.2)
 
+    def wait_for_quiet(predicate, timeout):
+        """Like wait_for, but a timeout returns None; a dead compositor still fails."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if compositor is not None and compositor.poll() is not None:
+                raise GateFailure(gate, f"the compositor exited with {compositor.returncode}")
+            value = predicate()
+            if value or time.monotonic() > deadline:
+                return value
+            time.sleep(0.2)
+
+    def fail(detail):
+        raise GateFailure(gate, detail)
+
     try:
+        home = out / "home"
+        config = out / "config"
+        for directory in (home, config, out / "data", out / "cache", out / "state"):
+            directory.mkdir()
         env = {k: v for k, v in os.environ.items()
-               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS")}
-        env.update(XDG_RUNTIME_DIR=str(runtime), GSETTINGS_BACKEND="memory", TUNA_XWAYLAND="0",
-                   TUNA_COMPOSITOR_STATE=str(state_path), GSK_RENDERER="cairo")
+               if k not in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS",
+                            "AT_SPI_BUS_ADDRESS", "NOTIFY_SOCKET", "TUNA_GREETER_BIN", "TUNA_SHELL_BIN",
+                            "TUNA_GREETER_MODE", "XDG_SESSION_ID", "LC_ALL", "LC_MESSAGES", "LANGUAGE")}
+        # gnome-initial-setup's dconf profile is per user and keyfile-like
+        # here: every process of the session shares the private keyfile.
+        # No system bus: localed, UPower and NetworkManager are not this
+        # proof's (the panel's sources are the user's input-sources).
+        env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config),
+                   XDG_DATA_HOME=str(out / "data"), XDG_CACHE_HOME=str(out / "cache"),
+                   XDG_STATE_HOME=str(out / "state"), GSETTINGS_BACKEND="keyfile", TUNA_XWAYLAND="0",
+                   TUNA_COMPOSITOR_STATE=str(state_path), GSK_RENDERER="cairo", LANG="C.UTF-8",
+                   DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={runtime}/no-system-bus",
+                   TUNA_SESSION_KIND="nested")
         read_fd, write_fd = os.pipe()
-        launch(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+        launch(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
                "xvfb", env, pass_fds=(write_fd,))
         os.close(write_fd)
         with os.fdopen(read_fd) as stream:
@@ -128,59 +225,401 @@ def main():
                                        "--print-pid=1"], env=env, text=True).splitlines()
         env["DBUS_SESSION_BUS_ADDRESS"] = bus[0]
         bus_pid = int(bus[1])
+        launch(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately"], "atspi", env)
+        env["AT_SPI_BUS_ADDRESS"] = subprocess.check_output([PY, "-c", '''
+import time
+from gi.repository import Gio
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+end = time.monotonic() + 10
+while True:
+    try:
+        reply = bus.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+                              None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None)
+        print(reply.unpack()[0])
+        break
+    except Exception:
+        if time.monotonic() >= end:
+            raise
+        time.sleep(0.1)
+'''], env=env, text=True).strip()
 
-        socket = "tuna-initial-setup-proof"
-        compositor = launch([str(compositor_bin), "--backend", "winit", "--socket", socket,
-                             "--width", "1280", "--height", "800", "--initial-setup"], "compositor", env)
+        def gs(*argv):
+            return subprocess.run(["gsettings", *argv], env=env, capture_output=True, text=True).stdout.strip()
+
+        # gnome-initial-setup 51.1's dconf defaults (data/dconf/defaults):
+        # the accessibility indicator always shows. The proof first shows
+        # it hidden without the key, then sets it.
+        gs("set", "org.gnome.desktop.a11y", "always-show-universal-access-status", "false")
+        gs("set", "org.gnome.desktop.input-sources", "sources", "[('xkb', 'us'), ('xkb', 'de')]")
+
+        if args.orca_only:
+            # speech-dispatcher, autospawned by the compositor's Orca with
+            # one generic module appending each utterance to spoken.log
+            # (as tuna-orca-speech-proof and tuna-greeter-proof).
+            spoken.write_text("")
+            (config / "speech-dispatcher/modules").mkdir(parents=True)
+            (out / "speechd").mkdir()
+            (config / "speech-dispatcher/speechd.conf").write_text(
+                f'LogLevel 3\nLogDir "{out}/speechd"\nAudioOutputMethod "alsa"\n'
+                'AddModule "tunalog" "sd_generic" "tunalog.conf"\nDefaultModule tunalog\nDefaultLanguage "en"\n')
+            (config / "speech-dispatcher/modules/tunalog.conf").write_text(
+                f"GenericExecuteSynth \"printf '%s\\\\n' \\'$DATA\\' >> {spoken}\"\n"
+                'GenericLanguage "en" "en" "UTF-8"\nGenericDefaultCharset "UTF-8"\n'
+                'AddVoice "en" "MALE1" "tuna"\nDefaultVoice "tuna"\n')
+            (home / ".asoundrc").write_text("pcm.!default { type null }\nctl.!default { type null }\n")
+            (out / "orca-version.txt").write_text(subprocess.run(
+                ["orca", "--version"], env=env, capture_output=True, text=True).stdout)
+            # speech-dispatcher runs in its own session, as the systemd
+            # user service does on a real system. Autospawned by Orca, it
+            # and its output modules would be in Orca's process group, which
+            # the compositor kills when it stops Orca (orca.rs `stop`): the
+            # restarted Orca then had no module left to speak through.
+            launch(["speech-dispatcher", "--run-single", "--timeout", "0"], "speechd-server", env)
+            speechd_socket = runtime / "speech-dispatcher/speechd.sock"
+            wait_for("speech-dispatcher's socket", speechd_socket.exists, 20)
+
+        socket = "tuna-isp"
+        log = nested_log.open("a")
+        logs.append(log)
+        compositor = subprocess.Popen(
+            [str(compositor_bin), "--backend", "winit", "--socket", socket, "--width", str(WIDTH),
+             "--height", str(HEIGHT), "--initial-setup", "--screen-reader"],
+            env=dict(env, TUNA_GREETER_BIN=str(greeter_bin), TUNA_GREETER_TRACE="1", RUST_BACKTRACE="1"),
+            stdout=log, stderr=log, start_new_session=True)
+        processes.append(compositor)
         wid = wait_for("the nested compositor window",
                        lambda: subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
-                                              capture_output=True, text=True).stdout.split()[:1], 60)[0]
-        wait_for("the compositor state", lambda: "layers" in state(), 60)
-        time.sleep(2)
+                                              capture_output=True, text=True).stdout.split()[:1], 90)[0]
+        subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env)
 
-        children = subprocess.run(["pgrep", "-P", str(compositor.pid), "-l"], capture_output=True,
-                                  text=True).stdout.split()
-        shells = sorted(name for name in children if name in SHELL_CLIENTS or name.startswith("tuna-shell"))
-        if shells:
-            raise GateFailure(f"a supervised client runs: {shells}")
-        layers = [layer.get("namespace") for layer in state().get("layers", [])]
-        if layers:
-            raise GateFailure(f"layer surfaces mapped with no shell: {layers}")
+        def descendants():
+            """Every process under the compositor: (pid, name)."""
+            children = {}
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+                    name = (entry / "comm").read_text().strip()
+                except (FileNotFoundError, ProcessLookupError, IndexError, PermissionError):
+                    continue
+                children.setdefault(int(fields[1]), []).append((int(entry.name), name))
+            found, todo = [], [compositor.pid]
+            while todo:
+                for child in children.get(todo.pop(), []):
+                    found.append(child)
+                    todo.append(child[0])
+            return sorted(found)
 
-        probe_env = dict(env, WAYLAND_DISPLAY=socket, GDK_BACKEND="wayland")
-        probe = launch(["/usr/bin/python3", "-c", PROBE], "probe", probe_env, stdout=subprocess.PIPE, text=True)
-        if probe.stdout.readline().strip() != "ready":
-            raise GateFailure("the GTK probe window did not start; see probe.log")
+        def greeter_pid():
+            return next((pid for pid, name in descendants() if name == "tuna-greeter"), None)
 
-        def probe_window():
-            return next((w for w in state().get("windows", []) if w.get("app_id") == PROBE_APP), None)
-        window = wait_for("the probe window maps", probe_window)
-        wait_for("the probe window takes the focus", lambda: state().get("focused") == window["id"])
+        def trace_mark():
+            return len(nested_log.read_text(errors="replace").splitlines())
+
+        def traced(mark, text, timeout=10):
+            def seen():
+                lines = nested_log.read_text(errors="replace").splitlines()[mark:]
+                return f"tuna-greeter: {text}" in lines
+            return wait_for(f"the greeter trace '{text}'", seen, timeout)
+
+        def dump(name, *extra, pid=None):
+            path = out / f"a11y-{name}.json"
+            result = subprocess.run([PY, str(ROOT / "scripts/lib/tuna-a11y-dump.py"), "tuna-greeter", str(path),
+                                     "20", "--pid", str(pid or greeter_pid()), *extra],
+                                    env=env, capture_output=True, text=True)
+            (out / f"a11y-{name}.err").write_text(result.stderr)
+            if result.returncode != 0:
+                fail(f"accessibility dump {name} failed: {result.stderr.strip()[-200:]}")
+            time.sleep(0.8 if extra else 0)
+            return json.loads(path.read_text())
+
+        def showing(tree):
+            return [node for node in tree if node.get("showing")]
+
+        def names(tree):
+            return [node.get("name") for node in showing(tree)]
 
         def keys(*combo):
             subprocess.run(["xdotool", "key", "--window", wid, "--clearmodifiers", *combo], env=env, check=True)
             time.sleep(1.5)
 
+        def reader_state():
+            return state().get("screen_reader_state")
+
+        # --- G-INITIAL-SETUP: the restricted session and its one client ---
+        gate = "G-INITIAL-SETUP"
+        wait_for("the panel's layer", lambda: any(l.get("namespace") == PANEL_NAMESPACE
+                                                  for l in state().get("layers", [])), 90)
+        pid = wait_for("a tuna-greeter child of the compositor", greeter_pid, 10)
+        environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        if b"TUNA_GREETER_MODE=initial-setup" not in environ:
+            fail("the supervised greeter was not told it serves GNOME Initial Setup")
+        shells = [name for _, name in descendants() if name.startswith("tuna-shell")]
+        if shells:
+            fail(f"a shell runs in the initial-setup session: {shells}")
+        if "TUNA_GREETER_MODE" in env:
+            fail("the proof's own environment names the greeter mode")
+
+        probe_env = dict(env, WAYLAND_DISPLAY=socket, GDK_BACKEND="wayland")
+        probe_env.pop("DISPLAY", None)
+        probe = launch([PY, "-c", PROBE], "probe", probe_env, stdout=subprocess.PIPE, text=True)
+        if probe.stdout.readline().strip() != "ready":
+            fail("the GTK probe window did not start; see probe.log")
+
+        def probe_window():
+            return next((w for w in state().get("windows", []) if w.get("app_id") == PROBE_APP), None)
+        window = wait_for("the probe window maps", probe_window)
+        wait_for("the probe window takes the focus", lambda: state().get("focused") == window["id"])
         keys("super")
         if state().get("overview_open"):
-            raise GateFailure("Super opened the overview")
+            fail("Super opened the overview")
         subprocess.run(["xdotool", "mousemove", "--window", wid, "0", "0"], env=env, check=True)
         time.sleep(1.5)
         subprocess.run(["xdotool", "mousemove", "--window", wid, "640", "400"], env=env, check=True)
         time.sleep(1)
         if state().get("overview_open"):
-            raise GateFailure("the hot corner opened the overview")
+            fail("the hot corner opened the overview")
         keys("super+l")
         final = state()
-        shutil.copy(state_path, out / "final-state.json")
+        shutil.copy(state_path, out / "state-after-keys.json")
         if final.get("locked"):
-            raise GateFailure("Super+L locked the session")
+            fail("Super+L locked the session")
         if final.get("focused") != window["id"]:
-            raise GateFailure(f"the probe lost the focus to {final.get('focused')}")
-        record(True, "no supervised client and no layer surface; a GTK 4 window mapped and took the "
-                     "focus; Super, the hot corner and Super+L left the overview closed and the session unlocked")
-    except (GateFailure, subprocess.CalledProcessError) as error:
-        record(False, str(error))
+            fail(f"the probe lost the focus to {final.get('focused')}")
+        record(gate, True, f"the only supervised client is tuna-greeter (pid {pid}, TUNA_GREETER_MODE=initial-setup), "
+                           "no shell; a GTK 4 window mapped and took the focus; Super, the hot corner and Super+L "
+                           "left the overview closed and the session unlocked")
+
+        if args.orca_only:
+            gate = "G-INITIAL-SETUP-ORCA"
+            if reader_state() != "disabled":
+                fail(f"a screen reader ran before it was asked for ({reader_state()})")
+
+            def said(mark, pattern, timeout=60):
+                return wait_for(f"Orca to say {pattern!r}", lambda: next(
+                    (line for line in spoken.read_text(errors="replace").splitlines()[mark:]
+                     if re.search(pattern, line)), None), timeout)
+
+            def spoken_mark():
+                return len(spoken.read_text(errors="replace").splitlines())
+
+            def reader_active():
+                doc = state()
+                return doc.get("screen_reader_pid") if doc.get("screen_reader_state") == "active" else None
+
+            gs("set", "org.gnome.desktop.a11y", "always-show-universal-access-status", "true")
+            wait_for("the Accessibility indicator", lambda: "Accessibility" in names(dump("orca-0")), 10)
+            s = spoken_mark()
+            dump("orca-1", "--press", "Accessibility")
+            dump("orca-2", "--press", "Screen Reader")
+            first = wait_for("the panel's Screen Reader to start the compositor's Orca", reader_active, 90)
+            said(s, r"^Screen reader on\.$")
+            dump("orca-3", "--press", "Accessibility")
+            keys("super+alt+s")
+            wait_for("Super+Alt+S to stop Orca", lambda: reader_state() == "disabled"
+                     and state().get("screen_reader_pid") is None, 30)
+            if gs("get", "org.gnome.desktop.a11y.applications", "screen-reader-enabled") != "false":
+                fail("Super+Alt+S did not turn screen-reader-enabled off")
+            wait_for(f"Orca (pid {first}) to exit", lambda: not Path(f"/proc/{first}").exists(), 10)
+            s = spoken_mark()
+            keys("super+alt+s")
+            second = wait_for("Super+Alt+S to start Orca again", reader_active, 90)
+            # A restarted Orca does not always repeat its startup message
+            # (the first start says it; the run that failed here spoke only
+            # the focus after the second), so its speech is proved by
+            # reading the panel's menu, as tuna-greeter-proof does.
+            # The compositor reports the new Orca active before Orca has
+            # registered its AT-SPI listeners, and the restart has no
+            # startup message to wait for (the run that failed here spoke
+            # nothing at all after the second start). A menu change made
+            # too early is never heard, so toggle the menu again until
+            # Orca speaks. An even number of presses leaves it closed.
+            menu_words = r"Screen reader on|Accessibility|expanded|High Contrast|Initial Setup Panel"
+            presses = 0
+            heard = None
+            for attempt in range(8):
+                dump(f"orca-4-{attempt}", "--press", "Accessibility")
+                presses += 1
+                heard = wait_for_quiet(lambda: next(
+                    (line for line in spoken.read_text(errors="replace").splitlines()[s:]
+                     if re.search(menu_words, line)), None), 8)
+                if heard:
+                    break
+            if not heard:
+                fail(f"the restarted Orca (pid {second}) said nothing matching {menu_words!r} "
+                     f"in {presses} menu toggles")
+            if presses % 2:
+                dump("orca-5", "--press", "Accessibility")
+            keys("super+alt+s")
+            wait_for("Super+Alt+S to stop Orca again", lambda: reader_state() == "disabled", 30)
+            version = (out / "orca-version.txt").read_text().strip().splitlines()[:1]
+            record(gate, True, f"Screen Reader in the initial-setup panel started the compositor's Orca "
+                               f"(pid {first}, {version[0] if version else 'orca'}): 'Screen reader on.'; "
+                               f"Super+Alt+S stopped it, started it again (pid {second}), which read the "
+                               "panel's menu, and stopped it")
+            return 0
+
+        # --- G-INITIAL-SETUP-PANEL: GNOME's initial-setup panel ------------
+        gate = "G-INITIAL-SETUP-PANEL"
+        layers = state().get("layers", [])
+        if [l.get("namespace") for l in layers] != [PANEL_NAMESPACE]:
+            fail(f"the layer surfaces are {[l.get('namespace') for l in layers]}, not only the panel")
+        if layers[0].get("rect") != [0, 0, WIDTH, PANEL_HEIGHT]:
+            fail(f"the panel is at {layers[0].get('rect')}, not across the top {PANEL_HEIGHT} px")
+        rect = wait_for("the probe to fill the work area",
+                        lambda: (lambda w: w and w.get("rect") == [0, PANEL_HEIGHT, WIDTH, HEIGHT - PANEL_HEIGHT]
+                                 and w["rect"])(probe_window()), 10)
+        hidden = dump("panel-0")
+        if "Accessibility" in names(hidden):
+            fail("Accessibility showed with always-show-universal-access-status off and no toggle on")
+        gs("set", "org.gnome.desktop.a11y", "always-show-universal-access-status", "true")
+        wait_for("Accessibility to show once always-show-universal-access-status is set",
+                 lambda: "Accessibility" in names(dump("panel-1")), 10)
+        tree = dump("panel-2")
+        buttons = [n for n in showing(tree) if n.get("role") in ("toggle button", "push button", "button")
+                   and n.get("name") in ("Accessibility", "Keyboard", "System")]
+        order = []
+        for node in sorted(buttons, key=lambda n: (n.get("bounds") or [0])[0]):
+            # A GtkMenuButton and its toggle both carry the button's name.
+            if node["name"] not in order:
+                order.append(node["name"])
+        if order != ["Accessibility", "Keyboard", "System"]:
+            fail(f"the panel's buttons are {order}, not Accessibility, Keyboard, System")
+        if any((n.get("bounds") or [0, 0, 0, 0])[1] >= PANEL_HEIGHT for n in buttons):
+            fail("a panel button lies outside the panel")
+        clock = [n.get("name") for n in showing(tree) if re.search(r"\d:\d\d", n.get("name") or "")]
+        if clock or any(n in names(tree) for n in ("Activities", "Show Apps")):
+            fail(f"the panel shows a clock or Activities: {clock}")
+        record(gate, True, f"the only layer surface is {PANEL_NAMESPACE} at [0, 0, {WIDTH}, {PANEL_HEIGHT}] and the "
+                           f"maximized window fills {rect} below it; the panel shows {', '.join(order)} and no "
+                           "clock or Activities; Accessibility hid until always-show-universal-access-status was set")
+
+        # --- G-INITIAL-SETUP-A11Y: the menu and its effects -----------------
+        gate = "G-INITIAL-SETUP-A11Y"
+        menu = dump("a11y-0", "--press", "Accessibility")
+        menu = dump("a11y-1")
+        toggles = [n["name"] for n in showing(menu) if n.get("role") == "toggle button" and n.get("name") in TOGGLES]
+        if toggles != TOGGLES:
+            fail(f"the menu's toggles are {toggles}")
+        if "Accessibility Settings" in names(menu):
+            fail("the menu offers Accessibility Settings (allowSettings is false)")
+        mark = trace_mark()
+        dump("a11y-hc", "--press", "High Contrast")
+        traced(mark, "greeter a11y high-contrast=true")
+        if gs("get", "org.gnome.desktop.a11y.interface", "high-contrast") != "true":
+            fail("High Contrast did not set high-contrast")
+        dump("a11y-hc-off", "--press", "High Contrast")
+        if gs("get", "org.gnome.desktop.a11y.interface", "high-contrast") != "false":
+            fail("High Contrast did not turn off")
+        mark = trace_mark()
+        dump("a11y-text", "--press", "Large Text")
+        traced(mark, "greeter a11y text-scaling-factor=1.25 dpi=122880")
+        if gs("get", "org.gnome.desktop.interface", "text-scaling-factor") != "1.25":
+            fail("Large Text did not set text-scaling-factor 1.25")
+        dump("a11y-text-off", "--press", "Large Text")
+        if gs("get", "org.gnome.desktop.interface", "text-scaling-factor") != "1.0":
+            fail("Large Text did not reset text-scaling-factor")
+        for name, check_on, check_off in [
+            ("Zoom", lambda d: d.get("magnifier", {}).get("active") is True,
+             lambda d: d.get("magnifier", {}).get("active") is False),
+            ("Visual Alerts", lambda d: d.get("bell_policy", {}).get("visual") is True,
+             lambda d: d.get("bell_policy", {}).get("visual") is False),
+            ("Sticky Keys", lambda d: d.get("input_aids", {}).get("sticky") is True,
+             lambda d: d.get("input_aids", {}).get("sticky") is False),
+            ("Slow Keys", lambda d: d.get("input_aids", {}).get("slow") is True,
+             lambda d: d.get("input_aids", {}).get("slow") is False),
+            ("Bounce Keys", lambda d: d.get("input_aids", {}).get("bounce") is True,
+             lambda d: d.get("input_aids", {}).get("bounce") is False),
+            ("Mouse Keys", lambda d: d.get("input_aids", {}).get("mouse") is True,
+             lambda d: d.get("input_aids", {}).get("mouse") is False),
+        ]:
+            dump(f"a11y-{name}", "--press", name)
+            wait_for(f"{name} to reach the compositor", lambda: check_on(state()), 10)
+            dump(f"a11y-{name}-off", "--press", name)
+            wait_for(f"{name} to turn off in the compositor", lambda: check_off(state()), 10)
+        if reader_state() != "disabled":
+            fail(f"the screen reader ran before it was asked for ({reader_state()})")
+        mark = trace_mark()
+        dump("a11y-reader", "--press", "Screen Reader")
+        traced(mark, "greeter a11y screen-reader=true")
+        wait_for("Screen Reader to start the compositor's screen reader",
+                 lambda: reader_state() not in (None, "disabled"), 10)
+        on_state = reader_state()
+        dump("a11y-reader-off", "--press", "Screen Reader")
+        wait_for("Screen Reader off to stop it", lambda: reader_state() == "disabled", 30)
+        dump("a11y-close", "--press", "Accessibility")
+        wait_for("the probe to have the focus again", lambda: state().get("focused") == window["id"], 10)
+        mark = trace_mark()
+        keys("super+alt+s")
+        traced(mark, "greeter a11y screen-reader-key=true")
+        if gs("get", "org.gnome.desktop.a11y.applications", "screen-reader-enabled") != "true":
+            fail("Super+Alt+S did not set screen-reader-enabled")
+        wait_for("Super+Alt+S to start the compositor's screen reader",
+                 lambda: reader_state() not in (None, "disabled"), 10)
+        if state().get("focused") != window["id"]:
+            fail("Super+Alt+S reached gnome-initial-setup's window or moved the focus")
+        keys("super+alt+s")
+        if gs("get", "org.gnome.desktop.a11y.applications", "screen-reader-enabled") != "false":
+            fail("Super+Alt+S did not turn screen-reader-enabled off")
+        wait_for("Super+Alt+S to stop the screen reader", lambda: reader_state() == "disabled", 30)
+        record(gate, True, f"Accessibility lists {', '.join(toggles)} and no Accessibility Settings; High Contrast "
+                           "and Large Text (1.25, gtk-xft-dpi 122880) set their keys, Zoom drove the compositor's "
+                           "magnifier, Visual Alerts its bell, Sticky/Slow/Bounce/Mouse Keys its keyboard aids, each "
+                           f"on and off; Screen Reader turned the compositor's reader on ({on_state}) and off, and "
+                           "Super+Alt+S with gnome-initial-setup focused did the same through screen-reader-enabled")
+
+        # --- G-INITIAL-SETUP-NO-LAUNCH: nothing starts a program -----------
+        gate = "G-INITIAL-SETUP-NO-LAUNCH"
+        baseline = descendants()
+        windows_before = sorted(w["id"] for w in state().get("windows", []))
+        seen = []
+        for menu_name in ("Accessibility", "Keyboard", "System"):
+            dump(f"launch-{menu_name}-open", "--press", menu_name)
+            tree = dump(f"launch-{menu_name}")
+            # The audit counts only with the menu really open.
+            if not any(n.get("role") == "toggle button" and n.get("name") == menu_name and n.get("checked")
+                       for n in showing(tree)):
+                fail(f"the {menu_name} menu did not open")
+            content = {"Accessibility": "Screen Reader", "Keyboard": "German"}.get(menu_name)
+            if content and content not in names(tree):
+                fail(f"the {menu_name} menu did not show {content}")
+            seen += names(tree)
+            entries = [n.get("name") for n in showing(tree) if n.get("role") in ENTRY_ROLES]
+            if entries:
+                fail(f"the {menu_name} menu holds a text entry: {entries}")
+            dump(f"launch-{menu_name}-close", "--press", menu_name)
+        offered = sorted({n for n in seen if n in FORBIDDEN})
+        if offered:
+            fail(f"the panel offers {offered}")
+        subprocess.run(["xdotool", "mousemove", "--window", wid, "640", "400", "click", "1"], env=env, check=True)
+        time.sleep(1)
+        for combo in LAUNCH_KEYS:
+            keys(combo)
+            doc = state()
+            if doc.get("overview_open"):
+                fail(f"{combo} opened the overview")
+        time.sleep(2)
+        after = descendants()
+        started = sorted(set(after) - set(baseline))
+        if started:
+            fail(f"processes started: {started}")
+        windows_after = sorted(w["id"] for w in state().get("windows", []))
+        if windows_after != windows_before:
+            fail(f"windows changed from {windows_before} to {windows_after}")
+        layers = [l.get("namespace") for l in state().get("layers", [])]
+        if layers != [PANEL_NAMESPACE]:
+            fail(f"layer surfaces mapped: {layers}")
+        shutil.copy(state_path, out / "final-state.json")
+        record(gate, True, f"with the Accessibility, Keyboard and System menus opened and {', '.join(LAUNCH_KEYS)} "
+                           f"pressed, no process started (still {[n for _, n in after]}), no window or layer mapped "
+                           "and the overview stayed closed; the panel offers none of "
+                           f"{', '.join(FORBIDDEN)} and no text entry")
+    except GateFailure as error:
+        record(error.gate, False, str(error))
+        return 1
+    except subprocess.CalledProcessError as error:
+        record(gate, False, str(error))
         return 1
     finally:
         for process in reversed(processes):

@@ -237,7 +237,9 @@ OWNED = [
     # these proofs on its frozen minimize build, against the distilled
     # capture.
     ("scripts/tuna-minimize-ci-proof", ["gtk-shell"]),
-    ("scripts/tuna-initial-setup-proof", ["gtk-shell"]),
+    # G-INITIAL-SETUP (#1430, #1442): the default run in gtk-shell, its
+    # G-INITIAL-SETUP-ORCA (--orca-only) on orca-speech's Orca 50.
+    ("scripts/tuna-initial-setup-proof", ["gtk-shell", "orca-speech"]),
     ("scripts/tuna-minimize-proof", ["gtk-shell"]),
     ("scripts/tuna-motion-pairing-proof", ["gtk-shell"]),
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),
@@ -247,6 +249,10 @@ OWNED = [
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
+    # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
+    # S-CURSOR-GNOME51 (#1523).
+    ("tests/gnome-reference/cursor/*", ["gtk-shell"]),
+    ("tests/gnome-reference/cursor.js", ["gtk-shell"]),
     ("scripts/tuna-walkthrough", ["gtk-shell"]),
     # Example clients only a lane's proof runs (the check job builds every
     # example): G-SUBSURFACE-STACKING's client.

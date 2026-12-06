@@ -121,6 +121,17 @@ pub struct DrmOutput {
     pub(crate) scanout_lock: crate::sleep::Scanout,
     /// A frame is queued and its page flip has not completed yet.
     pub pending: bool,
+    /// When the frame now in flight (or last flipped) started rendering.
+    pub render_started: Option<std::time::Instant>,
+    /// When its last page flip completed.
+    flipped_at: Option<std::time::Instant>,
+    /// Its flips complete without waiting for a vblank.
+    flips_at_once: bool,
+    pacing_logged: bool,
+    /// The next frame may not start before this: the refresh-rate cap
+    /// for a device that flips at once
+    /// ([`crate::frame_timing::pace_early_flip`], #1542).
+    pub paced_until: Option<std::time::Instant>,
     pub(crate) last_frame: Option<crate::native_repaint::FrameSignature>,
     pub(crate) damage_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
     wake_trace: bool,
@@ -525,6 +536,11 @@ fn discover_output(
         awaiting_configuration_commit: false,
         mode_reverted: false,
         pending: false,
+        render_started: None,
+        flipped_at: None,
+        flips_at_once: false,
+        pacing_logged: false,
+        paced_until: None,
         scanout_lock: Default::default(),
         last_frame: None,
         damage_tracker: None,
@@ -1398,6 +1414,16 @@ impl DrmBackend {
         reverted
     }
 
+    /// The earliest refresh-rate cap on an enabled output, if any
+    /// ([`DrmOutput::paced_until`]).
+    pub fn paced_until(&self) -> Option<std::time::Instant> {
+        self.outputs
+            .iter()
+            .filter(|out| out.enabled)
+            .filter_map(|out| out.paced_until)
+            .min()
+    }
+
     pub fn configuration_pending(&self) -> bool {
         self.outputs
             .iter()
@@ -1945,6 +1971,21 @@ impl DrmBackend {
                     }
                 };
                 out.pending = false;
+                let flipped = std::time::Instant::now();
+                (out.flips_at_once, out.paced_until) = crate::frame_timing::pace_early_flip(
+                    out.flipped_at.replace(flipped),
+                    flipped,
+                    out.render_started,
+                    crate::frame_timing::refresh_of(&out.output),
+                    out.flips_at_once,
+                );
+                if out.flips_at_once && out.paced_until.is_some() && !out.pacing_logged {
+                    out.pacing_logged = true;
+                    eprintln!(
+                        "tuna-compositor: drm: {} flips without waiting for vblank; frames capped at the refresh rate",
+                        out.name
+                    );
+                }
                 out.scanout_lock.flipped();
                 let (time, sequence) = match metadata.as_ref() {
                     Some(meta) => (

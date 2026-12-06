@@ -53,6 +53,22 @@ wait. This is Mutter's frame clock going idle after a presentation that
 leaves nothing to draw: a client committing ten times a second costs ten
 ticks, not twenty (#503).
 
+## Devices that flip at once
+
+One frame is in flight per output, and the next frame renders when its page
+flip completes. On a real display (and vkms) that completion waits for the next
+vblank, so the loop runs at the display rate. A virtual GPU with nothing
+scanning out completes the flip as soon as it is submitted (virtio-gpu sends
+the event from its atomic flush), so that rule alone would render as fast as
+the CPU allows through every animation. A flip that completes less than three
+quarters of a refresh after the previous one marks the output as such a device
+for the rest of the session. Its next frame then starts no sooner than one
+refresh after the previous one started (`frame_timing::pace_early_flip`,
+`DrmOutput::paced_until`, #1542), which caps it at the refresh rate as Mutter's
+frame clock does. The loop wakes for that deadline. vblank-paced devices never
+meet the condition, so their pacing is unchanged; the compositor logs
+`flips without waiting for vblank` once when the cap is applied.
+
 ## Event sources
 
 | Producer | Source |
