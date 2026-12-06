@@ -406,7 +406,7 @@ it; the locale must be generated, or the slice fails.
 `scripts/tuna-gtk-shell-proof --search-leak-only --artifacts DIR` runs
 G-SEARCH-LEAK (#1084): after five warm-up searches, 50 overview searches
 with results (`TUNA_SEARCH_LEAK_SEARCHES` sets the count), each typed with
-real keys and closed with Escape, must leave the shell's
+real keys, cleared with Escape and closed with a second Escape, must leave the shell's
 `memfd:gdk-wayland` mappings and the shell's and compositor's open
 descriptors exactly where they were. `scripts/lib/tuna-resource-sample.py`
 reads them from `/proc` and leaves `search-leak-{before,after}.json` in the
@@ -414,6 +414,21 @@ artifacts. The compositor side is `cargo test -p tuna-compositor --test
 buffer_release`: an uploaded `wl_shm` buffer comes back with
 `wl_buffer.release` at once, as Mutter's do, and its pool closes once the
 client destroys it and the surface moves on to another buffer.
+
+`scripts/tuna-gtk-shell-proof --search-keynav-only --artifacts DIR` runs
+G-SEARCH-KEYNAV (#1516), GNOME 51's search keyboard navigation with real
+keys: "report" lists three apps and the stub provider's document. While
+typing, the entry keeps the keys and the first result alone has the
+accessible SELECTED state and a highlight in the screenshot. Right moves
+the focus, and the one highlight, to the next tile, and Right again to the
+third; past the row's end the focus stays. Left goes back, Down reaches
+the provider's section and Up returns to the row. Typing returns to the
+entry with the first result selected again. A hovered tile leaves no
+highlight once the pointer goes. Enter on the focused third tile launches
+it and closes the overview. Escape clears the search with the overview
+still open, and a second Escape closes it. The steps and pixel samples are
+in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
+`navigate_focus`, unit-tested in `crates/shell-gtk/src/search_nav.rs`.
 
 `scripts/tuna-gtk-shell-proof --subsurface-only --artifacts DIR` runs
 G-SUBSURFACE-STACKING: `tuna-subsurface-client` (a compositor example)

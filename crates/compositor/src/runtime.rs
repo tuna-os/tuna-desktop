@@ -2857,14 +2857,19 @@ impl Runtime {
             }
             // An open menu (an xdg popup holding the grab) takes Escape
             // first, as GNOME's menus do: it closes the menu and the
-            // overview stays.
+            // overview stays. So does a running search: the shell's
+            // search takes it and clears (searchController.js `reset`),
+            // and the next Escape closes the overview (#1516).
             if let ManagerInput::Key {
                 keycode: ESCAPE_KEYCODE,
                 pressed: true,
                 ..
             } = input
             {
-                if self.control.overview_open() && !self.state.popup_grab_active() {
+                if self.control.overview_open()
+                    && !self.state.popup_grab_active()
+                    && !self.overview_search
+                {
                     self.control.set_overview(false);
                     return;
                 }

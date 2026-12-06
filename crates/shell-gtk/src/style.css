@@ -778,8 +778,10 @@ popover.dash-label-popover > contents {
 
 /* GNOME 51's app results (.grid-search-results): no card, 145px tiles
    (.grid-search-result: 12px padding, 24px corners, a 96px icon) 30px
-   apart, 21px under the entry; the first, Enter's target, is
-   highlighted (st-lighten(#222226, 8%)). */
+   apart, 21px under the entry. The default result, Enter's target, is
+   :selected (st-lighten(#222226, 8%)) while the entry holds the keys;
+   once the arrows move the focus into the results the focused tile is
+   the one highlighted, as the grid's (.overview-tile:focus) (#1516). */
 .overview-results {
   background: none;
   padding: 0;
@@ -803,6 +805,14 @@ popover.dash-label-popover > contents {
 
 .tuna-overview-search .overview-results .overview-app.selected {
   background-color: #35353b;
+}
+
+/* :focus, not :focus-visible, which GTK drops 3 s after the last key:
+   St's :focus stays while the result holds the keys. */
+.tuna-overview-search .overview-results .overview-app:focus {
+  background-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
+  outline: none;
 }
 
 .overview-app {
@@ -1013,8 +1023,17 @@ window.tuna-banners {
   min-width: 420px;
 }
 
-.provider-result:hover {
+.provider-result:hover,
+.provider-result.selected {
   background-color: alpha(#ffffff, 0.1);
+}
+
+/* A focused list result or provider icon: the focus ring (#1516). */
+.tuna-overview-search .overview-providers .provider-result:focus,
+.tuna-overview-search .overview-providers .provider-app:focus {
+  background-color: alpha(#ffffff, 0.1);
+  box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
+  outline: none;
 }
 
 .provider-result-name {

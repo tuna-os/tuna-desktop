@@ -41,6 +41,11 @@
 #   --search-leak-only runs panel readiness, G-SEARCH-LEAK (50 searches with
 #   results leave shm mappings and descriptors where they were, #1084) and
 #   G-SHELL-STABLE only.
+#   --search-keynav-only runs panel readiness, G-SEARCH-KEYNAV (GNOME 51's
+#   search keyboard navigation: the first result alone selected while
+#   typing, the arrows moving the focus and its one highlight through the
+#   results, Enter launching the focused result, Escape clearing then
+#   closing, #1516) and G-SHELL-STABLE only.
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
@@ -685,6 +690,7 @@ X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
 WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
+SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
 DND_OVERVIEW_ONLY=0
@@ -740,6 +746,7 @@ while [ $# -gt 0 ]; do
         --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1263,6 +1270,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-resize-border-proof.sh"
 . "$ROOT/scripts/lib/tuna-datemenu-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
+. "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
@@ -1718,6 +1726,7 @@ PERMISSIONS_PID=$!
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/permission-store.log" && break; sleep 0.2; done
 grep -q ready "$ARTIFACTS/permission-store.log" || fail G-SHORTCUT-CONSENT "private PermissionStore did not own its bus name"
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs.log" 2>/dev/null && break; sleep 0.5; done
+if [ "$SEARCH_KEYNAV_ONLY" = 1 ]; then search_keynav_setup; fi
 "$PY" "$ROOT/scripts/lib/tuna-search-provider-stub.py" "$SEARCH_MARKER" >"$ARTIFACTS/provider.log" 2>&1 &
 PROVIDER_PID=$!
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/provider.log" 2>/dev/null && break; sleep 0.5; done
@@ -2889,6 +2898,16 @@ if [ "$SEARCH_LEAK_ONLY" = 1 ]; then
     # Let the startup cover settle before the first overview.
     sleep 3
     search_leak_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$SEARCH_KEYNAV_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "search keynav desktop ready" ||
+        fail G-SEARCH-KEYNAV "desktop never became ready"
+    # Let the startup cover settle before the first overview.
+    sleep 3
+    search_keynav_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -4333,8 +4352,12 @@ sleep 1
 showing "$ARTIFACTS/a11y-late-app.json" "Tuna Late Arrival" ||
     fail G-APP-INSTALLED "an app installed mid-session did not show in search"
 pass G-APP-INSTALLED "an app installed mid-session shows in search"
+# GNOME's Escape clears a running search; the next closes (#1516).
 xdotool key Escape
-cstate '.overview_open | not' "closed" || { xdotool key Escape; cstate '.overview_open | not' "closed" || fail G-APP-INSTALLED "overview stayed open"; }
+cstate '(.overview_open | not) or (.overview_search | not)' "search cleared" 5 ||
+    fail G-APP-INSTALLED "Escape neither cleared the search nor closed the overview"
+jq -e '.overview_open | not' "$CSTATE" >/dev/null 2>&1 || xdotool key Escape
+cstate '.overview_open | not' "closed" || fail G-APP-INSTALLED "overview stayed open"
 
 # A long folder label must not enlarge homogeneous grid cells or push
 # the pager outside the compositor's viewport. Keep the original folders
