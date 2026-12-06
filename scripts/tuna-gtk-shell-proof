@@ -44,6 +44,11 @@
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
+#   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
+#   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
+#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
+#   GtkNotificationDaemon, through GLib and the installed Notification
+#   portal from a sandboxed app, #1531) and G-SHELL-STABLE only.
 #   --window-attention-only runs panel readiness, G-WINDOW-ATTENTION (a GTK
 #   window presenting itself without focus demands attention and gets
 #   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
@@ -687,6 +692,7 @@ WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
@@ -742,6 +748,7 @@ while [ $# -gt 0 ]; do
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1265,6 +1272,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
+. "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
@@ -2909,6 +2917,16 @@ if [ "$WINDOW_LEAK_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     window_leak_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$GTK_NOTIFICATIONS_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "gtk notifications desktop ready" ||
+        fail G-GTK-NOTIFY-OWNER "desktop never became ready"
+    # Let the startup cover settle before the first banner.
+    sleep 3
+    gtk_notifications_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

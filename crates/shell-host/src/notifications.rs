@@ -102,6 +102,41 @@ pub struct NotificationAction {
     pub label: String,
 }
 
+/// Where a notification filed through `org.gtk.Notifications` came
+/// from (notificationDaemon.js `GtkNotificationDaemonNotification`):
+/// the app and the app's own notification id, and what its default
+/// action and buttons do. GNOME keeps the serialized notification
+/// (`serialize()`, saved with the shell's persistent state); Tuna keeps
+/// this, which is what activation needs, in its queue file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GtkOrigin {
+    /// The sending app's id (`<app_id>.desktop` names it).
+    pub app_id: String,
+    /// The app's id for the notification (`AddNotification`'s `id`).
+    pub id: String,
+    /// `default-action`, when the notification names one.
+    pub default_action: Option<String>,
+    /// `default-action-target`, D-Bus encoded as a variant.
+    pub default_target: Option<Vec<u8>>,
+    /// The buttons' actions, in order: button `n` is action key
+    /// [`gtk_button_key`]`(n)`.
+    pub buttons: Vec<GtkButton>,
+}
+
+/// One `buttons` entry's action (its label is the action's label).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GtkButton {
+    /// The detailed action name (`app.reply`).
+    pub action: String,
+    /// Its `target`, D-Bus encoded as a variant.
+    pub target: Option<Vec<u8>>,
+}
+
+/// The action key of a GTK notification's button `n`.
+pub fn gtk_button_key(n: usize) -> String {
+    format!("button-{n}")
+}
+
 /// One stored notification. `Debug` is redacted: ids and counts only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notification {
@@ -148,6 +183,13 @@ pub struct Notification {
     /// the shell's own callbacks. Not kept across restarts, since those
     /// callbacks are not either.
     shell_owned: bool,
+    /// The notification's own icon (GNOME's `Notification.gicon`, drawn
+    /// as the message's icon beside its text): an icon name, path or
+    /// file URI; empty for none. Only `org.gtk.Notifications` sets it.
+    image: String,
+    /// Filed through `org.gtk.Notifications`: its actions activate the
+    /// app, not `ActionInvoked` on the freedesktop interface.
+    gtk: Option<GtkOrigin>,
 }
 
 impl Notification {
@@ -223,6 +265,16 @@ impl Notification {
     /// Whether it is system-scoped (`x-gnome-privacy-scope` `system`).
     pub fn system_scope(&self) -> bool {
         self.system_scope
+    }
+
+    /// The notification's own icon (empty for none).
+    pub fn image(&self) -> &str {
+        &self.image
+    }
+
+    /// Where an `org.gtk.Notifications` notification came from.
+    pub fn gtk(&self) -> Option<&GtkOrigin> {
+        self.gtk.as_ref()
     }
 }
 
@@ -387,6 +439,72 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
             .and_then(serde_json::Value::as_str)
             == Some("system"),
         shell_owned: false,
+        image: text("image"),
+        gtk: item.get("gtk").and_then(decode_gtk),
+    })
+}
+
+/// Hex of `bytes` (queue-file encoding of an action target).
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+fn encode_gtk(origin: &GtkOrigin) -> serde_json::Value {
+    let target = |t: &Option<Vec<u8>>| t.as_deref().map(to_hex);
+    serde_json::json!({
+        "app_id": origin.app_id,
+        "id": origin.id,
+        "default_action": origin.default_action,
+        "default_target": target(&origin.default_target),
+        "buttons": origin.buttons.iter().map(|b| serde_json::json!({
+            "action": b.action,
+            "target": target(&b.target),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// A queue file's GTK origin; `None` drops a malformed one, and with
+/// it the app's routing (the notification then acts as a plain one).
+fn decode_gtk(item: &serde_json::Value) -> Option<GtkOrigin> {
+    let target = |v: Option<&serde_json::Value>| -> Option<Option<Vec<u8>>> {
+        match v {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(v) => Some(Some(from_hex(v.as_str()?)?)),
+        }
+    };
+    let buttons = item
+        .get("buttons")
+        .and_then(serde_json::Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    Some(GtkButton {
+                        action: row.get("action")?.as_str()?.to_owned(),
+                        target: target(row.get("target"))?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or(Some(Vec::new()))?;
+    Some(GtkOrigin {
+        app_id: item.get("app_id")?.as_str()?.to_owned(),
+        id: item.get("id")?.as_str()?.to_owned(),
+        default_action: item
+            .get("default_action")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        default_target: target(item.get("default_target"))?,
+        buttons,
     })
 }
 
@@ -428,6 +546,10 @@ pub struct Incoming {
     pub sound: Sound,
     /// `x-gnome-privacy-scope` is `system`.
     pub system_scope: bool,
+    /// The notification's own icon (`org.gtk.Notifications` only).
+    pub image: String,
+    /// Filed through `org.gtk.Notifications`.
+    pub gtk: Option<GtkOrigin>,
 }
 
 /// The policy store behind a center (none: everything generic with the
@@ -594,6 +716,8 @@ impl NotificationCenter {
                 "consumed": n.consumed.iter().collect::<Vec<_>>(),
                 "privacy_scope": if n.system_scope { "system" } else { "user" },
                 "hidden": hidden,
+                "image": n.image,
+                "gtk": n.gtk.as_ref().map(encode_gtk),
             })
         };
         let items: Vec<serde_json::Value> = self
@@ -738,6 +862,8 @@ impl NotificationCenter {
             desktop_entry: desktop_entry.to_owned(),
             sound: Sound::default(),
             system_scope: false,
+            image: String::new(),
+            gtk: None,
         });
         if let Some(entry) = self
             .history
@@ -809,6 +935,8 @@ impl NotificationCenter {
                 entry.consumed.clear();
                 entry.sound = Sound::default();
                 entry.system_scope = false;
+                entry.image = String::new();
+                entry.gtk = None;
                 self.replacements += 1;
                 return replaces;
             }
@@ -846,6 +974,8 @@ impl NotificationCenter {
             sound: Sound::default(),
             system_scope: false,
             shell_owned: false,
+            image: String::new(),
+            gtk: None,
         };
         if hidden {
             self.hidden.push_back(entry);
@@ -922,6 +1052,7 @@ impl NotificationCenter {
             &mut n.desktop_entry,
             &mut n.sound.name,
             &mut n.sound.file,
+            &mut n.image,
         ] {
             bound_name(name);
         }
@@ -983,6 +1114,8 @@ impl NotificationCenter {
             entry.expanded = delivery.is_some_and(|d| d.expanded);
             entry.sound = n.sound;
             entry.system_scope = n.system_scope;
+            entry.image = n.image;
+            entry.gtk = n.gtk;
         }
         if delivery.is_some_and(|d| d.banner) {
             self.push_banner(id, n.urgency);
@@ -1124,6 +1257,20 @@ impl NotificationCenter {
         self.banners.retain(|b| *b != id);
         self.persist();
         Ok(())
+    }
+
+    /// The notification an app filed through `org.gtk.Notifications`
+    /// under its own `id`, shown or hidden by its app's policy.
+    pub fn gtk_notification(&self, app_id: &str, id: &str) -> Option<u64> {
+        self.history
+            .iter()
+            .chain(&self.hidden)
+            .find(|n| {
+                n.gtk
+                    .as_ref()
+                    .is_some_and(|g| g.app_id == app_id && g.id == id)
+            })
+            .map(|n| n.id)
     }
 
     /// Forget one notification entirely (its close button in the list,
@@ -1702,6 +1849,53 @@ mod tests {
         ] {
             assert!(!rendered.contains(secret), "leaked {secret}: {rendered}");
         }
+    }
+
+    #[test]
+    fn gtk_notifications_keep_their_routing_and_icon_across_a_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_FILE);
+        let mut c = NotificationCenter::load(&path);
+        let origin = GtkOrigin {
+            app_id: "org.example.Notes".into(),
+            id: "n1".into(),
+            default_action: Some("app.open".into()),
+            default_target: Some(vec![1, b'u', 0, 0, 42, 0, 0, 0]),
+            buttons: vec![
+                GtkButton {
+                    action: "app.reply".into(),
+                    target: None,
+                },
+                GtkButton {
+                    action: "snooze".into(),
+                    target: Some(vec![1, b's', 0, 0, 1, 0, 0, 0, b'x', 0]),
+                },
+            ],
+        };
+        let id = c.deliver(Incoming {
+            app: "Notes".into(),
+            title: "New".into(),
+            actions: vec![action("default"), action(&gtk_button_key(0))],
+            desktop_entry: "org.example.Notes".into(),
+            image: "mail-unread-symbolic".into(),
+            gtk: Some(origin.clone()),
+            ..Incoming::default()
+        });
+        assert_eq!(c.gtk_notification("org.example.Notes", "n1"), Some(id));
+        assert_eq!(c.gtk_notification("org.example.Notes", "n2"), None);
+        let back = NotificationCenter::load(&path);
+        let n = back.history().iter().find(|n| n.id == id).expect("kept");
+        assert_eq!(n.gtk(), Some(&origin));
+        assert_eq!(n.image(), "mail-unread-symbolic");
+        assert_eq!(back.gtk_notification("org.example.Notes", "n1"), Some(id));
+        // A freedesktop update of it is a plain notification again.
+        let mut c = back;
+        c.deliver(Incoming {
+            app: "Notes".into(),
+            replaces_id: Some(id),
+            ..Incoming::default()
+        });
+        assert_eq!(c.gtk_notification("org.example.Notes", "n1"), None);
     }
 
     #[test]
