@@ -71,6 +71,8 @@ class WorkflowSync(unittest.TestCase):
         for name, job in self.callers.items():
             with self.subTest(job=name):
                 self.assertEqual(job["needs"], "select-lanes")
+                # zizmor wants the self-repository syntax, as for ci-tool.
+                self.assertTrue(job["uses"].startswith("$/.github/workflows/"), job["uses"])
                 self.assertEqual(
                     job["if"],
                     "${{ github.event_name == 'pull_request' && "
@@ -86,7 +88,7 @@ class WorkflowSync(unittest.TestCase):
 
     def test_called_workflows_take_no_pull_request_trigger_of_their_own(self):
         for name, job in self.callers.items():
-            path = job["uses"].removeprefix("./.github/workflows/")
+            path = job["uses"].removeprefix("$/.github/workflows/")
             with self.subTest(workflow=path):
                 on = triggers(load(path))
                 self.assertIn("workflow_call", on)
@@ -97,7 +99,7 @@ class WorkflowSync(unittest.TestCase):
         # Called from ci.yml, github.workflow is "ci": a group built on it
         # collides with ci.yml's own group and the other called workflows.
         for name, job in self.callers.items():
-            path = job["uses"].removeprefix("./.github/workflows/")
+            path = job["uses"].removeprefix("$/.github/workflows/")
             with self.subTest(workflow=path):
                 group = str((load(path).get("concurrency") or {}).get("group", ""))
                 self.assertNotIn("github.workflow", group)
@@ -105,7 +107,7 @@ class WorkflowSync(unittest.TestCase):
     def test_callers_grant_every_permission_their_jobs_declare(self):
         rank = {"none": 0, "read": 1, "write": 2}
         for name, job in self.callers.items():
-            path = job["uses"].removeprefix("./.github/workflows/")
+            path = job["uses"].removeprefix("$/.github/workflows/")
             workflow = load(path)
             granted = job.get("permissions", {})
             declared = [workflow.get("permissions") or {}]

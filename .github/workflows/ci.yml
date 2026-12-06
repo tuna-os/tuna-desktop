@@ -3266,28 +3266,28 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/actions-security.yml
+    uses: $/.github/workflows/actions-security.yml
 
   ratchet:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/ratchet.yml
+    uses: $/.github/workflows/ratchet.yml
 
   coverage:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/measured-coverage.yml
+    uses: $/.github/workflows/measured-coverage.yml
 
   visual-capture:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/visual-capture.yml
+    uses: $/.github/workflows/visual-capture.yml
 
   site:
     needs: select-lanes
@@ -3297,7 +3297,7 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: ./.github/workflows/pages.yml
+    uses: $/.github/workflows/pages.yml
 
   vm-release:
     needs: select-lanes
@@ -3306,7 +3306,7 @@ jobs:
       actions: read
       contents: write
       id-token: write
-    uses: ./.github/workflows/vm-release.yml
+    uses: $/.github/workflows/vm-release.yml
 
   perf-baseline:
     needs: select-lanes
@@ -3314,28 +3314,28 @@ jobs:
     permissions:
       actions: read
       contents: read
-    uses: ./.github/workflows/performance-baseline.yml
+    uses: $/.github/workflows/performance-baseline.yml
 
   stress:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'stress') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/stress.yml
+    uses: $/.github/workflows/stress.yml
 
   fuzz:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'fuzz') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/fuzz.yml
+    uses: $/.github/workflows/fuzz.yml
 
   corral-tools:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'corral-tools') }}
     permissions:
       contents: read
-    uses: ./.github/workflows/corral-visual-tools.yml
+    uses: $/.github/workflows/corral-visual-tools.yml
 
   ci-gate:
     timeout-minutes: 10
