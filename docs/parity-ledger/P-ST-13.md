@@ -1,0 +1,3 @@
+| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |
+|---|---|---|---|---|---|
+| P-ST-13 | Camera-in-use privacy indicator in the top bar | partial | cargo:audio_state::tests::camera_in_use_needs_a_running_stream_linked_to_a_camera | Implemented for #1186 (`audio_state.rs` `Snapshot::camera_in_use`, panel icon in `main.rs`/`services.rs`) following gnome-shell `status/camera.js` (`Shell.CameraMonitor`). Shown while a running `Stream/Input/Video` is linked to a v4l2/libcamera node in the pw-dump graph the shell already follows; screen-share feeds do not count. Unit-tested only: no nested or VM gate drives a fake camera stream yet, and it was not run against real hardware. | — |
