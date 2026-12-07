@@ -483,13 +483,17 @@ fn specs() -> Vec<Spec> {
         },
         // windowManager.js `setCustomKeybindingHandler('switch-monitor',
         // NORMAL | OVERVIEW)`; mutter's gschema binds Super+P and the
-        // laptop's display key.
+        // laptop's display key. POPUP joins them here: the popup holds
+        // the keyboard exclusively, which puts the compositor in popup
+        // mode, and a binding that stops matching there can never be
+        // pressed again to step the popup (switch-input-source carries
+        // ALL for the same reason).
         Spec {
             schema: Schema::Mutter,
             key: "switch-monitor".into(),
             action: Action::SwitchMonitor,
             defaults: vec!["<Super>p", "XF86Display"],
-            modes: NORMAL_OVERVIEW,
+            modes: NORMAL_OVERVIEW | MODE_POPUP,
         },
         wm("begin-move", Action::BeginMove, vec!["<Alt>F7"]),
         wm("panel-run-dialog", Action::RunDialog, vec!["<Alt>F2"]),
@@ -1018,6 +1022,18 @@ mod tests {
             brightness.modes & MODE_LOCK_SCREEN,
             0,
             "brightness keys work locked"
+        );
+        // The switch-monitor popup holds the keyboard exclusively, which
+        // puts the compositor in popup mode: the binding must keep
+        // matching there or a second press can never step the popup.
+        let switch_monitor = all
+            .iter()
+            .find(|b| b.action == Action::SwitchMonitor)
+            .unwrap();
+        assert_eq!(
+            switch_monitor.modes,
+            MODE_NORMAL | MODE_OVERVIEW | MODE_POPUP,
+            "switch-monitor fires in normal, overview and popup modes"
         );
         // Every default parses into a grabbable key.
         for b in &all {
