@@ -2,14 +2,14 @@
 # ci-install-gtk4-layer-shell — build and install gtk4-layer-shell from
 # source on distros that do not package it (Ubuntu 24.04). ADR 0006.
 set -eu
-REVISION='4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389'
+REVISION='948622589fbfc8cb6bf1f436ba06592d5802e255'
 if [ -z "${TUNA_GTK_DESTDIR:-}" ] && pkg-config --exists gtk4-layer-shell-0 2>/dev/null; then
     echo "gtk4-layer-shell already present: $(pkg-config --modversion gtk4-layer-shell-0)"
     exit 0
 fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT INT TERM
-git clone --quiet --depth 1 --branch v1.1.1 https://github.com/wmww/gtk4-layer-shell "$work/src"
+git clone --quiet --depth 1 --branch v1.2.0 https://github.com/wmww/gtk4-layer-shell "$work/src"
 actual="$(git -C "$work/src" rev-parse HEAD)"
 if [ "$actual" != "$REVISION" ]; then
     echo "gtk4-layer-shell source revision mismatch: expected $REVISION, got $actual" >&2

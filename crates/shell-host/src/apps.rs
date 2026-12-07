@@ -51,6 +51,9 @@ pub struct AppEntry {
     pub categories: Vec<String>,
     /// What the desktop file says about opening another window.
     pub new_window: NewWindow,
+    /// `Terminal=true`: the `Exec` line (and its actions) runs inside a
+    /// terminal emulator, as GLib's `prepend_terminal_to_vector` does.
+    pub terminal: bool,
 }
 
 /// What gnome-shell 51's `shell_app_can_open_new_window` and
@@ -167,6 +170,8 @@ pub struct DesktopAction {
     pub name: String,
     /// The action's `Exec`, field codes dropped.
     pub argv: Vec<OsString>,
+    /// The entry's `Terminal=true`; GLib wraps actions like the entry.
+    pub terminal: bool,
 }
 
 /// What the app menu reads from an app's desktop file beyond its entry.
@@ -196,6 +201,7 @@ fn desktop_menu_from_file(path: &std::path::Path) -> DesktopMenu {
     let Ok(entry) = CrateEntry::from_path(path, Some(&locales)) else {
         return DesktopMenu::default();
     };
+    let terminal = entry.terminal();
     let actions = entry
         .actions()
         .unwrap_or_default()
@@ -209,6 +215,7 @@ fn desktop_menu_from_file(path: &std::path::Path) -> DesktopMenu {
                 id: id.to_owned(),
                 name,
                 argv,
+                terminal,
             })
         })
         .collect();
@@ -375,6 +382,7 @@ fn from_crate_entry_for_launch(entry: &CrateEntry, allow_no_display: bool) -> Op
         argv,
         icon: entry.icon().map(str::to_owned),
         new_window: new_window_hints(entry),
+        terminal: entry.terminal(),
     })
 }
 
@@ -539,7 +547,7 @@ pub fn application_launch_context() -> gio::AppLaunchContext {
 /// main loop reaps it when it exits ([`Launched::reap_on_exit`]); shell
 /// restarts (001 supervision) do not take launched apps down.
 pub fn launch(entry: &AppEntry) -> io::Result<u32> {
-    spawn(&entry.app_id, &entry.argv, &[]).map(Launched::reap_on_exit)
+    spawn(&entry.app_id, &entry.argv, entry.terminal, &[]).map(Launched::reap_on_exit)
 }
 
 /// [`launch`] with `environment` added to the child's, as GNOME's
@@ -549,12 +557,12 @@ pub fn launch_with_environment(
     entry: &AppEntry,
     environment: &[(String, String)],
 ) -> io::Result<u32> {
-    spawn(&entry.app_id, &entry.argv, environment).map(Launched::reap_on_exit)
+    spawn(&entry.app_id, &entry.argv, entry.terminal, environment).map(Launched::reap_on_exit)
 }
 
 /// Run a [`DesktopAction`] of `app_id` (`launch_action`).
 pub fn launch_action(app_id: &str, action: &DesktopAction) -> io::Result<u32> {
-    spawn(app_id, &action.argv, &[]).map(Launched::reap_on_exit)
+    spawn(app_id, &action.argv, action.terminal, &[]).map(Launched::reap_on_exit)
 }
 
 /// `shell_app_open_new_window` (gnome-shell 51 src/shell-app.c:574-623):
@@ -565,16 +573,75 @@ pub fn launch_action(app_id: &str, action: &DesktopAction) -> io::Result<u32> {
 /// the shell does not track.
 pub fn open_new_window(entry: &AppEntry) -> io::Result<u32> {
     match &entry.new_window.action_argv {
-        Some(argv) => spawn(&entry.app_id, argv, &[]).map(Launched::reap_on_exit),
+        Some(argv) => spawn(&entry.app_id, argv, entry.terminal, &[]).map(Launched::reap_on_exit),
         None => launch(entry),
     }
+}
+
+/// Terminal emulators GLib tries for `Terminal=true`, in its order
+/// (`prepend_terminal_to_vector`, gio/gdesktopappinfo.c), each with the
+/// argument that introduces the command.
+const TERMINALS: &[(&str, Option<&str>)] = &[
+    ("xdg-terminal-exec", None),
+    ("kgx", Some("-e")),
+    ("gnome-terminal", Some("--")),
+    ("mate-terminal", Some("-x")),
+    ("xfce4-terminal", Some("-x")),
+    ("tilix", Some("-e")),
+    ("konsole", Some("-e")),
+    ("nxterm", Some("-e")),
+    ("color-xterm", Some("-e")),
+    ("rxvt", Some("-e")),
+    ("dtterm", Some("-e")),
+    ("xterm", Some("-e")),
+];
+
+fn on_path(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_some_and(|path| {
+        std::env::split_paths(path)
+            .map(|dir| dir.join(program))
+            .any(|candidate| {
+                candidate
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+    })
+}
+
+/// `prepend_terminal_to_vector`: the first terminal of [`TERMINALS`] on
+/// `path` goes in front of `argv`. With none, the launch fails as GLib's
+/// does ("Unable to find terminal required for application").
+fn wrap_in_terminal(
+    argv: &[OsString],
+    path: Option<&std::ffi::OsStr>,
+) -> io::Result<Vec<OsString>> {
+    let Some((program, flag)) = TERMINALS.iter().find(|(program, _)| on_path(program, path)) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Unable to find terminal required for application",
+        ));
+    };
+    let mut wrapped = Vec::with_capacity(argv.len() + 2);
+    wrapped.push(OsString::from(*program));
+    wrapped.extend(flag.map(OsString::from));
+    wrapped.extend(argv.iter().cloned());
+    Ok(wrapped)
 }
 
 fn spawn(
     app_id: &str,
     argv: &[OsString],
+    terminal: bool,
     environment: &[(String, String)],
 ) -> io::Result<Launched> {
+    let wrapped;
+    let argv = if terminal {
+        wrapped = wrap_in_terminal(argv, std::env::var_os("PATH").as_deref())?;
+        &wrapped[..]
+    } else {
+        argv
+    };
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty Exec argv"))?;
@@ -646,7 +713,7 @@ impl LaunchTracker {
 
     /// Spawn `entry` and track it for feedback.
     pub fn launch(&mut self, entry: &AppEntry) -> io::Result<u32> {
-        let launched = spawn(&entry.app_id, &entry.argv, &[])?;
+        let launched = spawn(&entry.app_id, &entry.argv, entry.terminal, &[])?;
         let pid = launched.pid;
         let queue = self.launches.entry(entry.app_id.clone()).or_default();
         queue.push(launched);
@@ -945,6 +1012,72 @@ Type=Application
         assert!(exited, "/bin/true launch reports Exited(0)");
     }
 
+    fn fake_terminals(names: &[&str]) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in names {
+            let path = dir.path().join(name);
+            fs::write(&path, "#!/bin/sh\n").expect("write fake terminal");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        dir
+    }
+
+    #[test]
+    fn terminal_entries_are_wrapped_like_glib() {
+        let argv = vec![OsString::from("htop"), OsString::from("-d")];
+        let cases: [(&[&str], &[&str]); 4] = [
+            (&["xterm", "konsole"], &["konsole", "-e", "htop", "-d"]),
+            (&["gnome-terminal", "kgx"], &["kgx", "-e", "htop", "-d"]),
+            (
+                &["xterm", "xdg-terminal-exec", "kgx"],
+                &["xdg-terminal-exec", "htop", "-d"],
+            ),
+            (
+                &["xterm", "gnome-terminal"],
+                &["gnome-terminal", "--", "htop", "-d"],
+            ),
+        ];
+        for (installed, expected) in cases {
+            let dir = fake_terminals(installed);
+            let got = wrap_in_terminal(&argv, Some(dir.path().as_os_str())).expect("wrapped");
+            let expected: Vec<OsString> = expected.iter().map(OsString::from).collect();
+            assert_eq!(got, expected, "installed {installed:?}");
+        }
+    }
+
+    #[test]
+    fn terminal_entry_without_a_terminal_fails_the_launch() {
+        let dir = fake_terminals(&["not-a-terminal"]);
+        let err = wrap_in_terminal(&[OsString::from("htop")], Some(dir.path().as_os_str()))
+            .expect_err("no terminal on PATH");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("Unable to find terminal"));
+        let err = wrap_in_terminal(&[OsString::from("htop")], None).expect_err("no PATH");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn terminal_key_reaches_the_entry_and_its_actions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_entry(
+            dir.path(),
+            "htop.desktop",
+            "[Desktop Entry]\nName=Htop\nExec=htop\nTerminal=true\nType=Application\nActions=sort;\n\n[Desktop Action sort]\nName=Sort\nExec=htop -s CPU\n",
+        );
+        write_entry(
+            dir.path(),
+            "plain.desktop",
+            "[Desktop Entry]\nName=Plain\nExec=plain\nTerminal=false\nType=Application\n",
+        );
+        let apps = discover(&[dir.path().to_owned()]);
+        let by_id = |id: &str| apps.iter().find(|a| a.app_id == id).expect("entry");
+        assert!(by_id("htop").terminal);
+        assert!(!by_id("plain").terminal);
+        let menu = desktop_menu_from_file(&dir.path().join("htop.desktop"));
+        assert!(!menu.actions.is_empty() && menu.actions.iter().all(|a| a.terminal));
+    }
+
     #[test]
     fn launch_missing_binary_fails_closed() {
         let entry = AppEntry {
@@ -956,6 +1089,7 @@ Type=Application
             icon: None,
             categories: Vec::new(),
             new_window: Default::default(),
+            terminal: false,
         };
         let mut tracker = LaunchTracker::new();
         assert!(tracker.launch(&entry).is_err());

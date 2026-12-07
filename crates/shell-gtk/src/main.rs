@@ -117,6 +117,7 @@ mod ctrl_alt_tab;
 mod dash_motion;
 mod display_change;
 mod events;
+mod extensions;
 mod fd_watch;
 mod folder_dialog;
 mod folders;
@@ -145,6 +146,7 @@ mod magnifier_sync;
 mod media_keys;
 mod monitor_labels;
 mod motion;
+mod mount_handler;
 mod mount_operation;
 mod mpris;
 mod network_agent;
@@ -189,6 +191,7 @@ mod test_settings;
 mod thunderbolt;
 mod transient;
 mod tray;
+mod tray_switch;
 mod user_switch;
 mod wall_clock;
 mod weather;
@@ -1187,6 +1190,13 @@ impl QsGrid {
         self.relayout();
     }
 
+    /// Take a toggle (by its `outer` widget) and its menu out again
+    /// (an extension's toggle that went away).
+    fn remove(&self, outer: &gtk::Widget) {
+        self.items.borrow_mut().retain(|(w, _, _)| w != outer);
+        self.relayout();
+    }
+
     fn relayout(&self) {
         while let Some(child) = self.grid.first_child() {
             self.grid.remove(&child);
@@ -1239,6 +1249,7 @@ fn quick_settings_popover(
     power_ui: &Rc<power::PowerUi>,
     brightness_controller: &Rc<brightness_service::Controller>,
     icons: PanelIcons,
+    extension_host: &Rc<extensions::Host>,
 ) -> gtk::Popover {
     let popover = transient::MenuPopover::new_popover();
     popover.add_css_class("tuna-shell-popover");
@@ -1730,6 +1741,15 @@ fn quick_settings_popover(
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
     grid.add(&auto_rotate, None);
     grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
+    // Extension toggles follow the built-in ones, as GNOME's
+    // `addExternalIndicator` items do.
+    {
+        let (add, remove) = (grid.clone(), grid.clone());
+        extension_host.attach_quick_settings(extensions::QsHooks {
+            add: Rc::new(move |tile, menu| add.add(tile, menu)),
+            remove: Rc::new(move |outer| remove.remove(outer)),
+        });
+    }
     let (
         wifi_outer,
         wired_outer,
@@ -2484,6 +2504,8 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // Apps' mount prompts (gvfs) come to the shell's dialogs.
+    mount_handler::start(app.upcast_ref());
     // gsd-media-keys asks which device an ambiguous jack plug is.
     audio_selection::start(app.upcast_ref(), {
         let shell = shell.clone();
@@ -2578,6 +2600,24 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    // org.gtk.Notifications (notificationDaemon.js, #1531): a notification
+    // without a default action opens its app (`source.open()`, which is
+    // `Shell.App.activate()`), and every activation hides the overview and
+    // closes the calendar.
+    {
+        let (shell, popover) = (shell.clone(), cal_popover.downgrade());
+        notify.on_gtk_activated(Rc::new(move |app_id: &str, open_app: bool| {
+            if open_app {
+                if let Some(entry) = notify::desktop_app(app_id) {
+                    activate_app(&shell, &entry);
+                }
+            }
+            overview::OverviewActions::close_overview(&ShellActions(shell.clone()));
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        }));
+    }
     // GNOME 51's media players, one MediaMessage each (js/ui/mpris.js):
     // above the calendar's notifications (messageList.js
     // `MessageView._setupMpris`, #1037) and on the lock screen
@@ -2646,6 +2686,9 @@ fn build(app: &adw::Application) {
     if let Some(settings) = brightness_policy_settings {
         brightness_controller.settings(settings);
     }
+    // Out-of-process extensions (docs/extensions.md): their toggles go
+    // into the grid, their indicators left of the tray.
+    let extension_host = extensions::Host::new(notify.clone());
     let qs = quick_settings_popover(
         app,
         &shell,
@@ -2666,6 +2709,7 @@ fn build(app: &adw::Application) {
             battery_icon,
             battery_percentage,
         },
+        &extension_host,
     );
     let system = panel_menu_button(&indicators, "System", &qs);
 
@@ -2778,7 +2822,19 @@ fn build(app: &adw::Application) {
     // AppIndicator items sit right after the screen-recording indicator
     // (`addToStatusArea(id, icon, 1)` in the extension), ahead of GNOME's
     // screen-sharing indicator and the dwell-click chooser.
-    end.append(&tray_box);
+    end.append(&extension_host.panel());
+    // The tray shows only when turned on (org.tuna.shell.tray) or the
+    // user's own GNOME list enables AppIndicator; GNOME 51 has none. The
+    // watcher behind it runs either way.
+    let tray_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tray_slot.append(&tray_box);
+    tray_switch::bind(&tray_slot);
+    end.append(&tray_slot);
+    extension_host.start();
+    // The host lives for the session: its callbacks hold it weakly, so
+    // without this its settings watch and connections went with this
+    // function's frame.
+    std::mem::forget(extension_host.clone());
     end.append(&remote_access.sharing);
     end.append(&dwell_chooser.button);
     end.append(&input);

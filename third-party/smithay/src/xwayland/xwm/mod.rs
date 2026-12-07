@@ -378,6 +378,13 @@ pub trait XwmHandler {
     fn demands_attention_request(&mut self, xwm: XwmId, window: X11Surface, demands: bool) {
         let _ = (xwm, window, demands);
     }
+    /// Window asks to be activated: a `_NET_ACTIVE_WINDOW` client message
+    /// (EWMH). `source` is the source indication (0 unspecified/old
+    /// client, 1 application, 2 pager) and `time` the client's X server
+    /// timestamp (0 for none).
+    fn activate_request(&mut self, xwm: XwmId, window: X11Surface, source: u32, time: u32) {
+        let _ = (xwm, window, source, time);
+    }
     /// Window requests to be unminimized.
     fn unminimize_request(&mut self, xwm: XwmId, window: X11Surface) {
         let _ = (xwm, window);
@@ -2805,6 +2812,18 @@ where
                             8 => state.move_request(xwm_id, surface, data[3]),
                             _ => {} // ignore keyboard moves/resizes for now
                         }
+                    }
+                }
+                x if x == xwm.atoms._NET_ACTIVE_WINDOW => {
+                    if let Some(surface) = xwm
+                        .windows
+                        .iter()
+                        .find(|x| x.is_message_target(msg.window))
+                        .cloned()
+                    {
+                        drop(_guard);
+                        let data = msg.data.as_data32();
+                        state.activate_request(xwm_id, surface, data[0], data[1]);
                     }
                 }
                 x if x == xwm.atoms._NET_CLOSE_WINDOW => {

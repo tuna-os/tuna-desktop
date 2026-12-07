@@ -219,7 +219,31 @@ the same bounded data and a real process boundary.
 
 ## Evidence
 
-None yet; this ADR is a design proposal. Acceptance for the first
+The declarative half of Path 2 is implemented as Tuna extension API v1
+([extensions](../extensions.md#tuna-extensions-api-v1), `crates/extension`,
+`crates/shell-gtk/src/extensions/`). It differs from the proposal above
+in these ways:
+
+- The connection is a socket pair on the extension's standard input,
+  made by the shell when it launches the extension. There is no
+  `$XDG_RUNTIME_DIR/tuna-applet.sock` path, so there is no peer to
+  authenticate.
+- Frames carry JSON rather than postcard, limited to 64 KiB.
+- The restart budget is 3 restarts in 60 s, with backoff of 1, 2 and
+  4 s. The heartbeat is a ping every 5 s.
+- v1 adds Quick Settings toggles, notifications and tray-item
+  superseding as capabilities.
+
+Layer-shell applet slots, AT-SPI placement and OS sandboxing are not
+implemented. Evidence for v1:
+
+- capability-matrix and adversarial tests (`cargo test -p
+  tuna-extension`);
+- process-level crash, hang, flood and spoofing tests
+  (`crates/extension/tests/process.rs`);
+- the nested proof `G-EXTENSIONS`.
+
+Before v1 this section read: none yet; this ADR is a design proposal. Acceptance for the first
 implementation: protocol unit tests (framing, versioning, peer
 rejection), a fault harness for kill, hang, crash-loop and malformed
 frames in the style of ADR 0003's, and a nested proof with an AT-SPI

@@ -103,7 +103,7 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -131,6 +131,29 @@ package() {
     for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
         install -Dm0755 "$target/$bin" "$pkgdir/usr/bin/$bin"
     done
+    # The Extensions window (docs/extensions.md), built with tuna-shell-gtk.
+    install -Dm0755 "$target/tuna-extensions" "$pkgdir/usr/bin/tuna-extensions"
+    install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
+    # Extension ports (docs/extension-ports.md): one binary and manifest
+    # per port, and the upstream schemas they read in place, compiled
+    # into their own directory.
+    local port manifest schema
+    for port in "$target"/tuna-ext-*; do
+        [[ -x "$port" && -f "$port" ]] || continue
+        install -Dm0755 "$port" "$pkgdir/usr/libexec/tuna-extensions/${port##*/}"
+    done
+    for manifest in "$root"/share/tuna/extensions/*.toml; do
+        [[ -e "$manifest" ]] || continue
+        install -Dm0644 "$manifest" "$pkgdir/usr/share/tuna/extensions/${manifest##*/}"
+    done
+    for schema in "$root"/share/tuna/extensions/schemas/*.gschema.xml; do
+        [[ -e "$schema" ]] || continue
+        install -Dm0644 "$schema" "$pkgdir/usr/share/tuna/extensions/schemas/${schema##*/}"
+    done
+    if [[ -d "$pkgdir/usr/share/tuna/extensions/schemas" ]]; then
+        glib-compile-schemas --strict "$pkgdir/usr/share/tuna/extensions/schemas"
+    fi
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.

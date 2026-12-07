@@ -57,6 +57,55 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.tray" path="/org/tuna/shell/tray/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Show the AppIndicator tray</summary>
+      <description>
+        Show StatusNotifier (AppIndicator) items in the top bar, as the
+        AppIndicator extension does. Off by default: GNOME Shell 51 has no
+        tray. Enabling the AppIndicator extension in GNOME's own
+        enabled-extensions list also shows it. Apps can register items
+        either way; they appear as soon as the tray is shown.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.extensions" path="/org/tuna/shell/extensions/">
+    <key name="enabled-extensions" type="as">
+      <default>[]</default>
+      <summary>Enabled extensions</summary>
+      <description>
+        Ids of the Tuna extensions to run (manifests in tuna/extensions/
+        under the XDG data dirs; see docs/extensions.md). Enabling one
+        grants the capabilities its manifest declares.
+      </description>
+    </key>
+    <key name="disable-user-extensions" type="b">
+      <default>false</default>
+      <summary>Turn off user-installed extensions</summary>
+      <description>
+        Run no extension installed under the user's own data dir, whatever
+        enabled-extensions says. System extensions are unaffected.
+      </description>
+    </key>
+    <key name="revoked-capabilities" type="a{sas}">
+      <default>{}</default>
+      <summary>Revoked capabilities</summary>
+      <description>
+        Extension id to the capabilities taken back from it. A running
+        extension is restarted without them at once, and what it drew
+        with them disappears.
+      </description>
+    </key>
+    <key name="gnome-migrated" type="b">
+      <default>false</default>
+      <summary>GNOME extension list carried over</summary>
+      <description>
+        Set once the shell has read GNOME Shell's enabled-extensions and
+        enabled the Tuna extensions that replace them.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.search" path="/org/tuna/shell/search/">
     <key name="fuzzy-app-search" type="b">
       <default>false</default>

@@ -48,6 +48,32 @@ pub enum Input {
         dy: f64,
         wheel: bool,
     },
+    /// `NotifyTouchDown`/`Motion` in logical coordinates; `slot` is the
+    /// caller's own slot, namespaced per session by the runtime.
+    TouchDown {
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchMotion {
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    TouchUp {
+        slot: u32,
+    },
+}
+
+/// Largest slot a caller may name (the runtime packs it under a
+/// per-session prefix so it cannot collide with a physical contact).
+pub(crate) const MAX_TOUCH_SLOT: u32 = 0xffff;
+
+fn valid_slot(slot: u32) -> fdo::Result<u32> {
+    if slot > MAX_TOUCH_SLOT {
+        return Err(fdo::Error::InvalidArgs("touch slot out of range".into()));
+    }
+    Ok(slot)
 }
 
 pub(crate) struct RemoteDesktop {
@@ -103,12 +129,6 @@ impl RemoteSession {
         self.to_loop
             .send(ToLoop::RemoteClipboard(request))
             .map_err(|_| fdo::Error::Failed("compositor gone".into()))
-    }
-    fn unsupported(&self, header: &zbus::message::Header<'_>) -> fdo::Result<()> {
-        self.admitted(header, true)?;
-        Err(fdo::Error::NotSupported(
-            "this input capability is not advertised".into(),
-        ))
     }
     fn absolute(&self, stream_path: &str, x: f64, y: f64) -> fdo::Result<Input> {
         finite_pair(x, y)?;
@@ -435,30 +455,43 @@ impl RemoteSession {
     }
     async fn notify_touch_down(
         &self,
-        _stream: String,
-        _slot: u32,
-        _x: f64,
-        _y: f64,
+        stream: String,
+        slot: u32,
+        x: f64,
+        y: f64,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        self.unsupported(&header)
+        self.admitted(&header, true)?;
+        let slot = valid_slot(slot)?;
+        match self.absolute(&stream, x, y)? {
+            Input::Absolute { x, y } => self.send(Input::TouchDown { slot, x, y }),
+            _ => Err(fdo::Error::Failed("unexpected position".into())),
+        }
     }
     async fn notify_touch_motion(
         &self,
-        _stream: String,
-        _slot: u32,
-        _x: f64,
-        _y: f64,
+        stream: String,
+        slot: u32,
+        x: f64,
+        y: f64,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        self.unsupported(&header)
+        self.admitted(&header, true)?;
+        let slot = valid_slot(slot)?;
+        match self.absolute(&stream, x, y)? {
+            Input::Absolute { x, y } => self.send(Input::TouchMotion { slot, x, y }),
+            _ => Err(fdo::Error::Failed("unexpected position".into())),
+        }
     }
     async fn notify_touch_up(
         &self,
-        _slot: u32,
+        slot: u32,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        self.unsupported(&header)
+        self.admitted(&header, true)?;
+        self.send(Input::TouchUp {
+            slot: valid_slot(slot)?,
+        })
     }
     #[zbus(name = "ConnectToEIS")]
     async fn connect_to_eis(
@@ -618,6 +651,14 @@ impl RemoteSession {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn touch_slots_are_bounded() {
+        assert_eq!(valid_slot(0).unwrap(), 0);
+        assert_eq!(valid_slot(MAX_TOUCH_SLOT).unwrap(), MAX_TOUCH_SLOT);
+        assert!(valid_slot(MAX_TOUCH_SLOT + 1).is_err());
+        assert!(valid_slot(u32::MAX).is_err());
+    }
+
     use super::*;
     #[test]
     fn session_introspection_uses_gnome_eis_acronym() {

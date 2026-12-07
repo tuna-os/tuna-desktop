@@ -569,6 +569,9 @@ def tray(action, key):
     if action == "start":
         if log.exists():
             raise RuntimeError("tray stub already exists")
+        # The tray is off by default (GNOME 51 has none); turn it on as a
+        # user or image would.
+        call_user("gsettings", "set", "org.tuna.shell.tray", "enabled", "true")
         spawn_user(sys.executable, TRAY_STUB, str(marker), log=str(log))
         wait_for(lambda: "registered" in log.read_text(), 30,
                  "the StatusNotifierItem never registered with the shell's watcher")
