@@ -145,6 +145,9 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
+    # Touchpad gestures (P-IN-02) through real libinput: only
+    # D-TOUCHPAD-SWIPE's emulated clickpad on vkms drives them.
+    ("crates/compositor/src/touchpad_swipe.rs", ["drm-smoke"]),
     # The closed-lid configuration (a laptop panel switched off beside
     # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
@@ -158,6 +161,9 @@ CODE_OWNED = [
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
+    # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
+    # proven only in orca-speech.
+    ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -204,6 +210,15 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
+    # they drive.
+    ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-gtk-notify-*.py", ["gtk-shell"]),
+    # Sourced by it: G-INHIBIT-PORTAL (#1532) and its portal client.
+    ("scripts/lib/tuna-inhibit-portal-proof.sh", ["gtk-shell"]),
+    ("scripts/lib/tuna-inhibit-portal-client.py", ["gtk-shell"]),
+    # Sourced by it: G-OV-CLOSE (#1530), its only-mode slice.
+    ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -250,16 +265,23 @@ OWNED = [
     # these proofs on its frozen minimize build, against the distilled
     # capture.
     ("scripts/tuna-minimize-ci-proof", ["gtk-shell"]),
-    ("scripts/tuna-initial-setup-proof", ["gtk-shell"]),
+    # G-INITIAL-SETUP (#1430, #1442): the default run in gtk-shell, its
+    # G-INITIAL-SETUP-ORCA (--orca-only) on orca-speech's Orca 50.
+    ("scripts/tuna-initial-setup-proof", ["gtk-shell", "orca-speech"]),
     ("scripts/tuna-minimize-proof", ["gtk-shell"]),
     ("scripts/tuna-motion-pairing-proof", ["gtk-shell"]),
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),
     ("scripts/tuna-window-lifecycle-proof", ["gtk-shell"]),
     ("scripts/tuna-x11-icon-geometry-proof", ["gtk-shell"]),
+    ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
+    # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
+    # S-CURSOR-GNOME51 (#1523).
+    ("tests/gnome-reference/cursor/*", ["gtk-shell"]),
+    ("tests/gnome-reference/cursor.js", ["gtk-shell"]),
     ("scripts/tuna-walkthrough", ["gtk-shell"]),
     # Example clients only a lane's proof runs (the check job builds every
     # example): G-SUBSURFACE-STACKING's client.
@@ -311,6 +333,11 @@ OWNED = [
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
+    # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
+    ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
+    ("scripts/lib/tuna-axis-probe.c", ["drm-smoke"]),
+    ("scripts/lib/tuna-uinput-scroll.py", ["drm-smoke"]),
+    ("tests/gnome-reference/scroll-*", ["drm-smoke"]),
     ("scripts/tuna-color-gnome-reference-ci", ["drm-smoke"]),
     ("scripts/tuna-color-capture-proof", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("scripts/lib/tuna-color-capture-shell.py", ["drm-smoke", "gtk-shell", "marlin-vm"]),
@@ -349,6 +376,9 @@ OWNED = [
     ("scripts/lib/tuna-state-snapshot.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
     # The uinput keyboard, touchpad and tablet emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
+    # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
+    # touchpad scrolls, swipes, pinches and holds.
+    ("scripts/lib/tuna-touchpad-client.py", ["drm-smoke"]),
     ("scripts/tuna-orca-speech-proof", ["orca-speech"]),
     ("scripts/lib/tuna-orca-speech.py", ["orca-speech"]),
     ("scripts/tuna-frame-pacer-build", ["drm-smoke"]),

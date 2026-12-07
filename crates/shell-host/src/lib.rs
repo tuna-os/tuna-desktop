@@ -42,6 +42,8 @@ pub mod extensions;
 
 pub use error::ShellHostError;
 pub mod favorites;
+pub mod fuzzy;
+pub mod gtk_notifications;
 pub mod ibus;
 pub mod ibus_properties;
 pub mod icons;

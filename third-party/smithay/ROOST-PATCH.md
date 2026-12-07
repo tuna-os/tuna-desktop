@@ -923,6 +923,13 @@ and scripts/tuna-gtk-shell-proof's G-SCROLL-X11. The isolated diff is
 retained in X11-EDGE-CONSTRAINTS-API-PATCH.diff; the pinned version stays
 0.7.0.
 
+Issue #1161 adds XwmHandler::activate_request to src/xwayland/xwm/mod.rs: a
+`_NET_ACTIVE_WINDOW` client message (EWMH) for a managed window reaches the
+handler with its source indication (0 old client, 1 application, 2 pager) and
+X server timestamp, so the compositor can honour or refuse it as Mutter's
+focus-stealing prevention does. The default does nothing. The isolated diff is
+retained in X11-ACTIVE-WINDOW-API-PATCH.diff; the pinned version stays 0.7.0.
+
 Issue #1035 additionally changes src/xwayland/xwm/mod.rs and surface.rs so
 X11 windows take part in Mutter's alive checks. `WM_PROTOCOLS` now records
 `_NET_WM_PING`; the additive `X11Surface::supports_ping` and
@@ -933,3 +940,4 @@ the new `XwmHandler::ping_reply` (default no-op), as
 issues `XKillClient` for Force Quit when the client's pid is unknown
 (`meta_window_x11_kill`). Existing APIs are unchanged. The isolated diff is
 retained in X11-PING-API-PATCH.diff; the pinned version stays 0.7.0.
+

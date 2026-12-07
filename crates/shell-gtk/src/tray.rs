@@ -27,15 +27,23 @@
 //! registration, an item's change signal, a menu's change signal, an
 //! item leaving the bus) and its messages wake the main loop, so neither
 //! side runs on a timer once the watcher is ours.
+//!
+//! Extensions holding `supersede-tray-items` hide the items their
+//! manifest names while they run ([`set_superseding`];
+//! `tuna_extension::tray`). The worker reads each item's `Id` and its
+//! owner's process once; hiding is a filter on what the panel draws, so
+//! the item's process is never touched and the item shows again as soon
+//! as the rules go.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
+use tuna_extension::tray::{basename, superseded, SupersedeRule, TrayIdentity};
 use tuna_shell_host::watcher::{
     pick_pixmap, split_service, Change, ItemInfo, ItemMethods, MenuNode, Toggle, WatcherBus,
 };
@@ -64,10 +72,17 @@ struct Item {
     /// The visible menu; empty without one.
     menu: Vec<MenuNode>,
     methods: ItemMethods,
+    /// What superseding rules match on.
+    identity: TrayIdentity,
 }
 
 impl Item {
-    fn from_info(info: &ItemInfo, methods: ItemMethods, menu: Vec<MenuNode>) -> Self {
+    fn from_info(
+        info: &ItemInfo,
+        methods: ItemMethods,
+        menu: Vec<MenuNode>,
+        identity: TrayIdentity,
+    ) -> Self {
         let (icon_name, pixmaps) = info.current_icon();
         Self {
             service: info.service.clone(),
@@ -79,6 +94,7 @@ impl Item {
             tooltip: tooltip_text(&info.tooltip_title, &info.tooltip_body),
             menu,
             methods,
+            identity,
         }
     }
 
@@ -175,6 +191,65 @@ struct Worker {
     menu_paths: HashMap<String, String>,
     menus: HashMap<String, Vec<MenuNode>>,
     stale_menus: HashSet<String>,
+    /// Each item's `Id` and owner processes, read once per item.
+    identities: HashMap<String, (String, Vec<String>)>,
+    /// GIO's session connection for those reads (the watcher's own
+    /// connection is zbus's).
+    bus: Option<gio::DBusConnection>,
+}
+
+/// An item's `Id` and the basenames of its owner's executable and
+/// `argv[0]`, for superseding rules. Empty parts when unknown.
+fn read_identity(bus: &gio::DBusConnection, service: &str) -> (String, Vec<String>) {
+    use gio::prelude::*;
+    let (name, path) = split_service(service);
+    let call = |dest: &str, path: &str, iface: &str, method: &str, args: glib::Variant| {
+        bus.call_sync(
+            Some(dest),
+            path,
+            iface,
+            method,
+            Some(&args),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            500,
+            gio::Cancellable::NONE,
+        )
+        .ok()
+    };
+    let id = call(
+        &name,
+        &path,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        ("org.kde.StatusNotifierItem", "Id").to_variant(),
+    )
+    .and_then(|reply| reply.child_value(0).as_variant())
+    .and_then(|v| v.str().map(str::to_owned))
+    .unwrap_or_default();
+    let pid = call(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixProcessID",
+        (name.as_str(),).to_variant(),
+    )
+    .and_then(|reply| reply.child_value(0).get::<u32>());
+    let mut processes = Vec::new();
+    if let Some(pid) = pid {
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+            processes.push(basename(&exe.to_string_lossy()));
+        }
+        if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            if let Some(argv0) = cmdline.split(|b| *b == 0).next() {
+                let argv0 = basename(&String::from_utf8_lossy(argv0));
+                if !argv0.is_empty() && !processes.contains(&argv0) {
+                    processes.push(argv0);
+                }
+            }
+        }
+    }
+    (id, processes)
 }
 
 /// Re-read the registered items and send them on when they changed;
@@ -193,6 +268,10 @@ fn publish(bus: &WatcherBus, worker: &mut Worker, tx: &async_channel::Sender<Vec
         worker.menu_paths.remove(service);
         worker.menus.remove(service);
         worker.stale_menus.remove(service);
+        worker.identities.remove(service);
+    }
+    if worker.bus.is_none() {
+        worker.bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
     }
     let mut items = Vec::new();
     for service in &live {
@@ -227,7 +306,21 @@ fn publish(bus: &WatcherBus, worker: &mut Worker, tx: &async_channel::Sender<Vec
             }
         };
         worker.stale_menus.remove(service);
-        items.push(Item::from_info(&info, methods, menu));
+        let (id, processes) = match (worker.identities.get(service), worker.bus.as_ref()) {
+            (Some(known), _) => known.clone(),
+            (None, Some(bus)) => {
+                let read = read_identity(bus, service);
+                worker.identities.insert(service.clone(), read.clone());
+                read
+            }
+            (None, None) => Default::default(),
+        };
+        let identity = TrayIdentity {
+            id,
+            title: info.title.clone(),
+            processes,
+        };
+        items.push(Item::from_info(&info, methods, menu, identity));
     }
     // Each item goes in at the same place ahead of the earlier ones
     // (`addToStatusArea(id, icon, 1)`): newest first.
@@ -365,6 +458,8 @@ struct Slot {
 struct Tray {
     row: gtk::Box,
     slots: RefCell<Vec<Rc<Slot>>>,
+    /// Every item the worker reported, superseded or not.
+    items: RefCell<Vec<Item>>,
     to_worker: mpsc::Sender<ToWorker>,
     on_popdown: Rc<dyn Fn()>,
     escape_guard: Rc<Cell<crate::panel_focus::EscapeGuard>>,
@@ -655,7 +750,10 @@ impl Tray {
         let siblings: Rc<RefCell<Vec<(i32, gtk::Button, gtk::Revealer)>>> = Rc::default();
         for node in nodes {
             if node.separator {
-                let separator = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let separator = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .accessible_role(gtk::AccessibleRole::Separator)
+                    .build();
                 separator.add_css_class("popup-separator-menu-item");
                 let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 line.add_css_class("popup-separator-menu-item-separator");
@@ -669,7 +767,9 @@ impl Tray {
             let label = gtk::Label::new(Some(&node.label));
             label.set_xalign(0.0);
             label.set_hexpand(true);
+            let ornament = ornament_icon(node.toggle);
             if node.submenu {
+                content.append(&ornament);
                 content.append(&label);
                 let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
                 arrow.add_css_class("popup-menu-arrow");
@@ -680,6 +780,9 @@ impl Tray {
                     .build();
                 header.add_css_class("popup-menu-item");
                 header.add_css_class("popup-submenu-menu-item");
+                if Ornament::of(node.toggle).ornamented() {
+                    header.add_css_class("popup-ornamented-menu-item");
+                }
                 header.set_sensitive(node.enabled);
                 header.update_property(&[gtk::accessible::Property::Label(&node.label)]);
                 let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -787,36 +890,23 @@ impl Tray {
                 parent.append(&revealer);
                 continue;
             }
-            let ornament = gtk::Image::new();
-            ornament.add_css_class("popup-menu-ornament");
-            ornament.set_pixel_size(16);
             let (role, checked) = match node.toggle {
                 Toggle::None => (gtk::AccessibleRole::MenuItem, None),
-                Toggle::Check(on) => {
-                    if on {
-                        ornament.set_icon_name(Some("ornament-check-symbolic"));
-                    }
-                    (gtk::AccessibleRole::MenuItemCheckbox, Some(on))
-                }
-                Toggle::Radio(on) => {
-                    if on {
-                        ornament.set_icon_name(Some("ornament-dot-checked-symbolic"));
-                    }
-                    (gtk::AccessibleRole::MenuItemRadio, Some(on))
-                }
+                Toggle::Check(on) => (gtk::AccessibleRole::MenuItemCheckbox, Some(on)),
+                Toggle::Radio(on) => (gtk::AccessibleRole::MenuItemRadio, Some(on)),
             };
             content.append(&ornament);
             content.append(&label);
             if !node.icon_name.is_empty() {
                 let icon = gtk::Image::from_icon_name(&node.icon_name);
-                icon.add_css_class("popup-menu-icon");
+                menu_icon(&icon);
                 content.append(&icon);
             } else if !node.icon_data.is_empty() {
                 if let Ok(texture) =
                     gtk::gdk::Texture::from_bytes(&glib::Bytes::from(&node.icon_data))
                 {
                     let icon = gtk::Image::from_paintable(Some(&texture));
-                    icon.add_css_class("popup-menu-icon");
+                    menu_icon(&icon);
                     content.append(&icon);
                 }
             }
@@ -825,6 +915,9 @@ impl Tray {
                 .accessible_role(role)
                 .build();
             button.add_css_class("popup-menu-item");
+            if Ornament::of(node.toggle).ornamented() {
+                button.add_css_class("popup-ornamented-menu-item");
+            }
             button.set_sensitive(node.enabled);
             button.update_property(&[gtk::accessible::Property::Label(&node.label)]);
             if let Some(on) = checked {
@@ -856,7 +949,18 @@ impl Tray {
         }
     }
 
+    /// The worker's items: drawn minus those an extension supersedes.
     fn update(self: &Rc<Self>, items: Vec<Item>) {
+        *self.items.borrow_mut() = items;
+        self.redraw();
+    }
+
+    fn redraw(self: &Rc<Self>) {
+        let items = SUPERSEDING.with(|rules| visible(&self.items.borrow(), &rules.borrow()));
+        self.show_items(items);
+    }
+
+    fn show_items(self: &Rc<Self>, items: Vec<Item>) {
         let mut old = std::mem::take(&mut *self.slots.borrow_mut());
         let mut slots = Vec::with_capacity(items.len());
         for item in &items {
@@ -889,6 +993,61 @@ impl Tray {
         self.row.set_visible(!slots.is_empty());
         *self.slots.borrow_mut() = slots;
     }
+}
+
+/// `PopupMenu.Ornament` as the AppIndicator extension sets it
+/// (`dbusMenu.js` `_updateOrnament`) on every row, submenu rows
+/// included: a set check is `CHECK`, a set radio `DOT`, anything else
+/// `NONE`, which keeps the ornament's empty column so labels line up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ornament {
+    None,
+    Check,
+    Dot,
+}
+
+impl Ornament {
+    fn of(toggle: Toggle) -> Self {
+        match toggle {
+            Toggle::Check(true) => Self::Check,
+            Toggle::Radio(true) => Self::Dot,
+            Toggle::None | Toggle::Check(false) | Toggle::Radio(false) => Self::None,
+        }
+    }
+
+    fn icon_name(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Check => Some("ornament-check-symbolic"),
+            Self::Dot => Some("ornament-dot-checked-symbolic"),
+        }
+    }
+
+    /// `PopupBaseMenuItem._updateOrnamentStyle`: `CHECK` and `NONE`
+    /// rows take `.popup-ornamented-menu-item` (6px start padding
+    /// instead of 12px); `DOT` rows do not.
+    fn ornamented(self) -> bool {
+        matches!(self, Self::None | Self::Check)
+    }
+}
+
+/// The ornament column (`.popup-menu-ornament`, 16px), shown empty for
+/// `NONE`.
+fn ornament_icon(toggle: Toggle) -> gtk::Image {
+    let ornament = gtk::Image::new();
+    ornament.add_css_class("popup-menu-ornament");
+    ornament.set_pixel_size(16);
+    ornament.set_icon_name(Ornament::of(toggle).icon_name());
+    ornament
+}
+
+/// A row's `icon-name`/`icon-data` image: `.popup-menu-icon`, 16px at
+/// the row's end after the expanding label (`PopupMenuItem` with the
+/// extension's `St.Icon` `x_align: END`).
+fn menu_icon(icon: &gtk::Image) {
+    icon.add_css_class("popup-menu-icon");
+    icon.set_pixel_size(16);
+    icon.set_halign(gtk::Align::End);
 }
 
 fn set_expanded(header: &gtk::Button, open: bool) {
@@ -927,17 +1086,53 @@ pub fn tray(
     let tray = Rc::new(Tray {
         row: row.clone(),
         slots: RefCell::new(Vec::new()),
+        items: RefCell::new(Vec::new()),
         to_worker,
         on_popdown,
         escape_guard,
         on_tray_escape,
     });
+    TRAYS.with(|trays| trays.borrow_mut().push(Rc::downgrade(&tray)));
     glib::spawn_future_local(async move {
         while let Ok(items) = from_worker.recv().await {
             tray.update(items);
         }
     });
     row
+}
+
+thread_local! {
+    /// The superseding rules of the extensions running now.
+    static SUPERSEDING: RefCell<Vec<SupersedeRule>> = const { RefCell::new(Vec::new()) };
+    static TRAYS: RefCell<Vec<Weak<Tray>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Replace the superseding rules (the extension host calls this when an
+/// extension starts, stops, crashes or loses the grant) and redraw.
+pub fn set_superseding(rules: Vec<SupersedeRule>) {
+    let changed = SUPERSEDING.with(|current| {
+        let mut current = current.borrow_mut();
+        let changed = *current != rules;
+        *current = rules;
+        changed
+    });
+    if !changed {
+        return;
+    }
+    let trays: Vec<Rc<Tray>> =
+        TRAYS.with(|trays| trays.borrow().iter().filter_map(Weak::upgrade).collect());
+    for tray in trays {
+        tray.redraw();
+    }
+}
+
+/// The items to draw: those no rule supersedes.
+fn visible(items: &[Item], rules: &[SupersedeRule]) -> Vec<Item> {
+    items
+        .iter()
+        .filter(|item| !superseded(&item.identity, rules.iter()))
+        .cloned()
+        .collect()
 }
 
 /// Compose the text tooltip without duplicating the canonical host protocol model.
@@ -952,7 +1147,50 @@ fn tooltip_text(title: &str, body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::tooltip_text;
+    use super::*;
+
+    fn item(service: &str, id: &str, process: &str) -> Item {
+        Item {
+            service: service.into(),
+            accessible_name: id.into(),
+            icon_name: String::new(),
+            icon_theme_path: String::new(),
+            pixmap: None,
+            label: String::new(),
+            tooltip: None,
+            menu: Vec::new(),
+            methods: ItemMethods::from_introspection(None),
+            identity: TrayIdentity {
+                id: id.into(),
+                title: String::new(),
+                processes: vec![process.into()],
+            },
+        }
+    }
+
+    /// The Tailscale extension's rule hides `tailscale systray`'s item
+    /// while it runs and brings it back when its rules are withdrawn
+    /// (disabled, revoked or crashed: the host clears them).
+    #[test]
+    fn superseded_items_hide_and_return() {
+        let items = vec![
+            item(":1.3/StatusNotifierItem", "nm-applet", "nm-applet"),
+            item(":1.315/StatusNotifierItem", "tailscale", "tailscale"),
+        ];
+        let rule = SupersedeRule {
+            id: Some("tailscale".into()),
+            process: Some("tailscale".into()),
+            ..Default::default()
+        };
+        let shown = visible(&items, std::slice::from_ref(&rule));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].identity.id, "nm-applet");
+        assert_eq!(visible(&items, &[]).len(), 2, "restored without rules");
+        // An impostor with the same Id from another process stays.
+        let impostor = vec![item(":1.9/StatusNotifierItem", "tailscale", "evil")];
+        assert_eq!(visible(&impostor, &[rule]).len(), 1);
+    }
+
     #[test]
     fn tooltip_text_composes_title_and_body() {
         assert_eq!(tooltip_text("", ""), None);
@@ -961,6 +1199,70 @@ mod tests {
         assert_eq!(
             tooltip_text("Title", "Body"),
             Some("Title\nBody".to_owned())
+        );
+    }
+
+    /// Every row keeps the ornament column as the AppIndicator extension
+    /// sets it, submenu rows included: Tailscale's "Exit Nodes" (no
+    /// toggle) lines up with "Disconnect", and "Mullvad VPN" (a
+    /// checkmark submenu) shows its check like a plain row.
+    #[test]
+    fn rows_take_the_extensions_ornaments() {
+        use super::{Ornament, Toggle};
+        for (toggle, ornament, icon, ornamented) in [
+            (Toggle::None, Ornament::None, None, true),
+            (Toggle::Check(false), Ornament::None, None, true),
+            (
+                Toggle::Check(true),
+                Ornament::Check,
+                Some("ornament-check-symbolic"),
+                true,
+            ),
+            (Toggle::Radio(false), Ornament::None, None, true),
+            (
+                Toggle::Radio(true),
+                Ornament::Dot,
+                Some("ornament-dot-checked-symbolic"),
+                false,
+            ),
+        ] {
+            assert_eq!(Ornament::of(toggle), ornament, "{toggle:?}");
+            assert_eq!(ornament.icon_name(), icon, "{toggle:?}");
+            assert_eq!(ornament.ornamented(), ornamented, "{toggle:?}");
+        }
+    }
+
+    /// The tray popover is styled as GNOME's popup menu: flat rows, the
+    /// ornamented start padding and visible separators. Without these
+    /// rules libadwaita drew each row as a raised button and the
+    /// separator boxes had no height (himachal's Tailscale menu).
+    #[test]
+    fn tray_menus_are_styled_as_gnome_popup_menus() {
+        let css = include_str!("style.css");
+        let rule = |selector: &str| {
+            let start = css
+                .find(&format!("{selector} {{"))
+                .unwrap_or_else(|| panic!("no rule for {selector}"));
+            let body = &css[start..];
+            body[..body.find('}').expect("rule closes")].to_owned()
+        };
+        let row = rule("popover.tuna-tray-menu button.popup-menu-item");
+        for property in [
+            "background: none;",
+            "box-shadow: none;",
+            "padding: 9px 12px;",
+            "border-radius: 12px;",
+        ] {
+            assert!(row.contains(property), "row lacks {property}");
+        }
+        assert!(
+            rule("popover.tuna-tray-menu button.popup-menu-item.popup-ornamented-menu-item")
+                .contains("padding-left: 6px;")
+        );
+        let line = rule("popover.tuna-tray-menu .popup-separator-menu-item-separator");
+        assert!(line.contains("min-height: 1px;") && line.contains("background-color"));
+        assert!(
+            rule("popover.tuna-tray-menu .popup-separator-menu-item").contains("min-height: 19px;")
         );
     }
 }

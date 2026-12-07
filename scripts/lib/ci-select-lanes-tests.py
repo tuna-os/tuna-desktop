@@ -491,6 +491,17 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
+
+    def test_touchpad_gestures_always_run_drm_smoke(self):
+        # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
+        # touchpad gestures. Its GTK client runs that lane alone; the
+        # gesture tracker is code, so CORE and the rotation run beside it.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/lib/tuna-touchpad-client.py", run=run),
+                             ["drm-smoke", "arch-package", "marlin-vm"], run)
+            lanes = pr("crates/compositor/src/touchpad_swipe.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertTrue(set(m.CORE) <= set(lanes), run)
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile
         # drives it, not whatever slice the rotation picks.
@@ -942,6 +953,21 @@ class WorkflowSync(unittest.TestCase):
         media = next(s for s in self.jobs["check"]["steps"]
                      if "MEDIA_BASE_SHA" in (s.get("env") or {}))
         self.assertIn("github.event.merge_group.base_sha", media["env"]["MEDIA_BASE_SHA"])
+
+    def test_journey_installs_gsd_xsettings_for_the_x11_frame_gates(self):
+        # tuna-x11-frames-proof.sh runs the distribution's gsd-xsettings;
+        # the self-hosted image has it, a hosted ubuntu-26.04 runner (bot
+        # pull requests) only if the job installs it.
+        assert "gsd-xsettings" in (ROOT / "scripts/lib/tuna-x11-frames-proof.sh").read_text()
+        installs = [str(s.get("run", "")) for s in self.jobs["journey"]["steps"] if "apt-get" in str(s.get("run", ""))]
+        self.assertTrue(any(" gnome-settings-daemon " in run for run in installs))
+
+    def test_orca_speech_installs_pil_for_the_greeter_fixtures(self):
+        # tuna-greeter-proof draws its avatar fixture with PIL; hosted
+        # runners lack python3-pil unless the job installs it.
+        assert "from PIL import" in (ROOT / "scripts/tuna-greeter-proof").read_text()
+        installs = [str(s.get("run", "")) for s in self.jobs["orca-speech"]["steps"] if "apt-get" in str(s.get("run", ""))]
+        self.assertTrue(any(" python3-pil " in run for run in installs))
 
     def test_gtk_shell_slices_run_on_binaries_this_job_built(self):
         # The slices run when an unrelated earlier step failed and skipped

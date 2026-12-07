@@ -45,4 +45,209 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.tray" path="/org/tuna/shell/tray/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Show the AppIndicator tray</summary>
+      <description>
+        Show StatusNotifier (AppIndicator) items in the top bar, as the
+        AppIndicator extension does. Off by default: GNOME Shell 51 has no
+        tray. Enabling the AppIndicator extension in GNOME's own
+        enabled-extensions list also shows it. Apps can register items
+        either way; they appear as soon as the tray is shown.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.extensions" path="/org/tuna/shell/extensions/">
+    <key name="enabled-extensions" type="as">
+      <default>[]</default>
+      <summary>Enabled extensions</summary>
+      <description>
+        Ids of the Tuna extensions to run (manifests in tuna/extensions/
+        under the XDG data dirs; see docs/extensions.md). Enabling one
+        grants the capabilities its manifest declares.
+      </description>
+    </key>
+    <key name="disable-user-extensions" type="b">
+      <default>false</default>
+      <summary>Turn off user-installed extensions</summary>
+      <description>
+        Run no extension installed under the user's own data dir, whatever
+        enabled-extensions says. System extensions are unaffected.
+      </description>
+    </key>
+    <key name="revoked-capabilities" type="a{sas}">
+      <default>{}</default>
+      <summary>Revoked capabilities</summary>
+      <description>
+        Extension id to the capabilities taken back from it. A running
+        extension is restarted without them at once, and what it drew
+        with them disappears.
+      </description>
+    </key>
+    <key name="gnome-migrated" type="b">
+      <default>false</default>
+      <summary>GNOME extension list carried over</summary>
+      <description>
+        Set once the shell has read GNOME Shell's enabled-extensions and
+        enabled the Tuna extensions that replace them.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.search" path="/org/tuna/shell/search/">
+    <key name="fuzzy-app-search" type="b">
+      <default>false</default>
+      <summary>Fuzzy application search</summary>
+      <description>
+        Also find applications whose name or keywords contain the typed
+        characters in order (for example "fx" finds Firefox), ranked after
+        GNOME's own matches, as the Fuzzy Application Search extension
+        does. Off by default: GNOME Shell 51 matches substrings only.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.audio-devices" path="/org/tuna/shell/audio-devices/">
+    <!-- Keys named as the Quick Settings Audio Devices Hider and Renamer
+         extensions name theirs (MIT, Marcin Jahn), so their dconf values
+         carry over unchanged. -->
+    <key name="excluded-output-names" type="as">
+      <default>[]</default>
+      <summary>Hidden sound outputs</summary>
+      <description>
+        Names of sound outputs left out of the Quick Settings sound output
+        menu, as available-output-names lists them. The output in use is
+        always listed.
+      </description>
+    </key>
+    <key name="available-output-names" type="as">
+      <default>[]</default>
+      <summary>Known sound outputs</summary>
+      <description>
+        Written by the shell: the original name of every sound output the
+        menu would list, to copy into excluded-output-names or
+        output-names-map.
+      </description>
+    </key>
+    <key name="output-names-map" type="a{ss}">
+      <default>{}</default>
+      <summary>Renamed sound outputs</summary>
+      <description>
+        Custom menu names for sound outputs, keyed by their original name.
+        An empty custom name is ignored.
+      </description>
+    </key>
+    <key name="excluded-input-names" type="as">
+      <default>[]</default>
+      <summary>Hidden sound inputs</summary>
+      <description>
+        Kept from the Audio Devices Hider extension. Quick Settings has no
+        sound input menu yet, so this has no effect.
+      </description>
+    </key>
+    <key name="available-input-names" type="as">
+      <default>[]</default>
+      <summary>Known sound inputs</summary>
+      <description>
+        Kept from the Audio Devices Hider extension; not written yet.
+      </description>
+    </key>
+    <key name="input-names-map" type="a{ss}">
+      <default>{}</default>
+      <summary>Renamed sound inputs</summary>
+      <description>
+        Kept from the Audio Devices Renamer extension. Quick Settings has
+        no sound input menu yet, so this has no effect.
+      </description>
+    </key>
+    <key name="migrated" type="b">
+      <default>false</default>
+      <summary>Extension settings imported</summary>
+      <description>
+        Whether the shell has imported the Audio Devices Hider and Renamer
+        extensions' settings from dconf. It does that once.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.caffeine" path="/org/tuna/shell/caffeine/">
+    <!-- Keys mirror the Caffeine extension's (org.gnome.shell.extensions.caffeine)
+         names and types, so a Dakota user's values copy over 1:1. -->
+    <key name="show-toggle" type="b">
+      <default>false</default>
+      <summary>Show the Caffeine toggle</summary>
+      <description>
+        Show Caffeine in quick settings. Off by default, as GNOME Shell 51
+        has no such toggle (the Caffeine extension defaults it on); images
+        that enabled the extension, such as Ohio, turn it on with a schema
+        override.
+      </description>
+    </key>
+    <key name="user-enabled" type="b">
+      <default>false</default>
+      <summary>Caffeine is on</summary>
+      <description>
+        Whether Caffeine keeps the session from idling and suspending. The
+        shell writes it when the toggle changes; writing it turns Caffeine
+        on or off.
+      </description>
+    </key>
+    <key name="restore-state" type="b">
+      <default>false</default>
+      <summary>Restore Caffeine at login</summary>
+      <description>
+        Turn Caffeine back on when the shell starts if it was on when the
+        last session ended.
+      </description>
+    </key>
+    <key name="countdown-timer" type="i">
+      <default>0</default>
+      <summary>Caffeine timer</summary>
+      <description>
+        Seconds Caffeine stays on before turning itself off; 0 keeps it on
+        until it is turned off.
+      </description>
+    </key>
+    <key name="duration-timer-list" type="ai">
+      <default>[900, 1800, 3600]</default>
+      <summary>Caffeine timer presets</summary>
+      <description>
+        The durations, in seconds, the Caffeine menu offers before
+        "Infinite". Entries under a minute are not shown.
+      </description>
+    </key>
+    <key name="show-indicator" type="s">
+      <choices>
+        <choice value="only-active"/>
+        <choice value="always"/>
+        <choice value="never"/>
+      </choices>
+      <default>"only-active"</default>
+      <summary>When to show the Caffeine icon in the top bar</summary>
+      <description>
+        "only-active" shows it while Caffeine is on, "always" shows it
+        whether on or off, "never" hides it.
+      </description>
+    </key>
+    <key name="show-notifications" type="b">
+      <default>true</default>
+      <summary>Announce Caffeine changes</summary>
+      <description>
+        Show an on-screen notice when Caffeine turns on or off.
+      </description>
+    </key>
+    <key name="show-timer" type="b">
+      <default>true</default>
+      <summary>Show the Caffeine countdown</summary>
+      <description>
+        Show the time left in the Caffeine toggle while a timer runs.
+      </description>
+    </key>
+    <key name="migrated" type="b">
+      <default>false</default>
+      <summary>Caffeine extension settings copied</summary>
+      <description>
+        Set once the shell has copied the Caffeine GNOME Shell extension's
+        settings into this schema, so it happens only once.
+      </description>
+    </key>
+  </schema>
 </schemalist>

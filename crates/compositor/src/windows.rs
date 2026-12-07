@@ -553,8 +553,8 @@ pub struct WindowManager {
     #[cfg(feature = "xwayland")]
     x11_unmanaged: Vec<X11Surface>,
     /// The `WM_STATE` last sent to each X11 window: true is IconicState
-    /// with `_NET_WM_STATE_HIDDEN` (hidden by minimize), false is
-    /// NormalState. A window absent here has not been told yet.
+    /// with `_NET_WM_STATE_HIDDEN` (hidden by minimize, or on a workspace
+    /// that is not showing), false is NormalState. A window absent here has not been told yet.
     #[cfg(feature = "xwayland")]
     x11_iconic: HashMap<u64, bool>,
     /// Model ids bottom-to-top; focus raises to the top.
@@ -1544,6 +1544,10 @@ impl WindowManager {
                 {
                     self.transient_parent(*id)
                 }
+                // X11 modal role: a dialog the compositor attached to its
+                // managed X11 parent (the same relation modal_target uses).
+                #[cfg(feature = "xwayland")]
+                WindowSurface::X11(_) if w.x11_parent.is_some() => self.transient_parent(*id),
                 _ => None,
             })
             .collect();
@@ -3049,6 +3053,9 @@ impl WindowManager {
                         self.sync_x11_urgency(model);
                     }
                 }
+                X11ManagerEvent::Activate(id, source, _time) => {
+                    self.x11_activate_request(state, id, source);
+                }
                 X11ManagerEvent::DemandsAttention(id, demands) => {
                     self.x11_demands_attention_request(id, demands);
                 }
@@ -3459,6 +3466,36 @@ impl WindowManager {
         true
     }
 
+    /// Whether `id` is a modal dialog of another window, as focus treats
+    /// one ([`Self::modal_target`]): Mutter's attached dialogs.
+    fn is_modal_dialog(&self, id: u64) -> bool {
+        let Some(w) = self.windows.get(&id) else {
+            return false;
+        };
+        let modal = w.x11_parent.is_some()
+            || match w.surface.underlying_surface() {
+                WindowSurface::Wayland(toplevel) => read_modal(toplevel),
+                #[cfg(feature = "xwayland")]
+                WindowSurface::X11(_) => false,
+            };
+        modal && self.transient_parent(id).is_some()
+    }
+
+    /// The window a modal dialog `id` attaches to, through any modal
+    /// dialogs between (workspace.js gives an attached dialog to the
+    /// preview of its root parent); `None` when `id` is no modal dialog.
+    pub fn attached_dialog_root(&self, id: u64) -> Option<u64> {
+        let mut current = id;
+        // Bounded: a parent cycle a client builds cannot spin here.
+        for _ in 0..8 {
+            if !self.is_modal_dialog(current) {
+                return (current != id).then_some(current);
+            }
+            current = self.transient_parent(current)?;
+        }
+        None
+    }
+
     /// The window focus lands on when `id` is asked for: its mapped
     /// modal dialog (that dialog's own, in turn), else `id` itself.
     fn modal_target(&self, mut id: u64) -> u64 {
@@ -3643,7 +3680,9 @@ impl WindowManager {
     /// meta_window_showing_on_its_workspace has it) is `WM_STATE`
     /// IconicState with `_NET_WM_STATE_HIDDEN`, and restoring it makes it
     /// NormalState without, so the client can pause rendering and playback
-    /// while hidden. Only changes reach the X server.
+    /// while hidden. So is a window on a workspace that is not active
+    /// (window-x11.c: iconic whenever the window is not showing), unless
+    /// it is on all workspaces. Only changes reach the X server.
     fn sync_x11_iconic(&mut self) {
         #[cfg(feature = "xwayland")]
         {
@@ -3651,11 +3690,17 @@ impl WindowManager {
                 return;
             }
             let hidden = self.hidden_by_minimize();
+            let active = self.model.active_workspace();
             for (id, window) in &self.windows {
                 let WindowSurface::X11(surface) = window.surface.underlying_surface() else {
                     continue;
                 };
-                let iconic = hidden.contains(id);
+                let elsewhere = !self.on_all_workspaces(*id)
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace != active);
+                let iconic = hidden.contains(id) || elsewhere;
                 if self.x11_iconic.get(id) == Some(&iconic) {
                     continue;
                 }
@@ -5903,29 +5948,29 @@ impl WindowManager {
         self.osk_slide_moves.retain(|slide| slide.id != id);
     }
 
-    /// Scroll the client under the pointer. Wheel notches arrive in v120
-    /// units (multiples of 120): sent as discrete steps of 15 px each,
-    /// Mutter's wheel distance. Anything else is a continuous (touchpad)
-    /// distance in pixels, and a finished axis sends `axis_stop` as
-    /// Mutter does (`meta-wayland-pointer.c:927-967`). Always closed by
-    /// a pointer frame.
-    pub fn pointer_axis(
-        &mut self,
-        state: &mut State,
-        horizontal: f64,
-        vertical: f64,
-        stop: AxisStop,
-        time: u32,
-    ) {
+    /// Scroll the client under the pointer as Mutter 51's
+    /// `handle_scroll_event` (`meta-wayland-pointer.c`) does: the source
+    /// as `axis_source`, the device's natural scrolling as
+    /// `axis_relative_direction`, then per axis a wheel's value120 with
+    /// [`WHEEL_STEP_PX`] per detent, or a finger or continuous distance
+    /// in pixels as libinput reported it, and `axis_stop` for an axis
+    /// that finished (`meta-wayland-pointer.c:927-967`). No acceleration
+    /// or speed setting scales a scroll. Always closed by a pointer
+    /// frame.
+    pub fn pointer_axis(&mut self, state: &mut State, scroll: Scroll) {
         let Some(pointer) = self.pointer.clone() else {
             return;
         };
-        let mut frame = AxisFrame::new(time);
-        let mut wheel = false;
+        let direction = if scroll.inverted {
+            smithay::backend::input::AxisRelativeDirection::Inverted
+        } else {
+            smithay::backend::input::AxisRelativeDirection::Identical
+        };
+        let mut frame = AxisFrame::new(scroll.time).source(scroll.source.wl());
         let mut any = false;
         for (axis, amount, stopped) in [
-            (Axis::Horizontal, horizontal, stop.horizontal),
-            (Axis::Vertical, vertical, stop.vertical),
+            (Axis::Horizontal, scroll.horizontal, scroll.stop.horizontal),
+            (Axis::Vertical, scroll.vertical, scroll.stop.vertical),
         ] {
             if stopped {
                 any = true;
@@ -5936,23 +5981,18 @@ impl WindowManager {
                 continue;
             }
             any = true;
-            if is_v120_wheel(amount) {
-                wheel = true;
-                frame = frame
+            frame = frame.relative_direction(axis, direction);
+            frame = if scroll.source == ScrollSource::Wheel {
+                frame
                     .value(axis, amount / 120.0 * WHEEL_STEP_PX)
-                    .v120(axis, amount as i32);
+                    .v120(axis, amount.round() as i32)
             } else {
-                frame = frame.value(axis, amount);
-            }
+                frame.value(axis, amount)
+            };
         }
         if !any {
             return;
         }
-        frame = frame.source(if wheel {
-            smithay::backend::input::AxisSource::Wheel
-        } else {
-            smithay::backend::input::AxisSource::Finger
-        });
         pointer.axis(state, frame);
         pointer.frame(state);
     }
@@ -6137,13 +6177,25 @@ impl WindowManager {
             ManagerInput::Axis {
                 horizontal,
                 vertical,
+                source,
+                inverted,
                 stop,
                 time,
             } => {
                 if let Some(pointer) = self.pointer.clone() {
                     self.lock_pointer_enter(state, &pointer, surface, time);
                 }
-                self.pointer_axis(state, horizontal, vertical, stop, time)
+                self.pointer_axis(
+                    state,
+                    Scroll {
+                        horizontal,
+                        vertical,
+                        source,
+                        inverted,
+                        stop,
+                        time,
+                    },
+                )
             }
             ManagerInput::SwipeBegin { fingers, time } => {
                 let Some(pointer) = self.pointer.clone() else {
@@ -6225,6 +6277,13 @@ impl WindowManager {
             ManagerInput::TouchUp { slot, time } => self.touch_up(state, slot, time),
             ManagerInput::TouchFrame { .. } => self.touch_frame(state),
             ManagerInput::TouchCancel { .. } => self.cancel_touch(state),
+            // GNOME's lock screen is the shell's own and takes no pinch
+            // or hold, so no client hears them while locked.
+            ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. } => {}
             _ => {}
         }
     }
@@ -7877,7 +7936,7 @@ impl WindowManager {
         let ids: Vec<u64> = self.windows.keys().copied().collect();
         for id in ids {
             if self.window_layout(id) == Some(WindowLayout::Strip) {
-                self.apply_layout(state, id, WindowLayout::Strip);
+                self.apply_layout_with(state, id, WindowLayout::Strip, true);
             }
         }
         self.strip_hints = self.current_strip_hints();
@@ -8070,6 +8129,22 @@ impl WindowManager {
     /// (moving between managed layouts keeps the original restore),
     /// set the computed geometry, and advertise the new state.
     fn apply_layout(&mut self, state: &mut State, id: u64, layout: WindowLayout) -> bool {
+        self.apply_layout_with(state, id, layout, false)
+    }
+
+    /// [`apply_layout`](Self::apply_layout); `only_changes` sends a
+    /// configure only when the window's size or states differ from what
+    /// it was last told. Client requests are always answered (xdg-shell
+    /// expects a configure for each), but re-laying out the strip touches
+    /// every column on each column operation, and Mutter configures a
+    /// window only when its state changes (#1494).
+    fn apply_layout_with(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        layout: WindowLayout,
+        only_changes: bool,
+    ) -> bool {
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
@@ -8097,10 +8172,13 @@ impl WindowManager {
             window.restore = Some(window.geometry);
         }
         let old = window.geometry;
+        let only_changes = only_changes && window.layout == layout;
         window.layout = layout;
         window.geometry = area;
-        self.configure(id, self.model.focused() == Some(id));
-        eprintln!("tuna-compositor: window {id} {layout:?}");
+        self.configure_with(id, self.model.focused() == Some(id), only_changes);
+        if !only_changes || old.size != area.size {
+            eprintln!("tuna-compositor: window {id} {layout:?}");
+        }
         if layout != WindowLayout::Strip {
             self.note_size_change(id, old);
         }
@@ -8544,17 +8622,23 @@ impl WindowManager {
     }
 
     /// Track Super/Shift hold state for workspace keybindings. The
-    /// modifier events themselves still forward to clients. Every
-    /// transition is logged: a press the harness never sent (or a
-    /// release it never delivered) shows up here first.
+    /// modifier events themselves still forward to clients. Under
+    /// `TUNA_MODIFIER_TRACE` every transition is logged once: a press
+    /// the harness never sent (or a release it never delivered) shows
+    /// up here first. An event reaches this twice (`note_modifiers`
+    /// runs before `on_input`), so only a change of state is a line.
     fn track_workspace_modifiers(&mut self, keycode: u32, pressed: bool) {
-        if keycode == SUPER_LEFT_KEYCODE || keycode == SUPER_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier super keycode={keycode} pressed={pressed}");
-            self.super_held = pressed;
+        let (name, held) = if keycode == SUPER_LEFT_KEYCODE || keycode == SUPER_RIGHT_KEYCODE {
+            ("super", &mut self.super_held)
         } else if keycode == SHIFT_LEFT_KEYCODE || keycode == SHIFT_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier shift keycode={keycode} pressed={pressed}");
-            self.shift_held = pressed;
+            ("shift", &mut self.shift_held)
+        } else {
+            return;
+        };
+        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
+            eprintln!("{line}");
         }
+        *held = pressed;
     }
 
     /// Focus the topmost window on `workspace`, or unfocus when empty.
@@ -8658,6 +8742,41 @@ impl AxisStop {
     }
 }
 
+/// Where a scroll came from: libinput's `LIBINPUT_EVENT_POINTER_SCROLL_*`
+/// kind, which Mutter keeps as the `ClutterScrollSource` it sends as
+/// `wl_pointer.axis_source` (`meta-wayland-pointer.c`
+/// `handle_scroll_event`). The kind, not the size of a value, says
+/// whether an amount is value120 or pixels: a high-resolution wheel's
+/// fractions of a detent are wheel scrolling too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollSource {
+    Wheel,
+    Finger,
+    Continuous,
+}
+
+impl ScrollSource {
+    fn wl(self) -> smithay::backend::input::AxisSource {
+        match self {
+            Self::Wheel => smithay::backend::input::AxisSource::Wheel,
+            Self::Finger => smithay::backend::input::AxisSource::Finger,
+            Self::Continuous => smithay::backend::input::AxisSource::Continuous,
+        }
+    }
+}
+
+/// One scroll for [`WindowManager::pointer_axis`]: the fields of
+/// [`ManagerInput::Axis`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scroll {
+    pub horizontal: f64,
+    pub vertical: f64,
+    pub source: ScrollSource,
+    pub inverted: bool,
+    pub stop: AxisStop,
+    pub time: u32,
+}
+
 /// Backend input event kinds this manager consumes from the runtime.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ManagerInput {
@@ -8681,12 +8800,17 @@ pub enum ManagerInput {
         pos: Point<f64, Logical>,
         time: u32,
     },
-    /// Pointer axis (wheel / scroll) motion, in backend units (v120
-    /// for wheels, pixels for continuous devices), and the axes a
-    /// finger scroll finished on (`stop`).
+    /// Pointer axis (wheel / scroll) motion: value120 units for a
+    /// [`ScrollSource::Wheel`] (120 per detent, fractions from
+    /// high-resolution wheels), pixels for finger and continuous
+    /// scrolling; whether the device scrolls naturally (`inverted`,
+    /// `wl_pointer.axis_relative_direction`), and the axes a finger
+    /// scroll finished on (`stop`).
     Axis {
         horizontal: f64,
         vertical: f64,
+        source: ScrollSource,
+        inverted: bool,
         stop: AxisStop,
         time: u32,
     },
@@ -8714,6 +8838,40 @@ pub enum ManagerInput {
         time: u32,
     },
     SwipeEnd {
+        cancelled: bool,
+        time: u32,
+    },
+    /// Touchpad pinch gesture phases, any finger count. GNOME 51's shell
+    /// takes no pinch (its swipe trackers read only TOUCHPAD_SWIPE), so
+    /// Mutter hands every pinch to the client under the pointer through
+    /// pointer-gestures (meta-wayland-pointer.c:999-1001,
+    /// meta-wayland-pointer-gesture-pinch.c).
+    PinchBegin {
+        fingers: u32,
+        time: u32,
+    },
+    PinchUpdate {
+        /// Motion of the fingers' centre since the last update.
+        delta: Point<f64, Logical>,
+        /// Scale against the begin (1.0 = unchanged).
+        scale: f64,
+        /// Degrees clockwise since the last update.
+        rotation: f64,
+        time: u32,
+    },
+    PinchEnd {
+        cancelled: bool,
+        time: u32,
+    },
+    /// Touchpad hold gesture phases (fingers resting without motion).
+    /// The client under the pointer receives them, as from Mutter
+    /// (meta-wayland-pointer-gesture-hold.c); GTK stops kinetic
+    /// scrolling on a hold begin.
+    HoldBegin {
+        fingers: u32,
+        time: u32,
+    },
+    HoldEnd {
         cancelled: bool,
         time: u32,
     },
@@ -8749,6 +8907,26 @@ pub enum ManagerInput {
 /// normalizes back to evdev in [`translate_input`] so every table in
 /// this file stays in evdev keycodes on all backends.
 pub const XKB_X11_OFFSET: u32 = 8;
+
+/// Per-keypress modifier tracing is a proof aid, not a session log line:
+/// stderr reaches the journal at warning priority through
+/// gdm-wayland-session, where himachal's journal had every Super and
+/// Shift press and release twice. Proofs that count Super releases set `TUNA_MODIFIER_TRACE`.
+static MODIFIER_TRACE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TUNA_MODIFIER_TRACE").is_some());
+
+/// The trace line for a Super/Shift event, when tracing is on and the
+/// event changes the held state.
+fn modifier_trace_line(
+    enabled: bool,
+    name: &str,
+    keycode: u32,
+    held: bool,
+    pressed: bool,
+) -> Option<String> {
+    (enabled && held != pressed)
+        .then(|| format!("tuna-compositor: modifier {name} keycode={keycode} pressed={pressed}"))
+}
 
 /// Overview trigger keycodes (evdev, 002 R1).
 pub const SUPER_LEFT_KEYCODE: u32 = 125;
@@ -9292,6 +9470,11 @@ impl TriggerState {
             | ManagerInput::SwipeBegin { .. }
             | ManagerInput::SwipeUpdate { .. }
             | ManagerInput::SwipeEnd { .. }
+            | ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. }
             | ManagerInput::TouchMotion { .. }
             | ManagerInput::TouchUp { .. }
             | ManagerInput::TouchFrame { .. }
@@ -9617,6 +9800,8 @@ impl WindowManager {
             ManagerInput::Axis {
                 horizontal,
                 vertical,
+                source,
+                inverted,
                 stop,
                 time,
             } => {
@@ -9624,7 +9809,17 @@ impl WindowManager {
                 // on the same window); everywhere else it scrolls the
                 // client under the pointer, as in GNOME.
                 if !self.scroll_strip(state, horizontal, vertical) {
-                    self.pointer_axis(state, horizontal, vertical, stop, time);
+                    self.pointer_axis(
+                        state,
+                        Scroll {
+                            horizontal,
+                            vertical,
+                            source,
+                            inverted,
+                            stop,
+                            time,
+                        },
+                    );
                 }
             }
             ManagerInput::CornerPressure { .. } => {}
@@ -9668,6 +9863,11 @@ impl WindowManager {
                     pointer.frame(state);
                 }
             }
+            ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. } => self.pointer_gesture(state, input),
             ManagerInput::TouchDown { slot, pos, time } => self.touch_down(state, slot, pos, time),
             ManagerInput::TouchMotion { slot, pos, time } => {
                 self.touch_motion(state, slot, pos, time)
@@ -9676,6 +9876,71 @@ impl WindowManager {
             ManagerInput::TouchFrame { .. } => self.touch_frame(state),
             ManagerInput::TouchCancel { .. } => self.cancel_touch(state),
         }
+    }
+
+    /// A touchpad pinch or hold phase for the client under the pointer
+    /// (pointer-gestures), as Mutter forwards them
+    /// (meta-wayland-pointer.c:999-1005). Smithay sends the active
+    /// gesture's cancelled end when the pointer leaves the surface, as
+    /// Mutter's `meta_wayland_pointer_client_maybe_cancel_gesture` does.
+    fn pointer_gesture(&mut self, state: &mut State, input: ManagerInput) {
+        use smithay::input::pointer::{
+            GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+            GesturePinchEndEvent, GesturePinchUpdateEvent,
+        };
+        let Some(pointer) = self.pointer.clone() else {
+            return;
+        };
+        match input {
+            ManagerInput::PinchBegin { fingers, time } => pointer.gesture_pinch_begin(
+                state,
+                &GesturePinchBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    fingers,
+                },
+            ),
+            ManagerInput::PinchUpdate {
+                delta,
+                scale,
+                rotation,
+                time,
+            } => pointer.gesture_pinch_update(
+                state,
+                &GesturePinchUpdateEvent {
+                    time,
+                    delta,
+                    scale,
+                    rotation,
+                },
+            ),
+            ManagerInput::PinchEnd { cancelled, time } => pointer.gesture_pinch_end(
+                state,
+                &GesturePinchEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    cancelled,
+                },
+            ),
+            ManagerInput::HoldBegin { fingers, time } => pointer.gesture_hold_begin(
+                state,
+                &GestureHoldBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    fingers,
+                },
+            ),
+            ManagerInput::HoldEnd { cancelled, time } => pointer.gesture_hold_end(
+                state,
+                &GestureHoldEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    cancelled,
+                },
+            ),
+            _ => return,
+        }
+        pointer.frame(state);
     }
 
     /// A key while the focused window inhibits shortcuts
@@ -10538,13 +10803,13 @@ pub fn touch_slot(slot: smithay::backend::input::TouchSlot) -> u32 {
 
 use smithay::backend::input::TouchEvent as _;
 
-/// Pixels per wheel notch, as Mutter scrolls.
-pub const WHEEL_STEP_PX: f64 = 15.0;
-
-/// Whether an axis amount is a whole number of v120 wheel units.
-pub fn is_v120_wheel(amount: f64) -> bool {
-    amount.fract() == 0.0 && (amount as i64) % 120 == 0
-}
+/// `wl_pointer.axis` distance per wheel detent, as Mutter 51 sends it:
+/// `meta_seat_impl_notify_discrete_scroll_in_impl` turns value120 into
+/// `DISCRETE_SCROLL_STEP` (10) units per detent (`v120 / 12`), and
+/// `handle_scroll_event` sends that distance with the value120 itself.
+/// (libinput's own wheel value is the detent's angle, 15 degrees, which
+/// niri forwards; GNOME does not.)
+pub const WHEEL_STEP_PX: f64 = 10.0;
 
 /// Translate one backend event into manager inputs. Touch contacts stay
 /// touch (`wl_touch`), per slot, as Mutter delivers them to Wayland
@@ -10583,21 +10848,29 @@ pub fn translate_input<B: InputBackend>(
             time: (event.time() / 1000) as u32,
         }],
         InputEvent::PointerAxis { event } => {
+            use smithay::backend::input::{AxisRelativeDirection, AxisSource};
+            // `handle_pointer_scroll` (meta-seat-impl.c): a wheel is read
+            // in value120 (`notify_discrete_axis`), anything else as
+            // libinput's scroll value (`notify_continuous_axis`). Other
+            // backends (nested winit) report wheel clicks as value120
+            // with no scroll value.
+            let source = match event.source() {
+                AxisSource::Finger => ScrollSource::Finger,
+                AxisSource::Continuous => ScrollSource::Continuous,
+                AxisSource::Wheel | AxisSource::WheelTilt => ScrollSource::Wheel,
+            };
             let axis_amount = |axis: Axis| {
-                event
-                    .amount_v120(axis)
-                    .or_else(|| event.amount(axis))
-                    .unwrap_or(0.0)
+                let value = if source == ScrollSource::Wheel {
+                    event.amount_v120(axis).or_else(|| event.amount(axis))
+                } else {
+                    event.amount(axis)
+                };
+                value.unwrap_or(0.0)
             };
             // `notify_continuous_axis` (meta-seat-impl.c:2254-2277): a
             // finger or continuous axis reporting zero has finished.
-            let continuous = matches!(
-                event.source(),
-                smithay::backend::input::AxisSource::Finger
-                    | smithay::backend::input::AxisSource::Continuous
-            );
             let finished = |axis: Axis| {
-                continuous
+                source != ScrollSource::Wheel
                     && event
                         .amount(axis)
                         .is_some_and(|value| value.abs() < f64::EPSILON)
@@ -10605,6 +10878,11 @@ pub fn translate_input<B: InputBackend>(
             vec![ManagerInput::Axis {
                 horizontal: axis_amount(Axis::Horizontal),
                 vertical: axis_amount(Axis::Vertical),
+                source,
+                // `meta_input_device_native_has_scroll_inverted`: the
+                // device's own natural-scroll state.
+                inverted: event.relative_direction(Axis::Vertical)
+                    == AxisRelativeDirection::Inverted,
                 stop: AxisStop {
                     horizontal: finished(Axis::Horizontal),
                     vertical: finished(Axis::Vertical),
@@ -10657,6 +10935,25 @@ fn reaches_panel(panel: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modifier_trace_is_opt_in_and_one_line_per_transition() {
+        // Off by default: no per-keypress line reaches the journal.
+        assert_eq!(modifier_trace_line(false, "super", 125, false, true), None);
+        // On: a press and a release are one line each; the second
+        // sighting of the same event (note_modifiers, then on_input) is
+        // not a transition.
+        assert_eq!(
+            modifier_trace_line(true, "super", 125, false, true).as_deref(),
+            Some("tuna-compositor: modifier super keycode=125 pressed=true")
+        );
+        assert_eq!(modifier_trace_line(true, "super", 125, true, true), None);
+        assert_eq!(
+            modifier_trace_line(true, "shift", 42, true, false).as_deref(),
+            Some("tuna-compositor: modifier shift keycode=42 pressed=false")
+        );
+        assert_eq!(modifier_trace_line(true, "shift", 42, false, false), None);
+    }
+
     use super::*;
 
     #[test]

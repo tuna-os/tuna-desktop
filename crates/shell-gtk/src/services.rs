@@ -929,6 +929,8 @@ struct AudioUi {
     /// Waits for PipeWire's socket after pw-dump found none.
     socket_watch: RefCell<Option<gio::FileMonitor>>,
     sound: Option<gio::Settings>,
+    /// Hidden and renamed outputs (`org.tuna.shell.audio-devices`).
+    devices: Option<gio::Settings>,
     privacy: Option<gio::Settings>,
     enforcer: RefCell<crate::privacy::Tracker>,
     last_actions: RefCell<Vec<crate::privacy::Action>>,
@@ -1139,56 +1141,91 @@ impl AudioUi {
         // Keep menu actors alive on volume/recording events; rebuild only
         // when the set or selection of output routes actually changes.
         if snapshot.outputs != self.last.borrow().outputs {
-            while let Some(child) = w.sound_list.first_child() {
-                w.sound_list.remove(&child);
-            }
-            for output in &snapshot.outputs {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                row.append(&gtk::Image::from_icon_name(logic::sink_icon(&output.name)));
-                let label = gtk::Label::new(Some(&output.name));
-                label.set_xalign(0.0);
-                label.set_hexpand(true);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                row.append(&label);
-                let check = gtk::Image::from_icon_name("ornament-check-symbolic");
-                check.set_visible(output.selected);
-                row.append(&check);
-                let button = gtk::Button::builder().child(&row).build();
-                button.add_css_class("qs-menu-item");
-                button.update_property(&[gtk::accessible::Property::Label(&output.name)]);
-                let output = output.clone();
-                button.connect_clicked(move |b| {
-                    if let Some(popover) = b
-                        .ancestor(gtk::Popover::static_type())
-                        .and_downcast::<gtk::Popover>()
-                    {
-                        popover.popdown();
-                    }
-                    let sink = output.sink.to_string();
-                    if let (Some(device), Some((index, profile_device))) =
-                        (output.device, output.route)
-                    {
-                        // Route is a device parameter, while wpctl's default
-                        // is a node. Set the physical port before the default.
-                        let params =
-                            format!("{{ index: {index}, device: {profile_device}, save: true }}");
-                        audio_command(
-                            &["pw-cli", "set-param", &device.to_string(), "Route", &params],
-                            move |ok| {
-                                if ok {
-                                    wpctl(&["set-default", &sink], |_| {});
-                                }
-                            },
-                        );
-                    } else {
-                        wpctl(&["set-default", &sink], |_| {});
-                    }
-                });
-                w.sound_list.append(&button);
-            }
-            w.sound_arrow.set_visible(snapshot.outputs.len() > 1);
+            self.rebuild_outputs(&snapshot.outputs);
+            self.publish_available_outputs(&snapshot.outputs);
         }
         *self.last.borrow_mut() = snapshot;
+    }
+
+    /// Fill the sound output menu: the outputs the user has not hidden
+    /// (the one in use always stays), under their custom names
+    /// (`audio_devices`). GNOME offers the menu with more than one row.
+    fn rebuild_outputs(&self, outputs: &[crate::audio_state::Output]) {
+        let w = &self.widgets;
+        let prefs = self
+            .devices
+            .as_ref()
+            .map(crate::audio_devices::Prefs::read)
+            .unwrap_or_default();
+        let rows = crate::audio_devices::present(outputs, &prefs);
+        while let Some(child) = w.sound_list.first_child() {
+            w.sound_list.remove(&child);
+        }
+        for shown in &rows {
+            let output = &shown.output;
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.append(&gtk::Image::from_icon_name(logic::sink_icon(&output.name)));
+            let label = gtk::Label::new(Some(&shown.label));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&label);
+            let check = gtk::Image::from_icon_name("ornament-check-symbolic");
+            check.set_visible(output.selected);
+            row.append(&check);
+            let button = gtk::Button::builder().child(&row).build();
+            button.add_css_class("qs-menu-item");
+            button.update_property(&[gtk::accessible::Property::Label(&shown.label)]);
+            let output = output.clone();
+            button.connect_clicked(move |b| {
+                if let Some(popover) = b
+                    .ancestor(gtk::Popover::static_type())
+                    .and_downcast::<gtk::Popover>()
+                {
+                    popover.popdown();
+                }
+                let sink = output.sink.to_string();
+                if let (Some(device), Some((index, profile_device))) = (output.device, output.route)
+                {
+                    // Route is a device parameter, while wpctl's default
+                    // is a node. Set the physical port before the default.
+                    let params =
+                        format!("{{ index: {index}, device: {profile_device}, save: true }}");
+                    audio_command(
+                        &["pw-cli", "set-param", &device.to_string(), "Route", &params],
+                        move |ok| {
+                            if ok {
+                                wpctl(&["set-default", &sink], |_| {});
+                            }
+                        },
+                    );
+                } else {
+                    wpctl(&["set-default", &sink], |_| {});
+                }
+            });
+            w.sound_list.append(&button);
+        }
+        w.sound_arrow.set_visible(rows.len() > 1);
+    }
+
+    /// Keep `available-output-names` listing the outputs' original
+    /// names, for the user to copy into the hide and rename keys.
+    fn publish_available_outputs(&self, outputs: &[crate::audio_state::Output]) {
+        let Some(devices) = self.devices.as_ref() else {
+            return;
+        };
+        let names = crate::audio_devices::available_names(outputs);
+        if names.is_empty() {
+            return;
+        }
+        let stored: Vec<String> = devices
+            .strv("available-output-names")
+            .into_iter()
+            .map(String::from)
+            .collect();
+        if stored != names {
+            let _ = devices.set_strv("available-output-names", names);
+        }
     }
 
     /// Enforce the privacy kill-switches against the latest graph:
@@ -1432,6 +1469,15 @@ fn audio(w: &Rc<Widgets>) {
         stopping: Cell::new(false),
         socket_watch: RefCell::new(None),
         sound: crate::media_keys::sound_settings(),
+        devices: crate::app_integration::settings_with_keys(
+            crate::audio_devices::SCHEMA,
+            &[
+                "excluded-output-names",
+                "available-output-names",
+                "output-names-map",
+                "migrated",
+            ],
+        ),
         privacy: privacy_settings(),
         enforcer: RefCell::default(),
         last_actions: RefCell::default(),
@@ -1445,6 +1491,19 @@ fn audio(w: &Rc<Widgets>) {
         privacy.connect_changed(None::<&str>, move |_, _| {
             if let Some(ui) = weak.upgrade() {
                 ui.enforce_privacy();
+            }
+        });
+    }
+    if let Some(devices) = ui.devices.as_ref() {
+        crate::audio_devices::migrate(devices);
+        let weak = Rc::downgrade(&ui);
+        devices.connect_changed(None, move |_, key| {
+            if key == "available-output-names" {
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                let outputs = ui.last.borrow().outputs.clone();
+                ui.rebuild_outputs(&outputs);
             }
         });
     }

@@ -25,7 +25,7 @@ runs:
       run: |
         set -euo pipefail
         case "$TOOL:$VERSION" in
-          cargo-audit:0.22.2|cargo-llvm-cov:0.9.1|gtk4-layer-shell:4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389|gtk4-atspi-root:4.14.5+ds-0ubuntu0.10+21d3eb76) ;;
+          cargo-audit:0.22.2|cargo-llvm-cov:0.9.1|gtk4-layer-shell:948622589fbfc8cb6bf1f436ba06592d5802e255|gtk4-atspi-root:4.14.5+ds-0ubuntu0.10+21d3eb76) ;;
           *) echo 'Unsupported exact CI tool pin' >&2; exit 1 ;;
         esac
         identity=$({ cat /etc/os-release; uname -m; rustc -vV; cargo -V; printf '%s\n' "target=${CARGO_BUILD_TARGET:-host}" "rustflags=${RUSTFLAGS:-}" "encoded-rustflags=${CARGO_ENCODED_RUSTFLAGS:-}"; dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort; } | sha256sum | cut -d' ' -f1)

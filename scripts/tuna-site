@@ -175,6 +175,22 @@ def api_json(path, token):
         return json.load(response)
 
 
+# Events whose run uses main's own workflow file.
+MAIN_EVENTS = ("push", "schedule", "workflow_dispatch")
+
+
+def from_main(run, repo):
+    """Whether RUN ran REPO's own main.
+
+    The runs API's branch=main filter matches a run's head branch by name, so
+    it also returns a fork pull request's run when the fork's branch is called
+    main. That run's workflow file and artifacts are the fork's.
+    """
+    head = run.get("head_repository")
+    return (isinstance(head, dict) and str(head.get("full_name", "")).lower() == repo.lower()
+            and run.get("head_branch") == "main" and run.get("event") in MAIN_EVENTS)
+
+
 def newest_artifact(get, repo, workflow, name, runs=20):
     """The newest successful main run of WORKFLOW holding unexpired NAME.
 
@@ -183,6 +199,8 @@ def newest_artifact(get, repo, workflow, name, runs=20):
     listing = get(f"repos/{repo}/actions/workflows/{workflow}/runs"
                   f"?branch=main&status=success&per_page={runs}")
     for run in listing.get("workflow_runs", []):
+        if not from_main(run, repo):
+            continue
         artifacts = get(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100&name={name}")
         for artifact in artifacts.get("artifacts", []):
             if artifact.get("name") == name and not artifact.get("expired"):

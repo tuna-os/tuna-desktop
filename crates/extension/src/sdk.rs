@@ -1,0 +1,284 @@
+//! The extension side: connect, say hello, receive events.
+//!
+//! ```no_run
+//! use tuna_extension::protocol::{Event, Request};
+//! use tuna_extension::sdk::Extension;
+//!
+//! let mut ext = Extension::connect("org.example.Hello")?;
+//! ext.send(&Request::SetIndicator {
+//!     key: "cell".into(),
+//!     icon: "face-smile-symbolic".into(),
+//!     label: "Hi".into(),
+//!     tooltip: String::new(),
+//! })?;
+//! while let Some(event) = ext.next_event()? {
+//!     if let Event::Activate { key, .. } = event {
+//!         eprintln!("pressed {key}");
+//!     }
+//! }
+//! # Ok::<(), std::io::Error>(())
+//! ```
+//!
+//! The shell's heartbeat is answered inside [`Extension::next_event`]
+//! and [`Extension::next_event_timeout`], so an extension that stops
+//! reading its events is a hung extension and the shell restarts it.
+//! When the shell goes away (or sends [`Event::Shutdown`]) these return
+//! `Ok(None)` and the extension should exit.
+
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::capability::Capability;
+use crate::protocol::{decode_event, write_frame, Event, FrameError, FrameReader, Request};
+use crate::API_VERSION;
+
+/// A cloneable handle for sending from other threads.
+#[derive(Clone)]
+pub struct Sender {
+    stream: Arc<Mutex<UnixStream>>,
+}
+
+impl Sender {
+    pub fn send(&self, request: &Request) -> io::Result<()> {
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| io::Error::other("sender poisoned"))?;
+        write_frame(&mut *stream, request)
+    }
+}
+
+/// A connected extension.
+pub struct Extension {
+    reader: UnixStream,
+    frames: FrameReader,
+    sender: Sender,
+    granted: Vec<Capability>,
+}
+
+impl Extension {
+    /// Connect over standard input, as the shell launches extensions,
+    /// and say hello as `id` (the manifest's id).
+    ///
+    /// Standard input is then pointed at `/dev/null`, so programs the
+    /// extension runs never inherit its connection (and a lingering
+    /// child cannot keep a dead extension's socket open).
+    pub fn connect(id: &str) -> io::Result<Self> {
+        let fd = io::stdin().as_fd().try_clone_to_owned()?;
+        let null = std::fs::File::open("/dev/null")?;
+        rustix::stdio::dup2_stdin(&null)?;
+        Self::over(UnixStream::from(fd), id)
+    }
+
+    /// Connect over an existing stream (tests, custom launchers).
+    pub fn over(stream: UnixStream, id: &str) -> io::Result<Self> {
+        let writer = stream.try_clone()?;
+        let sender = Sender {
+            stream: Arc::new(Mutex::new(writer)),
+        };
+        sender.send(&Request::Hello {
+            api: API_VERSION,
+            id: id.to_owned(),
+        })?;
+        let mut ext = Self {
+            reader: stream,
+            frames: FrameReader::new(),
+            sender,
+            granted: Vec::new(),
+        };
+        ext.reader.set_read_timeout(Some(Duration::from_secs(10)))?;
+        match ext.read_event()? {
+            Some(Event::Welcome { granted, .. }) => ext.granted = granted,
+            Some(other) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("expected welcome, got {other:?}"),
+                ))
+            }
+            None => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the shell did not answer hello",
+                ))
+            }
+        }
+        ext.reader.set_read_timeout(None)?;
+        Ok(ext)
+    }
+
+    /// Whether `cap` is granted (the shell refuses the rest).
+    pub fn granted(&self, cap: Capability) -> bool {
+        self.granted.contains(&cap)
+    }
+
+    pub fn send(&self, request: &Request) -> io::Result<()> {
+        self.sender.send(request)
+    }
+
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
+    }
+
+    /// Block for the next event. `Ok(None)`: the shell is gone or asked
+    /// the extension to stop.
+    pub fn next_event(&mut self) -> io::Result<Option<Event>> {
+        loop {
+            self.reader.set_read_timeout(None)?;
+            match self.read_event()? {
+                Some(Event::Shutdown) => return Ok(None),
+                Some(event) => return Ok(Some(event)),
+                None => continue,
+            }
+        }
+    }
+
+    /// Wait up to `timeout` for an event. `Ok(Some(None))` on timeout
+    /// (do periodic work, then call again); `Ok(None)` when the shell is
+    /// gone or asked the extension to stop.
+    pub fn next_event_timeout(&mut self, timeout: Duration) -> io::Result<Option<Option<Event>>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(Some(None));
+            }
+            self.reader.set_read_timeout(Some(left))?;
+            match self.read_event() {
+                Ok(Some(Event::Shutdown)) => return Ok(None),
+                Ok(Some(event)) => return Ok(Some(Some(event))),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        return Ok(Some(None));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// One event, answering pings on the way. `Ok(None)` on timeout.
+    fn read_event(&mut self) -> io::Result<Option<Event>> {
+        loop {
+            let frame = match self.frames.read_frame(&mut self.reader) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Ok(None),
+                Err(FrameError::Closed) => return Ok(Some(Event::Shutdown)),
+                Err(FrameError::TooLarge(n)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("frame of {n} bytes"),
+                    ))
+                }
+                Err(FrameError::Io(e)) => return Err(e),
+            };
+            let event = decode_event(&frame)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
+            match event {
+                Event::Ping { serial } => self.send(&Request::Pong { serial })?,
+                Event::Denied {
+                    ref request,
+                    ref reason,
+                } => {
+                    let _ = writeln!(io::stderr(), "tuna-extension: {request} refused: {reason}");
+                    return Ok(Some(event));
+                }
+                other => return Ok(Some(other)),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{Outcome, Session};
+    use crate::manifest::Manifest;
+    use crate::protocol::FrameReader;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// The SDK against a real broker session over a socket pair.
+    #[test]
+    fn sdk_handshake_ping_and_events_against_the_broker() {
+        let manifest = Manifest::parse(
+            "id = \"org.example.Sdk\"\nname = \"S\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [\"add-indicator\"]\n",
+            Path::new("/x/org.example.Sdk.toml"),
+            true,
+        )
+        .unwrap();
+        let (shell, ext) = UnixStream::pair().unwrap();
+        let shell_thread = std::thread::spawn(move || {
+            let mut session = Session::new(&manifest, &BTreeSet::new(), Instant::now());
+            let mut frames = FrameReader::new();
+            let mut out = shell.try_clone().unwrap();
+            let mut read = || frames.read_frame(&mut &shell).unwrap().unwrap();
+            let welcome = session.handle_frame(&read(), Instant::now()).unwrap();
+            let Outcome::Welcome(event) = welcome else {
+                panic!("{welcome:?}")
+            };
+            write_frame(&mut out, &event).unwrap();
+            assert!(matches!(
+                session.handle_frame(&read(), Instant::now()).unwrap(),
+                Outcome::Upsert(_)
+            ));
+            write_frame(&mut out, &session.ping().unwrap()).unwrap();
+            write_frame(&mut out, &session.press("cell", false).unwrap()).unwrap();
+            // The SDK answered the ping before delivering the press.
+            session.handle_frame(&read(), Instant::now()).unwrap();
+            assert!(session.ping().is_ok(), "pong cleared the heartbeat");
+            write_frame(&mut out, &Event::Shutdown).unwrap();
+        });
+        let mut ext = Extension::over(ext, "org.example.Sdk").unwrap();
+        assert!(ext.granted(Capability::AddIndicator));
+        assert!(!ext.granted(Capability::SendNotification));
+        ext.send(&Request::SetIndicator {
+            key: "cell".into(),
+            icon: "face-smile-symbolic".into(),
+            label: String::new(),
+            tooltip: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            ext.next_event().unwrap(),
+            Some(Event::Activate {
+                key: "cell".into(),
+                active: false
+            })
+        );
+        assert_eq!(ext.next_event().unwrap(), None, "shutdown");
+        shell_thread.join().unwrap();
+    }
+
+    #[test]
+    fn timeout_returns_and_closed_shell_ends_the_loop() {
+        let (shell, ext) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut frames = FrameReader::new();
+            frames.read_frame(&mut &shell).unwrap();
+            write_frame(
+                &mut &shell,
+                &Event::Welcome {
+                    api: API_VERSION,
+                    granted: vec![],
+                },
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+            drop(shell);
+        });
+        let mut ext = Extension::over(ext, "org.example.T").unwrap();
+        assert_eq!(
+            ext.next_event_timeout(Duration::from_millis(20)).unwrap(),
+            Some(None)
+        );
+        t.join().unwrap();
+        assert_eq!(
+            ext.next_event_timeout(Duration::from_secs(2)).unwrap(),
+            None
+        );
+    }
+}

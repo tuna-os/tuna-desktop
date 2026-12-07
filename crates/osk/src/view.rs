@@ -137,6 +137,20 @@ fn cells(units: f64) -> i32 {
 
 thread_local! {
     static EMOJI: RefCell<Option<Rc<Vec<EmojiSection>>>> = const { RefCell::new(None) };
+    static POPOVER_FACTORY: Cell<Option<fn() -> gtk::Popover>> = const { Cell::new(None) };
+}
+
+/// Make the extended-key and language popups with `factory` (the shell
+/// hands in its BoxPointer-motion popover; the login screen keeps GTK's).
+pub fn set_popover_factory(factory: fn() -> gtk::Popover) {
+    POPOVER_FACTORY.with(|f| f.set(Some(factory)));
+}
+
+fn new_popover() -> gtk::Popover {
+    match POPOVER_FACTORY.with(Cell::get) {
+        Some(factory) => factory(),
+        None => gtk::Popover::new(),
+    }
 }
 
 /// GNOME's emoji list, parsed once on first use.
@@ -458,7 +472,7 @@ impl View {
 
     fn popup(&self, anchor: &gtk::Widget, child: &gtk::Widget, class: &str) {
         self.close_popover();
-        let popover = gtk::Popover::new();
+        let popover = new_popover();
         // `NoGrabPopup`: no grab, so the text field keeps the keyboard.
         popover.set_autohide(false);
         popover.set_can_focus(false);

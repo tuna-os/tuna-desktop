@@ -146,6 +146,7 @@ pub mod mutter;
 pub mod native_output;
 mod native_repaint;
 pub mod night_light;
+pub(crate) mod night_light_geoclue;
 pub(crate) mod night_light_settings;
 pub mod nofile;
 pub mod numlock;
@@ -184,6 +185,7 @@ pub mod security_listener;
 pub mod session_lock;
 pub mod session_manager;
 pub mod session_services;
+pub mod session_system_inhibitor;
 pub mod size_change;
 #[cfg(feature = "drm")]
 pub mod sleep;

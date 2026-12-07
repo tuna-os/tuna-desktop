@@ -2,33 +2,15 @@
 //!
 //! GNOME 51 reaches panel controls without a pointer through
 //! Ctrl+Alt+Tab ("Switch system controls", `switch-panels`): a group
-//! switcher whose panel choice moves keyboard focus into the top bar
+//! switcher whose Top Bar choice moves keyboard focus into the top bar
 //! (gnome-shell 51.0 `js/ui/ctrlAltTab.js`, bound in
-//! `js/ui/windowManager.js`). With a single bar the chord focuses it
-//! directly: the panel surface takes exclusive keyboard, the first
-//! (forward) or last (backward) control takes GTK focus, and
-//! Tab/arrows walk every control — tray icons, the accessibility
+//! `js/ui/windowManager.js`; the popup is `crate::ctrl_alt_tab`). The
+//! panel surface takes exclusive keyboard, its first control takes GTK
+//! focus, and Tab/arrows walk every control — tray icons, the accessibility
 //! menu and the screencast stop button included. Enter activates;
 //! Escape closes the open panel menu, and a second Escape returns
 //! focus to the client. A menu closing any other way (item
 //! activation, outside click) also returns focus, as in GNOME.
-
-/// Which end of the bar takes focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FocusEnd {
-    First,
-    Last,
-}
-
-/// Which end `switch-panels` (`backward`: `switch-panels-backward`)
-/// focuses.
-pub fn focus_end(backward: bool) -> FocusEnd {
-    if backward {
-        FocusEnd::Last
-    } else {
-        FocusEnd::First
-    }
-}
 
 /// What Escape does on the panel window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,12 +85,6 @@ pub fn arrows_walk_bar(panel_focus: bool, menu_open: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ends_follow_direction() {
-        assert_eq!(focus_end(false), FocusEnd::First);
-        assert_eq!(focus_end(true), FocusEnd::Last);
-    }
 
     #[test]
     fn escape_unwinds_menus_then_releases() {

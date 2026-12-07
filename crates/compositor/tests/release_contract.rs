@@ -115,6 +115,38 @@ fn both_lock_pam_services_ship_as_preserved_configuration() {
 }
 
 #[test]
+fn smartcard_lock_pam_service_ships_in_the_arch_package() {
+    // #366: smart-card unlock runs its own `tuna-lock-smartcard` service
+    // (pam_sss, as GDM's gdm-smartcard), shipped like the other lock
+    // services as an Arch backup file. The Debian package does not carry it
+    // yet: its conffile list is pinned by the transition policy.
+    let pkgbuild = read_workspace("packaging/arch/PKGBUILD");
+    let backup = pkgbuild
+        .lines()
+        .find(|line| line.starts_with("backup=("))
+        .expect("PKGBUILD declares backup files");
+    assert!(backup.contains("'etc/pam.d/tuna-lock-smartcard'"));
+    assert!(pkgbuild.contains(
+        "install -Dm0644 \"$root/share/pam.d/tuna-lock-smartcard\" \"$pkgdir/etc/pam.d/tuna-lock-smartcard\""
+    ));
+    let service = read_workspace("share/pam.d/tuna-lock-smartcard");
+    let rules: Vec<Vec<&str>> = service
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.split_whitespace().take(3).collect())
+        .collect();
+    assert_eq!(
+        rules,
+        vec![
+            vec!["auth", "required", "pam_sss.so"],
+            vec!["account", "include", "login"]
+        ],
+        "smart-card PAM: pam_sss decides, login's account stack still applies"
+    );
+}
+
+#[test]
 fn debian_archive_is_root_owned_and_ships_the_gtk_shell() {
     // #476: system files must not keep the build user's uid/gid.
     let release = read_workspace("scripts/tuna-release");

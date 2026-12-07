@@ -2779,6 +2779,72 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            and same_apps(before, after_vt) and delta < 0.20 and repainted,
            f"actual VT away/back, exact app/process identities, body difference {delta:.2%}, fresh count/client repaint {repaint_pixels} pixels")
 
+    # Ctrl+Alt+F<n> by keyboard, as a person switches (#1417): the session's
+    # own binding asks logind to switch away (libseat change_vt), and the
+    # same chord on the other VT, handled there by the kernel console,
+    # brings the session back. Three round trips; each must leave and come
+    # back with logind's session active again.
+    def await_active_vt(target, timeout=10):
+        deadline = time.monotonic() + timeout
+        state = agent.run("active-vt")
+        while time.monotonic() < deadline:
+            if state["active_vt"] == f"tty{target}":
+                return state
+            time.sleep(0.2)
+            state = agent.run("active-vt")
+        return state
+
+    key_rounds = []
+    offset = len(read_text(serial_path))
+    for round_index in range(3):
+        qmp.keys("ctrl", "alt", f"f{away}")
+        left = await_active_vt(away)
+        time.sleep(1)
+        qmp.keys("ctrl", "alt", f"f{vt}")
+        came_back = await_active_vt(vt)
+        time.sleep(2)
+        key_rounds.append({"round": round_index + 1, "away": left, "back": came_back})
+    events = read_text(serial_path)[offset:]
+    after_keys = inventory("after-vt-keys")
+    keys_frame = frame("after-vt-keys")
+    keys_delta = difference(base_frame, keys_frame)
+    # A plain F<away> afterwards is the client's key: no Ctrl or Alt stays
+    # armed from a chord whose releases went to the other VT.
+    qmp.keys(f"f{away}")
+    time.sleep(1)
+    plain = agent.run("active-vt")
+    qmp.keys("x")
+    deadline = time.monotonic() + 5
+    keys_pixels = 0
+    updated_input = delivered_input
+    while time.monotonic() < deadline:
+        updated_input = agent.run("input-count")
+        keys_pixels = changed_pixels(keys_frame, frame("vt-keys-client-repaint"), probe_window["rect"])
+        if (updated_input["pid"] == delivered_input["pid"]
+                and updated_input["count"] > delivered_input["count"] and keys_pixels >= 8):
+            break
+        time.sleep(0.1)
+    keys_repainted = (updated_input["pid"] == delivered_input["pid"]
+                      and updated_input["count"] > delivered_input["count"] and keys_pixels >= 8)
+    delivered_input = updated_input
+    with open(os.path.join(evidence, "vt-keys.json"), "w") as stream:
+        json.dump({"vt": vt, "away": away, "rounds": key_rounds, "plain_key": plain,
+                   "switch_requests": events.count(f"drm: switching to VT {away}"),
+                   "paused": events.count("drm: session paused"),
+                   "activated": events.count("drm: session activated"),
+                   "body_difference": keys_delta, "repaint_pixels": keys_pixels}, stream, indent=2)
+    rounds_ok = all(r["away"]["active_vt"] == f"tty{away}" and not r["away"]["session_active"]
+                    and r["back"]["active_vt"] == f"tty{vt}" and r["back"]["session_active"]
+                    for r in key_rounds)
+    record("V-VT-KEYS", rounds_ok
+           and events.count(f"drm: switching to VT {away}") == 3
+           and events.count("drm: session paused") >= 3 and events.count("drm: session activated") >= 3
+           and plain["active_vt"] == f"tty{vt}"
+           and same_apps(before, after_keys) and keys_delta < 0.20 and keys_repainted,
+           f"3 Ctrl+Alt+F{away}/F{vt} keyboard round trips, logind session inactive away and active back, "
+           f"plain F{away} stays, exact app/process identities, body difference {keys_delta:.2%}, "
+           f"fresh count/client repaint {keys_pixels} pixels")
+
     def suspend_and_check(label="", test_id="V-SUSPEND"):
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
@@ -3051,6 +3117,21 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     record("V-VT-FAIL-CLOSED", locked_vt["state"]["locked"] and same_apps(before, locked_vt)
            and varied_mask(frame("locked-vt")),
            "VT away/back while locked repaints the mask and preserves app/process identities")
+    # The chord is non-maskable, as Mutter's switch-to-session-<n>: it works
+    # on the lock screen too, and the session comes back locked.
+    qmp.keys("ctrl", "alt", f"f{away}")
+    locked_away = await_active_vt(away)
+    time.sleep(1)
+    qmp.keys("ctrl", "alt", f"f{vt}")
+    locked_back = await_active_vt(vt)
+    time.sleep(2)
+    locked_keys = inventory("locked-vt-keys")
+    record("V-VT-KEYS-LOCKED", locked_away["active_vt"] == f"tty{away}"
+           and locked_back["active_vt"] == f"tty{vt}" and locked_back["session_active"]
+           and locked_keys["state"]["locked"] and same_apps(before, locked_keys)
+           and varied_mask(frame("locked-vt-keys")),
+           f"Ctrl+Alt+F{away} leaves the lock screen, Ctrl+Alt+F{vt} returns still locked with the mask "
+           "repainted and app/process identities preserved")
 
     # The deny stack checks the password with pam_unix and then refuses
     # with pam_deny, so the correct password reaches PAM and is refused

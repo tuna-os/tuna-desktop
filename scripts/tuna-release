@@ -78,7 +78,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 export TUNA_VERSION="$VERSION"
-cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter
+cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT INT TERM
@@ -92,6 +92,28 @@ install -d -m0755 "$STAGE/DEBIAN" "$STAGE/usr" "$STAGE/usr/bin" \
 for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-shell-host tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
     install -m0755 "target/release/$bin" "$STAGE/usr/bin/$bin"
 done
+# The Extensions window (docs/extensions.md), built with tuna-shell-gtk.
+install -m0755 target/release/tuna-extensions "$STAGE/usr/bin/tuna-extensions"
+install -Dm0644 share/applications/org.tuna.Extensions.desktop \
+    "$STAGE/usr/share/applications/org.tuna.Extensions.desktop"
+# Extension ports (docs/extension-ports.md): one binary and manifest per
+# port, and the upstream schemas they read in place, compiled into their
+# own directory.
+for port in target/release/tuna-ext-*; do
+    [ -x "$port" ] && [ -f "$port" ] || continue
+    install -Dm0755 "$port" "$STAGE/usr/libexec/tuna-extensions/$(basename "$port")"
+done
+for manifest in share/tuna/extensions/*.toml; do
+    [ -e "$manifest" ] || continue
+    install -Dm0644 "$manifest" "$STAGE/usr/share/tuna/extensions/$(basename "$manifest")"
+done
+for schema in share/tuna/extensions/schemas/*.gschema.xml; do
+    [ -e "$schema" ] || continue
+    install -Dm0644 "$schema" "$STAGE/usr/share/tuna/extensions/schemas/$(basename "$schema")"
+done
+if [ -d "$STAGE/usr/share/tuna/extensions/schemas" ]; then
+    glib-compile-schemas --strict "$STAGE/usr/share/tuna/extensions/schemas"
+fi
 install -d "$STAGE/usr/share/tuna-desktop/icons"
 cp -a share/tuna-desktop/icons/. "$STAGE/usr/share/tuna-desktop/icons/"
 # Git checkouts may be group-writable under umask 002; package data must not
@@ -115,6 +137,10 @@ install -Dm0644 share/systemd/user/tuna-initial-setup.service \
     "$STAGE/usr/lib/systemd/user/tuna-initial-setup.service"
 install -Dm0644 share/initial-setup/gnome-initial-setup.conf \
     "$STAGE/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf"
+# The early tray watcher (P-TR-01): items started before the shell
+# activate org.kde.StatusNotifierWatcher; the shell adopts them.
+install -Dm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service \
+    "$STAGE/usr/share/dbus-1/services/org.kde.StatusNotifierWatcher.service"
 install -Dm0644 share/xdg-desktop-portal/portals/tuna.portal \
     "$STAGE/usr/share/xdg-desktop-portal/portals/tuna.portal"
 install -Dm0644 packaging/marlin/tuna-portals.conf \
@@ -165,7 +191,7 @@ rm "$STAGE/version-output" "$STAGE/version-expected"
 # shlibs/symbols information. Explicit dependencies below cover dlopen/tools.
 mkdir "$STAGE/debian"
 printf 'Source: tuna-desktop\nSection: x11\nPriority: optional\nMaintainer: Tuna Desktop Developers <tuna@example.invalid>\n\nPackage: tuna\nArchitecture: any\nDescription: Tuna Desktop\n' >"$STAGE/debian/control"
-SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-shell-host -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter)" || exit 1
+SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-shell-host -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions)" || exit 1
 case "$SHLIBS" in shlibs:Depends=*) SHLIBS="${SHLIBS#shlibs:Depends=}" ;; *) echo "tuna-release: missing ELF dependency closure" >&2; exit 1 ;; esac
 [ -n "$SHLIBS" ] || exit 1
 rm -r "$STAGE/debian"

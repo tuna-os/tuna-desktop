@@ -21,8 +21,7 @@
 //! Not modelled: an X11 client's own `_NET_WM_STATE_SKIP_TASKBAR` and
 //! `_NET_WM_STATE_DEMANDS_ATTENTION` in its initial `_NET_WM_STATE`
 //! (smithay does not keep a client's initial state), and stale
-//! `_NET_ACTIVE_WINDOW` requests (Xwayland clients' `_NET_ACTIVE_WINDOW`
-//! messages are not handled at all).
+//! `_NET_ACTIVE_WINDOW` requests (see `x11_activate_request`).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -31,6 +30,8 @@ use smithay::desktop::WindowSurface;
 use smithay::xwayland::xwm::WmWindowType;
 
 use super::{read_modal, WindowManager};
+#[cfg(feature = "xwayland")]
+use crate::State;
 
 /// The flagged windows, by model id.
 #[derive(Debug, Default)]
@@ -185,5 +186,43 @@ impl WindowManager {
         } else {
             self.unset_demands_attention(id);
         }
+    }
+
+    /// A client's `_NET_ACTIVE_WINDOW` message (EWMH). Mutter's
+    /// `window-x11.c` client_message_event hands it to
+    /// `meta_window_activate_full`: a pager (source 2) activates, an
+    /// application (source 1, or 0 from an old client) is subject to
+    /// focus-stealing prevention and otherwise demands attention. Tuna
+    /// has no X server user time to compare, so an application activates
+    /// when nothing has focus or the focused window is an X11 window of
+    /// the same process, and demands attention otherwise.
+    #[cfg(feature = "xwayland")]
+    pub(super) fn x11_activate_request(&mut self, state: &mut State, xid: u32, source: u32) {
+        let Some(id) = self.x11_index.get(&xid).copied() else {
+            return;
+        };
+        if self.x11_may_activate(id, source) {
+            self.activate(state, Some(id), self.focus_policy.raise_on_click);
+        } else {
+            self.set_demands_attention(id);
+        }
+    }
+
+    #[cfg(feature = "xwayland")]
+    fn x11_may_activate(&self, id: u64, source: u32) -> bool {
+        if source == 2 {
+            return true;
+        }
+        let Some(focused) = self.model.focused() else {
+            return true;
+        };
+        if focused == id {
+            return true;
+        }
+        let pid = |id: u64| match self.windows.get(&id)?.surface.underlying_surface() {
+            WindowSurface::X11(surface) => surface.pid(),
+            _ => None,
+        };
+        pid(id).is_some() && pid(id) == pid(focused)
     }
 }

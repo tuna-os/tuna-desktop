@@ -8,6 +8,10 @@
 //! screen's own AuthPrompt machine (`tuna-auth-prompt`), offers the
 //! installed sessions, and asks GDM to start the chosen one.
 //!
+//! With `TUNA_GREETER_MODE=initial-setup` (`tuna-compositor
+//! --initial-setup`) it draws only GNOME Initial Setup's panel instead
+//! (`initial_setup.rs`, #1442) and never talks to GDM.
+//!
 //! `TUNA_GREETER_TRACE=1` prints the flow's markers to stderr (never an
 //! answer).
 
@@ -22,9 +26,11 @@ mod control;
 mod conversation;
 mod gdm;
 mod i18n;
+mod initial_setup;
 mod input;
 mod logind;
 mod power;
+mod presence;
 mod quick;
 mod sessions;
 mod smartcard;
@@ -58,6 +64,8 @@ const CAPS_LOCK_WARNING: &str = "Caps lock is on";
 thread_local! {
     /// The login screen, alive for the process (GTK's main thread only).
     static GREETER: RefCell<Option<Rc<Greeter>>> = const { RefCell::new(None) };
+    /// GNOME Initial Setup's panel, alive for the process.
+    static SETUP_PANEL: RefCell<Option<Rc<initial_setup::SetupPanel>>> = const { RefCell::new(None) };
 }
 
 fn trace(line: &str) {
@@ -157,6 +165,8 @@ struct Greeter {
     accounts_watch: RefCell<Option<gio::SignalSubscription>>,
     logind_watch: RefCell<Option<gio::SignalSubscription>>,
     smartcard: RefCell<Option<smartcard::Watch>>,
+    /// gnome-session's presence going idle cancels the prompt.
+    presence_watch: RefCell<Option<gio::SignalSubscription>>,
     /// The login screen's own logind session and whether it was active.
     own_session: RefCell<Option<String>>,
     own_active: Cell<Option<bool>>,
@@ -374,7 +384,12 @@ impl Greeter {
         options.set_visible(false);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let overlay = gtk::Overlay::new();
-        let chrome = chrome::Chrome::new(&window, &overlay, column.upcast_ref(), &entry);
+        let chrome = chrome::Chrome::new(
+            chrome::Host::LoginScreen { entry: &entry },
+            &window,
+            &overlay,
+            column.upcast_ref(),
+        );
         panel.set_end_widget(Some(&chrome.panel_end()));
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         buttons.set_valign(gtk::Align::Center);
@@ -420,6 +435,7 @@ impl Greeter {
             accounts_watch: RefCell::default(),
             logind_watch: RefCell::default(),
             smartcard: RefCell::default(),
+            presence_watch: RefCell::default(),
             own_session: RefCell::default(),
             own_active: Cell::new(None),
             users: RefCell::default(),
@@ -609,6 +625,17 @@ impl Greeter {
 
     fn on_prompt(&self) -> bool {
         self.stack.visible_child_name().as_deref() == Some("prompt")
+    }
+
+    /// gnome-session's presence went idle: GNOME's screen shield cancels
+    /// the login dialog before it fades (`screenShield.js`
+    /// `_onStatusChanged` → `_maybeCancelDialog`, `LoginDialog.cancel` →
+    /// `AuthPrompt.cancel`), as the Back button does.
+    fn presence_idle(self: &Rc<Self>) {
+        trace("greeter presence idle");
+        if self.on_prompt() {
+            self.back();
+        }
     }
 
     /// The sessions of Login Options, and GDM's default among them.
@@ -1127,6 +1154,13 @@ impl Greeter {
                     }
                 });
                 *self.smartcard.borrow_mut() = Some(watch);
+                let weak = Rc::downgrade(self);
+                let watch = presence::watch(&session, move || {
+                    if let Some(greeter) = weak.upgrade() {
+                        greeter.presence_idle();
+                    }
+                });
+                *self.presence_watch.borrow_mut() = Some(watch);
             }
         }
         self.register();
@@ -1498,11 +1532,13 @@ fn main() -> glib::ExitCode {
     }
     glib::set_prgname(Some("tuna-greeter"));
     i18n::init();
+    let mode =
+        initial_setup::Mode::from_env(std::env::var(initial_setup::MODE_ENV).ok().as_deref());
     let app = adw::Application::builder()
         .application_id("org.tuna.Greeter")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(|app| {
+    app.connect_activate(move |app| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         if let Some(display) = gtk::gdk::Display::default() {
             // The login dialog's style and the on-screen keyboard's.
@@ -1518,6 +1554,12 @@ fn main() -> glib::ExitCode {
                 eprintln!("tuna-greeter: icons: {error}");
             }
             gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Greeter/icons");
+        }
+        if mode == initial_setup::Mode::InitialSetup {
+            let panel = initial_setup::SetupPanel::new(app);
+            panel.window.present();
+            SETUP_PANEL.with(|p| *p.borrow_mut() = Some(panel));
+            return;
         }
         // GNOME Shell's on-screen keyboard layouts and emoji list.
         tuna_osk::register_layouts();

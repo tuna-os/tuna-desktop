@@ -37,6 +37,9 @@ use crate::pam_helper::{Answer, AnswerText, Message, Refusal, Style};
 /// a failed password conversation.
 pub(crate) const PASSWORD_FAILED: &str =
     "Sorry, password authentication didn’t work. Please try again.";
+/// GDM 51's `get_generic_error_message` for `gdm-smartcard`.
+pub(crate) const SMARTCARD_FAILED: &str =
+    "Sorry, smart card authentication didn’t work. Please try again.";
 /// GDM 51's `get_generic_error_message` for `gdm-fingerprint`.
 pub(crate) const FINGERPRINT_FAILED: &str =
     "Sorry, fingerprint authentication didn’t work. Please try again.";
@@ -52,6 +55,8 @@ pub(crate) const ACCOUNT_EXPIRED: &str = "Your account was given a time limit th
 const LOGIN_SCREEN_SCHEMA: &str = "org.gnome.login-screen";
 /// Whether the fingerprint service may run at all.
 const FINGERPRINT_KEY: &str = "enable-fingerprint-authentication";
+/// Whether the smart-card service may run at all.
+const SMARTCARD_KEY: &str = "enable-smartcard-authentication";
 
 /// The admitted interactive policy for the lock service. A backend phase
 /// (one PAM module step between two answers) gets 30 s: pam_unix's fail
@@ -92,7 +97,11 @@ struct Batch {
     asked: Option<u32>,
 }
 
+/// A PAM conversation relayed question by question: the password service
+/// or the smart-card service (the same relay on its own PAM service).
 struct PasswordConversation {
+    /// [`AuthService::Password`] or [`AuthService::Smartcard`].
+    service: AuthService,
     attempt: Attempt,
     origin: Origin,
     binding: Binding,
@@ -252,6 +261,7 @@ fn service_name(service: AuthService) -> &'static str {
     match service {
         AuthService::Password => "password",
         AuthService::Fingerprint => "fingerprint",
+        AuthService::Smartcard => "smartcard",
     }
 }
 
@@ -277,6 +287,16 @@ fn probe_fingerprint(user: &str) -> Probe {
 /// fingerprint stays on, the key's default, as in the shell; a read that
 /// cannot run refuses.
 fn fingerprint_enabled() -> bool {
+    login_screen_enabled(FINGERPRINT_KEY)
+}
+
+/// `org.gnome.login-screen enable-smartcard-authentication`, read afresh
+/// for each conversation, with the same defaults as the fingerprint key.
+fn smartcard_enabled() -> bool {
+    login_screen_enabled(SMARTCARD_KEY)
+}
+
+fn login_screen_enabled(key: &'static str) -> bool {
     use gio::prelude::*;
     let context = gio::glib::MainContext::new();
     context
@@ -286,13 +306,10 @@ fn fingerprint_enabled() -> bool {
             else {
                 return true;
             };
-            if !schema.has_key(FINGERPRINT_KEY)
-                || schema.key(FINGERPRINT_KEY).value_type().as_str() != "b"
-            {
+            if !schema.has_key(key) || schema.key(key).value_type().as_str() != "b" {
                 return true;
             }
-            gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None)
-                .boolean(FINGERPRINT_KEY)
+            gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None).boolean(key)
         })
         .unwrap_or(false)
 }
@@ -360,16 +377,26 @@ impl Runtime {
             return;
         }
         match service {
-            AuthService::Password => self.begin_password(origin),
+            AuthService::Password => self.begin_password(origin, AuthService::Password),
+            AuthService::Smartcard => {
+                // GNOME offers gdm-smartcard only when the setting is on;
+                // the compositor enforces it, the shell's choice is not
+                // trusted.
+                if !smartcard_enabled() {
+                    self.refuse_verification(origin, AuthService::Smartcard);
+                } else {
+                    self.begin_password(origin, AuthService::Smartcard);
+                }
+            }
             AuthService::Fingerprint => self.begin_fingerprint(origin),
         }
     }
 
-    fn begin_password(&mut self, origin: Origin) {
+    fn begin_password(&mut self, origin: Origin, service: AuthService) {
         // A quarantined helper is a permanent refusal: the shell falls back
         // to the single-password `Unlock` path.
         if self.unlock_quarantined.is_some() {
-            self.refuse_verification(origin, AuthService::Password);
+            self.refuse_verification(origin, service);
             return;
         }
         // A previous helper still retiring is transient: a plain denial the
@@ -382,7 +409,7 @@ impl Runtime {
             crate::unlock::session_user(),
             crate::pam_backend::Backend::live(),
         ) else {
-            self.refuse_verification(origin, AuthService::Password);
+            self.refuse_verification(origin, service);
             return;
         };
         self.unlock_slot.note_lock(&self.unlock_generation);
@@ -391,7 +418,7 @@ impl Runtime {
             self.unlock_slot
                 .begin_method(Some(origin), epoch, MethodKind::PamConversation)
         else {
-            self.refuse_verification(origin, AuthService::Password);
+            self.refuse_verification(origin, service);
             return;
         };
         let binding = Binding {
@@ -399,8 +426,12 @@ impl Runtime {
             attempt: attempt.serial,
             epoch,
         };
+        let pam_service = match service {
+            AuthService::Smartcard => crate::pam::smartcard_service(),
+            _ => crate::pam::service(),
+        };
         let cancel = crate::pam_cancel::Cancellation::default();
-        match backend.begin_conversation(crate::pam::service(), user, binding, POLICY, cancel) {
+        match backend.begin_conversation(pam_service, user, binding, POLICY, cancel) {
             Ok(mut ticket) => {
                 // The owned notice only wakes the loop; the tick reads the queues.
                 let source = ticket.take_notice_source().and_then(|ping| {
@@ -409,6 +440,7 @@ impl Runtime {
                         .ok()
                 });
                 self.auth.password = Some(PasswordConversation {
+                    service,
                     attempt,
                     origin,
                     binding,
@@ -429,7 +461,7 @@ impl Runtime {
                 } else {
                     self.unlock_quarantined = Some(attempt);
                 }
-                self.refuse_verification(origin, AuthService::Password);
+                self.refuse_verification(origin, service);
             }
         }
     }
@@ -576,7 +608,7 @@ impl Runtime {
     ) {
         let answer = AnswerText::new(answer.0);
         let Some(conversation) = self.auth.password.as_mut().filter(|conversation| {
-            service == AuthService::Password
+            service == conversation.service
                 && !conversation.canceled
                 && conversation.origin.connection == connection
         }) else {
@@ -606,7 +638,7 @@ impl Runtime {
         let origin = conversation.origin;
         self.trace_conversation(
             "answer",
-            AuthService::Password,
+            service,
             origin,
             serde_json::json!({ "sequence": sequence }),
         );
@@ -669,7 +701,11 @@ impl Runtime {
         let Some(conversation) = self.auth.password.as_ref() else {
             return;
         };
-        let (attempt, origin) = (conversation.attempt, conversation.origin);
+        let (attempt, origin, service) = (
+            conversation.attempt,
+            conversation.origin,
+            conversation.service,
+        );
         if !conversation.canceled && !self.conversation_live(attempt, origin) {
             self.auth.password.as_mut().expect("checked").cancel();
         }
@@ -743,9 +779,7 @@ impl Runtime {
         }
         for event in events {
             // Recheck before every prompt: never show a stale question.
-            if !self.conversation_live(attempt, origin)
-                || !self.send_auth(origin, AuthService::Password, event)
-            {
+            if !self.conversation_live(attempt, origin) || !self.send_auth(origin, service, event) {
                 if let Some(conversation) = self.auth.password.as_mut() {
                     conversation.cancel();
                 }
@@ -767,7 +801,7 @@ impl Runtime {
             self.unlock_quarantined = Some(attempt);
             self.trace_conversation(
                 "retired",
-                AuthService::Password,
+                service,
                 origin,
                 serde_json::json!({ "retired": false }),
             );
@@ -787,7 +821,7 @@ impl Runtime {
             && self.auth.winner.is_none();
         self.trace_conversation(
             "retired",
-            AuthService::Password,
+            service,
             origin,
             serde_json::json!({
                 "retired": retired,
@@ -798,7 +832,7 @@ impl Runtime {
         if authenticated {
             self.auth.winner = Some(Winner {
                 origin,
-                service: AuthService::Password,
+                service,
                 epoch: attempt.epoch,
             });
             return;
@@ -826,9 +860,14 @@ impl Runtime {
         if !conversation.canceled && live && matches!(result, Verification::Retired { .. }) {
             self.send_auth(
                 origin,
-                AuthService::Password,
+                service,
                 AuthEvent::Problem {
-                    text: PASSWORD_FAILED.to_owned(),
+                    text: if service == AuthService::Smartcard {
+                        SMARTCARD_FAILED
+                    } else {
+                        PASSWORD_FAILED
+                    }
+                    .to_owned(),
                 },
             );
         }
@@ -1062,7 +1101,10 @@ impl Runtime {
         let Some(winner) = self.auth.winner else {
             return;
         };
-        if winner.service != AuthService::Password {
+        if !matches!(
+            winner.service,
+            AuthService::Password | AuthService::Smartcard
+        ) {
             if let Some(conversation) = self.auth.password.as_mut() {
                 conversation.cancel();
             }

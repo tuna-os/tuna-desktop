@@ -1,0 +1,8 @@
+# Tuna Desktop's early StatusNotifierWatcher: an item that starts before
+# the shell (a default.target unit such as `tailscale systray`) activates
+# it instead of failing with "not provided by any .service files". It
+# holds the name replaceably; tuna-shell-gtk takes it over and adopts the
+# registrations it kept. Outside a Tuna Desktop session it exits unclaimed.
+[D-BUS Service]
+Name=org.kde.StatusNotifierWatcher
+Exec=/usr/bin/tuna-shell-host --status-notifier-watcher

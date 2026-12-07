@@ -28,17 +28,56 @@ Both chart releases use the same chart version (0.15.1 at install).
 
 The `runs-on` of a moved job is a YAML alias (`*runner-24` / `*runner-26`)
 of the expressions anchored on `check` and `journey` in
-`.github/workflows/ci.yml`. They pick the self-hosted scale set when the
-repository variable `CI_RUNNERS` is not `hosted` **and** the event is a push,
-schedule, dispatch or a pull request whose head repository is
-`tuna-os/tuna-desktop`; otherwise the original GitHub-hosted label. A merge
-group's `*runner-24` jobs use GitHub-hosted `ubuntu-24.04`
-([below](#what-a-merge-group-runs)).
+`.github/workflows/ci.yml`. Since 2026-12-06 they pick the original
+GitHub-hosted label (`ubuntu-24.04` / `ubuntu-26.04`) by default, and the
+self-hosted karnataka scale sets only when asked. That day most of the pool
+stopped taking jobs and held every pull request's run queued for hours; the
+repository is public, so hosted minutes cost nothing, and every moved lane
+already ran hosted for drafts, bots and forks.
 
-| Runner | Lanes |
+The pool is opt-in two ways, and `CI_RUNNERS=hosted` overrides both:
+
+- the repository variable `CI_RUNNERS` set to `karnataka` sends pushes,
+  schedules, dispatches and eligible pull requests to the pool, as before
+  2026-12-06 (`gh variable set CI_RUNNERS -b karnataka -R tuna-os/tuna-desktop`).
+  The old value `self-hosted` no longer selects the pool, so a variable left
+  over from before cannot hold runs;
+- the `self-hosted` label sends one same-repository pull request to the pool,
+  whatever the variable (unless it is `hosted`).
+
+A pull request is eligible when its head repository is `tuna-os/tuna-desktop`
+and either it carries the `self-hosted` label, or `CI_RUNNERS` is
+`karnataka`, it is ready for review (not a draft) and its author is not
+one of the bots `renovate[bot]`, `dependabot[bot]`,
+`hanthor-hive-agent[bot]` or `tuna-reef-hive[bot]`. Fork pull requests
+never reach the pool, label or not. A merge group's `*runner-24` jobs always
+use GitHub-hosted `ubuntu-24.04` ([below](#what-a-merge-group-runs)).
+
+| Pull request | `CI_RUNNERS` unset | `CI_RUNNERS=karnataka` |
+| --- | --- | --- |
+| Ready for review, human author | GitHub-hosted | self-hosted |
+| Draft | GitHub-hosted (and only `check` runs) | GitHub-hosted |
+| Opened by one of the bots above | GitHub-hosted | GitHub-hosted |
+| Any, with the `self-hosted` label | self-hosted | self-hosted |
+| From a fork | GitHub-hosted | GitHub-hosted |
+
+The seven karnataka runners are shared with tunaOS, iso-builder and icefish,
+on a host that also runs the org's hive agents. In the 7 days to 2026-12-04
+`ci` ran 728 times at about 3 job-hours each (1,600-2,100 job-hours a week),
+and 23 of 146 sampled runs were re-runs. Bots opened 22 of the 97 pull
+requests created that week (18 of them Renovate); neither their runs nor
+drafts need the pool's lower queue time
+([tuna-os/hive#248](https://github.com/tuna-os/hive/issues/248)).
+
+The draft flag and labels come from the event that started the run, and a
+re-run keeps them. Adding the `self-hosted` label takes effect from the next
+push (or close and reopen the pull request); adding a label does not start a
+run by itself, so labelling never cancels a run in progress.
+
+| Runner (when opted in) | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, native-core-apps (the join of the Core legs) |
-| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity |
+| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
 | GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), core-apps-image and core-apps-leg (the native Core image and its five parallel boots, when selected), marlin-image (push, schedule and dispatch only), gdm51-native-package, and the short coordination jobs select-lanes, native-reference-context, parity-ledger, docs-shots and ci-gate (`ubuntu-24.04`) |
 
 Why the always-hosted lanes stay hosted:
@@ -194,7 +233,8 @@ Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
 - `select-lanes` and `check` always run; a **draft** pull request runs nothing
-  else (marking it ready for review starts the proof lanes).
+  else (marking it ready for review starts the proof lanes), and its `check`
+  runs GitHub-hosted ([What runs where](#what-runs-where)).
 - The GitHub-hosted lanes (`arch-package`, `drm-smoke`,
   `gdm51-native-package`, and through them `marlin-vm`, `marlin-image` and
   the `arch-package` consumers) wait for `check`, so a red `check` does not
@@ -664,14 +704,17 @@ without editing files applies the same `--set` to both sets:
 
 ## Drain (maintenance on karnataka)
 
-1. Send new jobs to GitHub: `gh variable set CI_RUNNERS -b hosted -R tuna-os/tuna-desktop`.
+1. Send new jobs to GitHub: `gh variable set CI_RUNNERS -b hosted -R tuna-os/tuna-desktop`
+   (this also overrides the `self-hosted` label).
 2. Stop creating runners:
    `.github/runners/deploy --sets-only -- --set minRunners=0 --set maxRunners=0`.
    Running jobs finish; idle runners are removed.
 3. Wait for `kubectl --context karnataka-k3s -n tuna-ci get pods` to be
    empty (or cancel the remaining runs).
 4. Undo in reverse order: `.github/runners/deploy --sets-only`, then
-   `gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop`.
+   `gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop` (hosted by
+   default, label opt-in) or `gh variable set CI_RUNNERS -b karnataka …`
+   (the pool for every eligible run).
 
 Jobs already queued for a `tuna-ci-*` label when you flip the variable keep
 waiting for that label: re-run them (`gh run rerun <id> --failed` after
@@ -688,7 +731,8 @@ gh variable set CI_RUNNERS -b hosted -R tuna-os/tuna-desktop
 Every job evaluated afterwards uses its original GitHub-hosted label
 (`ubuntu-24.04` / `ubuntu-26.04`); assertions are identical on both.
 Re-run queued runs as in [Drain](#drain-maintenance-on-karnataka).
-`gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop` switches back.
+`gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop` returns to the
+default (hosted, with the `self-hosted` label as the opt-in).
 
 On 2026-11-02, the five `tuna-ci-26.04` jobs in PR #985's run
 `41274593021` remained queued without an assigned runner. Read-only ARC

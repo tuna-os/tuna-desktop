@@ -1,5 +1,9 @@
 //! The compositor never initializes GdkPixbuf, librsvg or FontConfig. This
-//! single-use process decodes a stream without a base URI, like GNOME's loader.
+//! single-use process decodes a stream without a base URI, like GNOME's loader:
+//! SVG/SVGZ, and the formats the compositor's own codecs do not read (AVIF,
+//! HEIF) where the native loaders provide them.
+//! `--cursor` instead rasterizes scalable cursor frames as GNOME Shell's
+//! `st-cursor.c` does (see `cursor.rs`).
 
 /// Writes a complete, newline-terminated stderr record with one `write_all`,
 /// so this helper cannot split another process's record on the proof log.
@@ -19,6 +23,7 @@ macro_rules! eprintln {
     }};
 }
 
+mod cursor;
 mod hash;
 mod modern;
 mod provenance;
@@ -30,11 +35,48 @@ use std::io::{Read, Write};
 
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 
-/// The compositor's decoded-image admission (`tuna_wallpaper::admit_dimensions`):
+/// The compositor's retained-image admission (`tuna_wallpaper::admit_dimensions`):
 /// nonzero, at most 7680x4320, and an RGBA8 footprint within 64 MiB.
-/// Checked before any pixel allocation so oversized SVGs fail here.
 fn admitted(w: i64, h: i64) -> bool {
     w > 0 && h > 0 && w <= 7680 && h <= 4320 && w * h * 4 <= 64 * 1024 * 1024
+}
+
+/// The compositor's source admission (`tuna_wallpaper::admit_source`): sides
+/// of at most 16384 and at most 8K UHD's pixel count. Checked on the intrinsic
+/// size before any pixel allocation, so absurd pictures fail here.
+fn source_admitted(w: i64, h: i64) -> bool {
+    w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 7680 * 4320
+}
+
+/// The largest size with `w`:`h`'s aspect that [`admitted`] admits, as
+/// `tuna_wallpaper::retained_size`: `(w, h)` itself when it fits. GNOME
+/// renders a wallpaper at its intrinsic size and scales it to the output;
+/// a picture beyond the compositor's retained budget is rendered (SVG) or
+/// shrunk (raster) to this size instead, and keeps its intrinsic size for
+/// placement.
+fn retained(w: i64, h: i64) -> Option<(i32, i32)> {
+    if !source_admitted(w, h) {
+        return None;
+    }
+    if admitted(w, h) {
+        return Some((w as i32, h as i32));
+    }
+    let (fw, fh) = (w as f64, h as f64);
+    let scale = (7680.0 / fw)
+        .min(4320.0 / fh)
+        .min(((16 * 1024 * 1024) as f64 / (fw * fh)).sqrt())
+        .min(1.0);
+    let (mut tw, mut th) = (
+        ((fw * scale).floor() as i64).max(1),
+        ((fh * scale).floor() as i64).max(1),
+    );
+    while !admitted(tw, th) {
+        if tw <= 1 && th <= 1 {
+            return None;
+        }
+        (tw, th) = ((tw - 1).max(1), (th - 1).max(1));
+    }
+    Some((tw as i32, th as i32))
 }
 
 fn normalize_version<'a>(raw: Option<&'a str>, fallback: &'a str) -> &'a str {
@@ -58,10 +100,7 @@ fn main() {
     }
 }
 
-/// `identity` selects the receipt mode: it decodes only a fixed built-in
-/// document, then hashes every configured font file, whose CPU cost scales
-/// with the installed fonts rather than with untrusted input.
-fn limits(identity: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn limits() -> Result<(), Box<dyn std::error::Error>> {
     // Bind the helper to its caller. Actual Glycin/bwrap binds its monitor
     // and PID-namespace child with --die-with-parent; other native paths use
     // PDEATHSIG. Killing our helper tears down those owned descendants too.
@@ -72,13 +111,40 @@ fn limits(identity: bool) -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("caller lifecycle unavailable".into());
     }
+    bound(&[(libc::RLIMIT_CORE, 0, 0), (libc::RLIMIT_NOFILE, 128, 128)])
+}
+
+/// The address-space and CPU bounds, once whether Glycin decodes is known.
+/// The caller starts this helper with MALLOC_ARENA_MAX=2: RLIMIT_AS bounds
+/// address space, not use, and glibc's 64 MiB arena per allocating thread
+/// (librsvg's filter threads, one per CPU) alone exhausted 1 GiB on a
+/// 12-thread machine rendering Bluefin's November wallpaper (about 220 MB).
+/// `identity` selects the receipt mode: it decodes only a fixed built-in
+/// document, then hashes every configured font file, whose CPU cost scales
+/// with the installed fonts rather than with untrusted input.
+fn loader_limits(identity: bool, glycin: bool) -> Result<(), Box<dyn std::error::Error>> {
     let cpu = if identity { 60 } else { 4 };
-    for (resource, soft, hard) in [
+    // Glycin decodes in its own sandboxed loader process, which inherits
+    // this process's limits and bounds its memory itself, as for GNOME
+    // Shell; the caller's wall-time bound kills this process group, and
+    // bwrap's --die-with-parent takes the loader with it. Inherited, our
+    // 1 GiB address-space cap made glycin-svg fail with NoMemory on
+    // Bluefin's 5652x3000 November SVG, and the 4 s CPU cap killed its
+    // many-threaded loaders mid-decode (zbus i/o error) on an 18-thread
+    // laptop. Without Glycin, the loader runs in this process: keep both.
+    if glycin {
+        return Ok(());
+    }
+    bound(&[
         (libc::RLIMIT_AS, 1024 * 1024 * 1024, 1024 * 1024 * 1024),
         (libc::RLIMIT_CPU, cpu, cpu + 1),
-        (libc::RLIMIT_CORE, 0, 0),
-        (libc::RLIMIT_NOFILE, 128, 128),
-    ] {
+    ])
+}
+
+fn bound(
+    bounds: &[(libc::__rlimit_resource_t, libc::rlim_t, libc::rlim_t)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for &(resource, soft, hard) in bounds {
         let limit = libc::rlimit {
             rlim_cur: soft,
             rlim_max: hard,
@@ -94,7 +160,13 @@ fn limits(identity: bool) -> Result<(), Box<dyn std::error::Error>> {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let argument = std::env::args().nth(1);
     let identity = matches!(argument.as_deref(), Some("--identity" | "--receipt"));
-    limits(identity)?;
+    limits()?;
+    if argument.as_deref() == Some("--cursor") {
+        // The compositor's scalable cursors, rasterized as GNOME Shell does.
+        // librsvg renders in this process, so keep the in-process bounds.
+        loader_limits(false, false)?;
+        return cursor::run(MAX_INPUT);
+    }
     let mut bytes = Vec::new();
     if identity {
         // Exercise the actual font/text path so the receipt includes its loaded
@@ -108,21 +180,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("input bound".into());
         }
     }
-    let decoded = modern::decode(&bytes)?;
-    let pixbuf = if let Some(decoded) = decoded.as_ref() {
-        decoded.pixbuf.clone()
+    let decoded = modern::decode(&bytes, |glycin| loader_limits(identity, glycin))?;
+    let (pixbuf, intrinsic) = if let Some(decoded) = decoded.as_ref() {
+        (decoded.pixbuf.clone(), decoded.intrinsic)
     } else {
-        let loader = gdk_pixbuf::PixbufLoader::with_type("svg")?;
-        loader.connect_size_prepared(|_, w, h| {
-            // This signal precedes allocation. Never silently resize a valid SVG.
-            if !admitted(w.into(), h.into()) {
+        // Content sniffing picks the loader (SVG, or AVIF/HEIF where an old
+        // GdkPixbuf has those modules), as GNOME's loader does.
+        let loader = gdk_pixbuf::PixbufLoader::new();
+        let intrinsic = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+        let prepared = intrinsic.clone();
+        loader.connect_size_prepared(move |loader, w, h| {
+            // This signal precedes allocation: render (SVG) or decode-scale
+            // to the retained size, never past the source admission.
+            let Some((tw, th)) = retained(w.into(), h.into()) else {
                 eprintln!("tuna-wallpaper-svg: intrinsic dimension bound");
                 std::process::exit(1);
+            };
+            prepared.set((w, h));
+            if (tw, th) != (w, h) {
+                loader.set_size(tw, th);
             }
         });
         loader.write(&bytes)?;
         loader.close()?;
-        loader.pixbuf().ok_or("missing pixels")?
+        let (w, h) = intrinsic.get();
+        (loader.pixbuf().ok_or("missing pixels")?, (w, h))
+    };
+    let (iw, ih) = intrinsic;
+    let (tw, th) = retained(iw.into(), ih.into()).ok_or("intrinsic dimension bound")?;
+    // A loader may ignore the requested size (Glycin's raster loaders do):
+    // shrink here, in the helper, so the compositor never receives more.
+    let pixbuf = if (pixbuf.width(), pixbuf.height()) == (tw, th) {
+        pixbuf
+    } else if (pixbuf.width(), pixbuf.height()) == (iw, ih) {
+        pixbuf
+            .scale_simple(tw, th, gdk_pixbuf::InterpType::Bilinear)
+            .ok_or("retained-size scale failed")?
+    } else {
+        return Err("loader returned an unexpected size".into());
     };
     if identity {
         let receipt = backend_identity(decoded.is_some())?;
@@ -161,9 +256,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("short pixel buffer".into());
     }
     let mut output = std::io::stdout().lock();
-    output.write_all(b"RSVG0001")?;
+    output.write_all(b"RSVG0002")?;
     output.write_all(&(w as u32).to_le_bytes())?;
     output.write_all(&(h as u32).to_le_bytes())?;
+    output.write_all(&(iw as u32).to_le_bytes())?;
+    output.write_all(&(ih as u32).to_le_bytes())?;
     for row in 0..h as usize {
         let start = row * stride as usize;
         let row = &pixels[start..start + w as usize * channels as usize];
