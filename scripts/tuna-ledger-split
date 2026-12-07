@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""tuna-ledger-split — keep the parity ledger's table rows one per file.
+
+Usage:
+  scripts/tuna-ledger-split [--root DIR] [--from FILE | --from-rev REV]
+  scripts/tuna-ledger-split --port BASE HEAD [--root DIR]
+
+Without --port, it reads the ledger (by default ROOT/docs/parity-ledger.md
+in the working tree, assembled from its row files when it is already split;
+--from FILE reads a single-file ledger; --from-rev REV reads the ledger at a
+git revision, in either layout) and writes the split layout to ROOT:
+
+  docs/parity-ledger/<ID>.md   one per table row: the header line, the
+                               separator line and the row, ending in a
+                               newline (relative links rebased by one ../)
+  docs/parity-ledger/order.txt the row IDs in table order
+  docs/parity-ledger.md        the prose, with the table replaced by a
+                               short paragraph and a generated note at the
+                               end of "How to update"
+
+Row files and order.txt already in docs/parity-ledger/ are replaced. The
+result assembles back to the input byte for byte (scripts/lib/
+parity_ledger.py checks this before writing anything). Running it again on
+a split tree rewrites the same files, so it is safe to re-run, and running
+it on a newer main that still has the single-file table converts that.
+
+--port BASE HEAD carries the ledger edits made between two revisions (an
+open pull request's merge base and its head, either layout) into the split
+working tree: each row HEAD added, changed or removed relative to BASE is
+written to its row file, and prose edits are merged into
+docs/parity-ledger.md with `git merge-file`. A row the working tree also
+changed differently, or a prose conflict, is left with conflict markers and
+the exit status is 1. A row HEAD added is listed in order.txt after the row
+that precedes it in HEAD. During `git merge origin/main` on a pull request
+branch whose ledger conflicts:
+
+  git checkout MERGE_HEAD -- docs/parity-ledger.md docs/parity-ledger
+  scripts/tuna-ledger-split --port "$(git merge-base HEAD MERGE_HEAD)" HEAD
+  git add docs/parity-ledger.md docs/parity-ledger
+"""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger as L  # noqa: E402
+
+
+def write_split(root, md_text, fragments, order_text):
+    directory = root / L.ROWS_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in directory.glob("*.md"):
+        if old.name != "README.md" and old.name not in fragments:
+            old.unlink()
+    for name, text in fragments.items():
+        path = directory / name
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            path.write_text(text, encoding="utf-8")
+    (directory / L.ORDER_FILE).write_text(order_text, encoding="utf-8")
+    (root / L.LEDGER).write_text(md_text, encoding="utf-8")
+
+
+def table_rows(text):
+    """{id: row line as written in docs/}, ids in table order, from an assembled ledger."""
+    lines = text.splitlines(keepends=True)
+    span = L._table_span(lines)
+    if span is None:
+        raise L.LedgerError("no ledger table to port")
+    rows, order = {}, []
+    for line in lines[span[0] + 2:span[1]]:
+        if line.strip():
+            rows[L.row_id(line)] = line.rstrip("\n")
+            order.append(L.row_id(line))
+    return rows, order
+
+
+def merge_text(current, base, head):
+    """(text, conflicted) of git merge-file on three texts."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for name, text in (("current", current), ("base", base), ("head", head)):
+            path = Path(tmp) / name
+            path.write_text(text, encoding="utf-8")
+            paths.append(str(path))
+        result = subprocess.run(["git", "merge-file", "-p", "-L", "working tree", "-L", "base", "-L", "pull request",
+                                 *paths], capture_output=True, text=True)
+    if result.returncode < 0 or result.returncode > 127:
+        raise L.LedgerError(f"git merge-file failed: {result.stderr.strip()}")
+    return result.stdout, result.returncode != 0
+
+
+def port(root, base_rev, head_rev):
+    base_text = L.read_ledger_at(base_rev, root)
+    head_text = L.read_ledger_at(head_rev, root)
+    md_path = root / L.LEDGER
+    if not L.is_split(md_path.read_text(encoding="utf-8")):
+        raise L.LedgerError(f"{L.LEDGER} in the working tree is not split; run scripts/tuna-ledger-split first")
+    current_text = L.read_ledger(root)
+    base_rows, _ = table_rows(base_text)
+    head_rows, head_order = table_rows(head_text)
+    current_rows, _ = table_rows(current_text)
+    directory = root / L.ROWS_DIR
+    order_path = directory / L.ORDER_FILE
+    order_lines = order_path.read_text(encoding="utf-8").splitlines(keepends=True) if order_path.is_file() else []
+    conflicts, changed = [], []
+
+    def order_index(ident):
+        return next((i for i, l in enumerate(order_lines) if l.strip() == ident), None)
+
+    for ident in sorted(set(base_rows) | set(head_rows), key=L.id_key):
+        base, head, current = base_rows.get(ident), head_rows.get(ident), current_rows.get(ident)
+        if base == head or current == head:
+            continue
+        path = directory / f"{ident}.md"
+        if current != base:
+            conflicts.append(ident)
+            fragment = (f"{L.HEADER_LINE}\n{L.SEPARATOR_LINE}\n<<<<<<< working tree\n"
+                        f"{L.row_to_fragment(current) + chr(10) if current else ''}=======\n"
+                        f"{L.row_to_fragment(head) + chr(10) if head else ''}>>>>>>> pull request\n")
+            path.write_text(fragment, encoding="utf-8")
+            continue
+        changed.append(ident)
+        if head is None:
+            path.unlink()
+            at = order_index(ident)
+            if at is not None:
+                del order_lines[at]
+            continue
+        path.write_text(f"{L.HEADER_LINE}\n{L.SEPARATOR_LINE}\n{L.row_to_fragment(head)}\n", encoding="utf-8")
+        if base is None and order_index(ident) is None:
+            position = head_order.index(ident)
+            before = next((order_index(i) for i in reversed(head_order[:position]) if order_index(i) is not None), None)
+            at = len(order_lines) if before is None else before + 1
+            order_lines.insert(at, f"{ident}\n")
+    if order_lines:
+        order_path.write_text("".join(order_lines), encoding="utf-8")
+    # Prose: three-way merge of the split prose files.
+    prose = {}
+    for key, text in (("base", base_text), ("head", head_text)):
+        prose[key] = L.split(text)[0]
+    current_md = md_path.read_text(encoding="utf-8")
+    merged, prose_conflict = merge_text(current_md, prose["base"], prose["head"])
+    if merged != current_md:
+        md_path.write_text(merged, encoding="utf-8")
+        changed.append(L.LEDGER)
+    for ident in changed:
+        print(f"tuna-ledger-split: ported {ident}")
+    for ident in conflicts:
+        print(f"tuna-ledger-split: conflict in {L.fragment_path(ident)}: resolve the markers", file=sys.stderr)
+    if prose_conflict:
+        print(f"tuna-ledger-split: conflict in {L.LEDGER}: resolve the markers", file=sys.stderr)
+    return 1 if conflicts or prose_conflict else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--root", default=None, help="repository root (default: the current directory's git top level)")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--from", dest="source", help="read this single-file or split ledger instead")
+    source.add_argument("--from-rev", help="read the ledger at this git revision instead")
+    source.add_argument("--port", nargs=2, metavar=("BASE", "HEAD"),
+                        help="carry the ledger edits from BASE to HEAD into the split working tree")
+    a = ap.parse_args()
+    if a.root:
+        root = Path(a.root)
+    else:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        root = Path(top.stdout.strip()) if top.returncode == 0 else Path(".")
+    try:
+        if a.port:
+            return port(root, *a.port)
+        if a.from_rev:
+            text = L.read_ledger_at(a.from_rev, root)
+        elif a.source:
+            text = L.read_ledger(ledger=a.source)
+        else:
+            text = L.read_ledger(root)
+        md_text, fragments, order_text = L.split(text)
+        write_split(root, md_text, fragments, order_text)
+    except (OSError, L.LedgerError) as exc:
+        print(f"tuna-ledger-split: {exc}", file=sys.stderr)
+        return 1
+    print(f"tuna-ledger-split: {len(fragments)} rows in {L.ROWS_DIR}/, prose in {L.LEDGER}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

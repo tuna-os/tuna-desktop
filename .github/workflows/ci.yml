@@ -279,6 +279,7 @@ jobs:
       - run: python3 scripts/lib/tray-absence-proof-tests.py
       - run: python3 scripts/lib/proof-session-tz-tests.py
       - run: python3 scripts/lib/ledger-tests.py
+      - run: python3 scripts/lib/parity-ledger-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py

@@ -43,7 +43,8 @@ the PR against its base, and picks the proof lanes the change can affect:
   `scripts/tuna-crate-boundaries`, which `check` runs): no
   proof lanes. The selector-owned documentation exceptions are
   `docs/nested-session.md` (`arch-package`), `docs/walkthrough*`
-  (`gtk-shell`) and `docs/parity-ledger.md` (`parity-ledger`), each plus the
+  (`gtk-shell`) and `docs/parity-ledger.md` with its row files in
+  `docs/parity-ledger/` (`parity-ledger`), each plus the
   lanes whose artifacts it needs. `scripts/ci-select-lanes` (`OWNED` and
   `NO_LANE`) is the authoritative, ordered mapping.
 - a lane's own proof script, reference fixtures or packaging: that lane
@@ -1801,14 +1802,19 @@ scripts/tuna-ledger check --tests test-list.txt \
 ```
 
 `scripts/tuna-ledger summary` prints status counts only.
+`scripts/tuna-ledger render` prints the whole ledger as one Markdown file:
+its rows live one per file in `docs/parity-ledger/`, and
+`scripts/lib/parity_ledger.py` assembles them with `docs/parity-ledger.md`
+for every tool that reads the ledger (see "How to update" in
+[the parity ledger](parity-ledger.md#how-to-update)).
 
 The rule, from [the parity ledger](parity-ledger.md): a row is `pass` only
 when a test or recorded review compares Tuna Desktop against GNOME 51 baseline
 evidence, and `untested` is not a pass. The check fails when a row whose
 status starts with `pass` cites no test, when a cited `cargo:` test does
 not exist in the test list, when a cited `journey:` or `proof:` assertion
-is not recorded as passing, or when the table is malformed or repeats an
-ID. If your change renames or removes a test, update every ledger row that
+is not recorded as passing, when the table is malformed or repeats an
+ID, or when a row file is misnamed or malformed. If your change renames or removes a test, update every ledger row that
 cites it in the same PR.
 
 ## Release screenshots

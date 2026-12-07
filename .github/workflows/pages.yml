@@ -14,6 +14,7 @@ on:
     paths:
       - '.github/workflows/pages.yml'
       - 'scripts/tuna-site'
+      - 'scripts/lib/parity_ledger.py'
       - 'scripts/lib/tuna-site-tests.py'
       - 'site/**'
   workflow_dispatch:

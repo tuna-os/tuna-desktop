@@ -163,6 +163,11 @@ class Selection(unittest.TestCase):
                          ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech",
                           "remote-security", "blur-parity", "arch-package", "marlin-vm",
                           "parity-ledger"])
+        # The ledger's rows live one per file; a row edit and the shared
+        # reader select the same lanes as the prose file.
+        for path in ("docs/parity-ledger/P-OV-01.md", "docs/parity-ledger/order.txt",
+                     "scripts/lib/parity_ledger.py", "scripts/tuna-ledger-split"):
+            self.assertEqual(pr(path), pr("docs/parity-ledger.md"), path)
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js"):
