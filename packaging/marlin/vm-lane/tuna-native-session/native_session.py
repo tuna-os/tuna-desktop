@@ -321,27 +321,45 @@ def user_observe(operation, arguments):
                                                  | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
                                                  None, None)
     pid = arguments['actor']['pid']
-    roots = []
-    desktop = Atspi.get_desktop(0)
-    for index in range(desktop.get_child_count()):
-        root = desktop.get_child_at_index(index)
-        if root is None or root.app is None:
-            raise RuntimeError('incomplete accessibility registry')
-        name = root.app.bus_name
-        try:
-            owner_pid = dbus(bus, 'GetConnectionUnixProcessID', name, '(u)')
-        except GLib.Error as error:
-            if error.matches(Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER):
-                continue
-            raise
-        if owner_pid == pid:
-            if dbus(bus, 'GetConnectionUnixUser', name, '(u)') != os.geteuid():
-                raise RuntimeError('accessibility owner UID differs')
-            roots.append((name, root))
-    if not roots and arguments.get('initial_discovery'):
-        return {'ready': False, 'reason': 'original-application-accessibility-not-registered'}
-    if len(roots) != 1:
-        raise RuntimeError('original application accessibility connection not unique')
+    # The registry is a live snapshot, not a fixed table: an application
+    # registering or departing while it is scanned leaves a root with no
+    # app yet, or the target's own registration still in flight (run
+    # 47865819749: the web leg died on both, once on a departing app's
+    # half-removed root and once on a chooser whose registration had not
+    # landed). Every neighbouring layer already polls through that churn --
+    # discover returns ready: False, the walk below retries departed
+    # nodes, the host's await_state polls through failing reads -- so the
+    # scan rescans on the walk's bounded discipline and raises the same
+    # errors only when the state persists across every attempt.
+    for attempt in range(5):
+        roots = []
+        incomplete = False
+        desktop = Atspi.get_desktop(0)
+        for index in range(desktop.get_child_count()):
+            root = desktop.get_child_at_index(index)
+            if root is None or root.app is None:
+                incomplete = True
+                break
+            name = root.app.bus_name
+            try:
+                owner_pid = dbus(bus, 'GetConnectionUnixProcessID', name, '(u)')
+            except GLib.Error as error:
+                if error.matches(Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER):
+                    continue
+                raise
+            if owner_pid == pid:
+                if dbus(bus, 'GetConnectionUnixUser', name, '(u)') != os.geteuid():
+                    raise RuntimeError('accessibility owner UID differs')
+                roots.append((name, root))
+        if not incomplete and not roots and arguments.get('initial_discovery'):
+            return {'ready': False, 'reason': 'original-application-accessibility-not-registered'}
+        if not incomplete and len(roots) == 1:
+            break
+        if attempt == 4:
+            if incomplete:
+                raise RuntimeError('incomplete accessibility registry')
+            raise RuntimeError('original application accessibility connection not unique')
+        time.sleep(0.25)
     name, root = roots[0]
     expected_bus = arguments['actor'].get('a11y_bus')
     if expected_bus is not None and expected_bus != name:
