@@ -5872,29 +5872,29 @@ impl WindowManager {
         self.osk_slide_moves.retain(|slide| slide.id != id);
     }
 
-    /// Scroll the client under the pointer. Wheel notches arrive in v120
-    /// units (multiples of 120): sent as discrete steps of 15 px each,
-    /// Mutter's wheel distance. Anything else is a continuous (touchpad)
-    /// distance in pixels, and a finished axis sends `axis_stop` as
-    /// Mutter does (`meta-wayland-pointer.c:927-967`). Always closed by
-    /// a pointer frame.
-    pub fn pointer_axis(
-        &mut self,
-        state: &mut State,
-        horizontal: f64,
-        vertical: f64,
-        stop: AxisStop,
-        time: u32,
-    ) {
+    /// Scroll the client under the pointer as Mutter 51's
+    /// `handle_scroll_event` (`meta-wayland-pointer.c`) does: the source
+    /// as `axis_source`, the device's natural scrolling as
+    /// `axis_relative_direction`, then per axis a wheel's value120 with
+    /// [`WHEEL_STEP_PX`] per detent, or a finger or continuous distance
+    /// in pixels as libinput reported it, and `axis_stop` for an axis
+    /// that finished (`meta-wayland-pointer.c:927-967`). No acceleration
+    /// or speed setting scales a scroll. Always closed by a pointer
+    /// frame.
+    pub fn pointer_axis(&mut self, state: &mut State, scroll: Scroll) {
         let Some(pointer) = self.pointer.clone() else {
             return;
         };
-        let mut frame = AxisFrame::new(time);
-        let mut wheel = false;
+        let direction = if scroll.inverted {
+            smithay::backend::input::AxisRelativeDirection::Inverted
+        } else {
+            smithay::backend::input::AxisRelativeDirection::Identical
+        };
+        let mut frame = AxisFrame::new(scroll.time).source(scroll.source.wl());
         let mut any = false;
         for (axis, amount, stopped) in [
-            (Axis::Horizontal, horizontal, stop.horizontal),
-            (Axis::Vertical, vertical, stop.vertical),
+            (Axis::Horizontal, scroll.horizontal, scroll.stop.horizontal),
+            (Axis::Vertical, scroll.vertical, scroll.stop.vertical),
         ] {
             if stopped {
                 any = true;
@@ -5905,23 +5905,18 @@ impl WindowManager {
                 continue;
             }
             any = true;
-            if is_v120_wheel(amount) {
-                wheel = true;
-                frame = frame
+            frame = frame.relative_direction(axis, direction);
+            frame = if scroll.source == ScrollSource::Wheel {
+                frame
                     .value(axis, amount / 120.0 * WHEEL_STEP_PX)
-                    .v120(axis, amount as i32);
+                    .v120(axis, amount.round() as i32)
             } else {
-                frame = frame.value(axis, amount);
-            }
+                frame.value(axis, amount)
+            };
         }
         if !any {
             return;
         }
-        frame = frame.source(if wheel {
-            smithay::backend::input::AxisSource::Wheel
-        } else {
-            smithay::backend::input::AxisSource::Finger
-        });
         pointer.axis(state, frame);
         pointer.frame(state);
     }
@@ -6106,13 +6101,25 @@ impl WindowManager {
             ManagerInput::Axis {
                 horizontal,
                 vertical,
+                source,
+                inverted,
                 stop,
                 time,
             } => {
                 if let Some(pointer) = self.pointer.clone() {
                     self.lock_pointer_enter(state, &pointer, surface, time);
                 }
-                self.pointer_axis(state, horizontal, vertical, stop, time)
+                self.pointer_axis(
+                    state,
+                    Scroll {
+                        horizontal,
+                        vertical,
+                        source,
+                        inverted,
+                        stop,
+                        time,
+                    },
+                )
             }
             ManagerInput::SwipeBegin { fingers, time } => {
                 let Some(pointer) = self.pointer.clone() else {
@@ -8661,6 +8668,41 @@ impl AxisStop {
     }
 }
 
+/// Where a scroll came from: libinput's `LIBINPUT_EVENT_POINTER_SCROLL_*`
+/// kind, which Mutter keeps as the `ClutterScrollSource` it sends as
+/// `wl_pointer.axis_source` (`meta-wayland-pointer.c`
+/// `handle_scroll_event`). The kind, not the size of a value, says
+/// whether an amount is value120 or pixels: a high-resolution wheel's
+/// fractions of a detent are wheel scrolling too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollSource {
+    Wheel,
+    Finger,
+    Continuous,
+}
+
+impl ScrollSource {
+    fn wl(self) -> smithay::backend::input::AxisSource {
+        match self {
+            Self::Wheel => smithay::backend::input::AxisSource::Wheel,
+            Self::Finger => smithay::backend::input::AxisSource::Finger,
+            Self::Continuous => smithay::backend::input::AxisSource::Continuous,
+        }
+    }
+}
+
+/// One scroll for [`WindowManager::pointer_axis`]: the fields of
+/// [`ManagerInput::Axis`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scroll {
+    pub horizontal: f64,
+    pub vertical: f64,
+    pub source: ScrollSource,
+    pub inverted: bool,
+    pub stop: AxisStop,
+    pub time: u32,
+}
+
 /// Backend input event kinds this manager consumes from the runtime.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ManagerInput {
@@ -8684,12 +8726,17 @@ pub enum ManagerInput {
         pos: Point<f64, Logical>,
         time: u32,
     },
-    /// Pointer axis (wheel / scroll) motion, in backend units (v120
-    /// for wheels, pixels for continuous devices), and the axes a
-    /// finger scroll finished on (`stop`).
+    /// Pointer axis (wheel / scroll) motion: value120 units for a
+    /// [`ScrollSource::Wheel`] (120 per detent, fractions from
+    /// high-resolution wheels), pixels for finger and continuous
+    /// scrolling; whether the device scrolls naturally (`inverted`,
+    /// `wl_pointer.axis_relative_direction`), and the axes a finger
+    /// scroll finished on (`stop`).
     Axis {
         horizontal: f64,
         vertical: f64,
+        source: ScrollSource,
+        inverted: bool,
         stop: AxisStop,
         time: u32,
     },
@@ -9679,6 +9726,8 @@ impl WindowManager {
             ManagerInput::Axis {
                 horizontal,
                 vertical,
+                source,
+                inverted,
                 stop,
                 time,
             } => {
@@ -9686,7 +9735,17 @@ impl WindowManager {
                 // on the same window); everywhere else it scrolls the
                 // client under the pointer, as in GNOME.
                 if !self.scroll_strip(state, horizontal, vertical) {
-                    self.pointer_axis(state, horizontal, vertical, stop, time);
+                    self.pointer_axis(
+                        state,
+                        Scroll {
+                            horizontal,
+                            vertical,
+                            source,
+                            inverted,
+                            stop,
+                            time,
+                        },
+                    );
                 }
             }
             ManagerInput::CornerPressure { .. } => {}
@@ -10670,13 +10729,13 @@ pub fn touch_slot(slot: smithay::backend::input::TouchSlot) -> u32 {
 
 use smithay::backend::input::TouchEvent as _;
 
-/// Pixels per wheel notch, as Mutter scrolls.
-pub const WHEEL_STEP_PX: f64 = 15.0;
-
-/// Whether an axis amount is a whole number of v120 wheel units.
-pub fn is_v120_wheel(amount: f64) -> bool {
-    amount.fract() == 0.0 && (amount as i64) % 120 == 0
-}
+/// `wl_pointer.axis` distance per wheel detent, as Mutter 51 sends it:
+/// `meta_seat_impl_notify_discrete_scroll_in_impl` turns value120 into
+/// `DISCRETE_SCROLL_STEP` (10) units per detent (`v120 / 12`), and
+/// `handle_scroll_event` sends that distance with the value120 itself.
+/// (libinput's own wheel value is the detent's angle, 15 degrees, which
+/// niri forwards; GNOME does not.)
+pub const WHEEL_STEP_PX: f64 = 10.0;
 
 /// Translate one backend event into manager inputs. Touch contacts stay
 /// touch (`wl_touch`), per slot, as Mutter delivers them to Wayland
@@ -10715,21 +10774,29 @@ pub fn translate_input<B: InputBackend>(
             time: (event.time() / 1000) as u32,
         }],
         InputEvent::PointerAxis { event } => {
+            use smithay::backend::input::{AxisRelativeDirection, AxisSource};
+            // `handle_pointer_scroll` (meta-seat-impl.c): a wheel is read
+            // in value120 (`notify_discrete_axis`), anything else as
+            // libinput's scroll value (`notify_continuous_axis`). Other
+            // backends (nested winit) report wheel clicks as value120
+            // with no scroll value.
+            let source = match event.source() {
+                AxisSource::Finger => ScrollSource::Finger,
+                AxisSource::Continuous => ScrollSource::Continuous,
+                AxisSource::Wheel | AxisSource::WheelTilt => ScrollSource::Wheel,
+            };
             let axis_amount = |axis: Axis| {
-                event
-                    .amount_v120(axis)
-                    .or_else(|| event.amount(axis))
-                    .unwrap_or(0.0)
+                let value = if source == ScrollSource::Wheel {
+                    event.amount_v120(axis).or_else(|| event.amount(axis))
+                } else {
+                    event.amount(axis)
+                };
+                value.unwrap_or(0.0)
             };
             // `notify_continuous_axis` (meta-seat-impl.c:2254-2277): a
             // finger or continuous axis reporting zero has finished.
-            let continuous = matches!(
-                event.source(),
-                smithay::backend::input::AxisSource::Finger
-                    | smithay::backend::input::AxisSource::Continuous
-            );
             let finished = |axis: Axis| {
-                continuous
+                source != ScrollSource::Wheel
                     && event
                         .amount(axis)
                         .is_some_and(|value| value.abs() < f64::EPSILON)
@@ -10737,6 +10804,11 @@ pub fn translate_input<B: InputBackend>(
             vec![ManagerInput::Axis {
                 horizontal: axis_amount(Axis::Horizontal),
                 vertical: axis_amount(Axis::Vertical),
+                source,
+                // `meta_input_device_native_has_scroll_inverted`: the
+                // device's own natural-scroll state.
+                inverted: event.relative_direction(Axis::Vertical)
+                    == AxisRelativeDirection::Inverted,
                 stop: AxisStop {
                     horizontal: finished(Axis::Horizontal),
                     vertical: finished(Axis::Vertical),

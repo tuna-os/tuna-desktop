@@ -4198,9 +4198,17 @@ impl Runtime {
             },
             // A two-finger touchpad scroll step (pixels), or with
             // `stop` libinput's terminating zero for the vertical axis.
+            // `"source": "wheel"` makes it a mouse wheel in value120
+            // (120 per notch), as libinput reports one.
             Some("scroll") => ManagerInput::Axis {
                 horizontal: value["dx"].as_f64().unwrap_or(0.0),
                 vertical: value["dy"].as_f64().unwrap_or(0.0),
+                source: match value["source"].as_str() {
+                    Some("wheel") => crate::windows::ScrollSource::Wheel,
+                    Some("continuous") => crate::windows::ScrollSource::Continuous,
+                    _ => crate::windows::ScrollSource::Finger,
+                },
+                inverted: value["inverted"].as_bool().unwrap_or(false),
                 stop: crate::windows::AxisStop {
                     horizontal: false,
                     vertical: value["stop"].as_bool().unwrap_or(false),
@@ -5534,9 +5542,15 @@ impl Runtime {
                 pos: (x, y).into(),
                 time,
             },
-            RemoteInput::Axis { dx, dy } => ManagerInput::Axis {
+            RemoteInput::Axis { dx, dy, wheel } => ManagerInput::Axis {
                 horizontal: dx,
                 vertical: dy,
+                source: if wheel {
+                    crate::windows::ScrollSource::Wheel
+                } else {
+                    crate::windows::ScrollSource::Finger
+                },
+                inverted: false,
                 stop: crate::windows::AxisStop::NONE,
                 time,
             },
@@ -5939,6 +5953,10 @@ impl Runtime {
             (Vec::new(), None)
         };
         self.control.set_overview_previews(previews, hovered);
+        // The dash fades while a preview is dragged (GNOME's window-drag).
+        self.control.set_overview_window_drag(
+            self.control.overview_open() && self.overview_dragged().is_some(),
+        );
     }
 
     /// windowPreview.js `addDialog`: a dialog that attaches to a window

@@ -320,6 +320,16 @@ and input-method focus, `show_input_panel` opens it again, and
 `set_available_actions` with `none` raises `invalid_action`, as Mutter 51's
 `text_input_commit_state` and GNOME's keyboard do.
 
+`scripts/tuna-gtk-shell-proof --inhibit-portal-only --artifacts DIR` runs
+G-INHIBIT-PORTAL (#1532): the installed xdg-desktop-portal-gtk, started
+once org.gnome.SessionManager and org.gnome.ScreenSaver have owners, takes
+a logout and suspend inhibit for an app with an id
+(`scripts/lib/tuna-inhibit-portal-client.py`, as the portal frontend calls
+it). The inhibit must reach the session manager (`InhibitedActions` 5, the
+app's inhibitor listed), take a weak logind `shutdown:sleep` inhibitor from
+the logind stub, be listed by the logout and power-off dialogs, and go away,
+weak inhibitor included, when the app closes its request.
+
 `scripts/tuna-gtk-shell-proof --preview-close-only --artifacts DIR` runs
 G-OV-CLOSE (#1530): with a Wayland window, an XWayland `xev` and a window
 with unsaved changes (`scripts/lib/tuna-test-window.py` with
@@ -1037,6 +1047,22 @@ in GNOME 51. The emulator also runs on its own and reads commands
 (`down N`, `move DX DY MS`, `spread D MS`, `hold MS`, `up`,
 `swipe N DX DY MS [PAUSE]`, `scroll`, `pinch N D MS`, `tap`, `click`)
 on stdin, in millimetres and milliseconds. Other phases can import `create_touchpad()` from it.
+
+After the smoke test the drm-smoke job runs `G-SCROLL-PARITY`
+(`scripts/tuna-scroll-parity-proof`): through uinput, the FTCS0038 I2C
+clickpad of the owner's laptop, a wheel mouse and a high-resolution wheel
+mouse (`scripts/lib/tuna-uinput-scroll.py`) scroll a fullscreen probe
+window (`scripts/lib/tuna-axis-probe.c`) that logs every `wl_pointer`
+scroll frame. The run is compared with Mutter 51 given the same devices
+and scrolling, `tests/gnome-reference/scroll-reference.json`: sources,
+value120, distance per value120, `axis_stop`, relative direction, one
+frame per libinput event, and the touchpad distance as a gain over what
+`libinput debug-events` reports, which keeps it independent of the host's
+libinput version. To capture the reference again, with podman and the GNOME
+51 reference image: `scripts/tuna-scroll-parity-proof --compositor mutter
+--write-reference tests/gnome-reference/scroll-reference.json` (Mutter runs
+as a native display server on the vkms card through
+`tests/gnome-reference/scroll-logind.py`).
 
 `D-POINTER-SETTINGS` retains its uinput mouse, trackball, pointing stick and
 touchpad across a native compositor restart, then reads every device's

@@ -112,6 +112,11 @@ before decoding.
   service (`pam_sss`). It uses the password conversation's relay and Slot,
   so it excludes the password service while it runs; the compositor
   enforces `org.gnome.login-screen enable-smartcard-authentication`.
+- Overview window drag (0.67): `Message::OverviewWindowDrag { dragging }`
+  (peers >=67 only) says whether a window preview is being dragged in the
+  overview; sent on change and in a handshake only while a drag runs. The
+  shell fades the dash to opacity 128 and back (gnome-shell `dash.js`
+  `_onWindowDragBegin`, 125 ms ease-out-quad).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

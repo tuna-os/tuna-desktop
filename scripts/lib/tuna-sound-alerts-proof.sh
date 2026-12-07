@@ -277,14 +277,15 @@ TROUGH_XY
     [ "$(sound_alerts_feedback audio-volume-change)" = $((before + 1)) ] ||
         fail G-QS-VOLUME-FEEDBACK "drag end sounded $(($(sound_alerts_feedback audio-volume-change) - before)) times, not once"
     # A scroll moves the level outside a drag: one sound. The one wheel
-    # notch enters through the compositor's proof input, the path a
-    # hardware wheel takes: the nested winit backend reports xdotool's
-    # button 5 press and its release as a notch each.
+    # notch (source wheel, value120 120) enters through the compositor's
+    # proof input, the path a hardware wheel takes: the nested winit
+    # backend reports xdotool's button 5 press and its release as a notch
+    # each.
     before="$(sound_alerts_feedback audio-volume-change)"
     scroll_volume="$(cat "$VOLUME_FILE")"
     xdotool mousemove --window "$WID" $(((trough_x0 + trough_x1) / 2)) "$trough_y"
     sleep 0.3
-    printf '{"phase":"scroll","dx":0,"dy":120,"sequence":9001}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    printf '{"phase":"scroll","source":"wheel","dx":0,"dy":120,"sequence":9001}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     cstate '.proof_swipe_sequence == 9001' "slider wheel notch read" 5 ||
         fail G-QS-VOLUME-FEEDBACK "the compositor never read the wheel notch"
