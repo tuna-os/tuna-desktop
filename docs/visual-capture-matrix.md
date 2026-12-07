@@ -164,6 +164,8 @@ state records its state observation next to its stills and clips.
 | P-WM-12 | Auto-maximize and edge resistance | `unproven` | No adequate capture | first-map maximize, pointer and keyboard move resistance are cargo-tested; no capture state films a large first map or a move held at an edge yet |
 | P-OV-07 | `overlay-key` rebinding | `nonvisual` | No adequate capture | which key toggles the overview has no pixels of its own; the overview it opens is covered by stage:overview |
 | P-OV-08 | App drag-and-drop through the overview | `unproven` | No adequate capture | the G-DND-* gates drive real GTK drags in the nested proof and read compositor state; no capture state films a drag held over the hot corner, Activities, a preview or a thumbnail yet |
+| P-WM-13 | Demands-attention flag and "is ready" notice | `unproven` | No adequate capture | the refused activation, flag and notice are proof-gated in the nested session; no capture state films the notice yet |
+| P-ST-13 | Camera-in-use indicator in the top bar | `unproven` | No adequate capture | the camera-stream detection is cargo-tested; no capture state has a running camera stream yet |
 
 ## Walkthrough states
 

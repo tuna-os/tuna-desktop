@@ -52,6 +52,10 @@
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
 #   cancel and drop, #1189) and G-SHELL-STABLE only.
+#   --inhibit-portal-only runs panel readiness and G-INHIBIT-PORTAL (an
+#   app's logout and suspend inhibit through xdg-desktop-portal-gtk holds,
+#   is listed by the logout and power-off dialogs, takes logind's weak
+#   inhibitor and is released on Close, #1532) only.
 #   --preview-close-only runs panel readiness, G-OV-CLOSE (the overview's
 #   window preview close button closes a Wayland and an XWayland window
 #   and honours a save-changes dialog, #1530) and G-SHELL-STABLE only.
@@ -712,6 +716,7 @@ SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
 DND_OVERVIEW_ONLY=0
+INHIBIT_PORTAL_ONLY=0
 PREVIEW_CLOSE_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
@@ -775,6 +780,7 @@ while [ $# -gt 0 ]; do
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dnd-overview-only) DND_OVERVIEW_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --inhibit-portal-only) INHIBIT_PORTAL_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --preview-close-only) PREVIEW_CLOSE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --x11-iconic-only) X11_ICONIC_ONLY=1; only_mode "$1"; shift ;;
         --protocols-only) PROTOCOLS_ONLY=1; only_mode "$1" no-media-source no-camera-policy; shift ;;
@@ -1297,6 +1303,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
+. "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
 . "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
 
 folder_dnd_proof() {
@@ -1738,6 +1745,10 @@ TUNA_NM_VPN_PROOF=1
 export TUNA_NM_VPN_PLUGIN_DIR TUNA_NM_VPN_PROOF
 TUNA_STUB_BT_LOG="$ARTIFACTS/bt-calls"
 export TUNA_STUB_NM_LOG TUNA_STUB_BT_LOG
+# logind's stub logs the weak inhibitors the session manager takes and
+# their release (G-INHIBIT-PORTAL).
+TUNA_STUB_INHIBIT_LOG="$ARTIFACTS/logind-inhibitors"
+export TUNA_STUB_INHIBIT_LOG
 "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" >"$ARTIFACTS/stubs.log" 2>&1 &
 STUBS_PID=$!
 # The WWAN/location menu talks ModemManager and GeoClue here (G-QS-WWAN,
@@ -2962,6 +2973,14 @@ if [ "$DND_OVERVIEW_ONLY" = 1 ]; then
     dnd_overview_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
+    exit 0
+fi
+if [ "$INHIBIT_PORTAL_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "inhibit portal desktop ready" ||
+        fail G-INHIBIT-PORTAL "desktop never became ready"
+    sleep 3
+    inhibit_portal_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     exit 0
 fi
 if [ "$PREVIEW_CLOSE_ONLY" = 1 ]; then

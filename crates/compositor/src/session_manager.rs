@@ -62,8 +62,9 @@
 //! clients opt into through `xdg_session_manager_v1`
 //! ([`crate::xdg_session`]). The `org.gnome.SessionManager.Client`
 //! interface gnome-session 51 no longer exports stays for older callers.
-//! Not provided: presence, the weak logind inhibitors gnome-session takes
-//! for the logout and suspend flags, `Setenv`/`GetLocale`/
+//! The logout and suspend flags also hold gnome-session's weak logind
+//! inhibitor ([`crate::session_system_inhibitor`]). Not provided:
+//! presence, `Setenv`/`GetLocale`/
 //! `InitializationError` (only gnome-session's own leader and
 //! initialization helpers call them), `CanShutdown`/`CanReboot`/
 //! `CanSuspend`/`*RebootToFirmwareSetup` (the shell asks logind
@@ -317,6 +318,9 @@ pub struct Share {
     /// poll them, and an idle inhibitor taken or dropped changes what is
     /// drawn (a blanked screen lights again).
     wake: crate::wake::Wake,
+    /// gnome-session's weak logind inhibitor follows every change
+    /// ([`crate::session_system_inhibitor`]).
+    system: Arc<std::sync::OnceLock<std::sync::mpsc::Sender<u32>>>,
 }
 
 impl Share {
@@ -335,6 +339,9 @@ impl Share {
         let changed = self.inhibited.swap(actions, Ordering::AcqRel) != actions;
         if changed {
             self.wake.signal();
+            if let Some(system) = self.system.get() {
+                let _ = system.send(actions);
+            }
         }
         changed
     }
@@ -1695,6 +1702,9 @@ pub fn start() -> Share {
                 }
             };
             let active = follow_logind_session(conn.clone());
+            if let Some(system) = crate::session_system_inhibitor::start() {
+                let _ = served.system.set(system);
+            }
             let registry = Arc::new(Mutex::new(Registry::default()));
             let watcher = match serve_on(&conn, registry, served, active) {
                 Ok(watcher) => watcher,

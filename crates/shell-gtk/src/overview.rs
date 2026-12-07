@@ -730,6 +730,8 @@ pub struct OverviewUi {
     show_apps: Option<(gtk::ToggleButton, gtk::glib::SignalHandlerId)>,
     /// The items' hover labels.
     dash_labels: Rc<crate::dash_motion::Labels>,
+    /// The dash's dim while a window preview is dragged (wire 0.67).
+    dash_drag_fade: Rc<crate::dash_motion::DragFade>,
     dash_icons: Vec<(Vec<u64>, gtk::Image)>,
     dash_layout: Option<(gtk::gdk::Surface, gtk::glib::SignalHandlerId)>,
     icon_publication_pending: Rc<std::cell::Cell<bool>>,
@@ -1006,6 +1008,7 @@ impl OverviewUi {
             dash_separator,
             show_apps: None,
             dash_labels: Rc::default(),
+            dash_drag_fade: Rc::default(),
             dash_icons: Vec::new(),
             dash_layout: None,
             icon_publication_pending: Rc::new(std::cell::Cell::new(false)),
@@ -2473,6 +2476,16 @@ impl OverviewUi {
     }
 
     /// Follow the compositor's overview state.
+    /// A window preview drag started or ended in the overview (wire
+    /// 0.67): the dash fades to half and back, as GNOME's does.
+    pub fn set_window_drag(ui: &Rc<RefCell<Self>>, dragging: bool) {
+        let (fade, dash) = {
+            let me = ui.borrow();
+            (me.dash_drag_fade.clone(), me.dash.clone())
+        };
+        fade.set(&dash, dragging);
+    }
+
     pub fn set_open(ui: &Rc<RefCell<Self>>, open: bool) {
         {
             let me = ui.borrow();

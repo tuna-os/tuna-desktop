@@ -288,6 +288,8 @@ struct Drained {
     /// Whether a window reaches the bar, when the compositor changed it
     /// (wire 0.63; the opt-in shell blur follows it).
     window_near_panel: Option<bool>,
+    /// An overview window drag started or ended (wire 0.67).
+    overview_window_drag: Option<bool>,
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
     /// order (wire 0.64; GNOME's "“%s” is ready" notification).
     window_attention: Vec<(u64, bool, bool)>,
@@ -453,6 +455,7 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::OverviewWindowDrag(dragging) => out.overview_window_drag = Some(dragging),
             Handled::WindowAttention {
                 window,
                 demands_attention,
@@ -4329,6 +4332,7 @@ fn build(app: &adw::Application) {
                     osk: osk_updates,
                     touch_mode,
                     window_near_panel,
+                    overview_window_drag,
                     window_attention: attention_updates,
                     osk_gestures,
                     remote_access: remote_access_update,
@@ -4587,6 +4591,9 @@ fn build(app: &adw::Application) {
                 shell_blur.set_overview(open);
                 if let Some(near) = window_near_panel {
                     shell_blur.set_window_near_panel(near);
+                }
+                if let Some(dragging) = overview_window_drag {
+                    overview::OverviewUi::set_window_drag(&overview_ui, dragging);
                 }
                 activities_button.update_state(&[gtk::accessible::State::Pressed(if open {
                     gtk::AccessibleTristate::True

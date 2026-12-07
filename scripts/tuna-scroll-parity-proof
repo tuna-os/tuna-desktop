@@ -1,0 +1,441 @@
+#!/usr/bin/python3
+"""G-SCROLL-PARITY: what a Wayland client is sent for the same scrolling, against Mutter 51.
+
+Usage:
+  tuna-scroll-parity-proof [--artifacts DIR] [--reference FILE]
+  tuna-scroll-parity-proof --compositor mutter --write-reference FILE
+
+Loads vkms, creates through uinput (ADR 0008) the touchpad of the
+owner's laptop (himachal's FocalTech FTCS0038 I2C HID clickpad), a
+classic wheel mouse and a high-resolution wheel mouse
+(scripts/lib/tuna-uinput-scroll.py), and starts a native session on the
+vkms card with a fullscreen probe window (scripts/lib/tuna-axis-probe.c)
+that logs every wl_pointer scroll frame: axis_source, axis, axis_value120,
+axis_discrete, axis_stop and axis_relative_direction.
+
+--compositor tuna (default) runs target/debug/tuna-compositor --backend
+drm through seatd; --compositor mutter runs `mutter --display-server` from
+the GNOME 51 reference image (tests/gnome-reference/Containerfile) on the
+same card and devices, through tests/gnome-reference/scroll-logind.py.
+Both read GNOME's default peripherals settings (touchpad natural scroll
+on, mouse off, speed 0, adaptive acceleration), which are himachal's.
+
+The same scripted scrolling then runs (PHASES): slow and fast two-finger
+touchpad scrolls each way, a horizontal one, classic wheel detents both
+ways, and high-resolution wheel fractions. Beside the compositor,
+`libinput debug-events` (the libinput the compositor runs: the host's, or
+the image's for Mutter) records what libinput itself reported for each
+phase. Each phase's frames are summarised: per-frame source, value120 and
+stop, relative direction, the summed axis distance, and that distance
+over libinput's own (`gain`). --write-reference saves Mutter's summary;
+otherwise the run is compared with --reference (default
+tests/gnome-reference/scroll-reference.json) and G-SCROLL-PARITY passes
+when every phase matches Mutter's: the wl_seat version, sources, one
+frame per libinput event, axis_stop ending each finger scroll,
+relative direction, wheel value120 and distance per value120 exactly, and
+the touchpad gain within 1% with the same sign (libinput versions differ
+in the distance a finger travel gives, not in what a compositor does with
+it). The first failure, or the pass, is appended to --assertions as
+"G-SCROLL-PARITY pass|fail ...".
+
+Needs root through sudo (uinput, vkms), python3-evdev, libinput's
+debug-events tool, wayland-scanner and wayland-client headers, and for
+--compositor mutter podman.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = "/usr/bin/python3"
+IMAGE = "localhost/tuna-gnome51-reference"
+SOCKET = "tuna-scroll-parity"
+# (name, uinput command). Touchpad distances are millimetres on the pad.
+PHASES = [
+    ("touchpad-slow-down", "scroll 0 20 400 100"),
+    ("touchpad-slow-up", "scroll 0 -20 400 100"),
+    ("touchpad-flick-down", "scroll 0 25 120"),
+    ("touchpad-right", "scroll 15 0 300 100"),
+    ("wheel-down", "wheel v 3"),
+    ("wheel-up", "wheel v -2"),
+    ("wheel-right", "wheel h 1"),
+    ("hires-down", "hires v 30 8"),
+    ("hires-up", "hires v -15 8"),
+]
+GAIN_TOLERANCE = 0.01
+ASSERTIONS = None
+
+
+def log(msg):
+    print(f"tuna-scroll-parity-proof: {msg}", flush=True)
+
+
+def record(status, msg):
+    if ASSERTIONS:
+        with open(ASSERTIONS, "a") as out:
+            out.write(f"G-SCROLL-PARITY {status} {msg}\n")
+
+
+def fail(msg):
+    print(f"FAIL G-SCROLL-PARITY {msg}", flush=True)
+    record("fail", msg)
+    sys.exit(1)
+
+
+def vkms_card():
+    subprocess.run(["sudo", "modprobe", "vkms"], check=True)
+    # As tuna-drm-smoke finds it: the card whose device is the vkms one.
+    for _ in range(50):
+        for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
+            if "-" not in card.name and os.path.realpath(card / "device").endswith("/vkms"):
+                return f"/dev/dri/{card.name}"
+        time.sleep(0.1)
+    fail("no vkms card")
+
+
+def build_probe(out):
+    out.mkdir(parents=True, exist_ok=True)
+    protocols = subprocess.run(["pkg-config", "--variable=pkgdatadir", "wayland-protocols"],
+                               check=True, capture_output=True, text=True).stdout.strip()
+    xml = f"{protocols}/stable/xdg-shell/xdg-shell.xml"
+    subprocess.run(["wayland-scanner", "client-header", xml, out / "xdg-shell-client-protocol.h"], check=True)
+    subprocess.run(["wayland-scanner", "private-code", xml, out / "xdg-shell-protocol.c"], check=True)
+    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "wayland-client"],
+                           check=True, capture_output=True, text=True).stdout.split()
+    probe = out / "tuna-axis-probe"
+    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(out),
+                    str(ROOT / "scripts/lib/tuna-axis-probe.c"), str(out / "xdg-shell-protocol.c"),
+                    *flags, "-lm", "-o", str(probe)], check=True)
+    return probe
+
+
+class Input:
+    def __init__(self, artifacts):
+        self.proc = subprocess.Popen(
+            ["sudo", PY, str(ROOT / "scripts/lib/tuna-uinput-scroll.py")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            stderr=open(artifacts / "uinput.log", "w"))
+        if self.proc.stdout.readline().strip() != "ready":
+            fail(f"uinput devices not created: {(artifacts / 'uinput.log').read_text()}")
+        subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
+
+    def send(self, command):
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+        reply = self.proc.stdout.readline().strip()
+        if reply != "ok":
+            fail(f"uinput {command!r}: {reply}")
+
+    def close(self):
+        try:
+            self.send("quit")
+        except (BrokenPipeError, SystemExit):
+            pass
+        self.proc.wait(timeout=10)
+
+
+class Tail:
+    """A log's complete lines as they arrive, parsed by `parse` (None drops one)."""
+
+    def __init__(self, path, parse):
+        self.path = path
+        self.parse = parse
+        self.lines = []
+        self.offset = 0
+
+    def poll(self):
+        if not self.path.exists():
+            return
+        with open(self.path, "rb") as f:
+            f.seek(self.offset)
+            data = f.read()
+        complete = data[: data.rfind(b"\n") + 1]
+        self.offset += len(complete)
+        for line in complete.decode(errors="replace").splitlines():
+            parsed = self.parse(line) if line.strip() else None
+            if parsed is not None:
+                self.lines.append(parsed)
+
+    def wait(self, test, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.poll()
+            if any(test(line) for line in self.lines):
+                return True
+            time.sleep(0.1)
+        return False
+
+
+SCROLL_RE = re.compile(r"POINTER_SCROLL_(WHEEL|FINGER|CONTINUOUS)\s.*?vert\s+(-?[\d.]+)/(-?[\d.]+)\*?"
+                       r"\s+horiz\s+(-?[\d.]+)/(-?[\d.]+)")
+
+
+def libinput_line(line):
+    """One `libinput debug-events` scroll event: kind, value and value120 per axis."""
+    if "DEVICE_ADDED" in line:
+        return {"added": line}
+    m = SCROLL_RE.search(line)
+    if not m:
+        return None
+    kind, vv, v120v, hv, v120h = m.groups()
+    return {"kind": kind.lower(), "value": [float(hv), float(vv)], "v120": [float(v120h), float(v120v)]}
+
+
+def start_tuna(card, artifacts, probe_bin, stack):
+    binary = ROOT / "target/debug/tuna-compositor"
+    target = os.environ.get("CARGO_TARGET_DIR")
+    if target:
+        binary = Path(target) / "debug/tuna-compositor"
+    if not binary.exists():
+        fail(f"{binary} not built (cargo build -p tuna-compositor -p tuna-shell-host)")
+    runtime = Path(tempfile.mkdtemp(prefix="tuna-scroll-"))
+    runtime.chmod(0o700)
+    stack.append(lambda: shutil.rmtree(runtime, ignore_errors=True))
+    config = artifacts / "config"
+    config.mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config),
+               XDG_STATE_HOME=str(artifacts / "state"), XDG_DATA_HOME=str(artifacts / "data"),
+               GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(artifacts / "compositor-state.json"),
+               TUNA_INTROSPECT_FILE=str(artifacts / "introspect.json"),
+               LIBSEAT_BACKEND="seatd", TUNA_DRM_DEVICE=card)
+    prefix = []
+    sock = Path("/run/seatd.sock")
+    if sock.exists() and not os.access(sock, os.W_OK):
+        # A system seatd serves its group: join it for this session only.
+        gid = sock.stat().st_gid
+        # sudo drops some variables (LD_LIBRARY_PATH) even when asked to
+        # keep the environment: env(1) sets them again inside.
+        prefix = ["sudo", "setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}",
+                  f"--groups={os.getgid()},{gid}", "--", "env", "-i"]
+    elif not sock.exists():
+        seatd = subprocess.Popen(["sudo", "seatd", "-u", str(os.getuid()), "-g", str(os.getgid())],
+                                 stdout=open(artifacts / "seatd.log", "w"), stderr=subprocess.STDOUT)
+        stack.append(lambda: subprocess.run(["sudo", "kill", str(seatd.pid)], check=False))
+        for _ in range(50):
+            if sock.exists():
+                break
+            time.sleep(0.1)
+    # What libinput reports for the same devices, from the libinput the
+    # compositor loads (LD_LIBRARY_PATH included).
+    li_env = [f"LD_LIBRARY_PATH={os.environ['LD_LIBRARY_PATH']}"] if os.environ.get("LD_LIBRARY_PATH") else []
+    li = subprocess.Popen(["sudo", "env", *li_env, "stdbuf", "-oL", "libinput", "debug-events"],
+                          stdout=open(artifacts / "libinput.txt", "w"), stderr=subprocess.STDOUT,
+                          start_new_session=True)
+    stack.append(lambda: subprocess.run(["sudo", "pkill", "-f", "-s", str(li.pid), "libinput"], check=False))
+    shell = binary.with_name("tuna-shell-host")
+
+    def wrap(env):
+        return prefix + [f"{k}={v}" for k, v in env.items()] if prefix else []
+
+    comp = subprocess.Popen(wrap(env) + [str(binary), "--backend", "drm", "--socket", SOCKET,
+                                      "--shell-bin", str(shell)],
+                            env=env, stdout=open(artifacts / "compositor.log", "w"),
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    stack.append(lambda: kill_group(comp))
+    socket = runtime / SOCKET
+    for _ in range(300):
+        if socket.exists():
+            break
+        if comp.poll() is not None:
+            fail(f"compositor exited: {(artifacts / 'compositor.log').read_text()[-2000:]}")
+        time.sleep(0.1)
+    else:
+        fail("compositor socket never appeared")
+    time.sleep(2)
+    penv = dict(env, WAYLAND_DISPLAY=SOCKET)
+    probe = subprocess.Popen(wrap(penv) + [str(probe_bin)], env=penv,
+                             stdout=open(artifacts / "probe.jsonl", "w"),
+                             stderr=open(artifacts / "probe.err", "w"))
+    stack.append(lambda: probe.kill())
+
+
+def start_mutter(card, artifacts, probe_bin, stack):
+    name = f"tuna-scroll-parity-{os.getpid()}"
+    podman = os.environ.get("PODMAN", "sudo podman").split()
+    subprocess.run(podman + ["build", "-q", "-t", IMAGE, str(ROOT / "tests/gnome-reference")],
+                   check=True, stdout=subprocess.DEVNULL)
+    (artifacts / "probe").mkdir(exist_ok=True)
+    shutil.copy(probe_bin, artifacts / "probe/tuna-axis-probe")
+    cmd = podman + [
+        "run", "--rm", "--name", name, "--privileged", "--network", "host",
+        "-v", "/dev:/dev", "-v", "/sys:/sys", "-v", "/run/udev:/run/udev:ro",
+        "-v", f"{ROOT}/tests/gnome-reference:/gref:ro,Z", "-v", f"{artifacts}:/out:Z",
+        "-e", f"SCROLL_CARD={card}", IMAGE, "/gref/scroll-run.sh"]
+    proc = subprocess.Popen(cmd, stdout=open(artifacts / "mutter.log", "w"), stderr=subprocess.STDOUT)
+    stack.append(lambda: (subprocess.run(podman + ["kill", name], check=False,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+                          proc.wait(timeout=30)))
+
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+    except (ProcessLookupError, subprocess.TimeoutExpired, PermissionError):
+        subprocess.run(["sudo", "kill", "-9", f"-{proc.pid}"], check=False)
+
+
+def summarise(frames, events):
+    """The comparison's view of one phase: GNOME's values, not timings.
+    `events` are libinput's own reports of the phase."""
+    axis = [0.0, 0.0]
+    for f in frames:
+        axis[0] += f["axis"][0]
+        axis[1] += f["axis"][1]
+    li = [sum(abs(e["value"][i]) for e in events) for i in (0, 1)]
+    return {
+        "frames": len(frames),
+        "libinput_events": len(events),
+        "sources": sorted({f["source"] for f in frames}),
+        "axis_total": [round(axis[0], 3), round(axis[1], 3)],
+        "libinput_total": [round(v, 3) for v in li],
+        # Client distance over libinput's, per axis that moved.
+        "gain": [round(abs(axis[i]) / li[i], 4) if li[i] else None for i in (0, 1)],
+        "v120": [f["v120"] for f in frames if f["v120"] != [0, 0]],
+        "v120_total": [sum(f["v120"][i] for f in frames) for i in (0, 1)],
+        "discrete": [f["discrete"] for f in frames if f["discrete"] != [0, 0]],
+        "axis_per_v120": sorted({round(f["axis"][i] / f["v120"][i], 4)
+                                 for f in frames for i in (0, 1) if f["v120"][i]}),
+        "stops": [f["stop"] for f in frames if f["stop"] != [0, 0]],
+        "stop_last": bool(frames) and frames[-1]["stop"] != [0, 0],
+        "dir": sorted({d for f in frames for i, d in enumerate(f["dir"])
+                       if d >= 0 and (f["axis"][i] or f["stop"][i])}),
+        # Informational: kernel timestamp to client, in ms (not compared;
+        # it depends on the machine's load).
+        "latency_ms": latency([f["rx"] - f["t"] for f in frames if "rx" in f]),
+    }
+
+
+def latency(values):
+    if not values:
+        return None
+    values = sorted(values)
+    pick = lambda q: round(values[min(len(values) - 1, int(q * len(values)))], 2)  # noqa: E731
+    return {"median": pick(0.5), "p95": pick(0.95), "max": round(values[-1], 2)}
+
+
+def run(compositor, artifacts):
+    artifacts.mkdir(parents=True, exist_ok=True)
+    for stale in ("probe.jsonl", "probe.err", "libinput.txt", "versions.txt"):
+        (artifacts / stale).unlink(missing_ok=True)
+    stack = []
+    try:
+        card = vkms_card()
+        log(f"{compositor} on {card}")
+        probe_bin = build_probe(artifacts / "probe-build")
+        devices = Input(artifacts)
+        stack.append(devices.close)
+        (start_mutter if compositor == "mutter" else start_tuna)(card, artifacts, probe_bin, stack)
+        probe = Tail(artifacts / "probe.jsonl", json.loads)
+        events = Tail(artifacts / "libinput.txt", libinput_line)
+        if not probe.wait(lambda line: "ready" in line, 60):
+            fail(f"{compositor}: the probe window never mapped")
+        if not events.wait(lambda line: "scroll-parity hi-res" in line.get("added", ""), 30):
+            fail(f"{compositor}: libinput debug-events never listed the devices")
+        time.sleep(1.0)
+        for _ in range(20):
+            devices.send("nudge")
+            if probe.wait(lambda line: "enter" in line, 0.5):
+                break
+        else:
+            fail(f"{compositor}: the pointer never entered the probe window")
+        enter = next(line for line in probe.lines if "enter" in line)
+        time.sleep(0.5)
+        phases = {}
+        for name, command in PHASES:
+            probe.poll()
+            events.poll()
+            start, li_start = len(probe.lines), len(events.lines)
+            devices.send(command)
+            time.sleep(0.6)
+            probe.poll()
+            events.poll()
+            frames = [line for line in probe.lines[start:] if "source" in line]
+            reported = [e for e in events.lines[li_start:] if "kind" in e]
+            phases[name] = {"command": command, "summary": summarise(frames, reported),
+                            "frames": frames, "libinput": reported}
+            log(f"{name}: {json.dumps(phases[name]['summary'])}")
+        versions = artifacts / "versions.txt"
+        return {"compositor": compositor, "seat_version": enter.get("seat_version"),
+                "versions": versions.read_text().split() if versions.exists() else None,
+                "phases": phases}
+    finally:
+        for undo in reversed(stack):
+            try:
+                undo()
+            except Exception as error:  # noqa: BLE001 - teardown keeps going
+                log(f"cleanup: {error}")
+
+
+def compare(ours, reference):
+    problems = []
+    if ours["seat_version"] != reference["seat_version"]:
+        problems.append(f"wl_seat version {ours['seat_version']}, Mutter {reference['seat_version']}")
+    for name, ref in reference["phases"].items():
+        mine = ours["phases"].get(name)
+        if not mine:
+            problems.append(f"{name}: not run")
+            continue
+        r, m = ref["summary"], mine["summary"]
+        keys = ["sources", "axis_per_v120", "stop_last", "dir", "discrete"]
+        # A classic wheel's detents are whole events on every libinput;
+        # a high-resolution wheel's fractions may be merged by an older
+        # one, so only their sum is libinput-independent.
+        keys += ["v120"] if name.startswith("wheel") else ["v120_total"]
+        for key in keys:
+            if r[key] != m[key]:
+                problems.append(f"{name}: {key} {m[key]}, Mutter {r[key]}")
+        if m["frames"] - m["libinput_events"] != r["frames"] - r["libinput_events"]:
+            problems.append(f"{name}: {m['frames']} frames for {m['libinput_events']} libinput events, "
+                            f"Mutter {r['frames']} for {r['libinput_events']}")
+        if len(m["stops"]) != len(r["stops"]):
+            problems.append(f"{name}: {len(m['stops'])} axis_stop frames, Mutter {len(r['stops'])}")
+        for i, (mg, rg) in enumerate(zip(m["gain"], r["gain"])):
+            if (mg is None) != (rg is None) or (rg is not None and abs(mg - rg) > GAIN_TOLERANCE * rg):
+                problems.append(f"{name}: distance {m['axis_total']} for libinput's {m['libinput_total']}, "
+                                f"Mutter {r['axis_total']} for {r['libinput_total']}")
+                break
+            if rg is not None and (m["axis_total"][i] > 0) != (r["axis_total"][i] > 0):
+                problems.append(f"{name}: direction {m['axis_total']}, Mutter {r['axis_total']}")
+                break
+    return problems
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--compositor", choices=["tuna", "mutter"], default="tuna")
+    p.add_argument("--artifacts", type=Path, default=ROOT / "target/scroll-parity")
+    p.add_argument("--reference", type=Path, default=ROOT / "tests/gnome-reference/scroll-reference.json")
+    p.add_argument("--write-reference", type=Path)
+    p.add_argument("--assertions", type=Path)
+    a = p.parse_args()
+    global ASSERTIONS
+    ASSERTIONS = a.assertions
+    artifacts = a.artifacts.resolve() / a.compositor
+    result = run(a.compositor, artifacts)
+    (artifacts / "summary.json").write_text(json.dumps(result, indent=1) + "\n")
+    if a.write_reference:
+        a.write_reference.write_text(json.dumps(result, indent=1) + "\n")
+        log(f"reference written to {a.write_reference}")
+        return
+    reference = json.loads(a.reference.read_text())
+    problems = compare(result, reference)
+    if problems:
+        fail("; ".join(problems))
+    msg = (f"{len(reference['phases'])} touchpad and wheel phases send what "
+           f"{' '.join(reference.get('versions') or ['Mutter 51'])} sends")
+    print(f"PASS G-SCROLL-PARITY {msg}", flush=True)
+    record("pass", msg)
+
+
+if __name__ == "__main__":
+    main()

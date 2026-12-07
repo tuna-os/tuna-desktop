@@ -42,9 +42,11 @@ pub enum Input {
         button: u32,
         pressed: bool,
     },
+    /// Smooth scrolling in pixels, or with `wheel` value120 steps.
     Axis {
         dx: f64,
         dy: f64,
+        wheel: bool,
     },
 }
 
@@ -408,7 +410,11 @@ impl RemoteSession {
         if flags & !15 != 0 || (flags & 14).count_ones() > 1 {
             return Err(fdo::Error::InvalidArgs("invalid axis flags".into()));
         }
-        self.send(Input::Axis { dx, dy })
+        self.send(Input::Axis {
+            dx,
+            dy,
+            wheel: false,
+        })
     }
     async fn notify_pointer_axis_discrete(
         &self,
@@ -424,6 +430,7 @@ impl RemoteSession {
         self.send(Input::Axis {
             dx: if axis == 1 { delta } else { 0.0 },
             dy: if axis == 0 { delta } else { 0.0 },
+            wheel: true,
         })
     }
     async fn notify_touch_down(

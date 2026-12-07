@@ -321,13 +321,51 @@ fn send_notify(socket: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> 
 /// graphical-session.target exists blocks for the whole D-Bus timeout
 /// instead of failing fast as on dbus-broker, so gating the target on the
 /// shell's bus name could skip it, and with it the portals, for good.
-/// GDM is told the session is ready only once the shell owns its name.
+/// GDM is told the session is ready only once the shell owns its name;
+/// then the Inhibit portal's backend is started again over the shell's
+/// screen saver ([`refresh_inhibit_portal`]).
 fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Duration)) {
     if !start_graphical_session(alive, run) {
         return;
     }
-    if wait_for_shell(alive, run, sleep) {
+    if wait_for_name(alive, run, sleep, SHELL_NAME) {
         register_with_gdm(run);
+        if wait_for_name(alive, run, sleep, SCREEN_SAVER_NAME) {
+            refresh_inhibit_portal(run);
+        }
+    }
+}
+
+/// The shell's bus name, which GDM's registration waits for.
+const SHELL_NAME: &str = "org.gnome.Shell";
+/// GNOME's screen saver, which the shell serves.
+const SCREEN_SAVER_NAME: &str = "org.gnome.ScreenSaver";
+
+/// xdg-desktop-portal-gtk serves the Inhibit portal (GNOME 51's
+/// gnome-portals.conf; xdg-desktop-portal-gnome has none). It picks how
+/// once, when it starts (`inhibit_init`): through
+/// `org.gnome.SessionManager`, which honours logout, user-switch, suspend
+/// and idle, only if both that name and `org.gnome.ScreenSaver` have an
+/// owner then; otherwise through `org.freedesktop.ScreenSaver`, which
+/// refuses everything but idle ("Inhibiting other than idle not
+/// supported") for the rest of the session. The portal refresh above
+/// starts it before the shell has taken `org.gnome.ScreenSaver` (on GNOME
+/// the shell is up before any portal), so once the shell has, a backend
+/// that already runs is restarted to choose again; one not yet started
+/// will choose right by itself (#1532).
+fn refresh_inhibit_portal(run: &mut Runner<'_>) {
+    if run(
+        "systemctl",
+        &argv(&[
+            "--user",
+            "--no-block",
+            "try-restart",
+            "xdg-desktop-portal-gtk.service",
+        ]),
+    ) {
+        eprintln!(
+            "tuna-compositor: session services: Inhibit portal backend refreshed over the shell's screen saver"
+        );
     }
 }
 
@@ -379,12 +417,13 @@ fn start_graphical_session(alive: &AtomicBool, run: &mut Runner<'_>) -> bool {
     true
 }
 
-/// Wait, for as long as the session lives, until the shell owns
-/// `org.gnome.Shell`. False when the session ended first.
-fn wait_for_shell(
+/// Wait, for as long as the session lives, until the shell owns `name`.
+/// False when the session ended first.
+fn wait_for_name(
     alive: &AtomicBool,
     run: &mut Runner<'_>,
     sleep: &mut dyn FnMut(Duration),
+    name: &str,
 ) -> bool {
     let owner = argv(&[
         "call",
@@ -395,7 +434,7 @@ fn wait_for_shell(
         "/org/freedesktop/DBus",
         "--method",
         "org.freedesktop.DBus.GetNameOwner",
-        "org.gnome.Shell",
+        name,
     ]);
     let mut waited = Duration::ZERO;
     let mut reported = false;
@@ -405,7 +444,7 @@ fn wait_for_shell(
         }
         if !reported && waited >= SHELL_LATE {
             reported = true;
-            eprintln!("tuna-compositor: session services: shell bus name not ready; still waiting");
+            eprintln!("tuna-compositor: session services: shell's {name} not ready; still waiting");
         }
         sleep(SHELL_POLL);
         waited += SHELL_POLL;
@@ -605,15 +644,32 @@ mod tests {
     }
 
     /// The shell claims `org.gnome.Shell` only after `owned_after` of
-    /// polling (simulated time); `None` means never.
+    /// polling (simulated time); `None` means never. Its screen saver is
+    /// there as soon as it is.
     fn session(owned_after: Option<Duration>, alive_for: Duration) -> Vec<String> {
+        session_names(owned_after, owned_after, alive_for)
+    }
+
+    const INHIBIT_PORTAL: &str =
+        "systemctl --user --no-block try-restart xdg-desktop-portal-gtk.service";
+
+    /// [`session`], with `org.gnome.ScreenSaver` claimed after
+    /// `screen_saver_after`.
+    fn session_names(
+        owned_after: Option<Duration>,
+        screen_saver_after: Option<Duration>,
+        alive_for: Duration,
+    ) -> Vec<String> {
         let alive = AtomicBool::new(true);
         let clock = std::cell::Cell::new(Duration::ZERO);
         let calls = std::cell::RefCell::new(Vec::new());
         let mut run = |program: &str, args: &[String]| {
             calls.borrow_mut().push(line(program, args));
+            let owned = |after: Option<Duration>| after.is_some_and(|t| clock.get() >= t);
             if args.iter().any(|a| a == "org.gnome.Shell") {
-                owned_after.is_some_and(|t| clock.get() >= t)
+                owned(owned_after)
+            } else if args.iter().any(|a| a == "org.gnome.ScreenSaver") {
+                owned(screen_saver_after)
             } else {
                 true
             }
@@ -646,6 +702,51 @@ mod tests {
         assert!(first_poll < register);
         assert!(calls[register + 1].contains("RegisterDisplay"));
         assert_eq!(calls.iter().filter(|c| c.contains(START)).count(), 1);
+    }
+
+    /// #1532: the portal refresh starts xdg-desktop-portal-gtk before the
+    /// shell owns `org.gnome.ScreenSaver`, so it settled for the
+    /// idle-only `org.freedesktop.ScreenSaver` inhibitor. Once the shell
+    /// owns it, a running backend is restarted, once, to choose
+    /// `org.gnome.SessionManager`.
+    #[test]
+    fn the_inhibit_portal_backend_starts_again_once_the_shells_screen_saver_is_up() {
+        let calls = session_names(
+            Some(Duration::from_secs(2)),
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(60),
+        );
+        let portals = position(&calls, PORTALS);
+        let register = position(&calls, "RegisterSession");
+        let first_saver_poll = position(&calls, "org.gnome.ScreenSaver");
+        let restart = position(&calls, INHIBIT_PORTAL);
+        assert!(
+            portals < register && register < first_saver_poll && first_saver_poll < restart,
+            "{calls:#?}"
+        );
+        // Polled until owned (2 s to 5 s at 200 ms), then restarted once.
+        let saver_polls = calls
+            .iter()
+            .filter(|c| c.contains("org.gnome.ScreenSaver"))
+            .count();
+        assert_eq!(saver_polls, 16, "{calls:#?}");
+        assert_eq!(restart, calls.len() - 1, "{calls:#?}");
+        assert_eq!(
+            calls.iter().filter(|c| c.contains(INHIBIT_PORTAL)).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_session_that_ends_before_the_screen_saver_leaves_the_backend_alone() {
+        let calls = session_names(Some(Duration::from_secs(1)), None, Duration::from_secs(30));
+        assert!(calls.iter().any(|c| c.contains("RegisterDisplay")));
+        assert!(
+            !calls.iter().any(|c| c.contains(INHIBIT_PORTAL)),
+            "{calls:#?}"
+        );
+        let never = session(None, Duration::from_secs(30));
+        assert!(!never.iter().any(|c| c.contains(INHIBIT_PORTAL)));
     }
 
     #[test]

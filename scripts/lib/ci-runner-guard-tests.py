@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Fork pull requests never reach the self-hosted runners (docs/ci-runners.md),
-and drafts and bot pull requests reach them only with the `self-hosted` label.
+"""The self-hosted runners are opt-in (docs/ci-runners.md): a same-repository
+pull request reaches them with the `self-hosted` label, and the rest of the
+repository's own runs only while CI_RUNNERS is `karnataka`. Fork pull
+requests never reach them, and drafts and bot pull requests only with the label.
 
 Evaluates every `runs-on` expression in ci.yml for each event shape and runs
 the runner image's job-started hook against the same events.
@@ -101,12 +103,22 @@ class RunsOnExpression(unittest.TestCase):
             group_hosted = hosted
             cases = [
                 # (CI_RUNNERS, event, head repository) -> label
-                ('', 'pull_request', REPO, own),
+                # Unset: everything hosted (karnataka is opt-in).
+                ('', 'pull_request', REPO, hosted),
                 ('', 'pull_request', FORK, hosted),
-                ('self-hosted', 'pull_request', FORK, hosted),
-                ('', 'push', None, own),
-                ('', 'schedule', None, own),
-                ('', 'merge_group', None, group),
+                ('', 'push', None, hosted),
+                ('', 'schedule', None, hosted),
+                ('', 'merge_group', None, hosted),
+                # karnataka: the repository's own runs use the pool.
+                ('karnataka', 'pull_request', REPO, own),
+                ('karnataka', 'pull_request', FORK, hosted),
+                ('karnataka', 'push', None, own),
+                ('karnataka', 'schedule', None, own),
+                ('karnataka', 'merge_group', None, group),
+                # The value that selected the pool before 2026-12-06 no
+                # longer does, so a leftover variable cannot hold runs.
+                ('self-hosted', 'pull_request', REPO, hosted),
+                ('self-hosted', 'push', None, hosted),
                 ('hosted', 'pull_request', REPO, hosted),
                 ('hosted', 'push', None, hosted),
                 ('hosted', 'merge_group', None, group_hosted),
@@ -124,22 +136,27 @@ class RunsOnExpression(unittest.TestCase):
             hosted = 'ubuntu-24.04' if name == 'runner-24' else 'ubuntu-26.04'
             own = 'tuna-ci-24.04' if name == 'runner-24' else 'tuna-ci-26.04'
             cases = [
-                # (head repository, draft, labels, author) -> label
-                (REPO, False, (), 'hanthor', own),
-                (REPO, True, (), 'hanthor', hosted),
-                (REPO, True, ('self-hosted',), 'hanthor', own),
-                (REPO, False, ('area/shell',), 'hanthor', own),
-                (REPO, True, ('area/shell',), 'hanthor', hosted),
-                *((REPO, False, (), bot, hosted) for bot in BOTS),
-                *((REPO, False, ('self-hosted',), bot, own) for bot in BOTS),
-                (REPO, True, ('self-hosted',), 'renovate[bot]', own),
+                # (head repository, draft, labels, author) -> label with
+                # CI_RUNNERS unset, then with CI_RUNNERS=karnataka
+                (REPO, False, (), 'hanthor', hosted, own),
+                (REPO, True, (), 'hanthor', hosted, hosted),
+                (REPO, True, ('self-hosted',), 'hanthor', own, own),
+                (REPO, False, ('self-hosted',), 'hanthor', own, own),
+                (REPO, False, ('area/shell',), 'hanthor', hosted, own),
+                (REPO, True, ('area/shell',), 'hanthor', hosted, hosted),
+                *((REPO, False, (), bot, hosted, hosted) for bot in BOTS),
+                *((REPO, False, ('self-hosted',), bot, own, own) for bot in BOTS),
+                (REPO, True, ('self-hosted',), 'renovate[bot]', own, own),
                 # The label never lets a fork onto the pool.
-                (FORK, False, ('self-hosted',), 'hanthor', hosted),
-                (FORK, True, ('self-hosted',), 'renovate[bot]', hosted),
+                (FORK, False, ('self-hosted',), 'hanthor', hosted, hosted),
+                (FORK, True, ('self-hosted',), 'renovate[bot]', hosted, hosted),
+                (FORK, False, (), 'hanthor', hosted, hosted),
             ]
-            for head, draft, labels, author, label in cases:
+            for head, draft, labels, author, unset, opted_in in cases:
                 with self.subTest(alias=name, head=head, draft=draft, labels=labels, author=author):
-                    self.assertEqual(evaluate(expression, '', 'pull_request', head, draft, labels, author), label)
+                    self.assertEqual(evaluate(expression, '', 'pull_request', head, draft, labels, author), unset)
+                    self.assertEqual(
+                        evaluate(expression, 'karnataka', 'pull_request', head, draft, labels, author), opted_in)
                     # The rollback switch still wins.
                     self.assertEqual(evaluate(expression, 'hosted', 'pull_request', head, draft, labels, author),
                                      hosted)
