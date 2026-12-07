@@ -405,7 +405,8 @@ the no-post-start-motion wire tests establish the precise protocol ordering.
 frame gates of the full GTK proof alone (`G-X11-FRAME`,
 `G-X11-FRAME-ACTIONS`, `G-X11-FRAME-CSD`, `G-X11-FRAME-RECOVERY`; P-WM-10)
 and `G-SCROLL-X11` (P-WM-07: the framed window as a scroll-mode column,
-tiled on every edge, its frame without shadow over the focus ring):
+every edge free so its frame keeps its rounded corners and shadow, with
+PaperWM's selection around it):
 real X11 clients on the session's own Xwayland, the frames client
 `tuna-x11-frames` beside the compositor, and the real pointer on the title
 bar. After them it runs `G-X11-MENU` and `G-X11-TOOLTIP` (P-SY-04: a GTK3
@@ -915,6 +916,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
+| `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide per monitor, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
 | `hotplug` | `scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts` | as for `drm-smoke`, plus `libpam-wrapper colord pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome`; Linux 6.19+ for vkms configfs (the job pins `ubuntu-26.04`) | Connector hotplug on vkms: outputs, window re-homing, a full unplug, lock, colord and screencast gates (see [Output hotplug storm](#output-hotplug-storm)); writes `assertions.txt` |
 

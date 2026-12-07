@@ -41,7 +41,7 @@ GNOME: 136 visible nodes; 9 named controls. Tuna Desktop: 15 named nodes in the 
 
 ## quick-settings
 
-GNOME: 93 visible nodes; 7 named controls. Tuna Desktop: 29 named nodes in the proof golden.
+GNOME: 93 visible nodes; 7 named controls. Tuna Desktop: 30 named nodes in the proof golden.
 
 | GNOME named control | Tuna Desktop named node |
 | --- | --- |
@@ -74,6 +74,7 @@ GNOME: 93 visible nodes; 7 named controls. Tuna Desktop: 29 named nodes in the p
 | — | toggle button: Night Light |
 | — | toggle button: Dark Style |
 | — | toggle button: Do Not Disturb |
+| — | toggle button: Scrolling |
 
 ## Intended differences
 

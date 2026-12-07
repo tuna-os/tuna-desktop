@@ -250,9 +250,12 @@ impl Reader {
                 && !state.wanted.is_empty()
                 && state.status != CacheStatus::Quarantined
                 && state.active.is_none()
-                && state
-                    .last
-                    .is_none_or(|last| now.saturating_duration_since(last) >= READ_INTERVAL);
+                // A fresh cache waits for its `changed` subscription; only a
+                // failed or never-completed read is retried on a timer (#1542).
+                && state.last.is_none_or(|last| {
+                    state.status != CacheStatus::Fresh
+                        && now.saturating_duration_since(last) >= READ_INTERVAL
+                });
             (state.completion.take(), request)
         };
         if request {
@@ -265,14 +268,18 @@ impl Reader {
         if state.stopped || state.status == CacheStatus::Quarantined || state.wanted.is_empty() {
             return None;
         }
-        Some(
-            state
-                .active
-                .map(|op| op.deadline)
-                .or_else(|| state.last.and_then(|last| last.checked_add(READ_INTERVAL)))
-                .unwrap_or(now)
-                .max(now),
-        )
+        match state.active {
+            Some(op) => Some(op.deadline.max(now)),
+            // A fresh cache has nothing due until a key changes (#1542).
+            None if state.status == CacheStatus::Fresh => None,
+            None => Some(
+                state
+                    .last
+                    .and_then(|last| last.checked_add(READ_INTERVAL))
+                    .unwrap_or(now)
+                    .max(now),
+            ),
+        }
     }
     pub(crate) fn status(&self) -> CacheStatus {
         self.shared

@@ -810,16 +810,34 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
         })
     };
     read();
-    let mapped = read.clone();
-    w.brightness.connect_map(move |_| mapped());
-    let weak = Rc::downgrade(w);
-    let poll = read.clone();
-    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
-        if weak.upgrade().is_none() {
-            return glib::ControlFlow::Break;
+    // The slider follows the backlight only while quick settings show it
+    // (#1542): its row's container is mapped. Hidden, nothing reads.
+    let anchor: gtk::Widget = w
+        .brightness_row
+        .parent()
+        .unwrap_or_else(|| w.brightness_row.clone().upcast());
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    {
+        let (read, timer) = (read.clone(), timer.clone());
+        anchor.connect_map(move |_| {
+            read();
+            if timer.borrow().is_some() {
+                return;
+            }
+            let poll = read.clone();
+            *timer.borrow_mut() = Some(glib::timeout_add_local(
+                std::time::Duration::from_millis(500),
+                move || {
+                    poll();
+                    glib::ControlFlow::Continue
+                },
+            ));
+        });
+    }
+    anchor.connect_unmap(move |_| {
+        if let Some(id) = timer.borrow_mut().take() {
+            id.remove();
         }
-        poll();
-        glib::ControlFlow::Continue
     });
     let conn = conn.clone();
     let controller = w.brightness_controller.clone();

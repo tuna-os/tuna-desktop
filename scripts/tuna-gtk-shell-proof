@@ -265,9 +265,9 @@
 #   G-X11-FRAME-RECOVERY killing tuna-x11-frames leaves X11 windows mapped
 #                  bare and taking input; the restarted client frames them
 #                  again
-#   G-SCROLL-X11 a framed X11 window in the scroll-mode strip is tiled on
-#                  every edge (_GTK_EDGE_CONSTRAINTS on its frame): the
-#                  frame drops its shadow and niri's focus ring shows
+#   G-SCROLL-X11 a framed X11 window in the scroll-mode strip keeps every
+#                  edge free (_GTK_EDGE_CONSTRAINTS 170 on its frame), so
+#                  it stays rounded, and PaperWM's selection shows
 #   G-X11-ICONIC a minimized X11 window is WM_STATE IconicState with
 #                  _NET_WM_STATE_HIDDEN, and NormalState without once restored
 #   G-X11-PING   an X11 window listing _NET_WM_PING is pinged on pointer
@@ -659,7 +659,12 @@
 #               the window images at their frames' opacity, sampled on
 #               the proof clock (#501)
 #   G-IME            IBus composes pinyin into hanzi in a GTK app
-#   G-SCROLL         niri's scrollable tiling: gaps, view follows focus, ring
+#   G-SCROLL         niri's scrollable tiling: gaps, view follows focus, mark
+#   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
+#                    column 10px out, behind it; 'ring' and 'none' live
+#   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
+#   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
+#                    Super+Shift+T and the Scrolling toggle write it
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -1604,6 +1609,15 @@ if ! gsettings range org.gnome.desktop.a11y.interface reduced-motion >/dev/null 
     export GSETTINGS_SCHEMA_DIR
 fi
 gsettings set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
+# Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
+# under test, whether or not the host has the package's schema installed.
+if ! gsettings range org.tuna.shell.strip focus-indicator >/dev/null 2>&1; then
+    mkdir -p "$ARTIFACTS/schemas"
+    cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
+    glib-compile-schemas --strict "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
 if ! gsettings range org.gnome.desktop.calendar week-start-day >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/tests/settings/gnome51-calendar.gschema.xml" "$ARTIFACTS/schemas/"
@@ -11732,14 +11746,58 @@ strip_whole "focused column whole" || fail G-SCROLL "the focused column is not w
 scrot "$ARTIFACTS/24j-scroll-strip.png" >/dev/null
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 fy="$(jq -r '.focused_rect[1]' "$CSTATE")"
-# shellcheck disable=SC2046
-set -- $(px "$ARTIFACTS/24j-scroll-strip.png" $((fx - 2)) $((fy + 200)))
-# Columns are tiled on every edge (xdg tiled states for native windows,
-# _GTK_EDGE_CONSTRAINTS for X11 ones, G-SCROLL-X11), so no client shadow
-# dims the ring, whichever window holds the focus.
-if [ "${1:-0}" -lt 122 ] || [ "${2:-0}" -lt 195 ] || [ "${3:-0}" -lt 250 ]; then
-    fail G-SCROLL "no focus ring left of the focused column (pixel ${1:-?} ${2:-?} ${3:-?})"
-fi
+fw="$(jq -r '.focused_rect[2]' "$CSTATE")"
+# The focused column's mark (#1497), compared against no mark at all in
+# the same settled frame: PaperWM's selection (the default) changes the
+# gap above and left of the column, never the window itself, and niri's
+# ring (focus-indicator 'ring') changes the 4px beside it.
+cstate '.focus_indicator == "paperwm" and .selection_rect == .focused_rect' "selection on the focused column" ||
+    fail G-SCROLL-SELECTION "the PaperWM selection does not frame the focused column: $(jq -c '{focus_indicator, selection_rect, focused_rect}' "$CSTATE")"
+gsettings set org.tuna.shell.strip focus-indicator none
+cstate '.focus_indicator == "none" and .selection_rect == null' "no indicator" ||
+    fail G-SCROLL-SELECTION "focus-indicator 'none' was not applied live"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-none.png" >/dev/null
+gsettings set org.tuna.shell.strip focus-indicator ring
+cstate '.focus_indicator == "ring"' "ring indicator" ||
+    fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
+gsettings set org.tuna.shell.strip focus-indicator paperwm
+cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
+    fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
+# Summed |RGB| difference between pixel $3,$4 of frame $1 and $5,$6 of $2.
+px_delta() {
+    read -r pd_r1 pd_g1 pd_b1 pd_r2 pd_g2 pd_b2 <<PIXELS
+$(px "$1" "$3" "$4") $(px "$2" "$5" "$6")
+PIXELS
+    pd_abs() { if [ "$1" -gt "$2" ]; then echo $(($1 - $2)); else echo $(($2 - $1)); fi; }
+    echo $(($(pd_abs "${pd_r1:-0}" "${pd_r2:-0}") + $(pd_abs "${pd_g1:-0}" "${pd_g2:-0}") + $(pd_abs "${pd_b1:-0}" "${pd_b2:-0}")))
+}
+strip_png="$ARTIFACTS/24j-scroll-strip.png"
+none_png="$ARTIFACTS/24j-scroll-none.png"
+sel_top="$(px_delta "$strip_png" "$none_png" $((fx + fw / 2)) $((fy - 5)) $((fx + fw / 2)) $((fy - 5)))"
+sel_left="$(px_delta "$strip_png" "$none_png" $((fx - 5)) $((fy + 200)) $((fx - 5)) $((fy + 200)))"
+sel_out="$(px_delta "$strip_png" "$none_png" $((fx - 14)) $((fy + 200)) $((fx - 14)) $((fy + 200)))"
+sel_in="$(px_delta "$strip_png" "$none_png" $((fx + fw / 2)) $((fy + 200)) $((fx + fw / 2)) $((fy + 200)))"
+ring_left="$(px_delta "$ARTIFACTS/24j-scroll-ring.png" "$none_png" $((fx - 2)) $((fy + 200)) $((fx - 2)) $((fy + 200)))"
+echo "tuna-gtk-shell-proof: selection deltas top $sel_top left $sel_left beyond $sel_out inside $sel_in, ring $ring_left"
+{ [ "$sel_top" -ge 24 ] && [ "$sel_left" -ge 24 ]; } ||
+    fail G-SCROLL-SELECTION "the PaperWM selection does not show in the gap above and left of the column (deltas $sel_top, $sel_left)"
+[ "$sel_out" -le 6 ] ||
+    fail G-SCROLL-SELECTION "the selection reaches more than 10px past the column (delta $sel_out at 14px)"
+[ "$sel_in" -eq 0 ] ||
+    fail G-SCROLL-SELECTION "the selection tints the focused window itself (delta $sel_in)"
+[ "$ring_left" -ge 24 ] ||
+    fail G-SCROLL-SELECTION "focus-indicator 'ring' drew no ring beside the column (delta $ring_left)"
+pass G-SCROLL-SELECTION "PaperWM's accent selection frames the focused column 10px out, behind it; 'ring' and 'none' apply live"
+# Strip columns carry no tiled state (#1497), so libadwaita keeps its
+# rounded corners: just inside the column's top-left corner is what lies
+# behind the window, 40px along the same row is the header bar.
+round="$(px_delta "$none_png" "$none_png" $((fx + 1)) $((fy + 2)) $((fx + 40)) $((fy + 2)))"
+[ "$round" -ge 30 ] ||
+    fail G-SCROLL-ROUNDED "the strip column's corner is square (corner and header differ by only $round)"
+pass G-SCROLL-ROUNDED "strip columns keep libadwaita's rounded corners"
 before_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 before_id="$(jq -r '.focused' "$CSTATE")"
 xdotool key super+r
@@ -11826,7 +11884,42 @@ cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCR
 pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
-pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus ring, presets and focus moves"
+pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
+sleep 1
+
+# The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
+# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# and Quick Settings' "Scrolling" toggle shows it and sets it.
+strip_key() {
+    end=$(($(date +%s) + 5))
+    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2
+    done
+}
+strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
+gsettings set org.tuna.shell.strip enabled true
+cstate '.session_mode == "scroll"' "scroll from the key" ||
+    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
+gsettings set org.tuna.shell.strip enabled false
+cstate '.session_mode == "gnome"' "floating from the key" ||
+    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
+    fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
+cstate '.session_mode == "scroll"' "scroll from quick settings" ||
+    fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
+strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+sleep 1
+scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
+xdotool key Escape
+sleep 0.5
+xdotool key super+shift+t
+cstate '.session_mode == "gnome"' "floating after the toggle" ||
+    fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
+strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge

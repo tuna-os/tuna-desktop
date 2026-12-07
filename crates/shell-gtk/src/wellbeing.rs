@@ -2225,6 +2225,9 @@ struct Runtime {
     actions: Rc<RefCell<Vec<BreakActionKind>>>,
     sent_effect: Option<EffectState>,
     screen_timer: Option<glib::SourceId>,
+    /// The [`BREAK_POLL`] timer, armed only while break reminders are on:
+    /// with none selected nothing is due, so the shell does not wake.
+    break_timer: Option<glib::SourceId>,
     stopped: bool,
 }
 
@@ -2303,7 +2306,13 @@ fn break_tick(rt: &Rc<RefCell<Runtime>>) {
     let now = wall_now();
     let (hooks, mut effect, mut countdown, mut resident, events) = {
         let mut r = rt.borrow_mut();
-        let idle_secs = idle_time().map(|d| d.as_secs() as i64).unwrap_or(0);
+        // A disabled manager ignores the idle time: no compositor round
+        // trip for it.
+        let idle_secs = if r.breaks.manager.state() == BreakState::Disabled {
+            0
+        } else {
+            idle_time().map(|d| d.as_secs() as i64).unwrap_or(0)
+        };
         let mut events = r.breaks.poll(now, idle_secs);
         // Queued notice actions apply here, on the tick — never inside a
         // hook — so the model mutates under exactly one borrow and a
@@ -2327,15 +2336,48 @@ fn break_tick(rt: &Rc<RefCell<Runtime>>) {
             (hooks.show_countdown)(countdown_text(due_in), countdown_progress(due_in));
         }
     }
+    {
+        let mut r = rt.borrow_mut();
+        maybe_send_effect(&hooks, &mut r.sent_effect, &effect);
+        r.effect = effect;
+        r.countdown = countdown;
+        r.resident = resident;
+    }
+    arm_break_timer(rt);
+}
+
+/// Keep the [`BREAK_POLL`] timer running exactly while break reminders
+/// are on (GNOME's breakManager has no timers while disabled either).
+/// A selection change re-polls through [`break_tick`], which arms it.
+#[cfg(not(test))]
+fn arm_break_timer(rt: &Rc<RefCell<Runtime>>) {
     let mut r = rt.borrow_mut();
-    maybe_send_effect(&hooks, &mut r.sent_effect, &effect);
-    r.effect = effect;
-    r.countdown = countdown;
-    r.resident = resident;
+    let enabled = !r.stopped && r.breaks.manager.state() != BreakState::Disabled;
+    if enabled == r.break_timer.is_some() {
+        return;
+    }
+    if !enabled {
+        if let Some(source) = r.break_timer.take() {
+            source.remove();
+        }
+        return;
+    }
+    let weak = Rc::downgrade(rt);
+    r.break_timer = Some(glib::timeout_add_local(BREAK_POLL, move || {
+        let Some(rt) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        // This source ends here; the tick arms the next one while
+        // reminders stay on, so it never removes a dispatching source.
+        rt.borrow_mut().break_timer = None;
+        break_tick(&rt);
+        glib::ControlFlow::Break
+    }));
 }
 
 /// Start the live runtime: an immediate first poll, then screen-time boundary
-/// timers with a 30 s background cap and the 2 s break timer, live settings watches that re-poll at once (as
+/// timers with a 30 s background cap and, while reminders are on, the 2 s
+/// break timer, live settings watches that re-poll at once (as
 /// GNOME's changed handlers re-evaluate instead of waiting for the next
 /// tick), and a shutdown flush of the closing history edge.
 #[cfg(not(test))]
@@ -2369,18 +2411,12 @@ pub fn start(
         actions,
         sent_effect: None,
         screen_timer: None,
+        break_timer: None,
         stopped: false,
     }));
     // Baseline first: the compositor starts from neutral even if a limit
     // is already reached (the first polls then send the actual pair).
     (rt.borrow().hooks.effect_hook)(false, false);
-    {
-        let rt = rt.clone();
-        glib::timeout_add_local(BREAK_POLL, move || {
-            break_tick(&rt);
-            glib::ControlFlow::Continue
-        });
-    }
     if let Some(settings) = rt.borrow().screen_settings.clone() {
         let rt = rt.clone();
         settings.connect_changed(None, move |settings, _| {
@@ -2434,6 +2470,9 @@ pub fn start(
             let mut r = rt.borrow_mut();
             r.stopped = true;
             if let Some(source) = r.screen_timer.take() {
+                source.remove();
+            }
+            if let Some(source) = r.break_timer.take() {
                 source.remove();
             }
             if let Err(e) = r.tracker.shutdown(wall_now()) {

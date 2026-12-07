@@ -2,7 +2,13 @@ name: gnome51-baseline
 
 # Captures the GNOME 51 reference journeys from the TunaOS Marlin GNOME
 # live ISO (#64): one still + clip per stage plus a manifest pinning the
-# ISO sha256. Parity rows and visual reviews compare against this bundle.
+# ISO sha256 and the signed ghcr source image it was built from. Parity
+# rows and visual reviews compare against this bundle.
+#
+# The ISO is built in the capture job, not downloaded: the R2 download
+# host is retired, and live ISOs are built from the ghcr-published bootc
+# images with tacklebox (scripts/tuna-baseline-build-iso), the same path
+# tunaOS and Escape Hatch use.
 on:
   workflow_dispatch:
   schedule:
@@ -12,6 +18,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - scripts/tuna-baseline
+      - scripts/tuna-baseline-build-iso
+      - scripts/tuna-baseline-live-customize.sh
+      - scripts/lib/vm_gnome_reference.py
       - .github/workflows/baseline.yml
 
 permissions:
@@ -25,7 +34,7 @@ jobs:
   capture:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -36,10 +45,55 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm
-      - name: Free disk for the 5.7 GB ISO
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Free disk for the image pull, the ISO build and the capture
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/tuna-baseline
+          df -h / /mnt
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf ffmpeg
-      - run: scripts/tuna-baseline --out baseline-artifacts
+      - uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.4
+      # The package set tunaOS's ISO jobs install (reusable-build-artifacts.yml
+      # there), plus skopeo for the digest resolution. Do NOT apt-install
+      # podman on a runner that already has one, and sweep the stale podman
+      # locks: tunaOS's ISO cells died on both (see that workflow).
+      - name: Install ISO build dependencies
+        run: |
+          sudo apt-get update -qq
+          pkgs=(skopeo jq golang-go git systemd-boot-efi mtools squashfs-tools xorriso dosfstools gdisk e2fsprogs btrfs-progs)
+          if sudo sh -c 'command -v podman' >/dev/null 2>&1; then
+            echo "podman already present: $(sudo podman --version)"
+          else
+            pkgs+=(podman)
+          fi
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          sudo rm -f /dev/shm/libpod_lock /dev/shm/libpod_rootless_lock_* || true
+      - name: Setup rootless podman (subuid/subgid for runner)
+        run: |
+          # tacklebox uses 'sudo -u runner podman unshare' for squashfs;
+          # podman unshare needs subuid/subgid entries for the user.
+          if ! grep -q "^${USER}:" /etc/subuid 2>/dev/null; then
+            echo "${USER}:100000:65536" | sudo tee -a /etc/subuid
+          fi
+          if ! grep -q "^${USER}:" /etc/subgid 2>/dev/null; then
+            echo "${USER}:100000:65536" | sudo tee -a /etc/subgid
+          fi
+      # No sudo here: the script verifies as this user (cosign lives in
+      # the user's ~/.cosign) and re-execs itself under sudo to build.
+      - name: Build the live ISO from the signed ghcr image
+        run: scripts/tuna-baseline-build-iso --out /mnt/tuna-baseline
+      - name: Capture the reference journeys
+        run: |
+          scripts/tuna-baseline --out baseline-artifacts \
+            --iso /mnt/tuna-baseline/marlin-gnome.iso \
+            --source-image ghcr.io/tuna-os/marlin:gnome \
+            --source-image-digest "$(cat /mnt/tuna-baseline/source-image-digest.txt)"
+      - name: Retain the source verification evidence
+        if: always()
+        run: |
+          mkdir -p baseline-artifacts
+          cp /mnt/tuna-baseline/native-base/*.json baseline-artifacts/ 2>/dev/null || true
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -67,5 +121,5 @@ jobs:
         run: |
           gh release view baseline-gnome51 >/dev/null 2>&1 || \
             gh release create baseline-gnome51 --prerelease --title "GNOME 51 baseline bundle" \
-              --notes "Reference journeys captured from the TunaOS Marlin GNOME live ISO. See manifest.json for the exact ISO sha256."
+              --notes "Reference journeys captured from the TunaOS Marlin GNOME live ISO. See manifest.json for the ISO sha256 and the ghcr source image digest it was built from."
           gh release upload baseline-gnome51 --clobber baseline-artifacts/*.png baseline-artifacts/*.mp4 baseline-artifacts/manifest.json

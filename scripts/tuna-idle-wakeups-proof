@@ -1,0 +1,200 @@
+#!/bin/sh
+# tuna-idle-wakeups-proof — idle wakeup budget of a DRM session (#1542).
+#
+# Usage:
+#   scripts/tuna-idle-wakeups-proof [--artifacts DIR] [--assertions FILE]
+#                                   [--settle SECONDS] [--seconds SECONDS]
+#
+# Starts tuna-compositor --backend drm on the vkms card tuna-drm-smoke
+# loaded, under a private seatd and session bus, with the GTK shell as in
+# a login, and leaves it alone. After --settle seconds (the compositor's
+# quiet fallback has backed off to no timeout by then: 0.5 + 1 + … + 32 s
+# after the last activity) it counts every thread's voluntary context
+# switches (each one sleep, so one wakeup) for --seconds seconds:
+#   D-IDLE-WAKEUPS  tuna-compositor, all its threads, and tuna-shell-gtk,
+#                   all its threads, each stay under its wakeups-per-second
+#                   budget with nothing on screen changing. GNOME Shell
+#                   idles at about 1.7 wakeups/s on the same VM; before
+#                   #1542 the compositor woke twice a second on a fallback
+#                   timer and the shell about six times a second on
+#                   brightness, printer and break-reminder pollers.
+# The per-thread counts are kept in DIR/threads.txt, so a regression names
+# its thread. Needs root (sudo) for seatd and the card's ACL; vkms must be
+# loaded (tuna-drm-smoke does). The line "<ID> pass|fail <detail>" is
+# appended to FILE (default DIR/assertions.txt), which the parity ledger
+# reads with drm-smoke's. Exits nonzero on failure.
+set -eu
+unset CDPATH
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+ARTIFACTS="$ROOT/drm-smoke-artifacts/idle-wakeups"
+ASSERTIONS=""
+SETTLE=90
+SECONDS_MEASURED=60
+# Budgets in wakeups per second, from the fixed session on vkms (#1542):
+# the compositor measured about 0.1/s and the shell about 0.2/s (its clock's
+# minute and the screen-time tracker's 30 s check). Headroom covers a busy
+# runner without letting a 500 ms or 1 s timer back in.
+COMPOSITOR_BUDGET=1.0
+SHELL_BUDGET=1.0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --assertions) ASSERTIONS="$2"; shift 2 ;;
+        --settle) SETTLE="$2"; shift 2 ;;
+        --seconds) SECONDS_MEASURED="$2"; shift 2 ;;
+        --help|-h) sed -n '2,25p' "$0"; exit 0 ;;
+        *) echo "tuna-idle-wakeups-proof: unknown argument $1" >&2; exit 1 ;;
+    esac
+done
+mkdir -p "$ARTIFACTS"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+[ -n "$ASSERTIONS" ] || ASSERTIONS="$ARTIFACTS/assertions.txt"
+LOG="$ARTIFACTS/compositor.log"
+SEATD_SOCK=/run/seatd.sock
+SYSTEM_SEATD=""
+SEATD_PID=""
+COMP_PID=""
+DBUS_PID=""
+RUNTIME=""
+
+pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-idle-wakeups-proof: $1 pass: $2"; }
+fail() {
+    echo "$1 fail $2" >>"$ASSERTIONS"
+    echo "tuna-idle-wakeups-proof: $1 FAIL: $2" >&2
+    exit 1
+}
+
+cleanup() {
+    if [ -n "$COMP_PID" ]; then
+        kill "$COMP_PID" 2>/dev/null || true
+        wait "$COMP_PID" 2>/dev/null || true
+    fi
+    if [ -n "$DBUS_PID" ]; then kill "$DBUS_PID" 2>/dev/null || true; fi
+    if [ -n "$SEATD_PID" ]; then
+        sudo kill "$SEATD_PID" 2>/dev/null || true
+        wait "$SEATD_PID" 2>/dev/null || true
+    fi
+    if [ -n "$SYSTEM_SEATD" ]; then sudo systemctl start seatd 2>/dev/null || true; fi
+    if [ -n "$RUNTIME" ]; then rm -rf "$RUNTIME"; fi
+}
+trap cleanup EXIT INT TERM
+
+CARD=""
+for dev in /sys/class/drm/card*; do
+    case "$(readlink -f "$dev/device" 2>/dev/null)" in
+        */vkms) CARD="/dev/dri/$(basename "$dev")" ;;
+    esac
+done
+[ -n "$CARD" ] || fail D-IDLE-WAKEUPS "no vkms card (run scripts/tuna-drm-smoke first)"
+sudo setfacl -m "u:$(id -un):rw" "$CARD"
+BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
+for bin in tuna-compositor tuna-shell-gtk; do
+    [ -x "$BIN/$bin" ] || fail D-IDLE-WAKEUPS "missing $BIN/$bin (tuna-drm-smoke builds it)"
+done
+
+if systemctl is-active --quiet seatd 2>/dev/null; then
+    SYSTEM_SEATD=1
+    sudo systemctl stop seatd
+fi
+# seatd logs to the job's own output: a redirect would not be root's.
+sudo seatd -l error -u "$(id -un)" -g "$(id -gn)" &
+SEATD_PID=$!
+for _ in $(seq 1 50); do [ -S "$SEATD_SOCK" ] && break; sleep 0.1; done
+[ -S "$SEATD_SOCK" ] || fail D-IDLE-WAKEUPS "seatd never listened"
+
+# A login's private state: a home, keyfile settings with a wallpaper that
+# exists (a missing picture is looked for again every 5 s, as GIO polls a
+# file it cannot monitor) in a directory of its own (the compositor
+# watches it, and this script's logs must not wake that watch), and a
+# session bus.
+HOME_DIR="$ARTIFACTS/home"
+WALLPAPER="$ARTIFACTS/wallpaper/tuna-idle.png"
+mkdir -p "$HOME_DIR" "$ARTIFACTS/config/glib-2.0/settings" "${WALLPAPER%/*}"
+RUNTIME="$(mktemp -d)"
+chmod 700 "$RUNTIME"
+python3 - "$WALLPAPER" <<'PY'
+import struct, sys, zlib
+w = h = 16
+raw = b"".join(b"\0" + b"\x24\x1f\x31" * w for _ in range(h))
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+PY
+cat >"$ARTIFACTS/config/glib-2.0/settings/keyfile" <<EOF
+[org/gnome/desktop/background]
+picture-uri='file://$WALLPAPER'
+picture-uri-dark='file://$WALLPAPER'
+EOF
+dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/dbus.txt"
+DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/dbus.txt")"
+DBUS_PID="$(sed -n 2p "$ARTIFACTS/dbus.txt")"
+
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_COMPOSITOR_STATE \
+    HOME="$HOME_DIR" XDG_RUNTIME_DIR="$RUNTIME" \
+    XDG_CONFIG_HOME="$ARTIFACTS/config" XDG_STATE_HOME="$ARTIFACTS/state" \
+    XDG_DATA_HOME="$ARTIFACTS/data" XDG_CACHE_HOME="$ARTIFACTS/cache" \
+    GSETTINGS_BACKEND=keyfile DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" \
+    "$BIN/tuna-compositor" --backend drm --socket tuna-idle-wakeups \
+    --shell-bin "$BIN/tuna-shell-gtk" >"$LOG" 2>&1 &
+COMP_PID=$!
+
+end=$(($(date +%s) + 60))
+until grep -q 'drm: output' "$LOG" 2>/dev/null; do
+    kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited during startup"
+    [ "$(date +%s)" -le "$end" ] || fail D-IDLE-WAKEUPS "no output lit within 60 s"
+    sleep 0.5
+done
+SHELL_PID=""
+until [ -n "$SHELL_PID" ]; do
+    SHELL_PID="$(pgrep -P "$COMP_PID" -x tuna-shell-gtk || true)"
+    [ "$(date +%s)" -le "$end" ] || fail D-IDLE-WAKEUPS "the GTK shell never started"
+    [ -n "$SHELL_PID" ] || sleep 0.5
+done
+sleep "$SETTLE"
+kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited while idle"
+kill -0 "$SHELL_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "the shell exited while idle"
+
+# "<process> <tid> <thread name> <voluntary switches>" for every thread.
+snapshot() {
+    for pair in "compositor:$COMP_PID" "shell:$SHELL_PID"; do
+        name="${pair%%:*}"
+        pid="${pair#*:}"
+        for task in /proc/"$pid"/task/*; do
+            switches="$(sed -n 's/^voluntary_ctxt_switches:[[:space:]]*//p' "$task/status" 2>/dev/null || true)"
+            [ -n "$switches" ] || continue
+            printf '%s %s %s %s\n' "$name" "${task##*/}" "$(tr ' ' _ <"$task/comm" 2>/dev/null || echo gone)" "$switches"
+        done
+    done
+}
+snapshot >"$ARTIFACTS/before.txt"
+sleep "$SECONDS_MEASURED"
+snapshot >"$ARTIFACTS/after.txt"
+kill -0 "$COMP_PID" 2>/dev/null || fail D-IDLE-WAKEUPS "compositor exited while measured"
+
+# A thread that started meanwhile counts from zero; one that ended counts
+# what it did before the first snapshot not at all.
+awk -v secs="$SECONDS_MEASURED" '
+    NR == FNR { before[$2] = $4; next }
+    {
+        delta = $4 - (($2 in before) ? before[$2] : 0)
+        total[$1] += delta
+        if (delta > 0) printf "%-10s %-8s %-20s %6d  %.2f/s\n", $1, $2, $3, delta, delta / secs
+    }
+    END {
+        printf "compositor_total %.3f\n", total["compositor"] / secs
+        printf "shell_total %.3f\n", total["shell"] / secs
+    }' "$ARTIFACTS/before.txt" "$ARTIFACTS/after.txt" >"$ARTIFACTS/threads.txt"
+cat "$ARTIFACTS/threads.txt"
+compositor_rate="$(sed -n 's/^compositor_total //p' "$ARTIFACTS/threads.txt")"
+shell_rate="$(sed -n 's/^shell_total //p' "$ARTIFACTS/threads.txt")"
+over() { awk -v rate="$1" -v budget="$2" 'BEGIN { exit !(rate > budget) }'; }
+if over "$compositor_rate" "$COMPOSITOR_BUDGET"; then
+    fail D-IDLE-WAKEUPS "tuna-compositor woke $compositor_rate times/s over ${SECONDS_MEASURED} s idle (budget $COMPOSITOR_BUDGET; threads.txt)"
+fi
+if over "$shell_rate" "$SHELL_BUDGET"; then
+    fail D-IDLE-WAKEUPS "tuna-shell-gtk woke $shell_rate times/s over ${SECONDS_MEASURED} s idle (budget $SHELL_BUDGET; threads.txt)"
+fi
+pass D-IDLE-WAKEUPS "after ${SETTLE} s settled, ${SECONDS_MEASURED} s idle: tuna-compositor $compositor_rate wakeups/s (budget $COMPOSITOR_BUDGET), tuna-shell-gtk $shell_rate wakeups/s (budget $SHELL_BUDGET), all threads"
