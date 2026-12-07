@@ -121,6 +121,7 @@ everything. The other PR-time workflows are reusable (`workflow_call`) and
 | `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
 | `stress` | `stress.yml` | the stress harness |
 | `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates |
+| `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`

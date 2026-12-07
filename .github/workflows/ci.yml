@@ -3330,6 +3330,13 @@ jobs:
       contents: read
     uses: $/.github/workflows/fuzz.yml
 
+  bench:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'bench') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/bench-vs-gnome.yml
+
   corral-tools:
     needs: select-lanes
     if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'corral-tools') }}
@@ -3345,7 +3352,7 @@ jobs:
     # select-lanes): in a merge group it stays hosted; pinned to hosted on
     # pull requests it waited hours behind org-wide hosted queues (Dec 2026).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, corral-tools]
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-24
     steps:
       - env:

@@ -57,6 +57,10 @@ WORKFLOWS = {
         ".github/workflows/stress.yml",
     ],
     "fuzz": ["fuzz/**", "crates/shell-control-schema/**", ".github/workflows/fuzz.yml"],
+    "bench": [
+        ".github/workflows/bench-vs-gnome.yml", "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+        "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py", "scripts/lib/bench-vs-gnome-tests.py",
+    ],
     "corral-tools": [
         "scripts/tuna-corral-visual-capture", "scripts/tuna-corral-journey", "scripts/tuna-corral-guest-cpu",
         "scripts/tuna-vm-perf", "scripts/tuna-corral-perf-pairs", "scripts/tuna-corral-benchmark-import",
