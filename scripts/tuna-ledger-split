@@ -30,13 +30,17 @@ working tree: each row HEAD added, changed or removed relative to BASE is
 written to its row file, and prose edits are merged into
 docs/parity-ledger.md with `git merge-file`. A row the working tree also
 changed differently, or a prose conflict, is left with conflict markers and
-the exit status is 1. A row HEAD added is listed in order.txt after the row
-that precedes it in HEAD. During `git merge origin/main` on a pull request
-branch whose ledger conflicts:
+the exit status is 1. order.txt is merged the same way, so a row HEAD added,
+moved or removed keeps its place. On a pull request branch that still edits
+the single-file ledger, after main is split:
 
+  git merge --no-commit origin/main
   git checkout MERGE_HEAD -- docs/parity-ledger.md docs/parity-ledger
   scripts/tuna-ledger-split --port "$(git merge-base HEAD MERGE_HEAD)" HEAD
   git add docs/parity-ledger.md docs/parity-ledger
+  git commit            # after resolving any other conflicts
+
+The result is what merging the two single-file ledgers would give, split.
 """
 import argparse
 import os
@@ -100,23 +104,17 @@ def port(root, base_rev, head_rev):
         raise L.LedgerError(f"{L.LEDGER} in the working tree is not split; run scripts/tuna-ledger-split first")
     current_text = L.read_ledger(root)
     base_rows, _ = table_rows(base_text)
-    head_rows, head_order = table_rows(head_text)
+    head_rows, _ = table_rows(head_text)
     current_rows, _ = table_rows(current_text)
     directory = root / L.ROWS_DIR
-    order_path = directory / L.ORDER_FILE
-    order_lines = order_path.read_text(encoding="utf-8").splitlines(keepends=True) if order_path.is_file() else []
     conflicts, changed = [], []
-
-    def order_index(ident):
-        return next((i for i, l in enumerate(order_lines) if l.strip() == ident), None)
-
     for ident in sorted(set(base_rows) | set(head_rows), key=L.id_key):
         base, head, current = base_rows.get(ident), head_rows.get(ident), current_rows.get(ident)
         if base == head or current == head:
             continue
         path = directory / f"{ident}.md"
         if current != base:
-            conflicts.append(ident)
+            conflicts.append(L.fragment_path(ident))
             fragment = (f"{L.HEADER_LINE}\n{L.SEPARATOR_LINE}\n<<<<<<< working tree\n"
                         f"{L.row_to_fragment(current) + chr(10) if current else ''}=======\n"
                         f"{L.row_to_fragment(head) + chr(10) if head else ''}>>>>>>> pull request\n")
@@ -125,18 +123,20 @@ def port(root, base_rev, head_rev):
         changed.append(ident)
         if head is None:
             path.unlink()
-            at = order_index(ident)
-            if at is not None:
-                del order_lines[at]
-            continue
-        path.write_text(f"{L.HEADER_LINE}\n{L.SEPARATOR_LINE}\n{L.row_to_fragment(head)}\n", encoding="utf-8")
-        if base is None and order_index(ident) is None:
-            position = head_order.index(ident)
-            before = next((order_index(i) for i in reversed(head_order[:position]) if order_index(i) is not None), None)
-            at = len(order_lines) if before is None else before + 1
-            order_lines.insert(at, f"{ident}\n")
-    if order_lines:
-        order_path.write_text("".join(order_lines), encoding="utf-8")
+        else:
+            path.write_text(f"{L.HEADER_LINE}\n{L.SEPARATOR_LINE}\n{L.row_to_fragment(head)}\n", encoding="utf-8")
+    # Order (rows added, removed or moved, blank lines) and prose: three-way
+    # merges of the split files, as the converter would write them.
+    _, _, base_order = L.split(base_text)
+    _, _, head_order = L.split(head_text)
+    order_path = directory / L.ORDER_FILE
+    current_order = order_path.read_text(encoding="utf-8") if order_path.is_file() else ""
+    merged, order_conflict = merge_text(current_order, base_order, head_order)
+    if merged != current_order:
+        order_path.write_text(merged, encoding="utf-8")
+        changed.append(f"{L.ROWS_DIR}/{L.ORDER_FILE}")
+    if order_conflict:
+        conflicts.append(f"{L.ROWS_DIR}/{L.ORDER_FILE}")
     # Prose: three-way merge of the split prose files.
     prose = {}
     for key, text in (("base", base_text), ("head", head_text)):
@@ -148,8 +148,8 @@ def port(root, base_rev, head_rev):
         changed.append(L.LEDGER)
     for ident in changed:
         print(f"tuna-ledger-split: ported {ident}")
-    for ident in conflicts:
-        print(f"tuna-ledger-split: conflict in {L.fragment_path(ident)}: resolve the markers", file=sys.stderr)
+    for path in conflicts:
+        print(f"tuna-ledger-split: conflict in {path}: resolve the markers", file=sys.stderr)
     if prose_conflict:
         print(f"tuna-ledger-split: conflict in {L.LEDGER}: resolve the markers", file=sys.stderr)
     return 1 if conflicts or prose_conflict else 0
