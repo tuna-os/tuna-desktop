@@ -4098,6 +4098,7 @@ mod app_activation_tests {
             icon: None,
             categories: Vec::new(),
             new_window: Default::default(),
+            terminal: false,
         }
     }
     /// Activate with a spawn that records what it was asked for and a

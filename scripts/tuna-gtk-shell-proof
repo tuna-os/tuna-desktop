@@ -44,6 +44,11 @@
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
+#   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
+#   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
+#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
+#   GtkNotificationDaemon, through GLib and the installed Notification
+#   portal from a sandboxed app, #1531) and G-SHELL-STABLE only.
 #   --window-attention-only runs panel readiness, G-WINDOW-ATTENTION (a GTK
 #   window presenting itself without focus demands attention and gets
 #   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
@@ -620,6 +625,8 @@
 #               fit with center-new-windows off (P-WM-08)
 #   G-AUTO-MAXIMIZE a first map over 80% of the work area opens
 #               maximized; with auto-maximize off it floats (#1190, P-WM-12)
+#   G-TRAY-OFF  with org.tuna.shell.tray off (GNOME 51 has no tray) a
+#               registered item is not drawn (docs/extension-ports.md)
 #   G-TRAY      an AppIndicator item shows in the panel with its
 #               tooltip, its menu row reaches the item, and the row
 #               leaves the panel when the item exits (P-TR-01)
@@ -715,6 +722,7 @@ WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
 INHIBIT_PORTAL_ONLY=0
 PREVIEW_CLOSE_ONLY=0
@@ -773,6 +781,7 @@ while [ $# -gt 0 ]; do
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1299,6 +1308,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
+. "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
@@ -1474,15 +1484,19 @@ XML
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
     export GSETTINGS_SCHEMA_DIR
 fi
-# Tuna's own shell settings (extensions, blur, ...) for a source tree run;
-# an installed package ships them.
-if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions; then
+# Tuna's own shell settings (extensions, blur, the tray, ...) for a source
+# tree run; an installed package ships them. The tray is off by default
+# (GNOME 51 has none): the proof turns it on, and G-TRAY-OFF checks the
+# default.
+if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray || \
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
     export GSETTINGS_SCHEMA_DIR
 fi
+gsettings set org.tuna.shell.tray enabled true
 # Installed older Shell schemas can lack newer monitor bindings even though
 # org.gnome.shell exists. Preserve their bindings in a private fixture overlay.
 "$PY" "$ROOT/scripts/lib/tuna-keybinding-schema.py" "$ARTIFACTS/schemas"
@@ -3002,6 +3016,16 @@ if [ "$WINDOW_LEAK_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$GTK_NOTIFICATIONS_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "gtk notifications desktop ready" ||
+        fail G-GTK-NOTIFY-OWNER "desktop never became ready"
+    # Let the startup cover settle before the first banner.
+    sleep 3
+    gtk_notifications_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "window attention desktop ready" ||
         fail G-WINDOW-ATTENTION "desktop never became ready"
@@ -3586,9 +3610,28 @@ sleep 1
 # menu fires, and its row leaves the panel when it exits.
 TRAY_MARKER="$ARTIFACTS/tray-marker"
 rm -f "$TRAY_MARKER"
+# G-TRAY-OFF: with the tray switched off (GNOME 51's default) a registered
+# item is not drawn; switching it on shows it (G-TRAY below). The
+# comparison slice skips this gate: its old binaries predate the tray
+# switch and always draw the tray, as with the tray gates below. The
+# slice still runs G-TRAY, which the old binaries pass.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    gsettings set org.tuna.shell.tray enabled false
+fi
 "$PY" "$ROOT/scripts/lib/tuna-tray-item-stub.py" "$TRAY_MARKER" >"$ARTIFACTS/tray.log" 2>&1 &
 TRAY_PID=$!
 for _ in $(seq 1 30); do grep -q registered "$ARTIFACTS/tray.log" 2>/dev/null && break; sleep 0.5; done
+sleep 2
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-tray-off.json" 20 >/dev/null 2>&1
+    if showing "$ARTIFACTS/a11y-tray-off.json" "Tuna Desktop Tray Probe"; then
+        kill "$TRAY_PID" 2>/dev/null || true
+        gsettings set org.tuna.shell.tray enabled true
+        fail G-TRAY-OFF "a registered item showed with the tray switched off"
+    fi
+    pass G-TRAY-OFF "with org.tuna.shell.tray off (GNOME 51's default) a registered item is not drawn"
+fi
+gsettings set org.tuna.shell.tray enabled true
 for _ in $(seq 1 20); do
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-tray.json" 20 >/dev/null 2>&1
     showing "$ARTIFACTS/a11y-tray.json" "Tuna Desktop Tray Probe" && break

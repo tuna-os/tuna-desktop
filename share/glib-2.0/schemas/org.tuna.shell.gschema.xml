@@ -45,6 +45,19 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.tray" path="/org/tuna/shell/tray/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Show the AppIndicator tray</summary>
+      <description>
+        Show StatusNotifier (AppIndicator) items in the top bar, as the
+        AppIndicator extension does. Off by default: GNOME Shell 51 has no
+        tray. Enabling the AppIndicator extension in GNOME's own
+        enabled-extensions list also shows it. Apps can register items
+        either way; they appear as soon as the tray is shown.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.extensions" path="/org/tuna/shell/extensions/">
     <key name="enabled-extensions" type="as">
       <default>[]</default>

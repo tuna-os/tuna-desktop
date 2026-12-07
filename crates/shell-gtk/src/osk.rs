@@ -137,6 +137,9 @@ pub struct Osk {
 impl Osk {
     /// `send` types into the focused client through the compositor.
     pub fn new(sources: Rc<InputSources>, send: Rc<dyn Fn(OskInput)>) -> Rc<Self> {
+        // The extended-key and language popups are FULL BoxPointers
+        // (keyboard.js:289,1462): open and close as the panel menus do.
+        tuna_osk::view::set_popover_factory(crate::transient::MenuPopover::new_popover);
         let settings = crate::settings(A11Y_APPLICATIONS_SCHEMA).filter(|s| {
             s.settings_schema()
                 .is_some_and(|schema| schema.has_key(SHOW_KEYBOARD))

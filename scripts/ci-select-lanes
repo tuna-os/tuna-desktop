@@ -189,6 +189,10 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
+    # they drive.
+    ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-gtk-notify-*.py", ["gtk-shell"]),
     # Sourced by it: G-INHIBIT-PORTAL (#1532) and its portal client.
     ("scripts/lib/tuna-inhibit-portal-proof.sh", ["gtk-shell"]),
     ("scripts/lib/tuna-inhibit-portal-client.py", ["gtk-shell"]),
@@ -248,6 +252,7 @@ OWNED = [
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),
     ("scripts/tuna-window-lifecycle-proof", ["gtk-shell"]),
     ("scripts/tuna-x11-icon-geometry-proof", ["gtk-shell"]),
+    ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),

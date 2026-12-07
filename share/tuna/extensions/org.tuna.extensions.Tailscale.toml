@@ -1,0 +1,17 @@
+# Tailscale in Quick Settings: replaces the GNOME Shell extension
+# tailscale-gnome-qs (GPL-3.0) as Ohio patched it (docs/extension-ports.md).
+id = "org.tuna.extensions.Tailscale"
+name = "Tailscale"
+description = "Connect and disconnect, choose an exit node and switch Tailscale preferences from Quick Settings"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-tailscale"
+api = 1
+capabilities = ["add-quick-settings-toggle", "send-notification", "supersede-tray-items"]
+license = "GPL-3.0-or-later"
+url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#tailscale-tuna-extension"
+gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]
+
+# `tailscale systray`'s tray icon hides while this toggle runs and comes
+# back when it stops (Id "tailscale", owned by /usr/bin/tailscale).
+[[supersedes-tray-item]]
+id = "tailscale"
+process = "tailscale"

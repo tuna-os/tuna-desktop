@@ -32,7 +32,7 @@ its port is written from a description of its behaviour alone.
 | GNOME extension (uuid) | Default | Licence | Tuna home | Settings carry-over | Tracking |
 |---|---|---|---|---|---|
 | Caffeine (`caffeine@patapon.info`) | on | GPL-2.0+ | Built-in: Quick Settings toggle and panel icon over `org.gnome.SessionManager.Inhibit` | `org.tuna.shell.caffeine`, same key names; one-time dconf import | [#1500](https://github.com/tuna-os/tuna-desktop/pull/1500) |
-| AppIndicator (`appindicatorsupport@rgcjonas.gmail.com`) | on | GPL-2.0+ | Built-in: the shell's StatusNotifier tray (`crates/shell-gtk/src/tray.rs`, ledger P-TR-01) | Nothing to carry: look-and-feel keys only | done; fixes in [#1496](https://github.com/tuna-os/tuna-desktop/pull/1496) (#1484, #1486) |
+| AppIndicator (`appindicatorsupport@rgcjonas.gmail.com`) | on | GPL-2.0+ | Built-in: the shell's StatusNotifier tray (`crates/shell-gtk/src/tray.rs`, ledger P-TR-01), off by default as in GNOME (`org.tuna.shell.tray enabled`) | Enabling the extension in the user's own GNOME list turns the tray on; look-and-feel keys are not carried | done; fixes in [#1496](https://github.com/tuna-os/tuna-desktop/pull/1496) (#1484, #1486) |
 | Bazaar Companion (`bazaar-integration@kolunmi.github.io`) | on | GPL-3.0+ | Built-in: the app menu's App Details and Uninstall | No settings | planned |
 | Blur my Shell (`blur-my-shell@aunetx`) | on | GPL-3.0 | Covered elsewhere: native blur (`org.tuna.shell.blur`, #1372) | Owned by the blur stream | other stream |
 | Dash to Dock (`dash-to-dock@micxgx.gmail.com`) | on | GPL-2.0 | Covered elsewhere: native dock | Owned by the dock stream | other stream |
@@ -46,7 +46,7 @@ its port is written from a description of its behaviour alone.
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | planned |
-| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
+| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | `tuna-ext-tailscale` |
 
 **Defaults.** Tuna follows GNOME's defaults, and Ohio follows Dakota's
 (owner rule).
@@ -154,10 +154,22 @@ With `restore-state` the inhibitor is taken again at shell start. Done in
 Hidden devices leave the Sound Output and Input menus; the active device
 stays reachable. Renamed devices show their custom name. Done in #1499.
 
-### AppIndicator (built-in, done)
+### AppIndicator (built-in)
 
 Tuna's tray follows the AppIndicator extension (ledger P-TR-01). Early
 registration and menu rendering fixes are in #1496.
+
+Stock GNOME 51 has no tray, so Tuna's is off by default. Either of these
+shows it:
+
+- `org.tuna.shell.tray enabled`, which Ohio sets as part of Dakota's
+  defaults.
+- The AppIndicator extension in the user's own GNOME
+  `enabled-extensions`. A user who had it on under GNOME keeps the tray.
+
+The StatusNotifier watcher runs either way, so items registered while
+the tray is hidden appear as soon as it is turned on
+(`crates/shell-gtk/src/tray_switch.rs`, proof G-TRAY-OFF).
 
 ### Fuzzy Application Search (built-in)
 
@@ -204,6 +216,10 @@ Capabilities: `add-quick-settings-toggle`, `send-notification` and
 StatusNotifier item (`Id` `tailscale`, process `tailscale`). Hiding it
 needs no change to the systray process, and the icon returns when the
 extension is off or crashes.
+
+Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
+Off by default, as in Dakota: turn it on in Extensions. Without
+tailscaled (no socket) it shows nothing and checks again on each poll.
 
 ### GSConnect (Tuna extension)
 

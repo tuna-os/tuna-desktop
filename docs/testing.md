@@ -261,6 +261,23 @@ a click on the banner must focus the window and withdraw the notification, and
 after a second refusal a click on the window itself must withdraw it too.
 `window-attention.png` in DIR shows the banner.
 
+`scripts/tuna-gtk-shell-proof --gtk-notifications-only --artifacts DIR` runs
+the org.gtk.Notifications gates (#1531, GNOME 51's GtkNotificationDaemon).
+The shell must own the name (G-GTK-NOTIFY-OWNER) and refuse an app id with
+no `.desktop` file with `org.gtk.Notifications.Error.InvalidApp`
+(G-GTK-NOTIFY-INVALID). A host GApplication's `g_application_send_notification`
+must show under the app's name, and a pointer click on the banner must reach
+the app as `app.open(42)` with an activation token (G-GTK-NOTIFY-GAPP). A
+sandboxed app (bubblewrap with `/.flatpak-info`, as Flatpak runs it; on
+Ubuntu 24.04 through Flatpak's AppArmor profile) sends through the installed
+xdg-desktop-portal, whose GTK backend forwards it to org.gtk.Notifications;
+a pointer click on its Reply button must reach the app as
+`app.reply("thread-7")` (G-GTK-NOTIFY-PORTAL). What
+xdg-desktop-portal-gnome 51 forwards, a button naming no `app.` action, must
+come back as `ActionInvoked`, and `RemoveNotification` must take a
+notification away (G-GTK-NOTIFY-INVOKED). Needs `bubblewrap` and `flatpak`.
+`gtk-notify-portal.png` in DIR shows the expanded portal banner.
+
 `scripts/tuna-gtk-shell-proof --window-leak-only --artifacts DIR` runs
 G-WINDOW-LEAK (#1088): after five warm-up windows, 100 libadwaita windows
 (`TUNA_WINDOW_LEAK_WINDOWS` sets the count) are opened and closed, odd ones
