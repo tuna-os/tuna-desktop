@@ -430,23 +430,51 @@ class Desktop(NativeDesktop):
         subsurfaces; the outermost ancestor at the origin whose size is one
         popup's geometry or buffer, or one subsurface's, is the popover,
         and that rectangle's corner is its (0, 0).
+
+        A GTK 3 menu's items do not start at such a root. System Monitor's
+        context menu accessible is [98, 134, 242, 398] and its items are
+        [121, 277, ...] in the same surface coordinates, while the placed
+        popup is geometry [336, 186, 196, 352] with buffer [313, 165, 242,
+        398] (run 47248814982): the buffer's corner minus the menu's origin
+        is the toplevel surface origin. Mapping the item through the window
+        geometry instead put the pointer on Set Affinity… (opening that
+        dialog) whenever Change Priority was clicked. For such a tree the
+        outermost ancestor that exactly fills a placed popup or subsurface
+        rectangle supplies the same origin, whether its extents are
+        geometry- or buffer-relative.
         """
         surfaces = [[popup['rect'], popup.get('buffer_rect')] for popup in window.get('popups') or ()]
         surfaces += [[rect] for rect in window.get('subsurfaces') or ()]
         by_path = {tuple(row['path']): row for row in tree['nodes']}
+        placements = None
         for depth in range(len(frame['path']) + 1, len(node['path']) + 1):
             ancestor = by_path.get(tuple(node['path'][:depth]))
-            if ancestor is None or ancestor['bounds'] is None or ancestor['bounds'][:2] != [0, 0]:
+            if ancestor is None or ancestor['bounds'] is None:
                 continue
             size = tuple(ancestor['bounds'][2:])
             matches = [rect for rects in surfaces
                        for rect in [next((rect for rect in rects
-                                          if rect is not None and tuple(rect[2:]) == size), None)]
+                                          if rect is not None and rect[2] > 0 and rect[3] > 0
+                                          and tuple(rect[2:]) == size), None)]
                        if rect is not None]
             if len(matches) > 1:
                 raise RuntimeError('accessible popover matches more than one placed popup or subsurface')
             if matches:
-                return matches[0][0], matches[0][1]
+                if ancestor['bounds'][:2] == [0, 0]:
+                    return matches[0][0], matches[0][1]
+                if placements is None:
+                    placements = []
+                placements.append((ancestor, matches[0]))
+        # No accessible root at the origin: the GTK 3 menu form. The first
+        # (outermost) ancestor wholly covered by its matching rectangle
+        # places every item below it in that surface's coordinates.
+        for ancestor, rect in placements or ():
+            x, y, width, height = ancestor['bounds']
+            if (node['bounds'] is not None
+                    and x <= node['bounds'][0] and y <= node['bounds'][1]
+                    and node['bounds'][0] + node['bounds'][2] <= x + width
+                    and node['bounds'][1] + node['bounds'][3] <= y + height):
+                return rect[0] - x, rect[1] - y
         return None
 
 

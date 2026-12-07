@@ -1472,6 +1472,50 @@ class ShadowedSurfacePointer(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'more than one placed popup or subsurface'):
             self.desktop()._field_pixels(actor, tree, entry)
 
+    def test_gtk3_context_menu_items_are_placed_by_the_popup_surface(self):
+        # Runs 47248814982/46418104715: System Monitor 51.1's context menu
+        # accessible [98, 134, 242, 398] holds Change Priority [121, 277,
+        # 184, 32], not at the window origin: the placed popup is geometry
+        # [336, 186, 196, 352] around buffer [313, 165, 242, 398], so the
+        # item origin is 313-98, 165-134 = 215, 31 (the toplevel surface
+        # origin). Mapped through the window geometry [240, 56] instead, the
+        # click landed on Set Affinity…, which opened its dialog and timed
+        # out monitor-priority-submenu.
+        window = {'id': 32, 'rect': [240, 56, 800, 720],
+                  'buffer_rect': [215, 31, 850, 770],
+                  'popups': [{'rect': [744, 257, 0, 0], 'buffer_rect': None},
+                             {'rect': [336, 186, 196, 352], 'buffer_rect': [313, 165, 242, 398]}],
+                  'subsurfaces': []}
+        actor = {'id': 'org.gnome.SystemMonitor', 'window_id': 32,
+                 'a11y_scope': '/gtk3-monitor'}
+        tree = {'state': {'windows': [window]}, 'nodes': [
+            {'object_path': '/gtk3-monitor', 'path': [0], 'role': 'frame',
+             'bounds': [0, 0, 800, 720]},
+            {'object_path': '/menu', 'path': [0, 1], 'role': 'menu',
+             'bounds': [98, 134, 242, 398]},
+            {'object_path': '/panel', 'path': [0, 1, 0], 'role': 'panel',
+             'bounds': [121, 155, 196, 352]},
+            {'object_path': '/priority', 'path': [0, 1, 0, 0], 'role': 'menu item',
+             'bounds': [121, 277, 184, 32]},
+            {'object_path': '/affinity', 'path': [0, 1, 0, 1], 'role': 'menu item',
+             'bounds': [121, 309, 184, 32]}]}
+        self.assertEqual(self.desktop()._field_pixels(actor, tree, tree['nodes'][3]),
+                         (336, 308, 184, 32))
+        # A geometry-placed menu (no client shadow) uses the geometry corner.
+        window['popups'][-1] = {'rect': [336, 186, 242, 398], 'buffer_rect': None}
+        self.assertEqual(self.desktop()._field_pixels(actor, tree, tree['nodes'][3]),
+                         (359, 329, 184, 32))
+        # The items outside the placement are not relabeled: a node beyond
+        # the menu rectangle falls back to the window origin, and ambiguity
+        # of the covering surface is still refused.
+        tree['nodes'].append({'object_path': '/elsewhere', 'path': [0, 2], 'role': 'menu item',
+                              'bounds': [10, 10, 20, 20]})
+        self.assertEqual(self.desktop()._field_pixels(actor, tree, tree['nodes'][-1]),
+                         (250, 66, 20, 20))
+        window['popups'].append({'rect': [500, 70, 242, 398], 'buffer_rect': None})
+        with self.assertRaisesRegex(RuntimeError, 'more than one placed popup'):
+            self.desktop()._field_pixels(actor, tree, tree['nodes'][3])
+
 
 class PickerRevealsOffscreenCell(unittest.TestCase):
     """Run 46095497198: Decibels' chooser built cells for twelve of the
