@@ -71,6 +71,10 @@ jobs:
           CI_ROUND_ROBIN_SIZE: ${{ vars.CI_ROUND_ROBIN_SIZE }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
+          STACK_POSITION: ${{ github.event.pull_request.stack.position }}
+          STACK_SIZE: ${{ github.event.pull_request.stack.size }}
+          STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -83,6 +87,19 @@ jobs:
           # Ask for the pull request's current state instead.
           if [ "$DRAFT" = true ]; then
             DRAFT=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .draft) || DRAFT=true
+          fi
+          # A pull request in a GitHub stack: only the top one, which holds
+          # every change below it, runs proof lanes, chosen from the diff
+          # against the stack's base (main), not against the branch below.
+          # The others run check alone, as a draft does: merging a stack
+          # needs each pull request's ci-gate, and the merge queue and the
+          # push to main still prove what lands.
+          if [ -n "$STACK_SIZE" ]; then
+            if [ "$STACK_POSITION" -lt "$STACK_SIZE" ]; then
+              echo "Stacked pull request $STACK_POSITION of $STACK_SIZE: proof lanes run on the top one" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              DRAFT=true
+            fi
+            BASE_SHA=$STACK_BASE_SHA
           fi
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
@@ -669,7 +686,7 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: sudo apt-get install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
@@ -685,6 +702,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           clean: false
       - run: scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts
+      # D-IDLE-WAKEUPS (#1542): an idle DRM session with the GTK shell,
+      # every thread's wakeups counted over 60 s against a budget; the line
+      # joins drm-smoke's assertions.txt.
+      - run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt
       # G-SCROLL-PARITY: himachal's touchpad and two wheel mice (uinput,
       # real libinput) on the vkms card; what a client window is sent
       # against Mutter 51's capture (tests/gnome-reference/scroll-reference.json).
@@ -2447,7 +2468,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
         run: |

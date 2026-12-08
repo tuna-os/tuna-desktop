@@ -129,7 +129,7 @@ class Tests(unittest.TestCase):
         process = json.dumps({
             'schema': 1, 'argv': cosign_argv('/usr/bin/cosign', platform_digest), 'exit_code': 0,
             'begin_host_monotonic_ns': 100, 'end_host_monotonic_ns': 200,
-            'tool': {'executable': '/usr/bin/cosign', 'sha256': 'e' * 64, 'version': 'GitVersion: v3.1.4\n'},
+            'tool': {'executable': '/usr/bin/cosign', 'sha256': 'e' * 64, 'version': 'GitVersion: v3.1.6\n'},
             'stdout_sha256': hashlib.sha256(cosign).hexdigest(), 'stdout_bytes': len(cosign), 'stderr': '',
         }).encode()
         archives, members = {}, []

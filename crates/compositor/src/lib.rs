@@ -116,6 +116,7 @@ pub mod edid;
 pub mod explicit_sync;
 pub(crate) mod focus_caret;
 pub mod focus_policy;
+mod focus_selection;
 pub mod fprintd;
 pub mod frame_timing;
 pub mod gdm_reauth;

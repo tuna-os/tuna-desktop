@@ -2921,6 +2921,9 @@ impl PrintersPanel {
 /// The menu drains poll results every tick but re-reads CUPS only every
 /// [`TILE_POLL_TICKS`] ticks, so rows and subtitle settle within a
 /// second of a state change without polling the daemon every second.
+/// It ticks only while its tile is on screen (quick settings open): a
+/// hidden tile neither wakes the shell nor queries CUPS (#1542), and
+/// showing it re-reads at once.
 const TILE_TICK: Duration = Duration::from_secs(1);
 const TILE_POLL_TICKS: u64 = 5;
 
@@ -2993,6 +2996,8 @@ pub struct PrintersMenu {
     receiver: mpsc::Receiver<Result<Snapshot, CupsError>>,
     inflight: Cell<bool>,
     ticks: Cell<u64>,
+    /// The [`TILE_TICK`] timer, while the tile is mapped.
+    timer: RefCell<Option<glib::SourceId>>,
     rendered: RefCell<Option<Result<Snapshot, CupsError>>>,
 }
 
@@ -3015,22 +3020,58 @@ impl PrintersMenu {
             receiver,
             inflight: Cell::new(false),
             ticks: Cell::new(0),
+            timer: RefCell::new(None),
             rendered: RefCell::new(None),
         });
         menu.tick();
-        {
-            let menu = menu.clone();
-            glib::timeout_add_local(TILE_TICK, move || {
-                menu.tick();
-                glib::ControlFlow::Continue
-            });
-        }
         menu
     }
 
-    /// The tile whose subtitle tracks the print service.
-    pub fn set_tile(&self, tile: Tile) {
+    /// The tile whose subtitle tracks the print service. The menu polls
+    /// while the tile is mapped, from the moment it is.
+    pub fn set_tile(self: &Rc<Self>, tile: Tile) {
+        let weak = Rc::downgrade(self);
+        tile.button.connect_map(move |_| {
+            if let Some(menu) = weak.upgrade() {
+                menu.start_ticking();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        tile.button.connect_unmap(move |_| {
+            if let Some(menu) = weak.upgrade() {
+                menu.stop_ticking();
+            }
+        });
+        let mapped = tile.button.is_mapped();
         *self.tile.borrow_mut() = Some(tile);
+        if mapped {
+            self.start_ticking();
+        }
+    }
+
+    /// Drain and re-read now, then every [`TILE_TICK`] until stopped.
+    fn start_ticking(self: &Rc<Self>) {
+        if self.timer.borrow().is_some() {
+            return;
+        }
+        // The next tick polls: what was read while hidden is stale.
+        self.ticks.set(0);
+        self.tick();
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(TILE_TICK, move || match weak.upgrade() {
+            Some(menu) => {
+                menu.tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        *self.timer.borrow_mut() = Some(id);
+    }
+
+    fn stop_ticking(&self) {
+        if let Some(id) = self.timer.borrow_mut().take() {
+            id.remove();
+        }
     }
 
     /// Run after the queue window opens (the shell closes quick

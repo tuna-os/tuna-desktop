@@ -1,7 +1,13 @@
-//! Shared IBus wire values and bus discovery for the input bridge and GTK panel.
+//! Shared IBus wire values, bus discovery and the engine property model for
+//! the input bridge (`tuna-ibus-bridge`) and the GTK shell's IBus panel.
+//!
+//! Its own crate so neither consumer reaches IBus through the legacy shell
+//! host (#751); it links GIO for the GVariant wire types and nothing else.
 
 use gio::glib;
 use gio::prelude::*;
+
+pub mod ibus_properties;
 
 /// The string inside a serialized IBusText (`v` holding `(sa{sv}sv)`).
 pub fn text(value: &glib::Variant) -> Option<String> {

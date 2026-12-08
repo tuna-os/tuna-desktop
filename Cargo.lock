@@ -4330,6 +4330,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-ibus"
+version = "0.1.0"
+dependencies = [
+ "gio",
+]
+
+[[package]]
 name = "tuna-magnifier"
 version = "0.1.0"
 dependencies = [
@@ -4396,6 +4403,7 @@ dependencies = [
  "tuna-background",
  "tuna-backlight",
  "tuna-extension",
+ "tuna-ibus",
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
@@ -4422,6 +4430,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tuna-compositor",
+ "tuna-ibus",
  "tuna-output",
  "tuna-shell-control",
  "wayland-client",
