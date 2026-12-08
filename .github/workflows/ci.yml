@@ -951,12 +951,19 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
       - run: python3 scripts/tests/test_display_state_watch.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth
         run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts
+      # Tuna's built-in Dash to Dock on real DRM outputs
+      # (docs/dock-and-blur.md): the dock on the primary, on the preferred
+      # connector, on every output with multi-monitor across plugs, and
+      # the pressure barrier on its edge fed by a uinput relative mouse.
+      - name: Dash to Dock on several outputs and its pressure barrier
+        if: ${{ !cancelled() }}
+        run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1622,6 +1629,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --dock-only --artifacts gtk-shell-artifacts/dock
+      # Blur my Shell's applications blur (docs/dock-and-blur.md): with the
+      # shell blur on, the compositor blurs behind the whole window of a
+      # whitelisted app (Blueshell) that asks for no blur region itself.
+      - name: Blur behind application windows
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -2972,6 +2988,7 @@ jobs:
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
           --assertions ledger-in/gtk-shell/dock/assertions.txt
+          --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt
@@ -2988,6 +3005,7 @@ jobs:
           --assertions ledger-in/orca-speech/initial-setup/assertions.txt
           --assertions ledger-in/drm-smoke/assertions.txt
           --assertions ledger-in/hotplug/assertions.txt
+          --assertions ledger-in/hotplug/dock-monitors/assertions.txt
           --assertions ledger-in/marlin-vm/assertions.txt
           --assertions ledger-in/colour-native/hdr/assertions.txt
           --assertions ledger-in/colour-native/hdr/capture-assertions.txt

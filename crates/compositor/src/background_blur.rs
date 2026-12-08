@@ -53,6 +53,9 @@ pub(crate) struct Behind {
     pub radius: f32,
     /// The surface's paint opacity.
     pub alpha: f32,
+    /// What the blurred backdrop is multiplied by (Blur my Shell's
+    /// `brightness`; 1 leaves Mutter's blur as it is).
+    pub brightness: f32,
 }
 
 impl Behind {
@@ -303,6 +306,7 @@ struct Programs {
     composite: Program,
     alpha: ffi::types::GLint,
     saturation: ffi::types::GLint,
+    brightness: ffi::types::GLint,
     noise: ffi::types::GLint,
     noise_size: ffi::types::GLint,
     extended_range: ffi::types::GLint,
@@ -375,6 +379,7 @@ const COMPOSITE: &str = r#"
 uniform sampler2D tex;
 uniform float alpha;
 uniform float saturation;
+uniform float brightness;
 uniform float noise;
 uniform vec2 noise_size;
 uniform bool extended_range;
@@ -387,7 +392,7 @@ void main() {
     if (color_out.a > 0.0) {
         vec3 color = color_out.rgb / color_out.a;
         float luma = dot(color, vec3(0.299, 0.587, 0.114));
-        color = mix(vec3(luma), color, saturation);
+        color = mix(vec3(luma), color, saturation) * brightness;
         if (noise > 0.0) {
             vec2 grain_coord = floor(v_uv * noise_size);
             float uniform_noise = 2.0 * random_noise(grain_coord) - 1.0;
@@ -477,6 +482,7 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         direction: uniform(&blur, c"direction"),
         alpha: uniform(&composite, c"alpha"),
         saturation: uniform(&composite, c"saturation"),
+        brightness: uniform(&composite, c"brightness"),
         noise: uniform(&composite, c"noise"),
         noise_size: uniform(&composite, c"noise_size"),
         extended_range: uniform(&composite, c"extended_range"),
@@ -647,6 +653,7 @@ pub(crate) fn draw_behind(
     rects: &[PhysicalRect],
     radius: f32,
     alpha: f32,
+    brightness: f32,
     output: PhysicalRect,
 ) -> Result<(), GlesError> {
     if alpha <= 0.0 || rects.is_empty() {
@@ -789,6 +796,7 @@ pub(crate) fn draw_behind(
         gl.Uniform1i(programs.composite.tex, 0);
         gl.Uniform1f(programs.alpha, alpha.min(1.0));
         gl.Uniform1f(programs.saturation, BLUR_SATURATION);
+        gl.Uniform1f(programs.brightness, brightness.clamp(0.0, 2.0));
         gl.Uniform1f(programs.noise, BLUR_NOISE);
         gl.Uniform1i(programs.extended_range, i32::from(format.floating()));
         gl.Uniform2f(
@@ -846,6 +854,7 @@ mod tests {
 
     fn behind(rects: Vec<PhysicalRect>, radius: f32) -> Behind {
         Behind {
+            brightness: 1.0,
             index: 0,
             rects,
             radius,
@@ -983,7 +992,7 @@ mod tests {
             frame
                 .clear(Color32F::new(1.0, 1.0, 1.0, 1.0), &stripes)
                 .unwrap();
-            draw_behind(&mut frame, blur, radius, alpha, full).unwrap();
+            draw_behind(&mut frame, blur, radius, alpha, 1.0, full).unwrap();
             if let Some(mark) = mark {
                 Frame::draw_solid(&mut frame, full, &[mark], Color32F::new(1.0, 0.0, 0.0, 1.0))
                     .unwrap();
@@ -1126,7 +1135,7 @@ mod tests {
                 Color32F::new(source[0], source[1], source[2], 1.0),
             )
             .unwrap();
-        draw_behind(&mut frame, &[full], 8.0, 1.0, full).unwrap();
+        draw_behind(&mut frame, &[full], 8.0, 1.0, 1.0, full).unwrap();
         let mut pixel = [0.0f32; 4];
         frame
             .with_context(|gl| unsafe {

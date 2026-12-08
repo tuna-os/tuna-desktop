@@ -2289,3 +2289,41 @@ window.tuna-dock-edge {
 window.tuna-dock-edge > box {
   background-color: rgba(0, 0, 0, 0.004);
 }
+/* Dash to Dock's running-indicator-style marks, one per window along the
+   dock's edge, in GNOME's running-dot white. */
+.overview-dash .dock-indicator > box {
+  background-color: #fafafb;
+}
+.overview-dash .dock-indicator > .dock-mark-dot {
+  min-width: 5px;
+  min-height: 5px;
+  border-radius: 999px;
+}
+.overview-dash .dock-indicator > .dock-mark-square {
+  min-width: 5px;
+  min-height: 5px;
+}
+window.tuna-dock.dock-bottom .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-top .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-bottom .dock-indicator > .dock-mark-segment,
+window.tuna-dock.dock-top .dock-indicator > .dock-mark-segment {
+  min-width: 10px;
+  min-height: 3px;
+}
+window.tuna-dock.dock-left .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-right .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-left .dock-indicator > .dock-mark-segment,
+window.tuna-dock.dock-right .dock-indicator > .dock-mark-segment {
+  min-width: 3px;
+  min-height: 10px;
+}
+window.tuna-dock.dock-bottom .dock-indicator > .dock-mark-solid,
+window.tuna-dock.dock-top .dock-indicator > .dock-mark-solid {
+  min-width: 32px;
+  min-height: 3px;
+}
+window.tuna-dock.dock-left .dock-indicator > .dock-mark-solid,
+window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
+  min-width: 3px;
+  min-height: 32px;
+}

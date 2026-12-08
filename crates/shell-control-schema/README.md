@@ -134,8 +134,18 @@ before decoding.
   maximized, fullscreen }` (peers >=70 only) says which windows on the
   active workspace intersect the shell's dock surface on `output`, for
   Dash to Dock's intellihide modes, on change and in each handshake.
-- Switch monitor (0.71): `Message::MonitorSwitch { can_switch,
-  has_builtin, current }` (peers >=71 only) is what GNOME's switch-monitor
+- Blur behind whole windows (0.71): `CommandKind::SetBlurWindows { apps,
+  all, except }` names the windows the compositor blurs behind though
+  their clients ask for no region (Blur my Shell's applications), matched
+  on the app id or its last dot-separated part.
+- Blur look (0.72): `CommandKind::SetBlurStyle { sigma, brightness_milli }`
+  carries Blur my Shell's sigma and brightness for the shell's surfaces
+  and the windows of `SetBlurWindows`.
+- Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
+  a hidden dock's edge strip a pointer barrier; the compositor answers a
+  push past it with `Message::DockPressure { output }` (peers >=73).
+- Switch monitor (0.74): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=74 only) is what GNOME's switch-monitor
   popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
   `get_switch_config`), sent on connect and on change; the shell answers
   `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
