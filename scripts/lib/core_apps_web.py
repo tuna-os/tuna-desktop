@@ -398,15 +398,35 @@ def _switch(desktop, settings, title, enabled):
     require(len(candidates) == 1, "actual Location policy switch is missing or ambiguous: " + str(titles))
     node = candidates[0]
     require(isinstance(node.get("checked"), bool), "Location switch lacks actual checked state")
+    last_click = None
     if node["checked"] != enabled:
         desktop.click_path(settings, node["path"])
+        last_click = time.monotonic()
     # Re-resolve the switch on every poll instead of pinning the clicked
     # path: the page re-renders after the click (run 46384884068 showed
     # one switch at click time and two at timeout), so a pinned path can
     # watch a stale duplicate forever.
+    # A press can also be consumed before it reaches the switch: run
+    # 47952004210's compositor trace shows the press arriving at the
+    # switch with the window switcher's popup grab still held, so no
+    # seat grab was taken and Settings never saw the press (every
+    # delivered press in that run shows the grab clear and a seat grab
+    # on release). If the switch still shows the old state well past a
+    # delivered click's effect, click the re-resolved switch again
+    # inside the same budget; settling still requires the switch itself
+    # to show the wanted state, and _master cross-checks the guest
+    # setting independently.
     def settled(row):
+        nonlocal last_click
         found = _switches(row, titles)
-        return len(found) == 1 and found[0].get("checked") == enabled
+        if len(found) == 1 and found[0].get("checked") == enabled:
+            return True
+        if (last_click is not None and len(found) == 1
+                and isinstance(found[0].get("checked"), bool)
+                and time.monotonic() - last_click >= 2):
+            desktop.click_path(settings, found[0]["path"])
+            last_click = time.monotonic()
+        return False
     return desktop.await_state("location-policy-ui-change", lambda: desktop.tree(settings), settled)
 
 

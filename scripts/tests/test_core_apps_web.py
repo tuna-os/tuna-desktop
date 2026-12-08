@@ -338,6 +338,42 @@ class LocationSettingsPage(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             _switch(Desktop(), None, 'Automatic Device Location', False)
 
+    def test_consumed_click_is_retried_inside_the_settle_budget(self):
+        # Run 47952004210: the press reached the switch while the window
+        # switcher's popup grab was still held, so it dismissed the grab
+        # and the switch never toggled; the old one-click wait watched
+        # the unchanged state for the whole budget. A switch still
+        # showing the old state past the re-click grace is clicked again
+        # at its re-resolved path.
+        from unittest import mock
+        from core_apps_web import _switch
+        clicks = []
+
+        class Desktop:
+            def tree(self, actor):
+                checked = len(clicks) < 2
+                return {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]),
+                                               checked=checked)]}
+
+            def click_path(self, actor, path):
+                clicks.append(list(path))
+
+            def await_state(self, label, read, predicate, timeout=10):
+                for _ in range(20):
+                    if predicate(read()):
+                        return read()
+                raise TimeoutError(label)
+
+        clock = {'now': 0.0}
+
+        def monotonic():
+            clock['now'] += 1.0
+            return clock['now']
+
+        with mock.patch('time.monotonic', monotonic):
+            _switch(Desktop(), None, 'Automatic Device Location', False)
+        self.assertEqual(clicks, [[0, 3, 1], [0, 3, 1]])
+
 
 class RowsHolding(unittest.TestCase):
     """Nameless list rows found by the labels they draw. The real geocoder
