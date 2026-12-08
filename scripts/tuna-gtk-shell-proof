@@ -41,6 +41,11 @@
 #   --search-leak-only runs panel readiness, G-SEARCH-LEAK (50 searches with
 #   results leave shm mappings and descriptors where they were, #1084) and
 #   G-SHELL-STABLE only.
+#   --search-keynav-only runs panel readiness, G-SEARCH-KEYNAV (GNOME 51's
+#   search keyboard navigation: the first result alone selected while
+#   typing, the arrows moving the focus and its one highlight through the
+#   results, Enter launching the focused result, Escape clearing then
+#   closing, #1516) and G-SHELL-STABLE only.
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
@@ -85,6 +90,14 @@
 #   G-SHELL-STABLE only (needs pipewire, wireplumber and the portal).
 #   --grid-cancel-only --grid-cancel-admission FILE is an exact CI comparison slice.
 #   --expect-grid-cancel-old-negative is permitted only in that admitted slice.
+#   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
+#   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-CLICK,
+#   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-PLACES, G-DOCK-ANIMATION,
+#   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
+#   and G-SHELL-STABLE only.
+#   --blur-apps-only runs panel readiness, Blur my Shell's applications
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE;
+#   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 # end of --help
 #
@@ -509,6 +522,9 @@
 #   G-WINDOW-MENU  GNOME's window menu: Always on Top, Hide, and the
 #                  overview brings the hidden window back
 #   G-WM-KEYS      Alt+Space, Alt+F10, Super+End/Home (wm keybindings)
+#   G-EXT-RESTORE  keys Tiling Shell cleared come back once at start
+#   G-GSD-CUSTOM   a custom shortcut (Ctrl+Alt+T) runs through gsd
+#   G-WM-KEYS-PARITY show-desktop and toggle-fullscreen by real keys
 #   G-WM-REBIND    GNOME's maximize key rebinds through its settings:
 #                  the old chord stops, the new one maximizes
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
@@ -645,6 +661,10 @@
 #               show (P-TR-01)
 #   G-TRAY-X11  the same library item from an XWayland (GDK_BACKEND=x11)
 #               client shows and fires its menu (P-TR-01)
+#   G-VALENT-QS Valent's Quick Settings tile against a stand-in Valent:
+#               subtitle, both devices with battery and connection, every
+#               row reaching Valent's D-Bus API, and the tile stopping it
+#               (docs/extension-ports.md)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -725,6 +745,7 @@ X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
 WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
+SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
@@ -734,6 +755,8 @@ PREVIEW_CLOSE_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
 PANEL_DASH_ONLY=0
+DOCK_ONLY=0
+BLUR_APPS_ONLY=0
 EXTENSIONS_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
@@ -784,6 +807,7 @@ while [ $# -gt 0 ]; do
         --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -791,6 +815,8 @@ while [ $# -gt 0 ]; do
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --folder-dnd-only) FOLDER_DND_ONLY=1; only_mode "$1" no-examples; shift ;;
+        --blur-apps-only) BLUR_APPS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dnd-overview-only) DND_OVERVIEW_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1311,11 +1337,14 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-resize-border-proof.sh"
 . "$ROOT/scripts/lib/tuna-datemenu-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
+. "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
+. "$ROOT/scripts/lib/tuna-dock-proof.sh"
+. "$ROOT/scripts/lib/tuna-blur-apps-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
@@ -1532,6 +1561,40 @@ if [ "$APP_MENU_ONLY" = 1 ]; then
 else
     gsettings set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
 fi
+# G-EXT-RESTORE: a GNOME home Tiling Shell left behind (himachal,
+# migrated from Bluefin): maximize and toggle-tiled-left cleared, the
+# originals in its overridden-settings. The extension's schema is never
+# installed under Tuna, and Mutter's may not be: fixtures stand in.
+mkdir -p "$ARTIFACTS/schemas"
+cat >"$ARTIFACTS/schemas/org.tuna.fixture-tilingshell.gschema.xml" <<'XML'
+<schemalist>
+  <schema id="org.gnome.shell.extensions.tilingshell" path="/org/gnome/shell/extensions/tilingshell/">
+    <key name="overridden-settings" type="s"><default>'{}'</default></key>
+  </schema>
+</schemalist>
+XML
+if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.mutter.keybindings; then
+    cat >"$ARTIFACTS/schemas/org.tuna.fixture-mutter-keybindings.gschema.xml" <<'XML'
+<schemalist>
+  <schema id="org.gnome.mutter.keybindings" path="/org/gnome/mutter/keybindings/">
+    <key name="toggle-tiled-left" type="as"><default>['&lt;Super&gt;Left']</default></key>
+    <key name="toggle-tiled-right" type="as"><default>['&lt;Super&gt;Right']</default></key>
+  </schema>
+</schemalist>
+XML
+fi
+glib-compile-schemas "$ARTIFACTS/schemas"
+case ":${GSETTINGS_SCHEMA_DIR:-}:" in
+*":$ARTIFACTS/schemas:"*) ;;
+*) GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}" ;;
+esac
+export GSETTINGS_SCHEMA_DIR
+gsettings set org.gnome.shell.extensions.tilingshell overridden-settings \
+    '{"org.gnome.mutter.keybindings":{"toggle-tiled-right":"['"'"'<Super>Right'"'"']","toggle-tiled-left":"['"'"'<Super>Left'"'"']"},"org.gnome.desktop.wm.keybindings":{"maximize":"['"'"'<Super>Up'"'"']","unmaximize":"['"'"'<Super>Down'"'"']"}}'
+gsettings set org.gnome.desktop.wm.keybindings maximize "[]"
+gsettings set org.gnome.mutter.keybindings toggle-tiled-left "[]"
+# Changed by the user since: kept.
+gsettings set org.gnome.desktop.wm.keybindings unmaximize "['<Super>Down', '<Alt>F5']"
 # Media settings are also exercised on lean hosts without gsd's schema.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.settings-daemon.plugins.media-keys; then
     mkdir -p "$ARTIFACTS/schemas"
@@ -1796,6 +1859,7 @@ PERMISSIONS_PID=$!
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/permission-store.log" && break; sleep 0.2; done
 grep -q ready "$ARTIFACTS/permission-store.log" || fail G-SHORTCUT-CONSENT "private PermissionStore did not own its bus name"
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs.log" 2>/dev/null && break; sleep 0.5; done
+if [ "$SEARCH_KEYNAV_ONLY" = 1 ]; then search_keynav_setup; fi
 "$PY" "$ROOT/scripts/lib/tuna-search-provider-stub.py" "$SEARCH_MARKER" >"$ARTIFACTS/provider.log" 2>&1 &
 PROVIDER_PID=$!
 for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/provider.log" 2>/dev/null && break; sleep 0.5; done
@@ -1888,7 +1952,7 @@ fi
 if [ "$INSTALLED_PACKAGE" = 0 ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
     # tuna-x11-frames sits beside the compositor, which runs it for X11
     # windows' title bars (G-X11-FRAME).
-    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
     if [ "$ONLY_NO_EXAMPLES" = 0 ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example icon-probe
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example shortcut-inhibit-client
@@ -1910,6 +1974,12 @@ x11f_launcher
 : >"$LOG"
 if [ "$PANEL_DASH_ONLY" = 1 ]; then
     panel_dash_setup
+fi
+if [ "$DOCK_ONLY" = 1 ]; then
+    dock_setup
+fi
+if [ "$BLUR_APPS_ONLY" = 1 ]; then
+    blur_apps_setup
 fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
@@ -2993,6 +3063,16 @@ if [ "$SEARCH_LEAK_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$SEARCH_KEYNAV_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "search keynav desktop ready" ||
+        fail G-SEARCH-KEYNAV "desktop never became ready"
+    # Let the startup cover settle before the first overview.
+    sleep 3
+    search_keynav_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$DND_OVERVIEW_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "dnd overview desktop ready" ||
         fail G-DND-OVERVIEW "desktop never became ready"
@@ -3167,6 +3247,25 @@ if [ "$X11_FRAMES_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$BLUR_APPS_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "blur desktop ready" ||
+        fail G-BLUR-APPS-OFF "desktop never became ready"
+    sleep 3
+    blur_apps_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$DOCK_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "dock desktop ready" ||
+        fail G-DOCK-OFF "desktop never became ready"
+    # The startup cover must be gone before frames are read.
+    sleep 3
+    dock_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 extensions_gate() {
     # Extensions (docs/extensions.md): the sample runs as its own process,
     # draws an indicator that reacts to a press, and its manifest supersedes
@@ -3269,11 +3368,103 @@ EXT
     fi
 }
 
+# Valent's Quick Settings tile (docs/extension-ports.md, "Valent") against
+# a stand-in Valent on the session bus (scripts/lib/tuna-valent-mock.py):
+# "Pixel 8" connected at 64% and charging, "Galaxy Tab" disconnected.
+valent_gate() {
+    VALENT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-valent"
+    if [ ! -x "$VALENT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        VALENT_BIN=/usr/libexec/tuna-extensions/tuna-ext-valent
+    fi
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-VALENT-QS skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$VALENT_BIN" ] || fail G-VALENT-QS "no Valent extension at $VALENT_BIN"
+    VALENT_LOG="$ARTIFACTS/valent-mock.log"
+    VALENT_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Valent.toml"
+    : >"$VALENT_LOG"
+    "$PY" "$ROOT/scripts/lib/tuna-valent-mock.py" "$VALENT_LOG" >"$ARTIFACTS/valent-mock.out" 2>&1 &
+    VALENT_PID=$!
+    valent_fail() {
+        kill "$VALENT_PID" 2>/dev/null || true
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        xdotool key Escape
+        fail G-VALENT-QS "$1"
+    }
+    for _ in $(seq 1 20); do grep -q owns "$ARTIFACTS/valent-mock.out" 2>/dev/null && break; sleep 0.5; done
+    grep -q owns "$ARTIFACTS/valent-mock.out" || valent_fail "the Valent stand-in never owned its name"
+    # Installed, as Tuna's Valent Flatpak (org.tunaos.valent) exports its desktop file.
+    mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/tuna/extensions"
+    printf '[Desktop Entry]\nType=Application\nName=Valent\nExec=true\nNoDisplay=true\n' \
+        >"$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
+    sed "s|^exec = .*|exec = \"$VALENT_BIN\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
+    # Open Quick Settings, then the tile's menu.
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    VALENT_DUMP="$ARTIFACTS/a11y-valent.json"
+    for _ in $(seq 1 30); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        showing "$VALENT_DUMP" "Valent" && break
+        sleep 0.5
+    done
+    showing "$VALENT_DUMP" "Valent" || valent_fail "the Valent tile never showed in Quick Settings"
+    jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
+        valent_fail "the tile's subtitle does not name the connected device"
+    scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
+        valent_fail "could not open the tile's menu"
+    sleep 1
+    for _ in $(seq 1 10); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        showing "$VALENT_DUMP" "Valent Settings" && break
+        sleep 0.5
+    done
+    scrot "$ARTIFACTS/03e-valent-menu.png" >/dev/null
+    for row in "Devices" "Pixel 8, 64% (charging)" "Ring" "Send Files…" "Share Clipboard" "Messages" \
+        "Browse Files" "Ping" "Galaxy Tab, Disconnected" "Pair New Device…" "Valent Settings"; do
+        showing "$VALENT_DUMP" "$row" || valent_fail "the menu has no showing row \"$row\""
+    done
+    # Each row reaches Valent's public API, as its own shell extension's do.
+    valent_press() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "$1" >/dev/null 2>&1 ||
+            valent_fail "could not press \"$1\""
+        valent_end=$(($(date +%s) + 10))
+        until grep -qx "$2" "$VALENT_LOG" || [ "$(date +%s)" -gt "$valent_end" ]; do sleep 0.3; done
+        grep -qx "$2" "$VALENT_LOG" || valent_fail "\"$1\" did not reach Valent as \"$2\""
+    }
+    valent_press "Ring" "device phone findmyphone.ring"
+    valent_press "Share Clipboard" "device phone clipboard.push"
+    valent_press "Browse Files" "device phone sftp.browse"
+    valent_press "Ping" "device phone ping.ping"
+    valent_press "Send Files…" "app share-dialog"
+    valent_press "Messages" "app messages-window"
+    valent_press "Pixel 8, 64% (charging)" "app window phone"
+    valent_press "Galaxy Tab, Disconnected" "app window tablet"
+    valent_press "Pair New Device…" "app window main"
+    valent_press "Valent Settings" "app preferences"
+    # The tile itself stops the service, and the tile says so.
+    valent_press "Valent" "app quit"
+    for _ in $(seq 1 20); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        showing "$VALENT_DUMP" "Off" && break
+        sleep 0.5
+    done
+    showing "$VALENT_DUMP" "Off" || valent_fail "the tile did not show Off once Valent stopped"
+    xdotool key Escape
+    kill "$VALENT_PID" 2>/dev/null || true
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    rm -f "$VALENT_MANIFEST" "$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
+    pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
+    valent_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3681,6 +3872,7 @@ xdotool key Escape
 sleep 1
 
 extensions_gate
+valent_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
@@ -4592,8 +4784,12 @@ sleep 1
 showing "$ARTIFACTS/a11y-late-app.json" "Tuna Late Arrival" ||
     fail G-APP-INSTALLED "an app installed mid-session did not show in search"
 pass G-APP-INSTALLED "an app installed mid-session shows in search"
+# GNOME's Escape clears a running search; the next closes (#1516).
 xdotool key Escape
-cstate '.overview_open | not' "closed" || { xdotool key Escape; cstate '.overview_open | not' "closed" || fail G-APP-INSTALLED "overview stayed open"; }
+cstate '(.overview_open | not) or (.overview_search | not)' "search cleared" 5 ||
+    fail G-APP-INSTALLED "Escape neither cleared the search nor closed the overview"
+jq -e '.overview_open | not' "$CSTATE" >/dev/null 2>&1 || xdotool key Escape
+cstate '.overview_open | not' "closed" || fail G-APP-INSTALLED "overview stayed open"
 
 # A long folder label must not enlarge homogeneous grid cells or push
 # the pager outside the compositor's viewport. Keep the original folders
@@ -10795,6 +10991,37 @@ WWW_DESKTOP
         fail G-GSD-LAUNCHER "XF86WWW did not fire gsd's grab exactly once"
     pass G-GSD-LAUNCHER "XF86WWW makes gsd-media-keys launch the default x-scheme-handler/http application"
 
+    # Bluefin and Dakota's custom shortcuts (02-bluefin-keybindings,
+    # 06-dakota-keybindings): Ctrl+Alt+T runs the terminal through
+    # gsd-media-keys' own grab on the shell.
+    gsd_custom_marker="$GSD_DIR/custom-terminal-ran"
+    gsd_custom_path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
+    gsd_custom="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$gsd_custom_path"
+    # gnome-settings-daemon before 49 has its own `terminal` launcher key
+    # on Ctrl+Alt+T, which GNOME 51 dropped; it would take the chord
+    # first. Unbind it where the host's daemon still has it.
+    gsd_old_terminal=""
+    if gsettings range org.gnome.settings-daemon.plugins.media-keys terminal >/dev/null 2>&1; then
+        gsd_old_terminal=1
+        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
+        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
+        sleep 1
+    fi
+    gsettings set "$gsd_custom" name 'Terminal'
+    gsettings set "$gsd_custom" command "touch $gsd_custom_marker"
+    gsettings set "$gsd_custom" binding '<Control><Alt>t'
+    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
+    sleep 2
+    xdotool key ctrl+alt+t
+    gsd_until 10 test -e "$gsd_custom_marker" ||
+        fail G-GSD-CUSTOM "Ctrl+Alt+T did not run the custom shortcut's command"
+    gsettings reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+    if [ -n "$gsd_old_terminal" ]; then
+        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal
+        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
+    fi
+    pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
+
     gsd_sink_held="$(real_volume @DEFAULT_AUDIO_SINK@)"
     gsd_off="$(log_mark)"
     kill "$GSD_MEDIA_KEYS_PID"
@@ -11037,6 +11264,53 @@ cstate ".active_workspace != $first_ws" "last workspace" || fail G-WM-KEYS "Supe
 xdotool key super+Home
 cstate ".active_workspace == $first_ws" "first workspace" || fail G-WM-KEYS "Super+Home did not come back"
 pass G-WM-KEYS "Alt+Space, Alt+F10 and Super+End/Home do what GNOME's window-manager keys do"
+
+# G-EXT-RESTORE: the shell put Tiling Shell's originals back once at
+# start, before grabbing, and left the key the user changed alone.
+grep -qF 'extension settings: tilingshell org.gnome.desktop.wm.keybindings maximize Restored' "$LOG" ||
+    fail G-EXT-RESTORE "maximize was not restored from Tiling Shell's backup"
+grep -qF 'extension settings: tilingshell org.gnome.desktop.wm.keybindings unmaximize Kept' "$LOG" ||
+    fail G-EXT-RESTORE "the user's unmaximize was not kept"
+[ "$(gsettings get org.gnome.desktop.wm.keybindings maximize)" = "['<Super>Up']" ] ||
+    fail G-EXT-RESTORE "maximize is $(gsettings get org.gnome.desktop.wm.keybindings maximize)"
+[ "$(gsettings get org.gnome.mutter.keybindings toggle-tiled-left)" = "['<Super>Left']" ] ||
+    fail G-EXT-RESTORE "toggle-tiled-left is $(gsettings get org.gnome.mutter.keybindings toggle-tiled-left)"
+grep -qx 'tilingshell org.gnome.desktop.wm.keybindings maximize' \
+    "$XDG_STATE_HOME/tuna-desktop/restored-extension-settings" ||
+    fail G-EXT-RESTORE "the restore was not recorded"
+before_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
+xdotool key super+Left
+cstate ".focused_rect[2] == $WIDTH / 2" "tiled left" ||
+    fail G-EXT-RESTORE "the restored Super+Left did not tile"
+xdotool key super+Left
+cstate ".focused_rect[2] == $before_w" "untiled" || fail G-EXT-RESTORE "Super+Left again did not untile"
+pass G-EXT-RESTORE "Tiling Shell's cleared maximize and toggle-tiled-left came back once; the user's unmaximize stayed"
+
+# G-WM-KEYS-PARITY: GNOME 51's other window keys, bound the way Dakota
+# binds show-desktop (Super+D) and as a user binds toggle-fullscreen.
+parity_mark="$(log_mark)"
+gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
+gsettings set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
+log_wait "$parity_mark" "tuna-shell-gtk: keybindings:" 10 ||
+    fail G-WM-KEYS-PARITY "the shell did not regrab after show-desktop and toggle-fullscreen were bound"
+sleep 1
+parity_focus="$(jq -r '.focused' "$CSTATE")"
+xdotool key super+d
+cstate ".focused == null and any(.minimized[]; . == $parity_focus)" "desktop shown" ||
+    fail G-WM-KEYS-PARITY "Super+D (show-desktop) did not hide the windows"
+grep -qF 'showing the desktop on workspace' "$LOG" || fail G-WM-KEYS-PARITY "no show-desktop in the log"
+xdotool key super+d
+cstate ".focused == $parity_focus and (any(.minimized[]; . == $parity_focus) | not)" "desktop hidden" ||
+    fail G-WM-KEYS-PARITY "Super+D again did not bring the windows back"
+fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
+cstate ".focused_rect[2] == $WIDTH and .focused_rect[3] == $HEIGHT and .focused_rect[1] == 0" "fullscreen" ||
+    fail G-WM-KEYS-PARITY "Super+F11 (toggle-fullscreen) did not fullscreen"
+fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
+cstate ".focused_rect[3] != $HEIGHT" "restored" || fail G-WM-KEYS-PARITY "Super+F11 again did not leave fullscreen"
+gsettings reset org.gnome.desktop.wm.keybindings show-desktop
+gsettings reset org.gnome.desktop.wm.keybindings toggle-fullscreen
+sleep 1
+pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound toggle-fullscreen fullscreens and restores"
 
 # The window-manager keys follow org.gnome.desktop.wm.keybindings, the
 # compositor's defaults standing aside: rebinding maximize moves it.

@@ -429,6 +429,44 @@ menu's gates alone, the same functions the full GTK proof calls
 wall clock's next minute to see the world clocks tick. The Weather card is
 fed from `TUNA_WEATHER_FIXTURE`, so the slice needs no network.
 
+`scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts DIR` maps a
+window of one-pixel stripes and over it a 15%-white translucent window
+under Blueshell's app id that asks for no blur region, then measures the
+mean step between neighbouring pixels inside and beside it
+(`scripts/lib/tuna-blur-apps-proof.sh`): G-BLUR-APPS-OFF (sharp with the
+shell blur off), G-BLUR-APPS (blurred, under 16, once
+`org.tuna.shell.blur enabled` is set, and sharp beside it),
+G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
+sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
+`brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
+`sigma` 30 blurs with radius 60).
+
+`scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
+vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
+lane's hardware: D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI and
+D-DOCK-PRESSURE (a uinput relative mouse pushes 16 px, which leaves the
+dock hidden, then past the 100 px threshold, which reveals it through the
+compositor's barrier).
+
+`scripts/tuna-gtk-shell-proof --dock-only --artifacts DIR` runs Tuna's
+built-in Dash to Dock gates (`scripts/lib/tuna-dock-proof.sh`,
+[dock-and-blur.md](dock-and-blur.md)), each step a live `gsettings` change
+with a frame saved as `dock-<step>.png`: G-DOCK-OFF (no dash outside the
+overview by default, and none once disabled again), G-DOCK-VISIBLE (the
+dock flush with the bottom edge and centred, naming the running app and
+Show Apps to screen readers), G-DOCK-INTELLIHIDE (the focused app's
+maximized window hides it, the bottom edge reveals it, leaving hides it,
+restoring the window shows it), G-DOCK-STRUT (with `dock-fixed` the
+maximized window ends at the dock's top), G-DOCK-POSITION (left, right and
+panel mode), G-DOCK-ICON-SIZE (32 and 64 px icons differ by 32 px of
+thickness), G-DOCK-CLICK (with two windows of one app, `cycle-windows`
+moves the focus between them and `minimize` minimizes both, the next click
+raising one), G-DOCK-SCROLL (`switch-workspace` over the dock),
+G-DOCK-INDICATOR (`DOTS` marks two windows) and G-DOCK-PLACES (Trash, and
+Show Apps first) and G-DOCK-ANIMATION (with animations on, a dodging
+window fades the dock out over `animation-time` 0.4 s with intermediate
+frames and back in; off, it hides at once).
+
 `scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts DIR` runs
 GNOME 51's top bar and dash checks (`scripts/lib/tuna-panel-dash-proof.sh`,
 measured by `scripts/lib/tuna-panel-dash-check.py`). G-PANEL-LAYOUT (#1199)
@@ -453,7 +491,7 @@ it; the locale must be generated, or the slice fails.
 `scripts/tuna-gtk-shell-proof --search-leak-only --artifacts DIR` runs
 G-SEARCH-LEAK (#1084): after five warm-up searches, 50 overview searches
 with results (`TUNA_SEARCH_LEAK_SEARCHES` sets the count), each typed with
-real keys and closed with Escape, must leave the shell's
+real keys, cleared with Escape and closed with a second Escape, must leave the shell's
 `memfd:gdk-wayland` mappings and the shell's and compositor's open
 descriptors exactly where they were. `scripts/lib/tuna-resource-sample.py`
 reads them from `/proc` and leaves `search-leak-{before,after}.json` in the
@@ -461,6 +499,21 @@ artifacts. The compositor side is `cargo test -p tuna-compositor --test
 buffer_release`: an uploaded `wl_shm` buffer comes back with
 `wl_buffer.release` at once, as Mutter's do, and its pool closes once the
 client destroys it and the surface moves on to another buffer.
+
+`scripts/tuna-gtk-shell-proof --search-keynav-only --artifacts DIR` runs
+G-SEARCH-KEYNAV (#1516), GNOME 51's search keyboard navigation with real
+keys: "report" lists three apps and the stub provider's document. While
+typing, the entry keeps the keys and the first result alone has the
+accessible SELECTED state and a highlight in the screenshot. Right moves
+the focus, and the one highlight, to the next tile, and Right again to the
+third; past the row's end the focus stays. Left goes back, Down reaches
+the provider's section and Up returns to the row. Typing returns to the
+entry with the first result selected again. A hovered tile leaves no
+highlight once the pointer goes. Enter on the focused third tile launches
+it and closes the overview. Escape clears the search with the overview
+still open, and a second Escape closes it. The steps and pixel samples are
+in `search-keynav-{steps,pixels}.txt`. The navigation itself is St's
+`navigate_focus`, unit-tested in `crates/shell-gtk/src/search_nav.rs`.
 
 `scripts/tuna-gtk-shell-proof --subsurface-only --artifacts DIR` runs
 G-SUBSURFACE-STACKING: `tuna-subsurface-client` (a compositor example)

@@ -1012,6 +1012,20 @@ struct UnlockWorker {
 }
 
 pub struct Runtime {
+    /// What layer surfaces last reserved on the primary output, so a
+    /// fixed dock appearing, moving or going refits maximized and tiled
+    /// windows.
+    layer_reserved: (i32, i32, i32, i32),
+    /// Where each output's GTK dash surface last was: a hidden Dash to
+    /// Dock dock unmaps, and intellihide keeps watching that rectangle
+    /// so the dock comes back once windows leave it.
+    dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
+    /// Which windows the shell asked to blur behind as a whole.
+    blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// Dash to Dock's pressure threshold the shell asked for (0: off), and
+    /// the barriers for backends without relative motion.
+    dock_pressure_threshold: u32,
+    dock_pressure: crate::dock_pressure::DockPressure,
     display: Display<State>,
     state: State,
     backend: Backend,
@@ -1962,6 +1976,11 @@ impl Runtime {
             .transpose()
             .map_err(|error| RuntimeError::Loop(format!("state snapshot publisher: {error}")))?;
         let mut runtime = Runtime {
+            layer_reserved: (0, 0, 0, 0),
+            dock_rects: Default::default(),
+            blur_policy: Default::default(),
+            dock_pressure_threshold: 0,
+            dock_pressure: Default::default(),
             display,
             state,
             backend,
@@ -2980,14 +2999,19 @@ impl Runtime {
             }
             // An open menu (an xdg popup holding the grab) takes Escape
             // first, as GNOME's menus do: it closes the menu and the
-            // overview stays.
+            // overview stays. So does a running search: the shell's
+            // search takes it and clears (searchController.js `reset`),
+            // and the next Escape closes the overview (#1516).
             if let ManagerInput::Key {
                 keycode: ESCAPE_KEYCODE,
                 pressed: true,
                 ..
             } = input
             {
-                if self.control.overview_open() && !self.state.popup_grab_active() {
+                if self.control.overview_open()
+                    && !self.state.popup_grab_active()
+                    && !self.overview_search
+                {
                     self.control.set_overview(false);
                     return;
                 }
@@ -3540,6 +3564,13 @@ impl Runtime {
                     }).unwrap_or_default(),
                     // The committed ext-background-effect blur region,
                     // surface-local, as the client sent it (null: none).
+                    // Blurred behind as a whole at the shell's request
+                    // (Blur my Shell's applications).
+                    "blur_behind": self.blur_policy.blurs(app_of(w.id).as_deref()),
+                    "blur_style": {
+                        "radius": self.state.protocols.background_effects.style().radius,
+                        "brightness": self.state.protocols.background_effects.style().brightness,
+                    },
                     "blur_region": self.manager.surface_of(w.id)
                         .and_then(|s| crate::background_effect::blur_region(&s))
                         .map(|rects| rects.iter()
@@ -6153,6 +6184,90 @@ impl Runtime {
         self.control.set_window_near_panel(near);
     }
 
+    /// Which windows reach each GTK dash surface (`DockOverlap`), for
+    /// Dash to Dock's intellihide; and when what layer surfaces reserve
+    /// on the primary output changed (a fixed dock), maximized and tiled
+    /// windows refit to the new work area.
+    fn publish_dock_overlap(&mut self) {
+        let reserved = self.state.primary_reserved();
+        if reserved != self.layer_reserved {
+            self.layer_reserved = reserved;
+            self.manager.reapply_derived_layouts(&mut self.state);
+        }
+        let placed = crate::layer::layer_layout(&self.state);
+        for (surface, output) in self.state.gtk_dashes() {
+            let Some(output) = output else { continue };
+            let Some((_, (x, y), _)) = placed.iter().find(|(s, _, _)| *s == surface) else {
+                continue;
+            };
+            let Some(size) = crate::layer::placed_size(&self.state, &surface) else {
+                continue;
+            };
+            if size.w > 0 && size.h > 0 {
+                self.dock_rects
+                    .insert(output, Rectangle::new((*x, *y).into(), size));
+            }
+        }
+        // Hidden docks' edge strips are pointer barriers (Dash to Dock's
+        // pressure reveal): relative motion on DRM pushes past them, and
+        // elsewhere reaching one is the push.
+        let mut barriers = Vec::new();
+        for (surface, output) in self.state.dock_edges() {
+            let Some(output) = output else { continue };
+            let Some((_, (x, y), _)) = placed.iter().find(|(s, _, _)| *s == surface) else {
+                continue;
+            };
+            let Some(size) = crate::layer::placed_size(&self.state, &surface) else {
+                continue;
+            };
+            let rect = Rectangle::new((*x, *y).into(), size);
+            let screen = Rectangle::new(
+                self.state.loc_for_output(Some(&output)).into(),
+                self.state.size_for_output(Some(&output)),
+            );
+            if let Some(side) = crate::dock_pressure::side_of(rect, screen) {
+                barriers.push(crate::dock_pressure::Barrier { output, rect, side });
+            }
+        }
+        let threshold = self.dock_pressure_threshold;
+        let revealed: Vec<String> = match &mut self.backend {
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => {
+                drm.set_dock_barriers(barriers, threshold);
+                drm.take_dock_pressure()
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                self.dock_pressure.set(barriers, threshold);
+                self.dock_pressure
+                    .reached(self.manager.pointer_pos())
+                    .into_iter()
+                    .collect()
+            }
+        };
+        for output in revealed {
+            eprintln!("tuna-compositor: dock pressure on {output}");
+            self.control.push_dock_pressure(output);
+        }
+        // An output that went away takes its dock with it.
+        let outputs: Vec<String> = self
+            .state
+            .output_entries()
+            .into_iter()
+            .map(|e| e.0)
+            .collect();
+        self.dock_rects.retain(|output, _| outputs.contains(output));
+        let mut docks = std::collections::BTreeMap::new();
+        for (output, dock) in &self.dock_rects {
+            let screen = Rectangle::new(
+                self.state.loc_for_output(Some(output)).into(),
+                self.state.size_for_output(Some(output)),
+            );
+            docks.insert(output.clone(), self.manager.dock_overlap(*dock, screen));
+        }
+        self.control.set_dock_overlap(docks);
+    }
+
     /// The flagged windows' attention flags (`WindowAttention`), for
     /// gnome-shell's "“%s” is ready" notification.
     fn publish_window_attention(&mut self) {
@@ -6395,6 +6510,8 @@ impl Runtime {
             self.auth.next_deadline(),
             // A pending launch's startup sequence timing out (#1193).
             self.state.startup.next_deadline(),
+            // The held OSK delete key's next deletion (#1201).
+            self.osk_delete_deadline(),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
             // An owed frame held to the display rate (#1542).
@@ -6754,6 +6871,25 @@ impl Runtime {
         }
         if let Some(click) = outcome.dwell_click {
             self.set_dwell_click_type(click);
+        }
+        if let Some((sigma, brightness)) = outcome.blur_style {
+            let style = crate::background_effect::BlurStyle::from_wire(sigma, brightness);
+            eprintln!(
+                "tuna-compositor: blur style: radius {} brightness {}",
+                style.radius, style.brightness
+            );
+            self.state.protocols.background_effects.set_style(style);
+        }
+        if let Some(threshold) = outcome.dock_pressure {
+            eprintln!("tuna-compositor: dock pressure threshold {threshold}");
+            self.dock_pressure_threshold = threshold;
+        }
+        if let Some(policy) = outcome.blur_windows {
+            eprintln!(
+                "tuna-compositor: blur behind windows: apps {:?} all {} except {:?}",
+                policy.apps, policy.all, policy.except
+            );
+            self.blur_policy = policy;
         }
         if let Some((grayscale, fade)) = outcome.wellbeing_effects {
             self.wellbeing_effects.set(
@@ -7174,6 +7310,17 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
+        self.publish_dock_overlap();
+        let blurred = self.manager.blurred_windows(&self.blur_policy);
+        self.state
+            .protocols
+            .background_effects
+            .set_blurred_windows(blurred);
+        let shell = self.state.shell_layer_surfaces();
+        self.state
+            .protocols
+            .background_effects
+            .set_shell_surfaces(shell);
         self.publish_window_attention();
         if !idle
             || arrived
@@ -9328,6 +9475,7 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
+        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -9340,11 +9488,17 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
+            let (radius, brightness) = if surface.styled {
+                (style.radius, style.brightness)
+            } else {
+                (crate::background_blur::BLUR_RADIUS, 1.0)
+            };
             let behind = crate::background_blur::Behind {
                 index,
                 rects,
-                radius: (crate::background_blur::BLUR_RADIUS * sx.max(sy)) as f32,
+                radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
+                brightness,
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -10496,6 +10650,7 @@ fn draw_slots(
                     &under,
                     blur.radius,
                     blur.alpha,
+                    blur.brightness,
                     output,
                 )?;
             }

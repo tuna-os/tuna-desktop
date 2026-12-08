@@ -26,9 +26,10 @@ and plans under `.spektacular/` are historical records, not current state
 | How the parity ledger is checked against test results | [testing.md](testing.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
-| Every keyboard shortcut | [keymap.md](keymap.md) |
+| Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
 | Every environment variable | [environment.md](environment.md) |
 | Which GSettings keys are honoured | [settings-map.md](settings-map.md), [settings-desktop-inventory.md](settings-desktop-inventory.md) |
+| A dock (Dash to Dock) or shell blur (Blur my Shell) | [dock-and-blur.md](dock-and-blur.md) |
 | Cutting or recovering a release | [release.md](release.md), [release-rollback.md](release-rollback.md) |
 | Performance budgets and the regression gate | [perf/README.md](perf/README.md#regression-gate-315), [`perf/budgets.json`](perf/budgets.json) |
 | Trust boundaries and security release gates | [security-model.md](security-model.md); report vulnerabilities per [SECURITY.md](../SECURITY.md) |
@@ -64,6 +65,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [suspend-resume-hardware.md](suspend-resume-hardware.md) — the real-hardware
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
+- [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
+  shortcut and what Tuna Desktop does with it.
 - [environment.md](environment.md) — every environment variable the code
   reads.
 - [walkthrough.md](walkthrough.md) — every feature as it looks today.
@@ -95,6 +98,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
   Shell extensions lives in Tuna (built-in, Tuna extension or elsewhere)
   and how its settings carry over.
+- [valent-parity.md](valent-parity.md) — Valent compared with GSConnect,
+  feature by feature, and what Tuna does about the gaps.
 - [ci-runners.md](ci-runners.md) — the self-hosted CI runners and fork
   isolation.
 - [ci-fast-iteration.md](ci-fast-iteration.md) — trying guest-side changes
@@ -121,6 +126,9 @@ and plans under `.spektacular/` are historical records, not current state
   element by element.
 - [settings-map.md](settings-map.md) — how GNOME 51 GSettings schemas map
   to Tuna Desktop behaviour.
+- [dock-and-blur.md](dock-and-blur.md) — the built-in Dash to Dock and
+  Blur my Shell: how to turn them on, which of the extensions' keys are
+  honoured, and how they work.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.
@@ -202,6 +210,8 @@ How one feature matches GNOME 51 and how it is proved. New notes go in
   frame cost and memory locally, and what the CI gates measure. Start here.
 - [perf/README.md](perf/README.md) — paired GNOME 51 resource samples, the
   regression gate and how budgets ratchet.
+- [hardware-qualification.md](hardware-qualification.md) — runbook and
+  recorder for physical-GPU lifecycle and paired performance runs (#1049).
 - [perf/budgets.json](perf/budgets.json) — enforced budgets
   ([ADR 0009](adr/0009-performance-regression-budgets.md)); only ratchet
   tighter.

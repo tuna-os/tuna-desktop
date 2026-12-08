@@ -22,6 +22,16 @@
 #              keyboard (gnome-shell keyboard.js `setCursorLocation`,
 #              `_animateWindow`), and back down as it hides; entries the
 #              keyboard leaves clear move nothing
+#   G-OSK-AUTOCAP an entry asking for sentence capitals (GTK's
+#              UPPERCASE_SENTENCES, text-input-v3 auto_capitalization)
+#              shows the shift level for its first letter, after ". "
+#              and at the cursor moved to its start, and lowercase
+#              elsewhere, read from its surrounding text as gnome-shell
+#              keyboard.js `_updateLevelFromHints` does (#1201)
+#   G-OSK-WORD-DELETE tapping Backspace deletes one character; holding it
+#              deletes one character after each text update and a 50 ms
+#              pause, then whole words after 50 deletions, as
+#              `KeyboardController.toggleDelete` does, and stops on release
 #   G-OSK-LOCK  locked, the session keyboard is hidden and never maps; the
 #              lock screen's keyboard types the password into the unlock
 #              prompt alone (it unlocks through PAM, pam_wrapper) and no
@@ -50,7 +60,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "tuna-osk-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -301,6 +311,9 @@ set -- $(widget_xy a); AX=$1 AY=$2
 set -- $(widget_xy b); BX=$1 BY=$2
 # shellcheck disable=SC2046
 set -- $(widget_xy "done"); DX=$1 DY=$2
+read -r CX CY <<EOF
+$(widget_xy c)
+EOF
 [ "$DY" -lt $((HEIGHT * 2 / 3)) ] ||
     fail G-OSK-SHOW "probe widgets reach y $DY, under where the keyboard opens"
 
@@ -451,6 +464,97 @@ cstate "$OSK_MAPPED" 10 || fail G-OSK-SLIDE "a click into entry b never showed t
 osk_settled G-OSK-SLIDE
 cstate '.osk_window_slide == null' 2 || fail G-OSK-SLIDE "the clear entry b slid its window"
 pass G-OSK-SLIDE "covered entry b slid the probe up ${SKH} px (y $low -> $up, entry ends at $((up + b_bottom)) above the keyboard at $SKY) and back on hide; clear entries moved nothing"
+
+# osk_shows NAME GATE: the session keyboard shows the key NAME (its level).
+osk_shows() {
+    read -r kx ky _ _ <<EOF
+$(osk_rect)
+EOF
+    key_xy "On-Screen Keyboard" "$kx" "$ky" "$1" "$2" >/dev/null
+}
+
+# ---- G-OSK-AUTOCAP (#1201): entry c asks for sentence capitals.
+press "$CX" "$CY" G-OSK-AUTOCAP
+cstate '.text_input != null and ((.text_input.hints / 4 | floor) % 2 == 1)' 5 ||
+    fail G-OSK-AUTOCAP "entry c's text input does not ask for auto_capitalization"
+[ "$(focus_of)" = c ] || fail G-OSK-AUTOCAP "the probe's focus is $(focus_of), not entry c"
+cstate "$OSK_MAPPED" 10 || fail G-OSK-AUTOCAP "the keyboard is not up over entry c"
+osk_settled G-OSK-AUTOCAP
+# The empty field starts a sentence: the shift level shows by itself,
+# and the key after the capital is lowercase again. Each tap finds its key
+# by name, so a key of the other level is never tapped.
+session_tap H G-OSK-AUTOCAP
+expect_text c "H" G-OSK-AUTOCAP
+session_tap i G-OSK-AUTOCAP
+expect_text c "Hi" G-OSK-AUTOCAP
+session_tap . G-OSK-AUTOCAP
+expect_text c "Hi." G-OSK-AUTOCAP
+session_tap Space G-OSK-AUTOCAP
+expect_text c "Hi. " G-OSK-AUTOCAP
+session_tap T G-OSK-AUTOCAP
+expect_text c "Hi. T" G-OSK-AUTOCAP
+session_tap o G-OSK-AUTOCAP
+expect_text c "Hi. To" G-OSK-AUTOCAP
+# Cursor moves and text typed elsewhere count at once: the start of the
+# field is a sentence start, its end after "To" is not, and a full stop
+# typed on the physical keyboard starts the next sentence.
+xdotool key --clearmodifiers Home
+osk_shows A G-OSK-AUTOCAP
+xdotool key --clearmodifiers End
+osk_shows a G-OSK-AUTOCAP
+xdotool key --clearmodifiers period
+expect_text c "Hi. To." G-OSK-AUTOCAP
+osk_shows A G-OSK-AUTOCAP
+pass G-OSK-AUTOCAP "entry c (auto_capitalization) typed 'Hi. To' with the shift level shown at its start and after '. ' only; Home showed it, End hid it, a physical '.' showed it; entry a (no hint) typed 'tuna' in lowercase"
+
+# ---- G-OSK-WORD-DELETE (#1201): Backspace in entry c.
+LONG="alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"
+xdotool key --clearmodifiers ctrl+a BackSpace
+expect_text c "" G-OSK-WORD-DELETE
+xdotool type --delay 20 "$LONG"
+expect_text c "$LONG" G-OSK-WORD-DELETE
+osk_settled G-OSK-WORD-DELETE
+# Hold first, then tap: GTK starts no long press on a button pressed
+# again soon after a click on it.
+read -r kx ky _ _ <<EOF
+$(osk_rect)
+EOF
+read -r bx by <<EOF
+$(key_xy "On-Screen Keyboard" "$kx" "$ky" Backspace G-OSK-WORD-DELETE)
+EOF
+delete_start="$(now)"
+xdotool mousemove --window "$WID" "$bx" "$by" mousedown 1
+# Hold until 50 single characters and four words have gone (or 15 s).
+for _ in $(seq 1 150); do
+    deleted="$(jq -s --argjson t "$delete_start" '[.[] | select(.t >= $t and .text)] | length' "$PROBE_LOG")"
+    [ "$deleted" -ge 54 ] && break
+    sleep 0.1
+done
+delete_end="$(now)"
+xdotool mouseup 1
+sleep 1.5
+"$PY" "$LIB" word-delete "$PROBE_LOG" c "$delete_start" "$delete_end" >"$ARTIFACTS/word-delete.txt" ||
+    fail G-OSK-WORD-DELETE "$(cat "$ARTIFACTS/word-delete.txt")"
+# A tap deletes one character.
+left="$(text_of c)"
+session_tap Backspace G-OSK-WORD-DELETE
+expect_text c "${left%?}" G-OSK-WORD-DELETE
+sleep 0.5
+[ "$(text_of c)" = "${left%?}" ] || fail G-OSK-WORD-DELETE "one tap deleted more than one character: '$(text_of c)'"
+[ "$(text_of a)" = tuna ] || fail G-OSK-WORD-DELETE "entry a changed to '$(text_of a)'"
+[ "$(text_of b)" = TuNAs ] || fail G-OSK-WORD-DELETE "entry b changed to '$(text_of b)'"
+pass G-OSK-WORD-DELETE "a tap deleted one character; held: $(cat "$ARTIFACTS/word-delete.txt"); stopped on release"
+# Entry c sits under the keyboard, so its window slid up (G-OSK-SLIDE).
+# The Done button hides the keyboard and brings the window back; entry b
+# then opens it again for the IBus gates, with nothing slid.
+slid_y="$(wrect | cut -d' ' -f2)"
+press "$DX" $((DY - WY + slid_y)) G-OSK-WORD-DELETE
+cstate "$OSK_GONE and .osk_window_slide == null and (.windows | any(.app_id == \"tuna-osk-probe\" and .rect[1] == $WY))" 10 ||
+    fail G-OSK-WORD-DELETE "the probe is at $(wrect), not back at y $WY after the keyboard hid"
+press "$BX" "$BY" G-OSK-WORD-DELETE
+cstate "$OSK_MAPPED" 10 || fail G-OSK-WORD-DELETE "a click into entry b never showed the keyboard again"
+osk_settled G-OSK-WORD-DELETE
+[ "$(focus_of)" = b ] || fail G-OSK-WORD-DELETE "the probe's focus is $(focus_of), not entry b"
 
 # ---- G-OSK-IBUS: distro libpinyin, never the fixture engine.
 # The current IBus context's engine, rather than an XKB grab or the shell's

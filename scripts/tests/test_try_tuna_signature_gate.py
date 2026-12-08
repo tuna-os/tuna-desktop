@@ -49,7 +49,7 @@ exit 0
 
 COSIGN_STUB = """\
 echo "cosign $@" >> "$STUB_LOG/cosign.log"
-if [ "$1" = "version" ]; then echo "GitVersion:    ${COSIGN_STUB_VERSION:-v3.1.4}"; exit 0; fi
+if [ "$1" = "version" ]; then echo "GitVersion:    ${COSIGN_STUB_VERSION:-v3.1.6}"; exit 0; fi
 ref="$2"
 case "$ref" in
   *@*) kind=digest ;;

@@ -62,6 +62,42 @@ pub trait OverviewActions {
     fn window_title(&self, id: u64) -> String;
     /// Ask a window to close (the app menu's Quit closes each).
     fn close_window(&self, id: u64);
+    /// The focused window (Dash to Dock's click actions).
+    fn focused_window(&self) -> Option<u64> {
+        None
+    }
+    /// Window ids, most recently used first.
+    fn mru(&self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// Minimize a window (Dash to Dock's minimize actions).
+    fn minimize_window(&self, _id: u64) {}
+    /// Switch `step` workspaces down (positive) or up.
+    fn switch_workspace(&self, _step: i32) {}
+    /// The compositor's outputs as `(connector, primary)`.
+    fn outputs(&self) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+}
+
+/// What a dock on another output shows of the dash: its apps, places and
+/// Show Apps (Dash to Dock's `multi-monitor` docks; no pinning by drag).
+#[derive(Clone)]
+struct MirrorItem {
+    key: String,
+    name: String,
+    icon: Option<String>,
+    entry: Option<AppEntry>,
+    windows: Vec<u64>,
+    uri: Option<String>,
+}
+
+/// A dock on another output than the dash's.
+struct Mirror {
+    connector: String,
+    window: gtk::ApplicationWindow,
+    row: gtk::Box,
+    dock: Rc<crate::dock::Dock>,
 }
 
 /// What activating an app does: gnome-shell 51's `AppIcon.activate`
@@ -286,6 +322,8 @@ struct DashWant {
     icon: Option<String>,
     entry: Option<AppEntry>,
     windows: Vec<u64>,
+    /// A place (Dash to Dock's trash or a mount) the item opens.
+    uri: Option<String>,
 }
 
 /// The dash's drag and drop, traced for the proof (`TUNA_DASH_TRACE`).
@@ -316,6 +354,11 @@ struct DashDnd {
     /// Runs once the drag has ended (rebuilds that would pull the
     /// dragged tile from under it).
     after_drag: RefCell<Vec<Box<dyn FnOnce()>>>,
+    /// The dash runs down a side of the screen (a left or right dock):
+    /// drops place along its height.
+    vertical: Cell<bool>,
+    /// Show Apps leads the dash (Dash to Dock's `show-apps-at-top`).
+    apps_first: Cell<bool>,
 }
 
 /// What a drag over the dash would do.
@@ -347,6 +390,8 @@ impl DashDnd {
             animating: Rc::default(),
             show_apps: RefCell::new(None),
             after_drag: RefCell::new(Vec::new()),
+            vertical: Cell::new(false),
+            apps_first: Cell::new(false),
         })
     }
 
@@ -415,20 +460,37 @@ impl DashDnd {
         }
         let favorites = self.favorites.ids();
         let items = self.shown_items();
-        // The box's width without Show Apps, the placeholder and the
-        // separator, which are not items.
-        let mut width = f64::from(self.row.width());
+        // The box's length without Show Apps, the placeholder and the
+        // separator, which are not items: its width, or its height down
+        // a side dock.
+        let vertical = self.vertical.get();
+        let length = |widget: &gtk::Widget| {
+            f64::from(if vertical {
+                widget.height()
+            } else {
+                widget.width()
+            })
+        };
+        let mut width = length(self.row.upcast_ref());
         if let Some((item, _)) = &show_apps {
-            width -= f64::from(item.width());
+            width -= length(item.upcast_ref());
         }
         if let Some((item, _)) = self.placeholder.borrow().as_ref() {
-            width -= f64::from(item.width());
+            width -= length(item.upcast_ref());
         }
         if self.separator.parent().is_some() {
-            width -= f64::from(self.separator.width());
+            width -= length(self.separator.upcast_ref());
         }
+        // Items start after Show Apps when it leads.
+        let lead = if self.apps_first.get() {
+            show_apps
+                .as_ref()
+                .map_or(0.0, |(item, _)| length(item.upcast_ref()))
+        } else {
+            0.0
+        };
         let slot = crate::app_favorites::placeholder_slot(
-            x,
+            if vertical { y } else { x } - lead,
             width,
             items.len(),
             favorites.len(),
@@ -470,7 +532,11 @@ impl DashDnd {
         }
         let space = gtk::Box::new(gtk::Orientation::Vertical, 0);
         space.add_css_class("dash-placeholder");
-        space.set_size_request(64, 32);
+        if self.vertical.get() {
+            space.set_size_request(32, 64);
+        } else {
+            space.set_size_request(64, 32);
+        }
         let item = crate::dash_motion::DashItem::new("placeholder", &space, "");
         let before = self
             .shown_items()
@@ -640,6 +706,127 @@ fn dash_drag_source(button: &gtk::Button, image: &gtk::Image, app_id: String, dn
     button.add_controller(source);
 }
 
+/// The windows a dash item stands for, most recently used first: its
+/// app's, or the one window of a window-backed item.
+fn item_windows(
+    actions: &dyn OverviewActions,
+    entry: Option<&Rc<RefCell<AppEntry>>>,
+    window: Option<u64>,
+) -> Vec<u64> {
+    let mut windows: Vec<u64> = match entry {
+        Some(entry) => {
+            let app_id = entry.borrow().app_id.clone();
+            let app_id = app_id
+                .strip_suffix(".desktop")
+                .unwrap_or(&app_id)
+                .to_owned();
+            actions
+                .running()
+                .into_iter()
+                .filter(|(_, app)| !app_id.is_empty() && app.as_deref() == Some(app_id.as_str()))
+                .map(|(id, _)| id)
+                .collect()
+        }
+        None => window.into_iter().collect(),
+    };
+    let mru = actions.mru();
+    windows.sort_by_key(|id| mru.iter().position(|m| m == id).unwrap_or(usize::MAX));
+    windows
+}
+
+/// Dash to Dock's click and scroll actions on a dock item: in capture,
+/// before GNOME's activation, which runs whenever the action plans it
+/// ([`crate::dock::Plan::Default`]) or the dock is off.
+fn dock_actions(
+    button: &gtk::Button,
+    dock: &Rc<crate::dock::Dock>,
+    actions: &Rc<dyn OverviewActions>,
+    entry: Option<Rc<RefCell<AppEntry>>>,
+    window: Option<u64>,
+) {
+    use crate::dock::Plan;
+    let click = gtk::GestureClick::new();
+    click.set_button(0);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let (dock, actions, entry) = (dock.clone(), actions.clone(), entry.clone());
+        let tile = button.downgrade();
+        click.connect_released(move |gesture, _, x, y| {
+            let prefs = dock.prefs();
+            if !prefs.enabled {
+                return;
+            }
+            let Some(tile) = tile.upgrade() else { return };
+            if !tile.contains(x, y) {
+                return;
+            }
+            let shift = gesture
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::SHIFT_MASK);
+            let action = match (gesture.current_button(), shift) {
+                (gtk::gdk::BUTTON_PRIMARY, false) => prefs.click_action,
+                (gtk::gdk::BUTTON_PRIMARY, true) => prefs.shift_click_action,
+                (gtk::gdk::BUTTON_MIDDLE, false) => prefs.middle_click_action,
+                (gtk::gdk::BUTTON_MIDDLE, true) => prefs.shift_middle_click_action,
+                _ => return,
+            };
+            let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+            let plan =
+                crate::dock::plan_click(action, &windows, dock.focused(actions.focused_window()));
+            crate::dock::trace(format_args!(
+                "click {action:?} windows={windows:?} -> {plan:?}"
+            ));
+            match plan {
+                Plan::Default => return,
+                Plan::Launch => {
+                    let Some(entry) = entry.as_ref().map(|entry| entry.borrow().clone()) else {
+                        return;
+                    };
+                    actions.launch_started(&entry.app_id);
+                    if let Err(e) = tuna_shell_host::apps::launch(&entry) {
+                        eprintln!("tuna-shell-gtk: launch {}: {e}", entry.app_id);
+                    }
+                    actions.close_overview();
+                }
+                Plan::Activate(id) => {
+                    dock.note_minimized(&windows, false);
+                    actions.activate_window(id);
+                    actions.close_overview();
+                }
+                Plan::Minimize(ids) => {
+                    dock.note_minimized(&ids, true);
+                    ids.into_iter().for_each(|id| actions.minimize_window(id));
+                }
+                Plan::Close(ids) => ids.into_iter().for_each(|id| actions.close_window(id)),
+                Plan::Overview => actions.open_overview(),
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        });
+    }
+    button.add_controller(click);
+    let scroll = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    let (dock, actions) = (dock.clone(), actions.clone());
+    scroll.connect_scroll(move |_, _, dy| {
+        let prefs = dock.prefs();
+        if !prefs.enabled || prefs.scroll_action != crate::dock::ScrollAction::CycleWindows {
+            return glib::Propagation::Proceed;
+        }
+        let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+        let focused = dock.focused(actions.focused_window());
+        match crate::dock::plan_scroll(prefs.scroll_action, &windows, focused, dy) {
+            crate::dock::ScrollPlan::Activate(id) => {
+                dock.note_minimized(&windows, false);
+                actions.activate_window(id);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    button.add_controller(scroll);
+}
+
 fn app_button(entry: &AppEntry, icon_size: i32, with_label: bool) -> gtk::Button {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
     column.append(&app_icon(entry, icon_size));
@@ -716,6 +903,8 @@ pub struct OverviewUi {
     public_diagnostic: RefCell<Option<crate::public_search_diagnostic::Capture>>,
     /// First provider hit, for Enter when no app matches.
     first_remote_hit: Rc<RefCell<Option<(providers::Remote, String)>>>,
+    /// GNOME's default result and the keys' way through the results.
+    selection: Rc<crate::search_nav::Selection>,
     dash: gtk::ApplicationWindow,
     dash_row: gtk::Box,
     /// Holds the dash's width to its tiles' (`fit_dash`).
@@ -730,6 +919,10 @@ pub struct OverviewUi {
     show_apps: Option<(gtk::ToggleButton, gtk::glib::SignalHandlerId)>,
     /// The items' hover labels.
     dash_labels: Rc<crate::dash_motion::Labels>,
+    /// Dash to Dock: the dash kept on screen outside the overview.
+    dock: Rc<crate::dock::Dock>,
+    /// Show Apps' icon, sized with the dock's icons.
+    show_apps_image: Option<gtk::Image>,
     /// The dash's dim while a window preview is dragged (wire 0.67).
     dash_drag_fade: Rc<crate::dash_motion::DragFade>,
     dash_icons: Vec<(Vec<u64>, gtk::Image)>,
@@ -752,6 +945,11 @@ pub struct OverviewUi {
     want_apps: std::cell::Cell<bool>,
     /// GNOME's app folder dialog.
     folder_dialog: Rc<crate::folder_dialog::FolderDialog>,
+    /// Docks on the other outputs (`multi-monitor`), by connector.
+    mirrors: RefCell<Vec<Mirror>>,
+    /// The outputs the docks were last placed for.
+    dock_outputs: RefCell<Vec<(String, bool)>>,
+    app: gtk::Application,
     /// Whether the grid is shown (it may still be fading out).
     apps_shown: Cell<bool>,
     /// The grid's fade in and out (animateSwitch).
@@ -956,6 +1154,7 @@ impl OverviewUi {
         dash_scroll.set_propagate_natural_width(true);
         dash_scroll.set_child(Some(&dash_row));
         dash.set_child(Some(&dash_scroll));
+        let dock = crate::dock::Dock::new(&dash);
 
         // App grid: between search and dash, over the previews.
         let grid = layer_window(
@@ -990,6 +1189,10 @@ impl OverviewUi {
         );
         dash_dnd.accept_drops_on_row();
         let menus = AppMenus::new(actions.clone(), favorites.clone(), switcheroo);
+        let selection = Rc::new(crate::search_nav::Selection::new(
+            vec![results.clone().upcast(), provider_box.clone().upcast()],
+            search.clone().upcast(),
+        ));
         let ui = Rc::new(RefCell::new(Self {
             search,
             entry,
@@ -1000,6 +1203,7 @@ impl OverviewUi {
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
             first_remote_hit: Rc::new(RefCell::new(None)),
+            selection,
             dash,
             dash_row,
             dash_scroll,
@@ -1008,6 +1212,8 @@ impl OverviewUi {
             dash_separator,
             show_apps: None,
             dash_labels: Rc::default(),
+            dock,
+            show_apps_image: None,
             dash_drag_fade: Rc::default(),
             dash_icons: Vec::new(),
             dash_layout: None,
@@ -1024,6 +1230,9 @@ impl OverviewUi {
             dash_dnd,
             open: false,
             want_apps: std::cell::Cell::new(false),
+            mirrors: RefCell::new(Vec::new()),
+            dock_outputs: RefCell::new(Vec::new()),
+            app: app.clone(),
             folder_dialog: crate::folder_dialog::FolderDialog::new(
                 app,
                 Rc::new(crate::folders::rename),
@@ -1112,6 +1321,51 @@ impl OverviewUi {
             });
         }
         Self::wire(&ui);
+        // Dash to Dock: a key change lays the dash out again.
+        {
+            let weak = Rc::downgrade(&ui);
+            ui.borrow().dock.on_prefs(Rc::new(move || {
+                let weak = weak.clone();
+                // After the change's own signal returns: the relayout
+                // rebuilds widgets the signal's caller may hold.
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        Self::relayout_dock(&ui);
+                    }
+                });
+            }));
+        }
+        // Its places (trash, mounts) and workspace scrolling.
+        {
+            let weak = Rc::downgrade(&ui);
+            ui.borrow().dock.on_places(Rc::new(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let shown = ui.borrow().open || ui.borrow().dock.active();
+                if shown {
+                    Self::rebuild_dash(&ui, true);
+                }
+            }));
+            let actions = ui.borrow().actions.clone();
+            ui.borrow()
+                .dock
+                .on_workspace_scroll(Rc::new(move |step| actions.switch_workspace(step)));
+        }
+        // GDK learns of an output after the compositor reports it: place
+        // the docks again once it does.
+        if let Some(display) = gtk::gdk::Display::default() {
+            let weak = Rc::downgrade(&ui);
+            display.monitors().connect_items_changed(move |_, _, _, _| {
+                let weak = weak.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let docked = ui.borrow().dock.active();
+                    if docked {
+                        Self::rebuild_dash(&ui, false);
+                    }
+                });
+            });
+        }
+        Self::relayout_dock(&ui);
         ui
     }
 
@@ -1126,6 +1380,12 @@ impl OverviewUi {
         {
             let ui = ui.clone();
             me.entry.connect_activate(move |entry| {
+                // `activateDefault`: the default result, as a click.
+                let default = ui.borrow().selection.default_result();
+                if let Some(button) = default.and_downcast::<gtk::Button>() {
+                    button.emit_clicked();
+                    return;
+                }
                 let first = {
                     let me = ui.borrow();
                     let apps = me.apps.get();
@@ -1148,11 +1408,21 @@ impl OverviewUi {
                 }
             });
         }
+        // `highlightDefault`: the default result is selected while the
+        // entry holds the keys (searchController.js key-focus-in/out).
+        {
+            let focus = gtk::EventControllerFocus::new();
+            let selection = me.selection.clone();
+            focus.connect_enter(move |_| selection.highlight(true));
+            let selection = me.selection.clone();
+            focus.connect_leave(move |_| selection.highlight(false));
+            me.entry.add_controller(focus);
+        }
         // GNOME's focus chain out of the search entry (searchController.js,
         // overviewControls.js `vfunc_navigate_focus`): with no search
         // running, Tab or Down moves into the window picker's previews or
         // the app grid, Shift+Tab to their last item. A running search
-        // keeps GTK's own Tab through its results.
+        // moves the keys through its results (`search_keys`).
         {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1162,9 +1432,10 @@ impl OverviewUi {
                 let Some(ui) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                if ui.borrow().search_active.get()
-                    || state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK)
-                {
+                if ui.borrow().search_active.get() {
+                    return ui.borrow().search_keys(key, state);
+                }
+                if state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK) {
                     return glib::Propagation::Proceed;
                 }
                 let backward = match key {
@@ -1459,6 +1730,71 @@ impl OverviewUi {
         }
     }
 
+    /// A key while a search runs, as GNOME 51 takes it. From the entry
+    /// (searchController.js `_onKeyPress`): Tab, Shift+Tab, Down, and the
+    /// next arrow with the cursor at the end of the text move the focus
+    /// into the results (search.js `navigateFocus`), Escape clears the
+    /// search (`reset`); the entry keeps every other key. On a result
+    /// (St's focus manager on the results, the entry's input interceptor
+    /// and the stage's Escape): the arrows move the focus without
+    /// wrapping, Tab and Shift+Tab past either end go back to the entry
+    /// (the focus trap), typing goes to the entry, Escape clears.
+    fn search_keys(&self, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> glib::Propagation {
+        use crate::search_nav::{entry_passes, key_direction};
+        use gtk::gdk::{Key, ModifierType as M};
+        if state.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        if key == Key::Escape {
+            self.entry.set_text("");
+            self.entry.grab_focus();
+            return glib::Propagation::Stop;
+        }
+        let direction = key_direction(key);
+        let Some(focused) = self.selection.focused_result() else {
+            // The entry (or nothing) has the keys.
+            let rtl = self.entry.direction() == gtk::TextDirection::Rtl;
+            let at_end = self.entry.position() == self.entry.text().chars().count() as i32;
+            if let Some(direction) = direction.filter(|d| entry_passes(*d, at_end, rtl)) {
+                self.selection.navigate(None, direction, false);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        };
+        if let Some(direction) = direction {
+            let tab = matches!(
+                direction,
+                crate::search_nav::Direction::TabForward
+                    | crate::search_nav::Direction::TabBackward
+            );
+            if self
+                .selection
+                .navigate(Some(&focused), direction, false)
+                .is_none()
+                && tab
+            {
+                self.entry.grab_focus();
+                self.entry.set_position(-1);
+            }
+            return glib::Propagation::Stop;
+        }
+        let typed = typed_text(key, state);
+        if typed.is_some() || key == Key::BackSpace {
+            self.entry.grab_focus();
+            let mut text = self.entry.text().to_string();
+            match typed {
+                Some(c) => text.push(c),
+                None => {
+                    text.pop();
+                }
+            }
+            self.entry.set_text(&text);
+            self.entry.set_position(-1);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    }
+
     fn show_results(&self, query: &str) {
         let active = !query.trim().is_empty();
         if self.search_active.replace(active) != active {
@@ -1469,14 +1805,12 @@ impl OverviewUi {
         }
         let apps = self.apps.get();
         let hits = crate::logic::rank_apps(apps.apps(), query, MAX_RESULTS, fuzzy_app_search());
-        for (i, hit) in hits.iter().enumerate() {
+        for hit in &hits {
             let button = app_button(hit, 96, true);
-            // GNOME's 145px result tile; the first is Enter's target.
+            // GNOME's 145px result tile; the first is the default
+            // (`search_nav::Selection`), Enter's target.
             fit_tile_label(&button);
             button.set_size_request(145, 145);
-            if i == 0 {
-                button.add_css_class("selected");
-            }
             // Enter finds its tile by the app it shows.
             button.set_widget_name(&hit.app_id);
             connect_app_activation(&button, self.actions.clone(), (*hit).clone(), || {});
@@ -1499,6 +1833,7 @@ impl OverviewUi {
             );
         }
         self.search_providers(query);
+        self.selection.refresh();
     }
 
     /// Ask every provider, in order; each fills its own section when it
@@ -1529,6 +1864,7 @@ impl OverviewUi {
             let app = providers::provider_app(&self.apps.get(), &remote.info.desktop_id).cloned();
             let actions = self.actions.clone();
             let first = self.first_remote_hit.clone();
+            let selection = self.selection.clone();
             remote.search(terms.clone(), &cancel, move |metas| {
                 if metas.is_empty() {
                     return;
@@ -1536,6 +1872,7 @@ impl OverviewUi {
                 fill_section(&section2, &remote2, app.as_ref(), &metas, &terms2, actions);
                 section2.set_visible(true);
                 box2.set_visible(true);
+                selection.refresh();
                 let mut first = first.borrow_mut();
                 if first.is_none() {
                     *first = Some((remote2.clone(), metas[0].id.clone()));
@@ -1583,8 +1920,15 @@ impl OverviewUi {
             // one while the compositor's configure is in flight, so also
             // require the width `fit_dash` asked for.
             let size = (dash.width(), dash.height());
-            let wanted = me.dash_scroll.min_content_width();
-            let settled = last_size.replace(size) == size && size.0 == wanted;
+            let prefs = me.dock.prefs();
+            let vertical = prefs.enabled && prefs.position.vertical();
+            let wanted = if vertical {
+                me.dash_scroll.min_content_height()
+            } else {
+                me.dash_scroll.min_content_width()
+            };
+            let along = if vertical { size.1 } else { size.0 };
+            let settled = last_size.replace(size) == size && (wanted < 0 || along == wanted);
             if !settled && attempt < 30 {
                 return gtk::glib::ControlFlow::Continue;
             }
@@ -1607,12 +1951,20 @@ impl OverviewUi {
                 if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
                     continue;
                 }
-                for id in ids {
-                    let (x, y) = dash_icon_origin(
-                        (monitor.x(), monitor.y(), monitor.width(), monitor.height()),
-                        (dash.width(), dash.height()),
-                        (bounds.x(), bounds.y()),
+                let screen = (monitor.x(), monitor.y(), monitor.width(), monitor.height());
+                let surface = (dash.width(), dash.height());
+                let (x, y) = if prefs.enabled {
+                    let (x, y) = crate::dock::surface_origin(
+                        screen,
+                        surface,
+                        prefs.position,
+                        prefs.extend_height,
                     );
+                    (x + bounds.x().round() as i32, y + bounds.y().round() as i32)
+                } else {
+                    dash_icon_origin(screen, surface, (bounds.x(), bounds.y()))
+                };
+                for id in ids {
                     geometries.push(tuna_shell_control::WindowIconGeometry {
                         window: *id,
                         x,
@@ -1655,8 +2007,15 @@ impl OverviewUi {
                 .map(|(id, _)| *id)
                 .collect()
         };
+        // Dash to Dock's show-favorites and show-running.
+        let dock = me.dock.prefs();
+        let favorite_ids = if dock.enabled && !dock.show_favorites {
+            Vec::new()
+        } else {
+            me.favorites.ids()
+        };
         let mut shown: Vec<AppEntry> = Vec::new();
-        for id in &me.favorites.ids() {
+        for id in &favorite_ids {
             if let Some(entry) = providers::provider_app(&apps, id) {
                 if !shown.iter().any(|e| e.app_id == entry.app_id) {
                     shown.push(entry.clone());
@@ -1668,7 +2027,12 @@ impl OverviewUi {
         // apps, as GNOME's WindowTracker makes them: one per window,
         // with the window icon.
         let mut orphans: Vec<(u64, String)> = Vec::new();
-        for (window, app) in &running {
+        let others = if dock.enabled && !dock.show_running {
+            &[][..]
+        } else {
+            &running[..]
+        };
+        for (window, app) in others {
             match app
                 .as_deref()
                 .and_then(|app| providers::provider_app(&apps, app))
@@ -1692,6 +2056,7 @@ impl OverviewUi {
                 icon: entry.icon.clone(),
                 windows: windows_of(&entry),
                 entry: Some(entry),
+                uri: None,
             })
             .chain(orphans.into_iter().map(|(window, name)| {
                 DashWant {
@@ -1703,11 +2068,83 @@ impl OverviewUi {
                     name,
                     entry: None,
                     windows: vec![window],
+                    uri: None,
                 }
             }))
+            // Dash to Dock's trash and mounted volumes, after the apps.
+            .chain(
+                if dock.enabled {
+                    crate::dock::places(dock)
+                } else {
+                    Vec::new()
+                }
+                .into_iter()
+                .map(|place| DashWant {
+                    key: place.key,
+                    name: place.name,
+                    icon: place.icon,
+                    entry: None,
+                    windows: Vec::new(),
+                    uri: Some(place.uri),
+                }),
+            )
             .collect();
         drop(apps);
+        let mirror_items: Vec<MirrorItem> = wants
+            .iter()
+            .map(|want| MirrorItem {
+                key: want.key.clone(),
+                name: want.name.clone(),
+                icon: want.icon.clone(),
+                entry: want.entry.clone(),
+                windows: want.windows.clone(),
+                uri: want.uri.clone(),
+            })
+            .collect();
         let show_apps = Self::show_apps_item(ui, &mut me);
+        // Dash to Dock's icon size: its largest, or smaller until the
+        // dock fits its edge; GNOME's 64 px in the overview's own dash.
+        let separated = favorites > 0 && favorites < wants.len();
+        let show_apps_shown = !dock.enabled || dock.show_show_apps_button;
+        show_apps.set_visible(show_apps_shown);
+        let icon = if dock.enabled {
+            let monitor = gtk::gdk::Display::default()
+                .and_then(|d| d.monitors().item(0))
+                .and_downcast::<gtk::gdk::Monitor>()
+                .map_or((1280, 800), |m| {
+                    (m.geometry().width(), m.geometry().height())
+                });
+            let length = if dock.position.vertical() {
+                monitor.1 - tuna_shell_control::PANEL_HEIGHT as i32
+            } else {
+                monitor.0
+            };
+            crate::dock::icon_size(
+                dock,
+                wants.len() + usize::from(show_apps_shown),
+                if separated { 9 } else { 0 },
+                crate::dock::max_length(dock, length),
+            )
+        } else {
+            64
+        };
+        if let Some(image) = me.show_apps_image.as_ref() {
+            image.set_pixel_size(icon);
+        }
+        let vertical = dock.enabled && dock.position.vertical();
+        if vertical {
+            me.dash_separator.set_size_request(icon, -1);
+        } else {
+            me.dash_separator
+                .set_size_request(-1, if dock.enabled { icon } else { -1 });
+        }
+        // Running dots on the screen-edge side of a dock's icons.
+        let (dot_h, dot_v) = match (dock.enabled, dock.position) {
+            (true, crate::dock::Position::Left) => (gtk::Align::Start, gtk::Align::Center),
+            (true, crate::dock::Position::Right) => (gtk::Align::End, gtk::Align::Center),
+            (true, crate::dock::Position::Top) => (gtk::Align::Center, gtk::Align::Start),
+            _ => (gtk::Align::Center, gtk::Align::End),
+        };
         let items = me.dash_items.clone();
         let mut slots = items.borrow_mut();
         // An item leaving stays where it stands, after the item before it.
@@ -1746,7 +2183,6 @@ impl OverviewUi {
         };
         let mut order: Vec<gtk::Widget> = Vec::new();
         let mut icons = Vec::new();
-        let separated = favorites > 0 && favorites < wants.len();
         take_leaving(None, &mut leaving, &mut slots, &mut order);
         for (index, want) in wants.into_iter().enumerate() {
             let mut slot = match kept.remove(&want.key) {
@@ -1769,7 +2205,23 @@ impl OverviewUi {
                 .update_property(&[gtk::accessible::Property::Label(&want.name)]);
             slot.item.set_label_text(&want.name);
             set_app_icon(&slot.image, want.icon.as_deref());
+            slot.image.set_pixel_size(icon);
+            if (slot.dot.halign(), slot.dot.valign()) != (dot_h, dot_v) {
+                slot.dot.set_halign(dot_h);
+                slot.dot.set_valign(dot_v);
+                // GTK 4.14's overlay keeps an overlay child where it was
+                // allocated until the overlay itself reallocates.
+                if let Some(overlay) = slot.dot.parent() {
+                    overlay.queue_allocate();
+                }
+            }
             let running = !want.windows.is_empty();
+            crate::dock::mark_running(
+                &slot.dot,
+                &want.key,
+                dock.enabled.then_some((dock.indicator, dock.position)),
+                want.windows.len(),
+            );
             slot.dot.set_visible(running);
             if running {
                 slot.button.add_css_class("running");
@@ -1793,7 +2245,14 @@ impl OverviewUi {
             order.push(slot.item.clone().upcast());
             slots.push(slot);
         }
-        order.push(show_apps.upcast());
+        if dock.enabled && dock.show_apps_at_top {
+            order.insert(0, show_apps.upcast());
+        } else {
+            order.push(show_apps.upcast());
+        }
+        me.dash_dnd
+            .apps_first
+            .set(dock.enabled && dock.show_apps_at_top);
         let row = me.dash_row.clone();
         let mut previous: Option<gtk::Widget> = None;
         for widget in &order {
@@ -1810,6 +2269,7 @@ impl OverviewUi {
         me.dash_icons = icons;
         drop(slots);
         me.fit_dash();
+        me.sync_mirrors(&mirror_items, icon, show_apps_shown);
         drop(me);
         // Ease once nothing is borrowed: an unanimated ease lands at once.
         let weak = Rc::downgrade(ui);
@@ -1845,6 +2305,23 @@ impl OverviewUi {
         let (button, image, dot) = dash_tile(&want.name, want.icon.as_deref());
         let item = crate::dash_motion::DashItem::new(&want.key, &button, &want.name);
         me.dash_labels.hook(&item, &button);
+        // A place opens in its handler (the file manager); it has no app
+        // menu and is never pinned.
+        if let Some(uri) = want.uri.clone() {
+            let actions = me.actions.clone();
+            button.connect_clicked(move |_| {
+                crate::dock::open_place(&uri);
+                actions.close_overview();
+            });
+            return DashSlot {
+                item,
+                button,
+                image,
+                dot,
+                entry: None,
+                windows: Vec::new(),
+            };
+        }
         let entry = want.entry.clone().map(|entry| Rc::new(RefCell::new(entry)));
         match (&entry, want.windows.first()) {
             // DashIcon inherits AppIcon.activate (dash.js:22).
@@ -1885,6 +2362,7 @@ impl OverviewUi {
         if let Some(entry) = &entry {
             dash_drag_source(&button, &image, entry.borrow().app_id.clone(), &me.dash_dnd);
         }
+        dock_actions(&button, &me.dock, &me.actions, entry.clone(), window);
         DashSlot {
             item,
             button,
@@ -1914,6 +2392,7 @@ impl OverviewUi {
                 let image = gtk::Image::from_icon_name("view-app-grid-symbolic");
                 image.set_pixel_size(64);
                 icon.append(&image);
+                me.show_apps_image = Some(image);
                 icon
             })
             .build();
@@ -1923,6 +2402,19 @@ impl OverviewUi {
             let ui = ui.clone();
             show_apps.connect_toggled(move |t| {
                 let active = t.is_active();
+                // On the dock outside the overview: Dash to Dock opens
+                // the overview on the app grid.
+                if active && !ui.borrow().open {
+                    let me = ui.borrow();
+                    if let Some((toggle, toggled)) = me.show_apps.as_ref() {
+                        toggle.block_signal(toggled);
+                        toggle.set_active(false);
+                        toggle.unblock_signal(toggled);
+                    }
+                    me.want_apps.set(true);
+                    me.actions.open_overview();
+                    return;
+                }
                 // The grid's tiles are built when it shows, here, and
                 // dropped when the overview closes: fresh from the app
                 // list and from GSettings, which tools outside this
@@ -1948,23 +2440,355 @@ impl OverviewUi {
         item
     }
 
+    /// Lay the dash out for Dash to Dock's settings: as a dock on its
+    /// edge, running across or down the screen and kept on screen
+    /// outside the overview, or as the overview's own dash.
+    fn relayout_dock(ui: &Rc<RefCell<Self>>) {
+        let (active, open) = {
+            let me = ui.borrow();
+            let prefs = me.dock.prefs();
+            let active = prefs.enabled;
+            let vertical = active && prefs.position.vertical();
+            if active {
+                me.dock.place();
+            } else {
+                me.dock.unplace();
+            }
+            let (along, across) = if vertical {
+                (gtk::Orientation::Vertical, gtk::Orientation::Horizontal)
+            } else {
+                (gtk::Orientation::Horizontal, gtk::Orientation::Vertical)
+            };
+            me.dash_row.set_orientation(along);
+            me.dash_separator.set_orientation(across);
+            me.dash_dnd.vertical.set(vertical);
+            if vertical {
+                me.dash_scroll
+                    .set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            } else {
+                me.dash_scroll
+                    .set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+            }
+            // An extended dock fills its edge, its icons from the start.
+            let extended = active && prefs.extend_height;
+            me.dash_row.set_halign(if extended && !vertical {
+                gtk::Align::Fill
+            } else {
+                gtk::Align::Center
+            });
+            me.dash_row.set_valign(if extended && vertical {
+                gtk::Align::Fill
+            } else {
+                gtk::Align::Center
+            });
+            me.dash_row.set_hexpand(extended && !vertical);
+            me.dash_row.set_vexpand(extended && vertical);
+            (active, me.open)
+        };
+        if open || active {
+            Self::rebuild_dash(ui, false);
+        }
+        let me = ui.borrow();
+        // Out of the overview a dock shows or hides itself.
+        if !open && !active {
+            me.dash.set_visible(false);
+        }
+        me.dock.update();
+    }
+
+    /// The compositor's `DockOverlap` for `output`.
+    pub fn set_dock_overlap(&self, output: String, overlap: crate::dock::Overlap) {
+        for mirror in self.mirrors.borrow().iter() {
+            mirror.dock.set_overlap(output.clone(), overlap);
+        }
+        self.dock.set_overlap(output, overlap);
+    }
+
+    /// The compositor's `DockPressure` for `output`.
+    pub fn dock_pressure(&self, output: &str) {
+        self.dock.pressure(output);
+        for mirror in self.mirrors.borrow().iter() {
+            mirror.dock.pressure(output);
+        }
+    }
+
+    /// The pressure threshold the docks ask of the compositor.
+    /// Run `f` whenever the dock's preferences change.
+    pub fn watch_dock_prefs(&self, f: Rc<dyn Fn()>) {
+        self.dock.watch_prefs(f);
+    }
+
+    pub fn dock_pressure_threshold(&self) -> u32 {
+        crate::dock::pressure_threshold(self.dock.prefs())
+    }
+
+    /// Place the dash on its output and a dock on each other output
+    /// `multi-monitor` asks for (Dash to Dock's `docking.js`
+    /// `DockManager._createDocks`), each showing `items`.
+    fn sync_mirrors(&self, items: &[MirrorItem], icon: i32, show_apps: bool) {
+        let prefs = self.dock.prefs();
+        let outputs = self.actions.outputs();
+        let targets = if prefs.enabled {
+            crate::dock::dock_outputs(
+                prefs.multi_monitor,
+                &self.dock.preferred_connector(),
+                &outputs,
+            )
+        } else {
+            Vec::new()
+        };
+        let display = gtk::prelude::WidgetExt::display(&self.dash);
+        let monitor = |connector: &str| {
+            let monitors = display.monitors();
+            (0..monitors.n_items())
+                .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
+                .find(|m| m.connector().as_deref() == Some(connector))
+        };
+        // The compositor can report a plugged output before GTK has its
+        // monitor. Until every target has one, keep the outputs unrecorded
+        // so the next refresh places the docks again.
+        let missing: Vec<&String> = targets.iter().filter(|c| monitor(c).is_none()).collect();
+        let resolved = missing.is_empty();
+        if !resolved {
+            let monitors = display.monitors();
+            let known: Vec<String> = (0..monitors.n_items())
+                .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
+                .map(|m| {
+                    let g = m.geometry();
+                    format!(
+                        "{:?} at {},{} {}x{}",
+                        m.connector(),
+                        g.x(),
+                        g.y(),
+                        g.width(),
+                        g.height()
+                    )
+                })
+                .collect();
+            eprintln!("tuna-shell-gtk: dock waits for GTK monitors {missing:?}; GTK has {known:?}");
+        }
+        *self.dock_outputs.borrow_mut() = if resolved {
+            outputs.clone()
+        } else {
+            Vec::new()
+        };
+        // The dash goes where the first target is; unbound (the
+        // compositor's primary) when that output is not known yet.
+        let first = targets.first().and_then(|c| monitor(c));
+        self.dock.set_monitor(first.as_ref());
+        let mut mirrors = self.mirrors.borrow_mut();
+        mirrors.retain(|mirror| {
+            let keep = targets.iter().skip(1).any(|c| *c == mirror.connector);
+            if !keep {
+                mirror.dock.retire();
+                mirror.window.destroy();
+            }
+            keep
+        });
+        for connector in targets.iter().skip(1) {
+            let Some(monitor) = monitor(connector) else {
+                continue;
+            };
+            if !mirrors.iter().any(|m| m.connector == *connector) {
+                eprintln!("tuna-shell-gtk: dock mirror on {connector}");
+                mirrors.push(self.new_mirror(connector, &monitor));
+            }
+        }
+        for mirror in mirrors.iter() {
+            mirror.dock.place();
+            let vertical = prefs.position.vertical();
+            mirror.row.set_orientation(if vertical {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
+            while let Some(child) = mirror.row.first_child() {
+                mirror.row.remove(&child);
+            }
+            let (dot_h, dot_v) = match prefs.position {
+                crate::dock::Position::Left => (gtk::Align::Start, gtk::Align::Center),
+                crate::dock::Position::Right => (gtk::Align::End, gtk::Align::Center),
+                crate::dock::Position::Top => (gtk::Align::Center, gtk::Align::Start),
+                crate::dock::Position::Bottom => (gtk::Align::Center, gtk::Align::End),
+            };
+            let mut tiles: Vec<gtk::Widget> = Vec::new();
+            for item in items {
+                let (button, image, dot) = dash_tile(&item.name, item.icon.as_deref());
+                image.set_pixel_size(icon);
+                dot.set_halign(dot_h);
+                dot.set_valign(dot_v);
+                crate::dock::mark_running(
+                    &dot,
+                    &format!("{}@{}", item.key, mirror.connector),
+                    Some((prefs.indicator, prefs.position)),
+                    item.windows.len(),
+                );
+                dot.set_visible(!item.windows.is_empty());
+                let actions = self.actions.clone();
+                if let Some(uri) = item.uri.clone() {
+                    button.connect_clicked(move |_| {
+                        crate::dock::open_place(&uri);
+                        actions.close_overview();
+                    });
+                } else {
+                    let entry = item.entry.clone().map(|e| Rc::new(RefCell::new(e)));
+                    let window = if entry.is_none() {
+                        item.windows.first().copied()
+                    } else {
+                        None
+                    };
+                    dock_actions(&button, &mirror.dock, &self.actions, entry.clone(), window);
+                    // GNOME's activation for whatever the actions leave.
+                    let actions = self.actions.clone();
+                    button.connect_clicked(move |_| {
+                        let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+                        if let Some(id) = windows.first() {
+                            actions.activate_window(*id);
+                            actions.close_overview();
+                        } else if let Some(entry) = entry.as_ref().map(|e| e.borrow().clone()) {
+                            actions.launch_started(&entry.app_id);
+                            if let Err(e) = tuna_shell_host::apps::launch(&entry) {
+                                eprintln!("tuna-shell-gtk: launch {}: {e}", entry.app_id);
+                            }
+                            actions.close_overview();
+                        }
+                    });
+                }
+                tiles.push(button.upcast());
+            }
+            if show_apps {
+                let button = gtk::Button::new();
+                button.add_css_class("dash-tile");
+                let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                frame.add_css_class("overview-icon");
+                let image = gtk::Image::from_icon_name("view-app-grid-symbolic");
+                image.set_pixel_size(icon);
+                frame.append(&image);
+                button.set_child(Some(&frame));
+                button.update_property(&[gtk::accessible::Property::Label("Show Apps")]);
+                let actions = self.actions.clone();
+                button.connect_clicked(move |_| actions.open_overview());
+                if prefs.show_apps_at_top {
+                    tiles.insert(0, button.upcast());
+                } else {
+                    tiles.push(button.upcast());
+                }
+            }
+            for tile in tiles {
+                mirror.row.append(&tile);
+            }
+            mirror.window.set_default_size(1, 1);
+            mirror.dock.update();
+        }
+        if !mirrors.is_empty() || prefs.multi_monitor {
+            crate::dock::trace(format_args!(
+                "outputs {:?} docks {:?}",
+                outputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+                targets
+            ));
+        }
+    }
+
+    /// A dock on `monitor`, the dash's look without its overview duties.
+    fn new_mirror(&self, connector: &str, monitor: &gtk::gdk::Monitor) -> Mirror {
+        let window = layer_window(
+            &self.app,
+            tuna_shell_control::DASH_NAMESPACE,
+            "tuna-overview-dash",
+        );
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_title(Some("Dock"));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        row.add_css_class("overview-dash");
+        row.set_halign(gtk::Align::Center);
+        row.set_valign(gtk::Align::Center);
+        window.set_child(Some(&row));
+        let dock = crate::dock::Dock::new(&window);
+        dock.set_monitor(Some(monitor));
+        Mirror {
+            connector: connector.to_owned(),
+            window,
+            row,
+            dock,
+        }
+    }
+
     /// Size the dash's surface to its tiles, up to the monitor's width.
     /// Both bounds: a layer surface is sized to its minimum, and a
     /// scroller's own minimum is nothing.
     fn fit_dash(&self) {
-        let monitor_width = gtk::gdk::Display::default()
+        let monitor = gtk::gdk::Display::default()
             .and_then(|d| d.monitors().item(0))
             .and_downcast::<gtk::gdk::Monitor>()
-            .map_or(1280, |m| m.geometry().width());
-        let (_, natural, _, _) = self.dash_row.measure(gtk::Orientation::Horizontal, -1);
-        let width = dash_fit_width(natural, monitor_width);
-        if self.dash_scroll.max_content_width() != width
-            || self.dash_scroll.min_content_width() != width
-        {
-            // Keep min <= max on the way.
-            self.dash_scroll.set_min_content_width(-1);
-            self.dash_scroll.set_max_content_width(width);
-            self.dash_scroll.set_min_content_width(width);
+            .map_or((1280, 800), |m| {
+                (m.geometry().width(), m.geometry().height())
+            });
+        let prefs = self.dock.prefs();
+        let vertical = prefs.enabled && prefs.position.vertical();
+        let extended = prefs.enabled && prefs.extend_height;
+        let scroll = &self.dash_scroll;
+        // Keep min <= max on the way.
+        let set_width = |width: i32| {
+            if scroll.max_content_width() != width || scroll.min_content_width() != width {
+                scroll.set_min_content_width(-1);
+                scroll.set_max_content_width(width);
+                scroll.set_min_content_width(width);
+            }
+        };
+        let set_height = |height: i32| {
+            if scroll.max_content_height() != height || scroll.min_content_height() != height {
+                scroll.set_min_content_height(-1);
+                scroll.set_max_content_height(height);
+                scroll.set_min_content_height(height);
+            }
+        };
+        // A dock's natural sizes both ways: its surface follows the tiles
+        // as they shrink as well as grow.
+        scroll.set_propagate_natural_width(true);
+        scroll.set_propagate_natural_height(prefs.enabled);
+        // Across the dock, the scroller is exactly as thick as the tiles,
+        // so a smaller icon size shrinks the surface (a layer surface
+        // keeps its size until its minimum changes).
+        let thickness = |orientation| {
+            let (_, natural, _, _) = self.dash_row.measure(orientation, -1);
+            natural
+        };
+        if prefs.enabled {
+            // GTK keeps a window at the largest size it was configured
+            // to; a dock shrinks to its minimum instead.
+            self.dash.set_default_size(1, 1);
+        }
+        if !prefs.enabled {
+            set_height(-1);
+        } else if vertical {
+            set_width(thickness(gtk::Orientation::Horizontal));
+        } else {
+            set_height(thickness(gtk::Orientation::Vertical));
+        }
+        if extended {
+            // The surface spans its edge; the scroller fills it.
+            if vertical {
+                set_height(-1);
+            } else {
+                set_width(-1);
+            }
+            return;
+        }
+        if vertical {
+            let length = monitor.1 - tuna_shell_control::PANEL_HEIGHT as i32;
+            let (_, natural, _, _) = self.dash_row.measure(gtk::Orientation::Vertical, -1);
+            set_height(dash_fit_width(
+                natural,
+                crate::dock::max_length(prefs, length),
+            ));
+        } else {
+            let limit = if prefs.enabled {
+                crate::dock::max_length(prefs, monitor.0)
+            } else {
+                monitor.0
+            };
+            let (_, natural, _, _) = self.dash_row.measure(gtk::Orientation::Horizontal, -1);
+            set_width(dash_fit_width(natural, limit));
         }
     }
 
@@ -2517,10 +3341,25 @@ impl OverviewUi {
                 .map(|(id, app)| (id, app, me.actions.window_icon(id)))
                 .collect::<Vec<_>>()
         };
+        let docked = ui.borrow().dock.active();
+        ui.borrow().dock.set_overview(open);
+        for mirror in ui.borrow().mirrors.borrow().iter() {
+            mirror.dock.set_overview(open);
+        }
+        // An output came or went: the docks follow (Dash to Dock's
+        // monitors-changed).
+        let outputs_changed = {
+            let me = ui.borrow();
+            docked && *me.dock_outputs.borrow() != me.actions.outputs()
+        };
+        if outputs_changed && !open {
+            Self::rebuild_dash(ui, false);
+        }
         if ui.borrow().open == open {
-            if open && ui.borrow().dash_signature != signature {
+            // A dock outside the overview follows the running apps too.
+            if (open || docked) && ui.borrow().dash_signature != signature {
                 ui.borrow_mut().dash_signature = signature;
-                // Dash._redisplay with the overview up: items animate.
+                // Dash._redisplay with the dash on screen: items animate.
                 Self::rebuild_dash(ui, true);
             }
             return;
@@ -2528,8 +3367,9 @@ impl OverviewUi {
         ui.borrow_mut().dash_signature = signature;
         ui.borrow_mut().open = open;
         if open {
-            // The initial fill does not animate (dash.js:784-798).
-            Self::rebuild_dash(ui, false);
+            // The initial fill does not animate (dash.js:784-798); a dock
+            // already on screen does.
+            Self::rebuild_dash(ui, docked);
             let me = ui.borrow();
             // The compositor resets search on close; start clean.
             me.search_active.set(false);
@@ -2544,7 +3384,7 @@ impl OverviewUi {
                 Self::show_apps(ui);
             }
         } else {
-            let me = ui.borrow();
+            let mut me = ui.borrow();
             me.folder_dialog.close_now();
             me.menus.close();
             me.reset_keynav();
@@ -2570,7 +3410,14 @@ impl OverviewUi {
             }
             me.search.set_keyboard_mode(KeyboardMode::None);
             me.search.set_visible(false);
-            me.dash.set_visible(false);
+            // Dash to Dock: the dash stays as the dock, refreshed.
+            if docked {
+                drop(me);
+                Self::rebuild_dash(ui, true);
+                me = ui.borrow();
+            } else {
+                me.dash.set_visible(false);
+            }
             me.grid_fade.stop();
             me.apps_shown.set(false);
             me.grid.set_visible(false);

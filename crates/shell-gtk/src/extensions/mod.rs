@@ -739,6 +739,16 @@ impl Host {
                     label.set_xalign(0.0);
                     label.set_hexpand(true);
                     row.append(&label);
+                    if !item.detail_icon.is_empty() {
+                        let icon = gtk::Image::from_icon_name(&item.detail_icon);
+                        icon.add_css_class("popup-menu-icon");
+                        row.append(&icon);
+                    }
+                    if !item.detail.is_empty() {
+                        let detail = gtk::Label::new(Some(&item.detail));
+                        detail.add_css_class("dim-label");
+                        row.append(&detail);
+                    }
                     if item.kind != MenuItemKind::Action {
                         let ornament = gtk::Image::from_icon_name(match item.kind {
                             MenuItemKind::Radio => "ornament-dot-checked-symbolic",
@@ -755,7 +765,12 @@ impl Host {
                         "popup-menu-item"
                     });
                     button.set_sensitive(item.sensitive);
-                    button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+                    let name = if item.detail.is_empty() {
+                        item.label.clone()
+                    } else {
+                        format!("{}, {}", item.label, item.detail)
+                    };
+                    button.update_property(&[gtk::accessible::Property::Label(&name)]);
                     if item.kind != MenuItemKind::Action {
                         button.update_state(&[gtk::accessible::State::Checked(if item.checked {
                             gtk::AccessibleTristate::True

@@ -72,6 +72,10 @@ jobs:
           CI_ROUND_ROBIN_SIZE: ${{ vars.CI_ROUND_ROBIN_SIZE }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
+          STACK_POSITION: ${{ github.event.pull_request.stack.position }}
+          STACK_SIZE: ${{ github.event.pull_request.stack.size }}
+          STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -84,6 +88,19 @@ jobs:
           # Ask for the pull request's current state instead.
           if [ "$DRAFT" = true ]; then
             DRAFT=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .draft) || DRAFT=true
+          fi
+          # A pull request in a GitHub stack: only the top one, which holds
+          # every change below it, runs proof lanes, chosen from the diff
+          # against the stack's base (main), not against the branch below.
+          # The others run check alone, as a draft does: merging a stack
+          # needs each pull request's ci-gate, and the merge queue and the
+          # push to main still prove what lands.
+          if [ -n "$STACK_SIZE" ]; then
+            if [ "$STACK_POSITION" -lt "$STACK_SIZE" ]; then
+              echo "Stacked pull request $STACK_POSITION of $STACK_SIZE: proof lanes run on the top one" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              DRAFT=true
+            fi
+            BASE_SHA=$STACK_BASE_SHA
           fi
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
@@ -952,12 +969,19 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
       - run: python3 scripts/tests/test_display_state_watch.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth
         run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts
+      # Tuna's built-in Dash to Dock on real DRM outputs
+      # (docs/dock-and-blur.md): the dock on the primary, on the preferred
+      # connector, on every output with multi-monitor across plugs, and
+      # the pressure barrier on its edge fed by a uinput relative mouse.
+      - name: Dash to Dock on several outputs and its pressure barrier
+        if: ${{ !cancelled() }}
+        run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1460,7 +1484,7 @@ jobs:
         id: proof-binaries
         if: ${{ !cancelled() }}
         run: |
-          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension
+          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
           cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
@@ -1580,6 +1604,16 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --search-leak-only --artifacts gtk-shell-artifacts/search-leak
+      # GNOME 51's search keyboard navigation (#1516): the first result
+      # alone selected while typing, the arrows moving the focus and its
+      # one highlight through the results, Enter launching the focused
+      # result, Escape clearing then closing.
+      - name: Overview search keyboard navigation
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --search-keynav-only --artifacts gtk-shell-artifacts/search-keynav
       # GNOME 51's top bar and dash (#1198, #1199): Activities at the
       # leading edge, the clock centred and the system menu at the trailing
       # edge, and the dash's favourites, running app and running dots, at
@@ -1595,6 +1629,25 @@ jobs:
           TUNA_SCALE=1.25 scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/scale-1.25
           LANG=he_IL.UTF-8 LC_ALL=he_IL.UTF-8 scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/rtl
           cat gtk-shell-artifacts/panel-dash/*/assertions.txt > gtk-shell-artifacts/panel-dash/assertions.txt
+      # Tuna's built-in Dash to Dock (docs/dock-and-blur.md): enabled
+      # live, the dash stays outside the overview as a dock that dodges
+      # the focused app's maximized window, reveals at its edge, reserves
+      # a strut when fixed, moves to each edge and follows its icon size.
+      - name: Dash to Dock dock
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --dock-only --artifacts gtk-shell-artifacts/dock
+      # Blur my Shell's applications blur (docs/dock-and-blur.md): with the
+      # shell blur on, the compositor blurs behind the whole window of a
+      # whitelisted app (Blueshell) that asks for no blur region itself.
+      - name: Blur behind application windows
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -1646,6 +1699,8 @@ jobs:
       # On-screen keyboard (#349): real clicks into a GTK entry and on the
       # shell's keys (found in its AT-SPI tree), the client's text read
       # back, and the lock screen's own keyboard unlocking through PAM.
+      # G-OSK-AUTOCAP and G-OSK-WORD-DELETE (#1201) type into a GTK entry
+      # that asks for sentence capitals and hold its Backspace key.
       # Independent of the proofs above, so it runs (and gates) even when
       # one of them already failed the job.
       - if: ${{ !cancelled() }}
@@ -2473,7 +2528,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
         run: &vm-native-base |
@@ -3184,6 +3239,8 @@ jobs:
             --assertions ledger-in/gtk-shell/colour/assertions.txt \
             --assertions ledger-in/gtk-shell/colour-icc/assertions.txt \
             --assertions ledger-in/gtk-shell/panel-dash/assertions.txt \
+            --assertions ledger-in/gtk-shell/dock/assertions.txt \
+            --assertions ledger-in/gtk-shell/blur-apps/assertions.txt \
             --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/window-attention/assertions.txt \
             --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt \
@@ -3199,6 +3256,7 @@ jobs:
             --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
+            --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
             --assertions ledger-in/marlin-vm/assertions.txt \
             --assertions ledger-in/colour-native/hdr/assertions.txt \
             --assertions ledger-in/colour-native/hdr/capture-assertions.txt \

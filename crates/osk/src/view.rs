@@ -292,6 +292,12 @@ impl KeyboardView {
         self.0.render();
     }
 
+    /// The shift level from the field's surrounding text (#1201).
+    pub fn set_auto_shift(&self, shift: Option<bool>) {
+        self.0.model.borrow_mut().set_auto_shift(shift);
+        self.0.render();
+    }
+
     /// `_open`: always the keys, never the emoji.
     pub fn opened(&self) {
         self.0.model.borrow_mut().opened();

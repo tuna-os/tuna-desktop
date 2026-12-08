@@ -53,7 +53,7 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf ffmpeg
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       # The package set tunaOS's ISO jobs install (reusable-build-artifacts.yml
       # there), plus skopeo for the digest resolution. Do NOT apt-install
       # podman on a runner that already has one, and sweep the stale podman

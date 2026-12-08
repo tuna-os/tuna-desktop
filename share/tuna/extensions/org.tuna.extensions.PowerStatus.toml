@@ -1,0 +1,10 @@
+# Restart-due indicator replacing Power Status Color
+# (docs/extension-ports.md).
+id = "org.tuna.extensions.PowerStatus"
+name = "Power Status"
+description = "Shows when a restart finishes an update or is overdue after 30 days"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-power-status"
+api = 1
+capabilities = ["add-panel-menu"]
+license = "GPL-3.0-or-later"
+gnome-uuid = ["power-status-color@projectbluefin.io"]

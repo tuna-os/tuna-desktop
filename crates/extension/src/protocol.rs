@@ -40,6 +40,13 @@ pub struct MenuItem {
     /// Greyed out and not activatable when false.
     #[serde(default = "yes")]
     pub sensitive: bool,
+    /// Trailing text, dimmed (a device's battery level or "Disconnected").
+    /// Optional; added within v1 (append-only).
+    #[serde(default)]
+    pub detail: String,
+    /// Trailing icon before `detail` (a battery level icon). Optional.
+    #[serde(default)]
+    pub detail_icon: String,
 }
 
 fn yes() -> bool {
@@ -55,6 +62,8 @@ impl MenuItem {
             kind: MenuItemKind::Action,
             checked: false,
             sensitive: true,
+            detail: String::new(),
+            detail_icon: String::new(),
         }
     }
 
@@ -82,6 +91,13 @@ impl MenuItem {
 
     pub fn with_icon(mut self, icon: &str) -> Self {
         self.icon = icon.to_owned();
+        self
+    }
+
+    /// Trailing detail text and icon.
+    pub fn with_detail(mut self, detail: &str, icon: &str) -> Self {
+        self.detail = detail.to_owned();
+        self.detail_icon = icon.to_owned();
         self
     }
 

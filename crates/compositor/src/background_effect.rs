@@ -45,6 +45,76 @@ pub(crate) struct BackgroundEffects {
     surfaces: Vec<Weak<WlSurface>>,
     managers: Vec<Weak<ExtBackgroundEffectManagerV1>>,
     blur_supported: bool,
+    /// Windows blurred behind as a whole though their clients asked for
+    /// nothing (Blur my Shell's applications, [`WindowBlurPolicy`]): each
+    /// toplevel surface with its window frame, surface-local.
+    windows: Vec<(Weak<WlSurface>, Rectangle<i32, Logical>)>,
+    /// The shell's own surfaces, which take [`BlurStyle`] too.
+    shell: Vec<Weak<WlSurface>>,
+    style: BlurStyle,
+}
+
+/// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
+/// the windows blurred behind as a whole; other clients' regions keep
+/// Mutter's look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlurStyle {
+    /// Blur radius, logical pixels (twice the gaussian's sigma).
+    pub radius: f64,
+    /// What the blurred backdrop is multiplied by.
+    pub brightness: f32,
+}
+
+impl Default for BlurStyle {
+    /// Mutter's `DEFAULT_BACKGROUND_BLUR_RADIUS`, unchanged brightness.
+    fn default() -> Self {
+        Self {
+            radius: crate::background_blur::BLUR_RADIUS,
+            brightness: 1.0,
+        }
+    }
+}
+
+impl BlurStyle {
+    /// From the shell's `SetBlurStyle`: sigma in logical pixels (the
+    /// radius is twice it, as clutter-blur.c's sigma is half the
+    /// radius), brightness in thousandths, both bounded.
+    pub fn from_wire(sigma: u32, brightness_milli: u32) -> Self {
+        Self {
+            radius: f64::from(sigma.min(100)) * 2.0,
+            brightness: (brightness_milli.min(2000) as f32) / 1000.0,
+        }
+    }
+}
+
+/// Which windows to blur behind as a whole (the shell's
+/// `SetBlurWindows`, Blur my Shell's `applications` component).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowBlurPolicy {
+    pub apps: Vec<String>,
+    pub all: bool,
+    pub except: Vec<String>,
+}
+
+/// Whether `app_id` is `name`: the whole id or its last dot-separated
+/// part, case-insensitively (Blur my Shell lists X11 window classes, such
+/// as `Ghostty` for `com.mitchellh.ghostty`).
+fn names(app_id: &str, name: &str) -> bool {
+    let last = app_id.rsplit('.').next().unwrap_or(app_id);
+    app_id.eq_ignore_ascii_case(name) || last.eq_ignore_ascii_case(name)
+}
+
+impl WindowBlurPolicy {
+    /// Whether a window of `app_id` is blurred behind.
+    pub fn blurs(&self, app_id: Option<&str>) -> bool {
+        let Some(app_id) = app_id.filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if self.except.iter().any(|name| names(app_id, name)) {
+            return false;
+        }
+        self.all || self.apps.iter().any(|name| names(app_id, name))
+    }
 }
 
 /// A committed blur region, as the renderer reads it.
@@ -60,6 +130,9 @@ pub(crate) struct Blurred {
     pub rects: Vec<Rectangle<i32, Logical>>,
     /// The surface's size (its viewport destination).
     pub size: Size<i32, Logical>,
+    /// The shell's own surface, or a window blurred behind as a whole:
+    /// drawn with the [`BlurStyle`].
+    pub styled: bool,
 }
 
 impl BackgroundEffects {
@@ -69,7 +142,38 @@ impl BackgroundEffects {
             surfaces: Vec::new(),
             managers: Vec::new(),
             blur_supported: false,
+            windows: Vec::new(),
+            shell: Vec::new(),
+            style: BlurStyle::default(),
         }
+    }
+
+    /// The shell's surfaces now (they take the [`BlurStyle`]).
+    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<WlSurface>) {
+        self.shell = surfaces.iter().map(|s| s.downgrade()).collect();
+    }
+
+    /// Blur my Shell's sigma and brightness.
+    pub(crate) fn set_style(&mut self, style: BlurStyle) {
+        self.style = style;
+    }
+
+    /// The style in force.
+    pub(crate) fn style(&self) -> BlurStyle {
+        self.style
+    }
+
+    /// The windows blurred behind as a whole now: toplevel surfaces with
+    /// their window frames, surface-local. A surface with its own
+    /// committed region keeps that instead.
+    pub(crate) fn set_blurred_windows(
+        &mut self,
+        windows: Vec<(WlSurface, Rectangle<i32, Logical>)>,
+    ) {
+        self.windows = windows
+            .into_iter()
+            .map(|(surface, frame)| (surface.downgrade(), frame))
+            .collect();
     }
 
     /// Re-admit after a scene format/context change; revoke on draw failure.
@@ -105,17 +209,27 @@ impl BackgroundEffects {
         if !self.blur_supported {
             return Vec::new();
         }
-        self.surfaces
+        let requested = self
+            .surfaces
             .iter()
             .filter_map(|weak| weak.upgrade().ok())
             .filter_map(|surface| {
-                let (rects, size, marker) = with_states(&surface, |states| {
-                    let rects = states
-                        .cached_state
-                        .get::<BlurRegionState>()
-                        .current()
-                        .region
-                        .clone()?;
+                let rects = blur_region(&surface)?;
+                let styled = self
+                    .shell
+                    .iter()
+                    .any(|weak| weak.upgrade().ok().as_ref() == Some(&surface));
+                Some((surface, rects, styled))
+            });
+        let windows = self
+            .windows
+            .iter()
+            .filter_map(|(weak, frame)| Some((weak.upgrade().ok()?, vec![*frame], true)))
+            .filter(|(surface, _, _)| blur_region(surface).is_none());
+        requested
+            .chain(windows)
+            .filter_map(|(surface, rects, styled)| {
+                let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
                         .get::<RendererSurfaceStateUserData>()?
@@ -128,7 +242,7 @@ impl BackgroundEffects {
                         .get_or_insert_threadsafe(|| BlurMarker(Id::new()))
                         .0
                         .clone();
-                    Some((rects, size, marker))
+                    Some((size, marker))
                 })?;
                 let rects = clip(&rects, size);
                 if rects.is_empty() {
@@ -138,12 +252,18 @@ impl BackgroundEffects {
                 for rect in &rects {
                     (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h).hash(&mut hasher);
                 }
+                // A new sigma or brightness repaints the styled blur.
+                if styled {
+                    (self.style.radius.to_bits(), self.style.brightness.to_bits())
+                        .hash(&mut hasher);
+                }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
                     marker,
                     commit: CommitCounter::from(hasher.finish() as usize),
                     rects,
                     size,
+                    styled,
                 })
             })
             .collect()
@@ -369,6 +489,29 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for State {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn window_blur_names_an_app_by_id_or_last_part_and_never_an_exception() {
+        use super::WindowBlurPolicy;
+        let policy = WindowBlurPolicy {
+            apps: vec!["org.tunaos.blueshell".into(), "Ghostty".into()],
+            all: false,
+            except: vec!["Plank".into()],
+        };
+        assert!(policy.blurs(Some("org.tunaos.blueshell")));
+        assert!(policy.blurs(Some("com.mitchellh.ghostty")));
+        assert!(!policy.blurs(Some("org.gnome.Nautilus")));
+        assert!(!policy.blurs(None));
+        assert!(!policy.blurs(Some("")));
+        let all = WindowBlurPolicy {
+            all: true,
+            ..policy.clone()
+        };
+        assert!(all.blurs(Some("org.gnome.Nautilus")));
+        assert!(!all.blurs(Some("net.launchpad.plank")));
+        assert!(!WindowBlurPolicy::default().blurs(Some("org.tunaos.blueshell")));
+    }
+
     use super::*;
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {

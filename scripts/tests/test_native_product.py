@@ -79,7 +79,7 @@ def metadata(original, package, platform_seed=b'controlled base manifest'):
         'identity': {'docker-reference': 'ghcr.io/tuna-os/marlin@' + platform},
         'type': 'https://sigstore.dev/cosign/sign/v1'}, 'optional': {}}]).encode()
     witness = {'schema': 1, 'tool': {'executable': '/controlled/cosign', 'sha256': 'f' * 64,
-                                   'version': 'GitVersion: v3.1.4\n'},
+                                   'version': 'GitVersion: v3.1.6\n'},
         'argv': cosign_argv('/controlled/cosign', platform), 'exit_code': 0,
         'begin_host_monotonic_ns': 1, 'end_host_monotonic_ns': 2,
         'stdout_sha256': hashlib.sha256(cosign).hexdigest(), 'stdout_bytes': len(cosign), 'stderr': ''}

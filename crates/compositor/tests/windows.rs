@@ -2358,6 +2358,34 @@ fn a_maximized_window_reaches_the_panel_until_restored_or_minimized() {
     assert!(!f.manager.window_near_panel(panel));
 }
 
+/// Dash to Dock's intellihide (`DockOverlap`): a maximized focused
+/// window reaches a bottom dock as any window, its app's and a maximized
+/// one; a fullscreen one covers the output; minimized windows never count.
+#[test]
+fn a_maximized_or_fullscreen_window_reaches_the_dock_until_minimized() {
+    let mut f = layout_windows();
+    let output = smithay::utils::Rectangle::new((0, 0).into(), (1280, 800).into());
+    let dock = smithay::utils::Rectangle::new((400, 720).into(), (480, 80).into());
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let over = f.manager.dock_overlap(dock, output);
+    assert!(over.any && over.focused_app && over.maximized && !over.fullscreen);
+    // A dock off the work area (a 1 px strip past the output) is clear.
+    let away = smithay::utils::Rectangle::new((0, 800).into(), (1280, 1).into());
+    assert_eq!(
+        f.manager.dock_overlap(away, output),
+        tuna_compositor::control::DockOverlap::default()
+    );
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_a, true));
+    assert!(f.manager.dock_overlap(dock, output).fullscreen);
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    assert_eq!(
+        f.manager.dock_overlap(dock, output),
+        tuna_compositor::control::DockOverlap::default()
+    );
+}
+
 #[test]
 fn tile_halves_toggle_and_fullscreen_cover() {
     let mut f = layout_windows();
@@ -8707,4 +8735,186 @@ mod client_resize {
             assert_eq!(size(&f, f.id_a), drawn);
         }
     }
+}
+#[test]
+fn show_desktop_hides_the_workspace_and_brings_it_back_in_order() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    let order: Vec<u64> = f.manager.stacking_order().to_vec();
+    // The id is ignored: show-desktop needs no window.
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    assert!(f.manager.is_minimized(f.id_a) && f.manager.is_minimized(f.id_b));
+    assert!(f.manager.visible_windows().is_empty());
+    assert_eq!(f.manager.model().focused(), None);
+    assert!(f
+        .manager
+        .showing_desktop(f.manager.model().active_workspace()));
+    // Again: both come back, stacked as before, the top one focused.
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    assert!(!f.manager.is_minimized(f.id_a) && !f.manager.is_minimized(f.id_b));
+    assert_eq!(f.manager.stacking_order(), order.as_slice());
+    assert_eq!(f.manager.model().focused(), order.last().copied());
+}
+
+#[test]
+fn show_desktop_keeps_hidden_windows_hidden_and_activation_ends_it() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    // Activating the window show-desktop hid ends it (mutter).
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(!f
+        .manager
+        .showing_desktop(f.manager.model().active_workspace()));
+    assert!(!f.manager.is_minimized(f.id_b));
+    // Alpha was hidden before: it stays hidden.
+    assert!(f.manager.is_minimized(f.id_a));
+}
+
+#[test]
+fn fullscreen_raise_and_lower_keys_follow_mutter() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    let top = *f.manager.stacking_order().last().unwrap();
+    let bottom = *f.manager.stacking_order().first().unwrap();
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, top, WindowAction::ToggleFullscreen));
+    assert_eq!(f.manager.window_layout(top), Some(WindowLayout::Fullscreen));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, top, WindowAction::ToggleFullscreen));
+    assert_eq!(f.manager.window_layout(top), Some(WindowLayout::Floating));
+    // Lower sends the top window under the other; Raise brings it back.
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, top, WindowAction::Lower));
+    assert_eq!(f.manager.stacking_order().first(), Some(&top));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, top, WindowAction::Raise));
+    assert_eq!(f.manager.stacking_order().last(), Some(&top));
+    // raise-or-lower: on top it lowers; covered by an overlapping
+    // window it raises (alpha and beta overlap).
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, top, WindowAction::RaiseOrLower));
+    assert_eq!(f.manager.stacking_order().last(), Some(&bottom));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, top, WindowAction::RaiseOrLower));
+    assert_eq!(f.manager.stacking_order().last(), Some(&top));
+}
+
+#[test]
+fn partial_maximize_and_move_to_place_use_the_work_area() {
+    use tuna_shell_control::{WindowAction, WindowPlace};
+    let mut f = layout_windows();
+    let id = f.id_a;
+    let before = f.manager.geometry(id).unwrap();
+    let (width, height) = {
+        let primary = f.comp.state.primary_size();
+        (primary.w, primary.h)
+    };
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, id, WindowAction::MaximizeVertically));
+    let tall = f.manager.geometry(id).unwrap();
+    assert_eq!((tall.loc.y, tall.size.h), (top, height - top));
+    assert_eq!((tall.loc.x, tall.size.w), (before.loc.x, before.size.w));
+    assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Floating));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, id, WindowAction::MaximizeVertically));
+    assert_eq!(f.manager.geometry(id).unwrap(), before);
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, id, WindowAction::MaximizeHorizontally));
+    let wide = f.manager.geometry(id).unwrap();
+    assert_eq!((wide.loc.x, wide.size.w), (0, width));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, id, WindowAction::MaximizeHorizontally));
+    assert_eq!(f.manager.geometry(id).unwrap(), before);
+    // Corners, sides and the centre keep the size (mutter's gravities).
+    let place = |f: &mut Fixture, place| {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, id, WindowAction::MoveTo { place }));
+        let g = f.manager.geometry(id).unwrap();
+        assert_eq!(g.size, before.size);
+        (g.loc.x, g.loc.y)
+    };
+    assert_eq!(
+        place(&mut f, WindowPlace::SouthEast),
+        (width - before.size.w, height - before.size.h)
+    );
+    assert_eq!(place(&mut f, WindowPlace::NorthWest), (0, top));
+    assert_eq!(
+        place(&mut f, WindowPlace::East),
+        (width - before.size.w, top)
+    );
+    assert_eq!(
+        place(&mut f, WindowPlace::Center),
+        (
+            (width - before.size.w) / 2,
+            top + (height - top - before.size.h) / 2
+        )
+    );
+}
+
+#[test]
+fn move_to_monitor_follows_the_neighbouring_output() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let primary = f.comp.state.primary_size();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let outputs = f.comp.state.output_slices();
+    let secondary = outputs.iter().find(|(n, _)| n == "secondary").unwrap().1;
+    assert_eq!(secondary.loc.x, primary.w, "secondary sits to the right");
+    let id = f.id_a;
+    // Nothing to the left of the primary: no move.
+    let before = f.manager.geometry(id).unwrap();
+    assert!(!f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        WindowAction::MoveToMonitor {
+            direction: Direction::Left
+        }
+    ));
+    assert_eq!(f.manager.geometry(id).unwrap(), before);
+    // Right: onto the secondary, kept wholly inside it.
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        WindowAction::MoveToMonitor {
+            direction: Direction::Right
+        }
+    ));
+    let moved = f.manager.geometry(id).unwrap();
+    assert!(secondary.contains_rect(moved), "{moved:?} in {secondary:?}");
+    assert_eq!(f.manager.preferred_output(id), Some("secondary"));
+    // A maximized window maximizes on the monitor it moved to.
+    assert!(f.manager.set_maximized(&mut f.comp.state, id, true));
+    let maximized = f.manager.geometry(id).unwrap();
+    assert_eq!(maximized.loc.x, secondary.loc.x);
+    assert_eq!(maximized.size.w, secondary.size.w);
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        WindowAction::MoveToMonitor {
+            direction: Direction::Left
+        }
+    ));
+    let back = f.manager.geometry(id).unwrap();
+    assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Maximized));
+    assert_eq!((back.loc.x, back.size.w), (0, primary.w));
 }

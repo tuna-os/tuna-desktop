@@ -135,6 +135,10 @@ VM_REFERENCES = [
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
     ("crates/compositor/src/drm.rs", ["hotplug"]),
+    # The dock on several outputs and its pressure barrier on DRM
+    # (scripts/tuna-dock-monitors-proof).
+    ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
+    ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
@@ -222,7 +226,8 @@ OWNED = [
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
-    # G-OSK-* (the IBus source path included, #981) and their helpers.
+    # G-OSK-* (the IBus source path included, #981; surrounding-text
+    # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-osk-pro*.py", ["gtk-shell"]),
     # The login screen (#1164): tuna-compositor --greeter and tuna-greeter
@@ -309,6 +314,12 @@ OWNED = [
     ("scripts/lib/tuna-a11y-proof-guard.py", ["gtk-shell"]),
     # Sourced by every GTK proof run, journey's installed run included.
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the --dock-only slice (Dash to Dock, G-DOCK-*).
+    ("scripts/lib/tuna-dock-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/tuna-dock-monitors-proof", ["hotplug"]),
+    # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
+    ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-blur-app-window.py", ["gtk-shell"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
@@ -401,6 +412,9 @@ OWNED = [
     # The in-binary identity probe: G-SCREENSHOT-WINDOWS-DENY and R-GRD-ENABLE.
     ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security"]),
     ("scripts/tuna-niri-*", ["niri-parity"]),
+    # The scroll comparison's capture and verify steps.
+    ("scripts/lib/tuna-scroll-*", ["niri-parity"]),
+    ("scripts/lib/tuna_strip_endpoint.py", ["niri-parity"]),
     ("tests/niri-reference/*", ["niri-parity"]),
     ("scripts/tuna-blur-parity", ["blur-parity"]),
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),

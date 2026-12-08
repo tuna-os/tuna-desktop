@@ -1723,11 +1723,53 @@ class PublicOrcaNavigation(unittest.TestCase):
         exec(compile(ast.Module(body=[guard], type_ignores=[]), str(file), "exec"), scope)
         self.assertIs(scope["primary"], original)
         self.assertIn("orca-speech-end", calls)
-        for name, chord in (("open_search", ("meta_l",)), ("focus_result", ("tab",)), ("open_quick", ("meta_l", "s"))):
+        # focus_result: GNOME 51's Shift+Tab from the search entry (#1516).
+        for name, chord in (("open_search", ("meta_l",)), ("focus_result", ("shift", "tab")), ("open_quick", ("meta_l", "s"))):
             helper = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
             call = next(n for n in ast.walk(helper) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "keys")
             self.assertEqual(tuple(ast.literal_eval(arg) for arg in call.args), chord)
         # Actual source contracts/fault ordering only; the genuine VM must still qualify navigation.
+
+
+class SearchResultFocus(unittest.TestCase):
+    """GNOME 51's search keynav (#1516): Shift+Tab from the entry reaches
+    the last result and walks back to Disks; other failures still raise."""
+
+    def focus_result(self, outcomes):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        helper = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "focus_result")
+        keys, timeouts = [], []
+        def public_focus(label, controlled=False, timeout=8):
+            timeouts.append(timeout)
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        scope = {"qmp": SimpleNamespace(keys=lambda *chord: keys.append(chord)), "public_focus": public_focus}
+        exec(compile(ast.Module(body=[helper], type_ignores=[]), str(file), "exec"), scope)
+        return scope["focus_result"], keys, timeouts
+
+    def test_walks_back_until_disks_has_focus(self):
+        missed = RuntimeError("original public shell control did not receive physical keyboard focus")
+        focus, keys, timeouts = self.focus_result(iter([missed, "disks receipt"]))
+        self.assertEqual(focus(), "disks receipt")
+        self.assertEqual(keys, [("shift", "tab")] * 2)
+        self.assertEqual(timeouts, [2.5, 2.5])
+
+    def test_authority_change_and_exhaustion_raise(self):
+        authority = RuntimeError("public navigation changed the original reader/shell authority")
+        focus, keys, _ = self.focus_result(iter([authority]))
+        with self.assertRaises(RuntimeError) as raised:
+            focus()
+        self.assertIs(raised.exception, authority)
+        self.assertEqual(len(keys), 1)
+        missed = RuntimeError("original public shell control did not receive physical keyboard focus")
+        focus, keys, timeouts = self.focus_result(iter([missed] * 4))
+        with self.assertRaises(RuntimeError):
+            focus()
+        self.assertEqual(len(keys), 4)
+        self.assertEqual(timeouts, [2.5, 2.5, 2.5, 8])
 
 
 class LifecyclePostNavigationBaseline(unittest.TestCase):

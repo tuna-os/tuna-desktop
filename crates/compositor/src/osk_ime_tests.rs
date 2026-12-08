@@ -63,6 +63,10 @@ struct Client {
     vk_manager: Option<ZwpVirtualKeyboardManagerV1>,
     /// Grabbed keys not yet handed back: (evdev key, time, pressed).
     grabbed: Vec<(u32, u32, bool)>,
+    /// text-input-v3 `delete_surrounding_text` byte lengths.
+    deletes: Vec<(u32, u32)>,
+    /// text-input-v3 `done` serials.
+    dones: Vec<u32>,
 }
 impl Dispatch<WlRegistry, ()> for Client {
     fn event(
@@ -142,6 +146,11 @@ impl Dispatch<ZwpTextInputV3, ()> for Client {
             zwp_text_input_v3::Event::CommitString { text: Some(text) } => {
                 state.input.push(Input::Commit(text))
             }
+            zwp_text_input_v3::Event::DeleteSurroundingText {
+                before_length,
+                after_length,
+            } => state.deletes.push((before_length, after_length)),
+            zwp_text_input_v3::Event::Done { serial } => state.dones.push(serial),
             _ => {}
         }
     }
@@ -728,4 +737,108 @@ fn an_ordinary_focus_change_hands_the_key_to_the_current_focus_as_mutter() {
     settle_all(&mut b, &mut [&mut first, &mut second]);
     assert!(first.state.input.is_empty());
     assert_eq!(second.state.input, [Input::Key(30, true)]);
+}
+
+/// GNOME 51's surrounding-text features (#1201) against a real
+/// text-input-v3 client and the supervised input method: the Shift
+/// decision follows the committed text and cursor, the held delete reads
+/// the same text and reaches the client as `delete_surrounding_text`, and
+/// preedit from the input method sends it back to a held BackSpace.
+#[test]
+fn surrounding_text_drives_auto_shift_and_delete_inside_the_compositor() {
+    use crate::osk_text::{DeleteLoop, DeleteOp};
+    use zwp_text_input_v3::{ContentHint, ContentPurpose};
+    let mut b = bridged();
+    let mut app = connect(&mut b.comp, false);
+    let surface = toplevel(&mut b, &mut app);
+    let qh = app.queue.handle();
+    let text = app.state.text_manager.as_ref().unwrap().get_text_input(
+        app.state.seat.as_ref().unwrap(),
+        &qh,
+        (),
+    );
+    focus(&mut b, &surface);
+    settle_all(&mut b, &mut [&mut app]);
+    let commit = |b: &mut Bridged, app: &mut Peer, value: &str, cursor: i32, hint, purpose| {
+        text.set_content_type(hint, purpose);
+        text.set_surrounding_text(value.into(), cursor, cursor);
+        text.commit();
+        settle_all(b, &mut [app]);
+    };
+    let shift = |b: &Bridged| {
+        b.comp
+            .state
+            .protocols
+            .text_inputs
+            .auto_shift(Some(&surface))
+    };
+    let auto = ContentHint::AutoCapitalization;
+    commit(&mut b, &mut app, "", 0, auto, ContentPurpose::Normal);
+    assert_eq!(shift(&b), Some(true), "an empty field starts a sentence");
+    let revision = b.comp.state.protocols.text_inputs.revision();
+    commit(&mut b, &mut app, "Hi. To", 6, auto, ContentPurpose::Normal);
+    assert_eq!(shift(&b), Some(false));
+    // Moving the cursor back after the full stop shifts again.
+    commit(&mut b, &mut app, "Hi. To", 4, auto, ContentPurpose::Normal);
+    assert_eq!(shift(&b), Some(true));
+    assert!(b.comp.state.protocols.text_inputs.revision() > revision);
+    // Without the hint, or in a password field, nothing is decided.
+    commit(
+        &mut b,
+        &mut app,
+        "",
+        0,
+        ContentHint::None,
+        ContentPurpose::Normal,
+    );
+    assert_eq!(shift(&b), None);
+    commit(&mut b, &mut app, "", 0, auto, ContentPurpose::Password);
+    assert_eq!(shift(&b), None);
+
+    // The delete key: one character, as `delete_surrounding_text` and
+    // `done` with the client's commit count.
+    commit(&mut b, &mut app, "Hi. To", 6, auto, ContentPurpose::Normal);
+    let inputs = &b.comp.state.protocols.text_inputs;
+    let mut held = DeleteLoop::default();
+    let op = held.toggle(true, inputs.delete_field(Some(&surface)));
+    assert_eq!(
+        op,
+        Some(DeleteOp::DeleteSurrounding {
+            before: 1,
+            after: 0
+        })
+    );
+    assert!(inputs.delete_surrounding(Some(&surface), 1, 0));
+    assert_eq!(
+        held.toggle(false, inputs.delete_field(Some(&surface))),
+        None
+    );
+    app.state.dones.clear();
+    settle_all(&mut b, &mut [&mut app]);
+    assert_eq!(app.state.deletes, [(1, 0)]);
+    assert_eq!(app.state.dones.len(), 1);
+
+    // Preedit from the input method: GNOME holds BackSpace instead.
+    let serial = b.bridge.state.serial;
+    b._im.set_preedit_string("ni".into(), 2, 2);
+    b._im.commit(serial);
+    settle_all(&mut b, &mut [&mut app]);
+    let inputs = &b.comp.state.protocols.text_inputs;
+    assert!(inputs.preedit());
+    assert_eq!(
+        held.toggle(true, inputs.delete_field(Some(&surface))),
+        Some(DeleteOp::PressBackspace)
+    );
+    assert_eq!(
+        held.toggle(false, inputs.delete_field(Some(&surface))),
+        Some(DeleteOp::ReleaseBackspace)
+    );
+    // A commit without preedit clears it.
+    let serial = b.bridge.state.serial;
+    b._im.commit(serial);
+    settle_all(&mut b, &mut [&mut app]);
+    assert!(!b.comp.state.protocols.text_inputs.preedit());
+    // An ordinary client is no input method: its requests change nothing.
+    let unfocused = b.comp.state.protocols.text_inputs.delete_field(None);
+    assert!(unfocused.is_none());
 }

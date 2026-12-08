@@ -108,6 +108,7 @@ mod cursor_svg;
 mod dbus_signals;
 pub mod display_config;
 pub mod dnd_overview;
+pub mod dock_pressure;
 #[cfg(feature = "drm")]
 pub mod drm;
 pub mod edge_resistance;
@@ -158,6 +159,7 @@ pub mod osk;
 mod osk_ime;
 #[cfg(test)]
 mod osk_ime_tests;
+pub mod osk_text;
 mod output_constraints;
 pub mod overlay;
 pub mod overview;

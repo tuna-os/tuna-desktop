@@ -208,6 +208,19 @@ pub fn deny_all_tokens(_: &ActivationToken, _: Option<&str>) -> bool {
 }
 
 /// Outcome of [`Session::handle_next`]: what one inbound frame produced.
+/// Which windows reach one dock surface ([`Message::DockOverlap`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DockOverlap {
+    /// Any normal window or dialog on the active workspace.
+    pub any: bool,
+    /// One of the focused window's app.
+    pub focused_app: bool,
+    /// A maximized or fullscreen one.
+    pub maximized: bool,
+    /// A fullscreen window is shown on the dock's output.
+    pub fullscreen: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handled {
     /// A shell command was answered with `CommandResult`.
@@ -346,6 +359,9 @@ pub struct Session<'a> {
     /// Latest `SetInputSettings` from the shell, drained by the hub.
     input_settings: Option<tuna_shell_control::InputSettings>,
     wellbeing_effects: Option<(bool, bool)>,
+    blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
+    blur_style: Option<(u32, u32)>,
+    dock_pressure: Option<u32>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -474,6 +490,9 @@ impl<'a> Session<'a> {
             auth_cancel: false,
             input_settings: None,
             wellbeing_effects: None,
+            blur_windows: None,
+            blur_style: None,
+            dock_pressure: None,
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -711,6 +730,16 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Send the on-screen keyboard's Shift decision from the focused
+    /// field's surrounding text (#1201). Peers older than 0.68 cannot
+    /// decode it and receive nothing.
+    pub fn send_osk_auto_shift(&mut self, shift: Option<bool>) -> Result<(), ControlError> {
+        if self.peer_minor < 68 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::OskAutoShift { shift })
+    }
+
     /// Send mutter's seat touch-mode (#502), which picks the unlock
     /// dialog's hint. Peers older than 0.46 cannot decode it and
     /// receive nothing.
@@ -720,6 +749,18 @@ impl<'a> Session<'a> {
         }
         self.conn
             .write_frame(&Message::SeatTouchMode { touch_mode })
+    }
+
+    /// Tell the shell a push past the hidden dock's edge on `output`
+    /// reveals it. Peers older than 0.73 cannot decode it and receive
+    /// nothing.
+    pub fn send_dock_pressure(&mut self, output: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 73 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::DockPressure {
+            output: output.to_owned(),
+        })
     }
 
     /// Send whether a window reaches the GTK shell's top bar. Peers older
@@ -757,6 +798,26 @@ impl<'a> Session<'a> {
         }
         self.conn
             .write_frame(&Message::OverviewWindowDrag { dragging })
+    }
+
+    /// Send which windows reach the shell's dock on `output` (Dash to
+    /// Dock's intellihide). Peers older than 0.70 cannot decode it and
+    /// receive nothing.
+    pub fn send_dock_overlap(
+        &mut self,
+        output: &str,
+        overlap: DockOverlap,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 70 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::DockOverlap {
+            output: output.to_owned(),
+            any: overlap.any,
+            focused_app: overlap.focused_app,
+            maximized: overlap.maximized,
+            fullscreen: overlap.fullscreen,
+        })
     }
 
     /// Send whether the lock screen is shown (the curtain has landed on
@@ -963,6 +1024,17 @@ impl<'a> Session<'a> {
                         kind: ErrorKind::UnknownCommand,
                     });
                 }
+                if matches!(input, tuna_shell_control::OskInput::Delete { .. })
+                    && self.peer_minor < 68
+                {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "on-screen keyboard delete requires negotiated minor 68".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
                 // The lock screen's keyboard edits only its own prompt:
                 // nothing typed through the compositor while locked.
                 let applied = !self.locked.get();
@@ -983,6 +1055,44 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SetScreenReader { enabled },
             } => {
                 self.screen_reader = Some(enabled);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetBlurStyle {
+                        sigma,
+                        brightness_milli,
+                    },
+            } => {
+                self.blur_style = Some((sigma, brightness_milli));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetDockPressure { threshold },
+            } => {
+                self.dock_pressure = Some(threshold);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurWindows { apps, all, except },
+            } => {
+                self.blur_windows =
+                    Some(crate::background_effect::WindowBlurPolicy { apps, all, except });
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1393,7 +1503,8 @@ impl<'a> Session<'a> {
             } => {
                 // The window manager carries it out (drained by the hub);
                 // unknown windows are denied here, like CloseWindow.
-                let known = model.windows().any(|w| w.id == window);
+                let known = model.windows().any(|w| w.id == window)
+                    || action == tuna_shell_control::WindowAction::ToggleShowDesktop;
                 let status = if known {
                     self.window_actions.push((window, action));
                     CommandStatus::Applied
@@ -1525,9 +1636,12 @@ impl<'a> Session<'a> {
             | Message::DwellClickType { .. }
             | Message::OnScreenKeyboard { .. }
             | Message::HideInputPanel
+            | Message::OskAutoShift { .. }
             | Message::WindowNearPanel { .. }
             | Message::WindowAttention { .. }
             | Message::OverviewWindowDrag { .. }
+            | Message::DockOverlap { .. }
+            | Message::DockPressure { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1599,9 +1713,12 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
         Message::HideInputPanel => "HideInputPanel",
+        Message::OskAutoShift { .. } => "OskAutoShift",
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
+        Message::DockOverlap { .. } => "DockOverlap",
+        Message::DockPressure { .. } => "DockPressure",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -1799,6 +1916,9 @@ fn apply_command(
         | CommandKind::SwitchInputSource { .. }
         | CommandKind::SetWindowIconGeometries { .. }
         | CommandKind::SetWellbeingEffects { .. }
+        | CommandKind::SetBlurWindows { .. }
+        | CommandKind::SetBlurStyle { .. }
+        | CommandKind::SetDockPressure { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1856,6 +1976,12 @@ pub struct PollOutcome {
     /// GNOME input settings the shell sent, if any.
     pub input_settings: Option<tuna_shell_control::InputSettings>,
     pub wellbeing_effects: Option<(bool, bool)>,
+    /// Which windows to blur behind as a whole, when the shell changed it.
+    pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
+    /// Blur my Shell's sigma and brightness (thousandths), when changed.
+    pub blur_style: Option<(u32, u32)>,
+    /// Dash to Dock's pressure threshold (0: off), when changed.
+    pub dock_pressure: Option<u32>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -2052,6 +2178,8 @@ pub struct ControlHub {
     /// intent (level), steps are discrete events: each one is sent to
     /// every live session exactly once, retained until all sends land.
     switcher_queue: Vec<SwitcherAction>,
+    /// Outputs whose hidden dock a push revealed, not yet sent.
+    dock_pressure_queue: Vec<String>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
     /// first takes them with it, as GNOME's clones die with its popup.
@@ -2067,6 +2195,11 @@ pub struct ControlHub {
     /// and the value every live session holds (#349).
     osk: OskBroadcast,
     osk_sent: Option<OskBroadcast>,
+    /// The focused field's revision and the keyboard's Shift decision
+    /// from its surrounding text, and what every live session holds
+    /// (#1201).
+    osk_shift: (u64, Option<bool>),
+    osk_shift_sent: (u64, Option<bool>),
     /// Mutter's seat touch-mode as last set by the runtime, and the
     /// value every live session holds (#502).
     touch_mode: bool,
@@ -2083,6 +2216,10 @@ pub struct ControlHub {
     /// holds.
     attention: std::collections::BTreeMap<u64, (bool, bool)>,
     attention_sent: std::collections::BTreeMap<u64, (bool, bool)>,
+    /// Which windows reach the shell's dock, per output, as last set by
+    /// the runtime, and what every live session holds.
+    docks: std::collections::BTreeMap<String, DockOverlap>,
+    docks_sent: std::collections::BTreeMap<String, DockOverlap>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2179,6 +2316,7 @@ impl ControlHub {
             lockdown,
             pad_targets: std::rc::Rc::default(),
             switcher_queue: Vec::new(),
+            dock_pressure_queue: Vec::new(),
             switcher_thumbnails_owner: None,
             accelerator_queue: Vec::new(),
             menu_queue: Vec::new(),
@@ -2187,6 +2325,9 @@ impl ControlHub {
             // No focus and no auto-show is what a shell assumes before
             // any message: only a change is owed.
             osk_sent: Some(OskBroadcast::default()),
+            // No decision is what a shell assumes before any message.
+            osk_shift: (0, None),
+            osk_shift_sent: (0, None),
             // No touch-mode is what a shell assumes before any message.
             touch_mode: false,
             touch_mode_sent: Some(false),
@@ -2198,6 +2339,9 @@ impl ControlHub {
             window_drag_sent: false,
             attention: Default::default(),
             attention_sent: Default::default(),
+            // No window over a dock is what a shell assumes.
+            docks: Default::default(),
+            docks_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
             remote_access: std::rc::Rc::default(),
@@ -2375,11 +2519,14 @@ impl ControlHub {
             || self.previews != self.previews_sent
             || self.outputs != self.outputs_sent
             || !self.switcher_queue.is_empty()
+            || !self.dock_pressure_queue.is_empty()
             || self.osk_sent != Some(self.osk)
+            || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
+            || self.docks != self.docks_sent
             || self.lock_shown_sent != Some(self.lock_shown)
             || self.remote_access != self.remote_access_sent
             || !self.accelerator_queue.is_empty()
@@ -2457,6 +2604,13 @@ impl ControlHub {
         self.osk.panel = panel.or(self.osk.panel).filter(|_| focus.is_some());
     }
 
+    /// Refresh the on-screen keyboard's Shift decision for the focused
+    /// field at `revision` (#1201); the next [`poll`](Self::poll) sends
+    /// it once per revision, and a `None` only to clear a decision.
+    pub fn set_osk_auto_shift(&mut self, revision: u64, shift: Option<bool>) {
+        self.osk_shift = (revision, shift);
+    }
+
     /// Refresh mutter's seat touch-mode (#502); the next
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_seat_touch_mode(&mut self, touch_mode: bool) {
@@ -2473,6 +2627,19 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_overview_window_drag(&mut self, dragging: bool) {
         self.window_drag = dragging;
+    }
+
+    /// A push past the hidden dock's edge on `output` reveals it: the next
+    /// [`poll`](Self::poll) tells the shell.
+    pub fn push_dock_pressure(&mut self, output: String) {
+        self.dock_pressure_queue.push(output);
+    }
+
+    /// Refresh which windows reach each dock surface, keyed by output;
+    /// the next [`poll`](Self::poll) broadcasts each change, a dock gone
+    /// from an output as nothing over it.
+    pub fn set_dock_overlap(&mut self, docks: std::collections::BTreeMap<String, DockOverlap>) {
+        self.docks = docks;
     }
 
     /// Refresh the flagged windows' attention flags; the next
@@ -2893,6 +3060,15 @@ impl ControlHub {
                     if let Some(effects) = session.wellbeing_effects.take() {
                         outcome.wellbeing_effects = Some(effects);
                     }
+                    if let Some(policy) = session.blur_windows.take() {
+                        outcome.blur_windows = Some(policy);
+                    }
+                    if let Some(style) = session.blur_style.take() {
+                        outcome.blur_style = Some(style);
+                    }
+                    if let Some(threshold) = session.dock_pressure.take() {
+                        outcome.dock_pressure = Some(threshold);
+                    }
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);
                     }
@@ -3024,6 +3200,21 @@ impl ControlHub {
                 self.osk_sent = Some(self.osk);
             }
         }
+        // After the update it belongs to; each revision once, and no
+        // decision twice in a row.
+        if self.osk_shift != self.osk_shift_sent {
+            let mut all_sent = true;
+            if self.osk_shift.1.is_some() || self.osk_shift_sent.1.is_some() {
+                for session in &mut self.sessions {
+                    if session.send_osk_auto_shift(self.osk_shift.1).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.osk_shift_sent = self.osk_shift;
+            }
+        }
         if self.touch_mode_sent != Some(self.touch_mode) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3055,6 +3246,32 @@ impl ControlHub {
             }
             if all_sent {
                 self.window_drag_sent = self.window_drag;
+            }
+        }
+        if self.docks != self.docks_sent {
+            let changed: Vec<(String, DockOverlap)> = self
+                .docks
+                .keys()
+                .chain(self.docks_sent.keys())
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|output| {
+                    let now = self.docks.get(&output).copied().unwrap_or_default();
+                    let sent = self.docks_sent.get(&output).copied().unwrap_or_default();
+                    (now != sent).then_some((output, now))
+                })
+                .collect();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                for (output, overlap) in &changed {
+                    if session.send_dock_overlap(output, *overlap).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.docks_sent = self.docks.clone();
             }
         }
         if self.attention != self.attention_sent {
@@ -3119,6 +3336,11 @@ impl ControlHub {
         // Broadcast switcher drive events (002 workspaces): each queued
         // action goes to every live session exactly once; actions that
         // miss a session stay queued for the next poll.
+        for output in std::mem::take(&mut self.dock_pressure_queue) {
+            for session in &mut self.sessions {
+                let _ = session.send_dock_pressure(&output);
+            }
+        }
         if !self.switcher_queue.is_empty() {
             let pending = std::mem::take(&mut self.switcher_queue);
             let mut unsent = Vec::with_capacity(pending.len());
@@ -3215,6 +3437,9 @@ impl ControlHub {
                 if osk != OskBroadcast::default() {
                     let _ = session.send_on_screen_keyboard(osk);
                 }
+                if self.osk_shift.1.is_some() {
+                    let _ = session.send_osk_auto_shift(self.osk_shift.1);
+                }
                 if self.touch_mode {
                     let _ = session.send_seat_touch_mode(true);
                 }
@@ -3226,6 +3451,11 @@ impl ControlHub {
                 }
                 for (id, flags) in &self.attention {
                     let _ = session.send_window_attention(*id, *flags);
+                }
+                for (output, overlap) in &self.docks {
+                    if *overlap != DockOverlap::default() {
+                        let _ = session.send_dock_overlap(output, *overlap);
+                    }
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);

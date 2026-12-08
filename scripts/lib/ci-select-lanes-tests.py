@@ -888,6 +888,16 @@ class WorkflowSync(unittest.TestCase):
         self.assertNotIn("vm_matrix=", step["run"])
         self.assertIn("scripts/ci-select-lanes --draft", step["run"])
 
+    def test_only_the_top_of_a_stack_runs_proof_lanes(self):
+        # A GitHub stack's lower pull requests run check alone (the draft
+        # path); the top one holds the whole stack and picks its lanes from
+        # the diff against the stack's base, not the branch below it.
+        step = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")
+        self.assertEqual(step["env"]["STACK_SIZE"], "${{ github.event.pull_request.stack.size }}")
+        self.assertIn('if [ "$STACK_POSITION" -lt "$STACK_SIZE" ]; then', step["run"])
+        self.assertIn("BASE_SHA=$STACK_BASE_SHA", step["run"])
+        self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index('git fetch --no-tags --quiet origin "$BASE_SHA"'))
+
     def test_parity_ledger_reads_every_vm_leg_assertion_file_it_cites(self):
         # The ledger cites V-AUTOTZ (marlin-vm-autotz), the V-ORCA-* gates
         # of the primary lifecycle leg (marlin-vm) and the native colour

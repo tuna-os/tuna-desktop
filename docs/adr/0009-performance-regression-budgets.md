@@ -36,4 +36,4 @@ A nightly scheduled run measures the latest trusted main package and fails on an
 
 ## Consequences
 
-A merged regression shows up the next morning, not at release time. The budgets record the current gap to GNOME in the open, and every tightening is tied to a run. The gate measures one virtual configuration with a software renderer. It does not replace hardware qualification or input-to-frame tracing. Overview response is a QMP-observed upper bound, as described in [docs/perf/README.md](../perf/README.md).
+A merged regression shows up the next morning, not at release time. The budgets record the current gap to GNOME in the open, and every tightening is tied to a run. The gate measures one virtual configuration with a software renderer (llvmpipe in QEMU), so every ratio and budget here says nothing about a physical GPU, and no GPU performance claim may cite it. A paired physical-GPU run per [hardware qualification](../hardware-qualification.md) is required first. It does not replace hardware qualification or input-to-frame tracing. Overview response is a QMP-observed upper bound, as described in [docs/perf/README.md](../perf/README.md).

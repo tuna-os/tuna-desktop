@@ -57,6 +57,7 @@ pub fn compositor_input(effect: Effect) -> Vec<OskInput> {
             keysym,
             pressed: false,
         }],
+        Effect::ToggleDelete(enabled) => vec![OskInput::Delete { enabled }],
         Effect::Hide | Effect::LanguageMenu | Effect::ToggleEmoji => Vec::new(),
     }
 }
@@ -267,6 +268,14 @@ impl Osk {
         let now = self.now();
         session.presence.borrow_mut().panel_off(now);
         self.session_changed(&session);
+    }
+
+    /// The compositor's `OskAutoShift`: the shift level GNOME's
+    /// `_updateLevelFromHints` reads from the field's surrounding text.
+    pub fn auto_shift(self: &Rc<Self>, shift: Option<bool>) {
+        if let Some(session) = self.session.borrow().as_ref() {
+            session.view.set_auto_shift(shift);
+        }
     }
 
     /// The session locked or unlocked: the session keyboard never shows
@@ -543,6 +552,13 @@ mod tests {
                 pressed: true,
             }]
         );
+        // `toggleDelete` runs in the compositor, next to the text.
+        for enabled in [true, false] {
+            assert_eq!(
+                compositor_input(Effect::ToggleDelete(enabled)),
+                vec![OskInput::Delete { enabled }]
+            );
+        }
         for local in [Effect::Hide, Effect::LanguageMenu, Effect::ToggleEmoji] {
             assert!(compositor_input(local).is_empty());
         }

@@ -177,6 +177,10 @@ pub enum Handled {
     /// mutter's input-panel OFF); follows the `OnScreenKeyboard` update it
     /// belongs to.
     HideInputPanel,
+    /// The on-screen keyboard's shift level from the focused field's
+    /// surrounding text (0.68, `_updateLevelFromHints`); follows the
+    /// `OnScreenKeyboard` update it belongs to.
+    OskAutoShift(Option<bool>),
     /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
     /// blur turns the bar opaque while it holds.
     WindowNearPanel(bool),
@@ -189,6 +193,19 @@ pub enum Handled {
         window: u64,
         demands_attention: bool,
         urgent: bool,
+    },
+    /// Which windows reach the dock on `output` (0.70), for Dash to
+    /// Dock's intellihide.
+    DockOverlap {
+        output: String,
+        any: bool,
+        focused_app: bool,
+        maximized: bool,
+        fullscreen: bool,
+    },
+    /// A push past the hidden dock's edge on `output` reveals it (0.73).
+    DockPressure {
+        output: String,
     },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
@@ -669,6 +686,51 @@ impl ControlClient {
             kind: CommandKind::SetInputSettings(Box::new(settings)),
         })?;
         self.model.set_fixed_workspace_count(fixed_count);
+        Ok(id)
+    }
+
+    /// Name the windows the compositor blurs behind as a whole (Blur my
+    /// Shell's applications). Returns the request id.
+    pub fn set_blur_windows(
+        &mut self,
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurWindows { apps, all, except },
+        })?;
+        Ok(id)
+    }
+
+    /// Dash to Dock's pressure threshold for the hidden dock's edge (0:
+    /// off). Returns the request id.
+    pub fn set_dock_pressure(&mut self, threshold: u32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetDockPressure { threshold },
+        })?;
+        Ok(id)
+    }
+
+    /// Send Blur my Shell's sigma and brightness (thousandths). Returns
+    /// the request id.
+    pub fn set_blur_style(
+        &mut self,
+        sigma: u32,
+        brightness_milli: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyle {
+                sigma,
+                brightness_milli,
+            },
+        })?;
         Ok(id)
     }
 
@@ -1382,8 +1444,23 @@ impl ControlClient {
                 touch_auto,
             }),
             Message::HideInputPanel => Ok(Handled::HideInputPanel),
+            Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
+            Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
+            Message::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => Ok(Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            }),
             Message::WindowAttention {
                 window,
                 demands_attention,
@@ -1693,9 +1770,12 @@ fn message_label(msg: &Message) -> &'static str {
         Message::DwellClickType { .. } => "DwellClickType",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
         Message::HideInputPanel => "HideInputPanel",
+        Message::OskAutoShift { .. } => "OskAutoShift",
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
+        Message::DockOverlap { .. } => "DockOverlap",
+        Message::DockPressure { .. } => "DockPressure",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -2307,6 +2387,17 @@ mod tests {
             client.poll().expect("end"),
             Handled::OverviewWindowDrag(false)
         );
+    }
+
+    #[test]
+    fn osk_auto_shift_reaches_the_keyboard_without_text() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        for shift in [Some(true), Some(false), None] {
+            server_write(&mut peer, &Message::OskAutoShift { shift });
+            assert_eq!(client.poll().expect("shift"), Handled::OskAutoShift(shift));
+        }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 

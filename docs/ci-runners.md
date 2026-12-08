@@ -901,3 +901,17 @@ from the values files' 1–6 and 0–2. The next
 | Nested podman/docker errors | needs `/dev/net/tun` (tun resource), the ephemeral scratch storage mounts and `SYS_ADMIN`, all in the values files |
 | Controller cannot get a registration token | credential expired or lacks org runner permission; replace the secret |
 | Scratch PVC stays Pending | `kubectl -n tuna-ci-storage logs daemonset/tuna-ci-scratch-provisioner`; check pool service/mounts, Available PV count and free space; do not fall back to the OS disk |
+
+## Stacked pull requests
+
+A pull request in a GitHub stack (each one targets the branch of the one
+below it, and the bottom one targets `main`) carries
+`github.event.pull_request.stack`. `select-lanes` runs proof lanes only on
+the top pull request of a stack, which holds every change below it, and
+picks them from the diff against the stack's base, not against the branch
+below. The lower pull requests run `check` alone, as a draft does. A stack
+merges through the merge queue as one group, so the queue's battery and the
+push to `main` still prove what lands. Auto-merge does not apply to stacked
+pull requests; a stack is merged with the asynchronous merge endpoint
+(`PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` with
+`merge_action=merge_queue`) or the Merge button on its top pull request.

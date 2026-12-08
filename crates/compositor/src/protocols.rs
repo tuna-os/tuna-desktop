@@ -95,10 +95,10 @@ use smithay::{
     backend::allocator::{dmabuf::Dmabuf, Format},
     delegate_alpha_modifier, delegate_content_type, delegate_cursor_shape, delegate_dmabuf,
     delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
-    delegate_input_method_manager, delegate_pointer_constraints, delegate_pointer_gestures,
-    delegate_relative_pointer, delegate_security_context, delegate_single_pixel_buffer,
-    delegate_tablet_manager, delegate_viewporter, delegate_xdg_activation, delegate_xdg_dialog,
-    delegate_xdg_foreign, delegate_xdg_system_bell, delegate_xdg_toplevel_tag,
+    delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
+    delegate_security_context, delegate_single_pixel_buffer, delegate_tablet_manager,
+    delegate_viewporter, delegate_xdg_activation, delegate_xdg_dialog, delegate_xdg_foreign,
+    delegate_xdg_system_bell, delegate_xdg_toplevel_tag,
     input::pointer::PointerHandle,
     reexports::{
         wayland_protocols::{
@@ -1095,7 +1095,66 @@ impl InputMethodHandler for State {
             .unwrap_or_default()
     }
 }
-delegate_input_method_manager!(State);
+// Smithay's input-method-v2, but with every request of the seat's input
+// method watched first: GNOME's held delete falls back to a held
+// BackSpace while the input method shows preedit (`hasPreedit`, #1201).
+smithay::reexports::wayland_server::delegate_global_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_manager_v2::ZwpInputMethodManagerV2:
+    smithay::wayland::input_method::InputMethodManagerGlobalData
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_manager_v2::ZwpInputMethodManagerV2: ()
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2:
+    smithay::wayland::input_method::InputMethodKeyboardUserData<State>
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2:
+    smithay::wayland::input_method::InputMethodPopupSurfaceUserData
+] => InputMethodManagerState);
+
+impl
+    Dispatch<
+        smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::ZwpInputMethodV2,
+        smithay::wayland::input_method::InputMethodUserData<State>,
+    > for State
+{
+    fn request(
+        state: &mut State,
+        client: &Client,
+        resource: &smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::ZwpInputMethodV2,
+        request: smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::Request,
+        data: &smithay::wayland::input_method::InputMethodUserData<State>,
+        handle: &DisplayHandle,
+        data_init: &mut DataInit<'_, State>,
+    ) {
+        use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::Request;
+        // Only the seat's input method reaches the field.
+        use smithay::wayland::input_method::InputMethodSeat;
+        if state.seat.input_method().instance_serial(client).is_some() {
+            match &request {
+                Request::SetPreeditString { text, .. } => {
+                    state.protocols.text_inputs.im_preedit(text);
+                }
+                Request::Commit { .. } => state.protocols.text_inputs.im_commit(),
+                _ => {}
+            }
+        }
+        <InputMethodManagerState as Dispatch<_, _, State>>::request(
+            state, client, resource, request, data, handle, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut State,
+        client: smithay::reexports::wayland_server::backend::ClientId,
+        resource: &smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::ZwpInputMethodV2,
+        data: &smithay::wayland::input_method::InputMethodUserData<State>,
+    ) {
+        <InputMethodManagerState as Dispatch<_, _, State>>::destroyed(state, client, resource, data);
+    }
+}
 
 impl State {
     /// A moved parent changes the caret's global position even when the app
