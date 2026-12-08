@@ -348,7 +348,16 @@ def crash_journal(context, pid):
               if entry.get('COREDUMP_UID') == str(context.uid)]
     if not dumped:
         return None
-    record = dumped[-1]
+    # One crash leaves several COREDUMP_PID records and only the
+    # systemd-coredump one carries the backtrace in its message; the
+    # others' messages are empty. Taking the last record read an empty
+    # message in run 47981407963, so the caller's exact-signature check
+    # rejected a crash whose every structured field matched, for want
+    # of a text another record of the same crash held. Prefer the
+    # backtrace-bearing record; the last record stands when none has
+    # one, and the caller's signature is unchanged either way.
+    record = next((entry for entry in reversed(dumped)
+                   if 'Stack trace of thread' in _journal_message(entry)), dumped[-1])
     own = entries(f'_PID={pid}')[-40:]
     return {'pid': pid, 'exe': record.get('COREDUMP_EXE'), 'signal': int(record.get('COREDUMP_SIGNAL', 0)),
             'coredump_message': _journal_message(record)[:65536],

@@ -30,6 +30,13 @@ context_spec = importlib.util.spec_from_file_location(
 context_module = importlib.util.module_from_spec(context_spec)
 context_spec.loader.exec_module(context_module)
 
+native_spec = importlib.util.spec_from_file_location(
+    "core_native_guest", ROOT / "packaging/marlin/vm-lane/core-apps/native.py")
+native_guest = importlib.util.module_from_spec(native_spec)
+with mock.patch.dict(sys.modules, {"guest": mock.Mock(MODULE="guest", RUN_STATE="state"),
+                                   "native_session": mock.Mock()}):
+    native_spec.loader.exec_module(native_guest)
+
 
 @unittest.skipUnless(os.geteuid() == 0 and shutil.which("runuser"),
                      "real root/original-UID permission boundary requires root and runuser")
@@ -610,6 +617,47 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
             d, run, _ = self.desktop(dict(self.matching(), **change), ["crash"])
             with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "not the recorded"):
                 core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+
+
+class CrashJournalRecord(unittest.TestCase):
+    """crash_journal hands the caller the crash's backtrace-bearing record."""
+
+    @staticmethod
+    def context(dumped):
+        class Context:
+            uid = 1000
+
+            def command(self, argv, check=True):
+                if argv[-1].startswith("COREDUMP_PID="):
+                    stdout = "".join(json.dumps(entry) + "\n" for entry in dumped)
+                else:
+                    stdout = ""
+                return mock.Mock(returncode=0, stdout=stdout, stderr="")
+
+        return Context()
+
+    @staticmethod
+    def entry(message):
+        return {"COREDUMP_UID": "1000", "COREDUMP_EXE": "/usr/bin/snapshot",
+                "COREDUMP_SIGNAL": "11", "MESSAGE": message}
+
+    def test_the_backtrace_record_wins_over_a_later_empty_one(self):
+        # Run 47981407963: the last COREDUMP_PID record's message was
+        # empty, so the exact-signature check rejected the recorded
+        # llvmpipe crash on a text another record of it held.
+        record = native_guest.crash_journal(
+            self.context([self.entry(SNAPSHOT_COREDUMP), self.entry("")]), 47210)
+        self.assertIn("Stack trace of thread", record["coredump_message"])
+
+    def test_the_backtrace_record_wins_over_an_earlier_empty_one(self):
+        record = native_guest.crash_journal(
+            self.context([self.entry(""), self.entry(SNAPSHOT_COREDUMP)]), 47210)
+        self.assertIn("Stack trace of thread", record["coredump_message"])
+
+    def test_no_backtrace_anywhere_keeps_the_last_record(self):
+        record = native_guest.crash_journal(self.context([self.entry("")]), 47210)
+        self.assertEqual(record["coredump_message"], "")
+        self.assertEqual(record["exe"], "/usr/bin/snapshot")
 
 
 class SnapshotLaunchStart(unittest.TestCase):
