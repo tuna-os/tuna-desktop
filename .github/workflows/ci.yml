@@ -2863,7 +2863,7 @@ jobs:
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends zstd
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base
         run: *vm-native-base
       - name: Build the Marlin Tuna Desktop image and the VM test layer
