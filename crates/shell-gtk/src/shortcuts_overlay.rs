@@ -363,6 +363,66 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::BrightnessDownMonitor => s(C::Media, "Decrease this monitor's brightness"),
         Action::BrightnessCycle => s(C::Media, "Cycle screen brightness"),
         Action::BrightnessCycleMonitor => s(C::Media, "Cycle this monitor's brightness"),
+        Action::Window(action) => describe_window(action),
+        // GNOME grabs these so the chord does not reach the focused app,
+        // even though the layout gives them nothing to do.
+        Action::Swallow => s(C::System, "Reserved by the desktop (does nothing)"),
+    }
+}
+
+/// Mutter's other window keys, as `describe` lists them.
+fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, String, bool) {
+    use tuna_shell_control::{Direction as D, WindowAction as W, WindowPlace as P};
+    let s = |t: &str| (Category::Windows, t.to_owned(), false);
+    match action {
+        W::Minimize => s("Hide window"),
+        W::ToggleMaximize => s("Toggle maximization state"),
+        W::Move => s("Move window"),
+        W::Resize => s("Resize window"),
+        W::MoveToWorkspaceLeft => s("Move window one workspace to the left"),
+        W::MoveToWorkspaceRight => s("Move window one workspace to the right"),
+        W::ToggleAbove => s("Toggle window always on top"),
+        W::ToggleSticky => s("Toggle window on all workspaces"),
+        W::ShowMenu => s("Activate the window menu"),
+        W::Unmaximize => s("Restore window"),
+        W::MoveToWorkspace { workspace } => (
+            Category::Workspaces,
+            format!("Move window to workspace {}", workspace + 1),
+            false,
+        ),
+        W::Maximize => s("Maximize window"),
+        W::ToggleTiledLeft => s("View split on left"),
+        W::ToggleTiledRight => s("View split on right"),
+        W::ToggleFullscreen => s("Toggle fullscreen"),
+        W::Raise => s("Raise window above other windows"),
+        W::Lower => s("Lower window below other windows"),
+        W::RaiseOrLower => s("Raise or lower window"),
+        W::MaximizeVertically => s("Maximize window vertically"),
+        W::MaximizeHorizontally => s("Maximize window horizontally"),
+        W::MoveToMonitor { direction } => {
+            let way = match direction {
+                D::Left => "left",
+                D::Right => "right",
+                D::Up => "above",
+                D::Down => "below",
+            };
+            s(&format!("Move window to the monitor {way}"))
+        }
+        W::MoveTo { place } => {
+            let where_ = match place {
+                P::NorthWest => "the top left corner",
+                P::NorthEast => "the top right corner",
+                P::SouthWest => "the bottom left corner",
+                P::SouthEast => "the bottom right corner",
+                P::North => "the top edge",
+                P::South => "the bottom edge",
+                P::East => "the right edge",
+                P::West => "the left edge",
+                P::Center => "the centre",
+            };
+            s(&format!("Move window to {where_}"))
+        }
+        W::ToggleShowDesktop => s("Hide all windows and show the desktop"),
     }
 }
 
