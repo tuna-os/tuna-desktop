@@ -1586,6 +1586,16 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --search-leak-only --artifacts gtk-shell-artifacts/search-leak
+      # GNOME 51's search keyboard navigation (#1516): the first result
+      # alone selected while typing, the arrows moving the focus and its
+      # one highlight through the results, Enter launching the focused
+      # result, Escape clearing then closing.
+      - name: Overview search keyboard navigation
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --search-keynav-only --artifacts gtk-shell-artifacts/search-keynav
       # GNOME 51's top bar and dash (#1198, #1199): Activities at the
       # leading edge, the clock centred and the system menu at the trailing
       # edge, and the dash's favourites, running app and running dots, at
@@ -1601,6 +1611,16 @@ jobs:
           TUNA_SCALE=1.25 scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/scale-1.25
           LANG=he_IL.UTF-8 LC_ALL=he_IL.UTF-8 scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/rtl
           cat gtk-shell-artifacts/panel-dash/*/assertions.txt > gtk-shell-artifacts/panel-dash/assertions.txt
+      # Tuna's built-in Dash to Dock (docs/dock-and-blur.md): enabled
+      # live, the dash stays outside the overview as a dock that dodges
+      # the focused app's maximized window, reveals at its edge, reserves
+      # a strut when fixed, moves to each edge and follows its icon size.
+      - name: Dash to Dock dock
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --dock-only --artifacts gtk-shell-artifacts/dock
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -1652,6 +1672,8 @@ jobs:
       # On-screen keyboard (#349): real clicks into a GTK entry and on the
       # shell's keys (found in its AT-SPI tree), the client's text read
       # back, and the lock screen's own keyboard unlocking through PAM.
+      # G-OSK-AUTOCAP and G-OSK-WORD-DELETE (#1201) type into a GTK entry
+      # that asks for sentence capitals and hold its Backspace key.
       # Independent of the proofs above, so it runs (and gates) even when
       # one of them already failed the job.
       - if: ${{ !cancelled() }}
@@ -2947,6 +2969,7 @@ jobs:
           --assertions ledger-in/gtk-shell/colour/assertions.txt
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
+          --assertions ledger-in/gtk-shell/dock/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt

@@ -399,30 +399,33 @@ fn removed_output_shifts_floating_windows_into_survivor() {
 }
 
 #[test]
-fn non_primary_removal_leaves_maximized_geometry_on_new_primary() {
+fn non_primary_removal_moves_a_window_maximized_there_to_the_survivor() {
     let mut f = two_windows_dual();
-    // Anchor the dock on the second output, then maximize there: the
-    // work area is the new primary's (1920x1080 minus the panel strip).
+    // The second output is primary; alpha sits on the first and
+    // maximizes on its own monitor there, as mutter does
+    // (`meta_window_get_work_area_current_monitor`).
     assert!(f.comp.state.set_primary("right"));
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
     let maxed = f.manager.geometry(f.id_a).unwrap();
     assert_eq!((maxed.loc.x, maxed.loc.y), (0, 32));
-    assert_eq!((maxed.size.w, maxed.size.h), (1920, 1048));
+    assert_eq!((maxed.size.w, maxed.size.h), (1280, 768));
     // Beta parks on the survivor so the floating path moves nothing.
     assert!(f.manager.move_window(f.id_b, 1280, 0));
 
-    // The removed output was not primary, so the maximized geometry is
-    // already right; only alpha's unmaximized rectangle, on the removed
-    // output, moves to the survivor.
+    // Alpha's unmaximized rectangle follows to the survivor; the
+    // maximized geometry waits for the failover step, then fills the
+    // survivor's work area.
     let moved = unplug(&mut f.manager, &mut f.comp.state, "left");
     assert_eq!(moved, Some(1), "the restore rectangle follows");
-
     assert_eq!(f.manager.model().windows().count(), 2);
     assert_eq!(
         f.manager.window_layout(f.id_a),
         Some(WindowLayout::Maximized)
     );
-    assert_eq!(f.manager.geometry(f.id_a).unwrap(), maxed);
+    assert_eq!(f.manager.reapply_derived_layouts(&mut f.comp.state), 1);
+    let survivor = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((survivor.loc.x, survivor.loc.y), (1280, 32));
+    assert_eq!((survivor.size.w, survivor.size.h), (1920, 1048));
 }
 
 #[test]

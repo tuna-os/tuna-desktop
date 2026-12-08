@@ -1982,8 +1982,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 disks_base = agent.run("orca-disks-focus", disks_principal["pid"], disks_principal["start_ticks"])
                 navigation = []
 
-                def public_focus(label=None, controlled=False):
-                    deadline = time.monotonic() + 8
+                def public_focus(label=None, controlled=False, timeout=8):
+                    deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
                         actual = (agent.run("orca-shell-focus", "controlled-overview", shell_identity["pid"], shell_identity["start_ticks"])
                                   if controlled else agent.run("orca-shell-focus"))
@@ -2082,8 +2082,19 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     qmp.type_text("disks")
                     public_focus("Search", controlled=True)
                     def focus_result():
-                        qmp.keys("tab")
-                        return public_focus("Disks", controlled=True)
+                        # GNOME 51's search (search.js navigateFocus, #1516):
+                        # Tab moves on from the default result, which Enter
+                        # would activate; Shift+Tab reaches the last result
+                        # and walks back, so it lands on Disks whatever else
+                        # the query lists.
+                        for attempt in range(4):
+                            qmp.keys("shift", "tab")
+                            try:
+                                return public_focus("Disks", controlled=True,
+                                                    timeout=8 if attempt == 3 else 2.5)
+                            except RuntimeError as error:
+                                if attempt == 3 or "did not receive physical keyboard focus" not in str(error):
+                                    raise
                     public_capture("orca-overview-result", "disks", focus_result)
                     qmp.keys("ret")
                     await_state(lambda value: not value["state"]["overview_open"])
@@ -2101,7 +2112,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         raise RuntimeError("actual original Disks frontend did not receive launch input focus")
                     restored = restore_input()
                     record("V-ORCA-SHELL-SEARCH", True,
-                           "physical Super/search/Tab/Enter: original shell focus labels spoken, actual packaged Disks frontend receives input, original client input restored; mixed-sink audio origin unproven")
+                           "physical Super/search/Shift+Tab/Enter: original shell focus labels spoken, actual packaged Disks frontend receives input, original client input restored; mixed-sink audio origin unproven")
 
                     def open_quick():
                         qmp.keys("meta_l", "s")

@@ -6,6 +6,7 @@ use smithay::input::keyboard::xkb;
 use tuna_shell_control::OskInput;
 
 use crate::osk::{keysyms_for, level_modifier, pick_keycode};
+use crate::osk_text::{DeleteLoop, DeleteOp};
 
 use super::Runtime;
 
@@ -22,7 +23,14 @@ struct Held {
 #[derive(Debug, Default)]
 pub(super) struct RuntimeOsk {
     held: Vec<Held>,
+    /// The delete key held down (`toggleDelete`, #1201).
+    delete: DeleteLoop,
+    /// The text inputs' focus epoch the delete key last saw.
+    delete_focus: u64,
 }
+
+/// `Clutter.KEY_BackSpace`.
+const KEY_BACKSPACE: u32 = 0xff08;
 
 /// gnome-shell 51 keyboard.js `KEYBOARD_ANIMATION_TIME`.
 const KEYBOARD_ANIMATION_TIME_MS: f64 = 150.0;
@@ -47,7 +55,64 @@ impl Runtime {
             .seat
             .get_keyboard()
             .and_then(|k| k.current_focus());
+        // GNOME's Shift decision from the field's surrounding text,
+        // never the text itself (#1201); nothing while locked.
+        let inputs = &self.state.protocols.text_inputs;
+        let shift = if locked {
+            None
+        } else {
+            inputs.auto_shift(focus.as_ref())
+        };
+        self.control.set_osk_auto_shift(inputs.revision(), shift);
+        self.osk_delete_tick(focus.as_ref());
         self.slide_window_for_keyboard(focus.as_ref(), locked);
+    }
+
+    /// The held delete key's loop: a new focus stops it, a text update
+    /// arms the next deletion, and a due one runs.
+    fn osk_delete_tick(
+        &mut self,
+        focus: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    ) {
+        let inputs = &mut self.state.protocols.text_inputs;
+        let epoch = inputs.focus_epoch();
+        if std::mem::replace(&mut self.osk.delete_focus, epoch) != epoch {
+            self.osk.delete.focus_changed();
+        }
+        let changed = inputs.take_changed();
+        let now = std::time::Instant::now();
+        let field = self.state.protocols.text_inputs.delete_field(focus);
+        let mut ops = Vec::new();
+        if changed {
+            ops.extend(self.osk.delete.surrounding_changed(now, field));
+        }
+        ops.extend(self.osk.delete.fire(now, field));
+        for op in ops {
+            self.osk_delete_op(op);
+        }
+    }
+
+    /// When the held delete key deletes next.
+    pub(super) fn osk_delete_deadline(&self) -> Option<std::time::Instant> {
+        self.osk.delete.deadline()
+    }
+
+    fn osk_delete_op(&mut self, op: DeleteOp) {
+        match op {
+            DeleteOp::PressBackspace => self.osk_keyval(KEY_BACKSPACE, true),
+            DeleteOp::ReleaseBackspace => self.osk_keyval(KEY_BACKSPACE, false),
+            DeleteOp::DeleteSurrounding { before, after } => {
+                let focus = self
+                    .state
+                    .seat
+                    .get_keyboard()
+                    .and_then(|k| k.current_focus());
+                self.state
+                    .protocols
+                    .text_inputs
+                    .delete_surrounding(focus.as_ref(), before, after);
+            }
+        }
     }
 
     /// gnome-shell 51 `Keyboard.setCursorLocation`: the session keyboard
@@ -114,6 +179,21 @@ impl Runtime {
         }
         match input {
             OskInput::Keyval { keysym, pressed } => self.osk_keyval(keysym, pressed),
+            OskInput::Delete { enabled } => {
+                let focus = self
+                    .state
+                    .seat
+                    .get_keyboard()
+                    .and_then(|k| k.current_focus());
+                let field = self
+                    .state
+                    .protocols
+                    .text_inputs
+                    .delete_field(focus.as_ref());
+                if let Some(op) = self.osk.delete.toggle(enabled, field) {
+                    self.osk_delete_op(op);
+                }
+            }
             OskInput::Commit {
                 mut text,
                 modifiers,
@@ -228,6 +308,7 @@ impl Runtime {
     /// Lift every key the keyboard holds (the session locked, or the
     /// shell went away mid-press), as mutter disposes its virtual device.
     pub(super) fn release_osk_keys(&mut self) {
+        self.osk.delete.reset();
         for keysym in self.osk.held.iter().map(|h| h.keysym).collect::<Vec<_>>() {
             self.osk_keyval(keysym, false);
         }

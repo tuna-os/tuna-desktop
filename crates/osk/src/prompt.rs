@@ -32,9 +32,9 @@ pub enum PromptEdit {
 pub fn prompt_edit(effect: &Effect) -> Option<PromptEdit> {
     match effect {
         Effect::Commit { text, .. } => Some(PromptEdit::Insert(text.clone())),
-        Effect::Keyval(KEYVAL_BACKSPACE) | Effect::KeyvalPress(KEYVAL_BACKSPACE) => {
-            Some(PromptEdit::Backspace)
-        }
+        Effect::Keyval(KEYVAL_BACKSPACE)
+        | Effect::KeyvalPress(KEYVAL_BACKSPACE)
+        | Effect::ToggleDelete(true) => Some(PromptEdit::Backspace),
         Effect::Keyval(KEYVAL_RETURN | KEYVAL_KP_ENTER) => Some(PromptEdit::Activate),
         _ => None,
     }
@@ -233,6 +233,12 @@ mod tests {
             Some(PromptEdit::Backspace)
         );
         assert_eq!(prompt_edit(&Effect::KeyvalRelease(KEYVAL_BACKSPACE)), None);
+        // The delete key: one character when it goes down, none on release.
+        assert_eq!(
+            prompt_edit(&Effect::ToggleDelete(true)),
+            Some(PromptEdit::Backspace)
+        );
+        assert_eq!(prompt_edit(&Effect::ToggleDelete(false)), None);
         assert_eq!(
             prompt_edit(&Effect::Keyval(KEYVAL_RETURN)),
             Some(PromptEdit::Activate)

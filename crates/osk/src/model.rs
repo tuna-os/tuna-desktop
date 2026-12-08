@@ -27,6 +27,10 @@ pub enum Effect {
     Keyval(u32),
     KeyvalPress(u32),
     KeyvalRelease(u32),
+    /// `KeyboardController.toggleDelete(enabled)`: the session keyboard's
+    /// compositor deletes from the field's surrounding text, or holds
+    /// BackSpace where GNOME does; a prompt deletes one character.
+    ToggleDelete(bool),
     /// The hide key: `close(true)`.
     Hide,
     /// The language key: `_popupLanguageMenu`.
@@ -57,9 +61,12 @@ pub struct Keyboard {
     modifiers: Vec<u32>,
     emoji_active: bool,
     long_pressed: bool,
-    /// The delete key's long press sent a BackSpace press not yet released
-    /// (`KeyboardController._backspacePressed`).
+    /// The delete key's long press enabled deletion, not yet disabled
+    /// (`KeyboardController._deleteEnabled`).
     delete_held: bool,
+    /// The level the field's surrounding text asks for (`Some(true)`
+    /// shift), as the compositor last read it (#1201).
+    auto_shift: Option<bool>,
 }
 
 fn should_show_emoji(purpose: Purpose, hints: u32) -> bool {
@@ -93,6 +100,7 @@ impl Keyboard {
             emoji_active: false,
             long_pressed: false,
             delete_held: false,
+            auto_shift: None,
         };
         keyboard.reset_level();
         keyboard.update_level_from_hints(false);
@@ -187,15 +195,12 @@ impl Keyboard {
                     }
                 }
                 Action::Delete => {
-                    // toggleDelete(true); toggleDelete(false) on the
-                    // no-IM-focus keypress fallback: a held delete only
-                    // releases, otherwise a full BackSpace click.
-                    if self.delete_held {
-                        self.delete_held = false;
-                        effects.push(Effect::KeyvalRelease(KEYVAL_BACKSPACE));
-                    } else {
-                        effects.push(Effect::Keyval(KEYVAL_BACKSPACE));
+                    // toggleDelete(true); toggleDelete(false): after a long
+                    // press the first is a no-op, so only the second goes.
+                    if !std::mem::take(&mut self.delete_held) {
+                        effects.push(Effect::ToggleDelete(true));
                     }
+                    effects.push(Effect::ToggleDelete(false));
                     self.update_level_from_hints(true);
                 }
                 Action::LevelSwitch if !self.long_pressed => {
@@ -239,7 +244,7 @@ impl Keyboard {
             Some(Action::Delete) if !self.delete_held => {
                 // toggleDelete(true)
                 self.delete_held = true;
-                vec![Effect::KeyvalPress(KEYVAL_BACKSPACE)]
+                vec![Effect::ToggleDelete(true)]
             }
             _ => Vec::new(),
         }
@@ -279,11 +284,26 @@ impl Keyboard {
     /// `_close`: `_disableAllModifiers`, and release a delete still held.
     pub fn closed(&mut self) -> Vec<Effect> {
         self.modifiers.clear();
-        if self.delete_held {
-            self.delete_held = false;
-            vec![Effect::KeyvalRelease(KEYVAL_BACKSPACE)]
+        if std::mem::take(&mut self.delete_held) {
+            vec![Effect::ToggleDelete(false)]
         } else {
             Vec::new()
+        }
+    }
+
+    /// The level the field's surrounding text asks for, read again
+    /// (`_updateLevelFromHints`' `surrounding-text-set` handler, which
+    /// GNOME runs after each key, content change and cursor move):
+    /// `Some(true)` at a sentence start, `None` when the field does not
+    /// ask. Applies at once unless the level is latched.
+    ///
+    /// While the delete key is held the level waits for its release:
+    /// redrawing the keys would take the held key, and its release, with
+    /// them (GNOME's Clutter key keeps its grab across the page switch).
+    pub fn set_auto_shift(&mut self, shift: Option<bool>) {
+        self.auto_shift = shift;
+        if !self.delete_held {
+            self.update_level_from_hints(false);
         }
     }
 
@@ -356,10 +376,11 @@ impl Keyboard {
 
     /// `_updateLevelFromHints`.
     ///
-    /// Deviation: for AUTO_CAPITALIZATION/TITLECASE GNOME requests the
-    /// surrounding text and picks shift at the start of a sentence/word.
-    /// Tuna does not forward surrounding text to the shell, so the level is
-    /// left unchanged for those hints.
+    /// For AUTO_CAPITALIZATION and TITLECASE GNOME reads the surrounding
+    /// text and picks shift at the start of a sentence (or word). The
+    /// compositor makes that reading (`osk_text::auto_shift`) and sends
+    /// only its result, kept in `auto_shift`; without one yet the level
+    /// stays, as GNOME's waits for `surrounding-text-set`.
     fn update_level_from_hints(&mut self, user_input: bool) {
         if self.latched {
             return;
@@ -376,6 +397,9 @@ impl Keyboard {
             return;
         }
         if self.hints & (hints::AUTO_CAPITALIZATION | hints::TITLECASE) != 0 {
+            if let Some(shift) = self.auto_shift {
+                self.set_active_level(if shift { "shift" } else { "default" });
+            }
             return;
         }
         if user_input && self.level == "shift" {
@@ -708,20 +732,73 @@ mod tests {
     fn delete_click_and_hold() {
         let mut kb = us(0);
         let del = action(&kb, Action::Delete);
-        assert_eq!(kb.release(del), vec![Effect::Keyval(KEYVAL_BACKSPACE)]);
-        assert_eq!(
-            kb.long_press(del),
-            vec![Effect::KeyvalPress(KEYVAL_BACKSPACE)]
-        );
+        // A click: toggleDelete(true) then toggleDelete(false).
         assert_eq!(
             kb.release(del),
-            vec![Effect::KeyvalRelease(KEYVAL_BACKSPACE)]
+            vec![Effect::ToggleDelete(true), Effect::ToggleDelete(false)]
         );
-        assert_eq!(
-            kb.long_press(del),
-            vec![Effect::KeyvalPress(KEYVAL_BACKSPACE)]
-        );
-        assert_eq!(kb.closed(), vec![Effect::KeyvalRelease(KEYVAL_BACKSPACE)]);
+        // A long press holds it; the release only lets go.
+        assert_eq!(kb.long_press(del), vec![Effect::ToggleDelete(true)]);
+        assert_eq!(kb.long_press(del), Vec::new());
+        assert_eq!(kb.release(del), vec![Effect::ToggleDelete(false)]);
+        assert_eq!(kb.long_press(del), vec![Effect::ToggleDelete(true)]);
+        assert_eq!(kb.closed(), vec![Effect::ToggleDelete(false)]);
+        assert_eq!(kb.closed(), Vec::new());
+    }
+
+    #[test]
+    fn auto_capitalization_follows_the_surrounding_text() {
+        let mut kb = us(hints::AUTO_CAPITALIZATION);
+        // No reading yet: the level stays where it is.
+        assert_eq!(kb.level_name(), "default");
+        kb.set_auto_shift(Some(true));
+        assert_eq!(kb.level_name(), "shift");
+        // The key types, and the level waits for the next reading.
+        let h = text(&kb, "H");
+        assert_eq!(kb.release(h), commit("H"));
+        assert_eq!(kb.level_name(), "shift");
+        kb.set_auto_shift(Some(false));
+        assert_eq!(kb.level_name(), "default");
+        // A held delete keeps its keys; the release brings the level.
+        let del = action(&kb, Action::Delete);
+        kb.long_press(del);
+        kb.set_auto_shift(Some(true));
+        assert_eq!(kb.level_name(), "default");
+        assert_eq!(kb.release(del), vec![Effect::ToggleDelete(false)]);
+        assert_eq!(kb.level_name(), "shift");
+        kb.set_auto_shift(Some(false));
+        // A cursor moved back to a sentence start shifts again.
+        kb.set_auto_shift(Some(true));
+        assert_eq!(kb.level_name(), "shift");
+        // The caps latch wins: readings do not change a latched level.
+        kb.set_auto_shift(Some(false));
+        let s = shift(&kb);
+        kb.long_press(s);
+        assert!(kb.latched());
+        kb.set_auto_shift(Some(false));
+        assert_eq!(kb.level_name(), "shift");
+    }
+
+    #[test]
+    fn auto_shift_needs_the_hint_and_yields_to_case_hints() {
+        // Without the hint a reading is ignored and shift applies once.
+        let mut kb = us(0);
+        kb.set_auto_shift(Some(true));
+        assert_eq!(kb.level_name(), "default");
+        // LOWERCASE and UPPERCASE come first, as in GNOME.
+        let mut kb = us(hints::AUTO_CAPITALIZATION | hints::LOWERCASE);
+        kb.set_auto_shift(Some(true));
+        assert_eq!(kb.level_name(), "default");
+        let mut kb = us(hints::TITLECASE | hints::UPPERCASE);
+        kb.set_auto_shift(Some(false));
+        assert_eq!(kb.level_name(), "shift");
+        // TITLECASE reads the same way.
+        let mut kb = us(hints::TITLECASE);
+        kb.set_auto_shift(Some(true));
+        assert_eq!(kb.level_name(), "shift");
+        // The field no longer asks: the last level stays.
+        kb.set_auto_shift(None);
+        assert_eq!(kb.level_name(), "shift");
     }
 
     #[test]

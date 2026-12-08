@@ -158,6 +158,7 @@ pub mod osk;
 mod osk_ime;
 #[cfg(test)]
 mod osk_ime_tests;
+pub mod osk_text;
 mod output_constraints;
 pub mod overlay;
 pub mod overview;

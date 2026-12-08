@@ -51,7 +51,7 @@ pub const MODE_ENV: &str = "TUNA_GREETER_MODE";
 /// [`MODE_ENV`]'s value in GNOME Initial Setup's session.
 pub const INITIAL_SETUP: &str = "initial-setup";
 /// The panel's layer-shell namespace.
-pub const PANEL_NAMESPACE: &str = "tuna-initial-setup-panel";
+pub const PANEL_NAMESPACE: &str = tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE;
 /// The end-session dialog's layer-shell namespace.
 pub const DIALOG_NAMESPACE: &str = "tuna-initial-setup-dialog";
 

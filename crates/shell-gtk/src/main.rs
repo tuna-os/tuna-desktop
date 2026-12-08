@@ -116,7 +116,9 @@ mod close_dialog;
 mod ctrl_alt_tab;
 mod dash_motion;
 mod display_change;
+mod dock;
 mod events;
+mod extension_restore;
 mod extensions;
 mod fd_watch;
 mod folder_dialog;
@@ -180,6 +182,7 @@ mod screensaver;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
+mod search_nav;
 mod services;
 mod shell_dbus;
 mod shortcut_consent;
@@ -299,6 +302,9 @@ struct Drained {
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
     /// order (wire 0.64; GNOME's "“%s” is ready" notification).
     window_attention: Vec<(u64, bool, bool)>,
+    /// Which windows reach the dock, per output, in order (wire 0.70;
+    /// Dash to Dock's intellihide).
+    dock_overlaps: Vec<(String, dock::Overlap)>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -312,6 +318,8 @@ enum OskUpdate {
     State(Option<tuna_shell_control::TextFieldFocus>, bool, bool),
     /// The input-panel OFF request (0.62).
     HidePanel,
+    /// The shift level from the field's surrounding text (0.68).
+    AutoShift(Option<bool>),
 }
 
 /// One compositor request for the tablet OSDs (wire 0.45).
@@ -420,6 +428,7 @@ fn drain(
                 touch_auto,
             } => out.osk.push(OskUpdate::State(focus, show, touch_auto)),
             Handled::HideInputPanel => out.osk.push(OskUpdate::HidePanel),
+            Handled::OskAutoShift(shift) => out.osk.push(OskUpdate::AutoShift(shift)),
             Handled::OskGesture(phase) => out.osk_gestures.push(phase),
             Handled::PointerTimeout {
                 kind,
@@ -463,6 +472,21 @@ fn drain(
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => out.dock_overlaps.push((
+                output,
+                dock::Overlap {
+                    any,
+                    focused_app,
+                    maximized,
+                    fullscreen,
+                },
+            )),
             Handled::OverviewWindowDrag(dragging) => out.overview_window_drag = Some(dragging),
             Handled::WindowAttention {
                 window,
@@ -3534,6 +3558,9 @@ fn build(app: &adw::Application) {
     };
     lock_ui.set_osk(osk.clone());
 
+    // Keys an extension Tuna replaces (Tiling Shell, PaperWM) cleared
+    // and never put back: restore them once, before they are grabbed.
+    extension_restore::run_at_session_start();
     // GNOME's Ctrl+Alt+Tab popup (ctrlAltTab.js): its chosen group takes
     // the keyboard.
     let ctrl_alt_tab = ctrl_alt_tab::CtrlAltTab::new(app.upcast_ref());
@@ -3785,6 +3812,28 @@ fn build(app: &adw::Application) {
                                 .find(|w| w.active)
                                 .map(|w| w.id);
                             if let Some(id) = focused {
+                                let _ = control.window_action(id, what);
+                            }
+                        }
+                    }
+                    Action::Swallow => {}
+                    Action::Window(what) => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let focused = control
+                                .model()
+                                .windows()
+                                .iter()
+                                .find(|w| w.active)
+                                .map(|w| w.id);
+                            // show-desktop acts with no window focused.
+                            let target = match what {
+                                tuna_shell_control::WindowAction::ToggleShowDesktop => {
+                                    Some(focused.unwrap_or(0))
+                                }
+                                _ => focused,
+                            };
+                            if let Some(id) = target {
                                 let _ = control.window_action(id, what);
                             }
                         }
@@ -4413,6 +4462,7 @@ fn build(app: &adw::Application) {
                     window_near_panel,
                     overview_window_drag,
                     window_attention: attention_updates,
+                    dock_overlaps,
                     osk_gestures,
                     remote_access: remote_access_update,
                     outputs_changed,
@@ -4559,6 +4609,7 @@ fn build(app: &adw::Application) {
                             osk.update(focus, show, touch_auto);
                         }
                         OskUpdate::HidePanel => osk.hide_panel(),
+                        OskUpdate::AutoShift(shift) => osk.auto_shift(shift),
                     }
                 }
                 for phase in osk_gestures {
@@ -4684,6 +4735,9 @@ fn build(app: &adw::Application) {
                     gtk::AccessibleTristate::False
                 })]);
                 overview::OverviewUi::set_open(&overview_ui, open);
+                for (output, overlap) in dock_overlaps {
+                    overview_ui.borrow().set_dock_overlap(output, overlap);
+                }
                 // After the open state: a release that opened or closed the
                 // overview has already reached the grid.
                 for (state, settle_us) in overview_swipes {

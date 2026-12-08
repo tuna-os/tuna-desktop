@@ -1,19 +1,21 @@
 #!/usr/bin/python3
-"""A GTK 4 window with two text entries for the on-screen keyboard proof (#349).
+"""A GTK 4 window with text entries for the on-screen keyboard proof (#349).
 
 Usage: tuna-osk-probe.py LOG
 
 Maps one Gtk.Window (app id tuna-osk-probe) holding entry "a", entry
-"b" and a "Done" button at its top, clear of the on-screen keyboard.
+"b", a "Done" button and entry "c" at its top, clear of the on-screen
+keyboard. Entry "c" asks for sentence capitals (GTK's
+UPPERCASE_SENTENCES, text-input-v3 auto_capitalization, #1201).
 The entries use GTK's own Wayland input method module (text-input-v3),
 as GNOME's clients do. Appends JSON lines to LOG, each stamped with
 CLOCK_MONOTONIC seconds ("t"), the clock the proof's state watcher uses:
 
-  {"bounds": {"a": [x, y, w, h], "b": [...], "done": [...]}}
+  {"bounds": {"a": [x, y, w, h], "b": [...], "done": [...], "c": [...]}}
       once mapped, in window (frame) coordinates;
   {"press": [x, y], "t": T}       every primary press in the window;
-  {"focus": "a" | "b" | "done" | null, "t": T}  every focus change;
-  {"text": {"a": "...", "b": "..."}, "t": T}     every entry change.
+  {"focus": "a" | "b" | "done" | "c" | null, "t": T}  every focus change;
+  {"text": {"a": "...", "b": "...", "c": "..."}, "t": T}  every entry change.
 """
 import json
 import os
@@ -70,6 +72,12 @@ def build(loop):
     done = Gtk.Button(label="Done")
     done.set_size_request(-1, 48)
     box.append(done)
+    sentences = Gtk.Entry()
+    sentences.set_hexpand(True)
+    sentences.set_size_request(-1, 48)
+    sentences.set_input_hints(Gtk.InputHints.UPPERCASE_SENTENCES)
+    box.append(sentences)
+    entries["c"] = sentences
     win.set_child(box)
     win.set_focus(done)
     widgets = dict(entries, done=done)

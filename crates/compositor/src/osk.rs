@@ -37,7 +37,7 @@ pub enum InputPanel {
     Off,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Pending {
     enable: Option<bool>,
     content: Option<(u32, u32)>,
@@ -46,6 +46,41 @@ struct Pending {
     /// `show_input_panel` (true) or `hide_input_panel` (false), the last
     /// one before `commit` (mutter's `show_panel`).
     panel: Option<bool>,
+    /// `set_surrounding_text`: text, byte cursor and anchor; `Some(None)`
+    /// clears it (`enable`).
+    surrounding: Option<Option<Surrounding>>,
+}
+
+/// A field's surrounding text as its client committed it (#1201): never
+/// logged, never sent to the shell, read only by [`crate::osk_text`].
+#[derive(Clone, PartialEq, Eq)]
+struct Surrounding {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+impl std::fmt::Debug for Surrounding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Surrounding(..)")
+    }
+}
+
+impl Surrounding {
+    /// text-input-v3's bounds: at most 4000 bytes, offsets on character
+    /// boundaries inside the text. Anything else is no text at all.
+    fn new(text: &str, cursor: i32, anchor: i32) -> Option<Self> {
+        let cursor = usize::try_from(cursor).ok()?;
+        let anchor = usize::try_from(anchor).ok()?;
+        (text.len() <= crate::osk_text::MAX_SURROUNDING_BYTES
+            && text.is_char_boundary(cursor)
+            && text.is_char_boundary(anchor))
+        .then(|| Self {
+            text: text.to_owned(),
+            cursor,
+            anchor,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -60,6 +95,8 @@ struct Tracked {
     cursor: Option<(i32, i32, i32, i32)>,
     /// `commit` requests seen: the serial `done` must echo.
     commits: u32,
+    /// Committed surrounding text (mutter's `surrounding`).
+    surrounding: Option<Surrounding>,
 }
 
 /// Every live text input with the state its client committed, as
@@ -69,6 +106,18 @@ pub struct TextInputs {
     tracked: Vec<Tracked>,
     /// The input-panel state the last focused commit asked for.
     panel: Option<InputPanel>,
+    /// The focused field committed new text, cursor or content type
+    /// since [`take_changed`](Self::take_changed).
+    changed: bool,
+    /// Counts the focused field's changes, so each one reaches the shell.
+    revision: u64,
+    /// The input method's committed preedit is not empty (GNOME's
+    /// `Main.inputMethod.hasPreedit()`).
+    preedit: bool,
+    /// Its `set_preedit_string` awaiting the input method's `commit`.
+    pending_preedit: bool,
+    /// Counts keyboard focus changes.
+    focus_epoch: u64,
 }
 
 impl TextInputs {
@@ -91,6 +140,7 @@ impl TextInputs {
                     content: (0, 0),
                     cursor: None,
                     commits: 0,
+                    surrounding: None,
                 });
                 self.tracked.len() - 1
             }
@@ -104,6 +154,7 @@ impl TextInputs {
                 entry.pending.enable = Some(true);
                 entry.pending.content = Some((0, 0));
                 entry.pending.cursor = Some(None);
+                entry.pending.surrounding = Some(None);
             }
             zwp_text_input_v3::Request::Disable => entry.pending.enable = Some(false),
             zwp_text_input_v3::Request::SetContentType { hint, purpose } => {
@@ -119,6 +170,13 @@ impl TextInputs {
                 width,
                 height,
             } => entry.pending.cursor = Some(Some((*x, *y, *width, *height))),
+            zwp_text_input_v3::Request::SetSurroundingText {
+                text,
+                cursor,
+                anchor,
+            } => {
+                entry.pending.surrounding = Some(Surrounding::new(text, *cursor, *anchor));
+            }
             zwp_text_input_v3::Request::ShowInputPanel => entry.pending.panel = Some(true),
             zwp_text_input_v3::Request::HideInputPanel => entry.pending.panel = Some(false),
             zwp_text_input_v3::Request::Commit => {
@@ -139,7 +197,14 @@ impl TextInputs {
                     Some(true) if entry.enabled => {
                         enable_panel_v1 = resource.version() < SHOW_INPUT_PANEL_SINCE;
                     }
-                    Some(enabled) => entry.enabled = enabled,
+                    Some(enabled) => {
+                        entry.enabled = enabled;
+                        // A disabled field leaves the input method and
+                        // its composition.
+                        if !enabled {
+                            self.preedit = false;
+                        }
+                    }
                     None => {}
                 }
                 if let Some(content) = pending.content {
@@ -147,6 +212,20 @@ impl TextInputs {
                 }
                 if let Some(cursor) = pending.cursor {
                     entry.cursor = cursor;
+                }
+                if let Some(surrounding) = pending.surrounding.clone() {
+                    entry.surrounding = surrounding;
+                }
+                // GNOME's keyboard looks at the text again when the
+                // cursor moves (`_onFocusPositionChanged`), and its held
+                // delete on every `surrounding-text-set`.
+                if pending.surrounding.is_some()
+                    || pending.cursor.is_some()
+                    || pending.content.is_some()
+                    || pending.enable.is_some()
+                {
+                    self.changed = true;
+                    self.revision = self.revision.wrapping_add(1);
                 }
                 // Without input-method focus the panel request is dropped.
                 if !entry.enabled {
@@ -175,8 +254,97 @@ impl TextInputs {
         for entry in &mut self.tracked {
             entry.enabled = false;
             entry.pending = Pending::default();
+            // mutter clears the surrounding text with the focus.
+            entry.surrounding = None;
         }
         self.panel = None;
+        self.preedit = false;
+        self.pending_preedit = false;
+        self.focus_epoch = self.focus_epoch.wrapping_add(1);
+        self.changed = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The input method's `set_preedit_string` (input-method-v2).
+    pub fn im_preedit(&mut self, text: &str) {
+        self.pending_preedit = !text.is_empty();
+    }
+
+    /// The input method's `commit`: its pending preedit applies, and an
+    /// unset one is empty (input-method-v2's double-buffered state).
+    pub fn im_commit(&mut self) {
+        self.preedit = std::mem::take(&mut self.pending_preedit);
+    }
+
+    /// `Main.inputMethod.hasPreedit()`.
+    pub fn preedit(&self) -> bool {
+        self.preedit
+    }
+
+    /// Whether the focused field changed since the last call.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Keyboard focus changes so far.
+    pub fn focus_epoch(&self) -> u64 {
+        self.focus_epoch
+    }
+
+    /// Changes so far to whichever field had focus.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The focused field's surrounding text with its byte cursor and
+    /// anchor, if its client sent any.
+    pub fn surrounding(&self, focus: Option<&WlSurface>) -> Option<(&str, usize, usize)> {
+        let s = self.active(focus)?.surrounding.as_ref()?;
+        Some((s.text.as_str(), s.cursor, s.anchor))
+    }
+
+    /// The focused field as GNOME's `toggleDelete` sees it; `None`
+    /// without input-method focus.
+    pub fn delete_field(
+        &self,
+        focus: Option<&WlSurface>,
+    ) -> Option<crate::osk_text::DeleteField<'_>> {
+        let active = self.active(focus)?;
+        Some(crate::osk_text::DeleteField {
+            surrounding: active
+                .surrounding
+                .as_ref()
+                .map(|s| (s.text.as_str(), s.cursor, s.anchor)),
+            preedit: self.preedit,
+            terminal: active.content.1 == crate::osk_text::purpose::TERMINAL,
+        })
+    }
+
+    /// GNOME's Shift decision for the focused field
+    /// ([`crate::osk_text::auto_shift`]), `None` when the field does not
+    /// ask for one.
+    pub fn auto_shift(&self, focus: Option<&WlSurface>) -> Option<bool> {
+        let active = self.active(focus)?;
+        let (hints, purpose) = active.content;
+        let surrounding = active.surrounding.as_ref();
+        crate::osk_text::auto_shift(
+            purpose,
+            hints,
+            surrounding.map(|s| s.text.as_str()),
+            surrounding.map_or(0, |s| s.cursor),
+        )
+    }
+
+    /// `delete_surrounding` on the focused field: text-input-v3
+    /// `delete_surrounding_text` then `done`, as mutter sends them.
+    /// Returns false when no field has input-method focus.
+    pub fn delete_surrounding(&self, focus: Option<&WlSurface>, before: u32, after: u32) -> bool {
+        let Some(active) = self.active(focus) else {
+            return false;
+        };
+        active.resource.delete_surrounding_text(before, after);
+        active.resource.done(active.commits);
+        true
     }
 
     fn active(&self, focus: Option<&WlSurface>) -> Option<&Tracked> {

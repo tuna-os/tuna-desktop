@@ -117,6 +117,23 @@ before decoding.
   overview; sent on change and in a handshake only while a drag runs. The
   shell fades the dash to opacity 128 and back (gnome-shell `dash.js`
   `_onWindowDragBegin`, 125 ms ease-out-quad).
+- OSK text features (0.68, #1201): `Message::OskAutoShift { shift }`
+  (peers >=68 only) carries the shift level of GNOME's
+  `_updateLevelFromHints` for the focused field. `Some(true)` is a
+  sentence start, `Some(false)` is not, and `None` is a field without the
+  hint. The text of the field stays in the compositor. The
+  shell-to-compositor `OskInput::Delete { enabled }` is
+  `KeyboardController.toggleDelete`. The compositor refuses it from a
+  shell with an older minor.
+- Window-manager keys (0.69): `WindowAction` gains
+  `ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
+  `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
+  `MoveTo` and `ToggleShowDesktop` (window id ignored), GNOME 51's
+  remaining `org.gnome.desktop.wm.keybindings` actions.
+- Dock overlap (0.70): `Message::DockOverlap { output, any, focused_app,
+  maximized, fullscreen }` (peers >=70 only) says which windows on the
+  active workspace intersect the shell's dock surface on `output`, for
+  Dash to Dock's intellihide modes, on change and in each handshake.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -2,6 +2,19 @@
 <!-- Tuna Desktop's own shell settings: features GNOME Shell 51 does not
      have, so none of them may change the GNOME 51 default. -->
 <schemalist gettext-domain="tuna-desktop">
+  <!-- Dash to Dock's enums, with its nicks and values. -->
+  <enum id="org.tuna.shell.dock.position">
+    <value value="0" nick="TOP"/>
+    <value value="1" nick="RIGHT"/>
+    <value value="2" nick="BOTTOM"/>
+    <value value="3" nick="LEFT"/>
+  </enum>
+  <enum id="org.tuna.shell.dock.intellihide-mode">
+    <value value="0" nick="ALL_WINDOWS"/>
+    <value value="1" nick="FOCUS_APPLICATION_WINDOWS"/>
+    <value value="2" nick="MAXIMIZED_WINDOWS"/>
+    <value value="3" nick="ALWAYS_ON_TOP"/>
+  </enum>
   <enum id="org.tuna.shell.FocusIndicator">
     <value nick="paperwm" value="0"/>
     <value nick="ring" value="1"/>
@@ -38,7 +51,9 @@
         and have the compositor blur what lies behind them, like the Blur
         my Shell extension. Off by default: GNOME Shell 51 draws them
         opaque. High contrast always turns the blur off, and so does a
-        compositor that offers no background blur.
+        compositor that offers no background blur. Enabling
+        blur-my-shell@aunetx in org.gnome.shell enabled-extensions turns it
+        on too.
       </description>
     </key>
     <key name="panel" type="b">
@@ -82,6 +97,118 @@
         and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
       </description>
+    </key>
+  </schema>
+  <!-- Tuna's built-in Dash to Dock. Every key but "enabled" is the
+       extension's own (name, type, nicks and default), at the
+       extension's dconf path, so its users' settings carry over:
+       docs/dock-and-blur.md. -->
+  <schema id="org.tuna.shell.dock" path="/org/gnome/shell/extensions/dash-to-dock/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Show the dash as a dock outside the overview</summary>
+      <description>
+        Keep the overview's dash on screen as a dock, like the Dash to Dock
+        extension. Off by default: GNOME Shell 51 shows the dash only in
+        the overview. Enabling dash-to-dock@micxgx.gmail.com (or
+        ubuntu-dock@ubuntu.com) in org.gnome.shell enabled-extensions turns
+        it on too.
+      </description>
+    </key>
+    <key name="dock-position" enum="org.tuna.shell.dock.position">
+      <default>'BOTTOM'</default>
+      <summary>Dock position</summary>
+      <description>The screen edge the dock sits on.</description>
+    </key>
+    <key name="dock-fixed" type="b">
+      <default>false</default>
+      <summary>Always show the dock</summary>
+      <description>
+        Keep the dock shown and reserve its space, so maximized and tiled
+        windows stay clear of it. Autohide and intellihide are ignored.
+      </description>
+    </key>
+    <key name="autohide" type="b">
+      <default>true</default>
+      <summary>Show the dock when the pointer reaches its edge</summary>
+      <description>
+        A hidden dock reappears when the pointer rests at its screen edge
+        for show-delay, and hides again hide-delay after the pointer leaves
+        it. With intellihide off, the dock is hidden whenever it is not
+        revealed.
+      </description>
+    </key>
+    <key name="intellihide" type="b">
+      <default>true</default>
+      <summary>Hide the dock when windows overlap it</summary>
+    </key>
+    <key name="intellihide-mode" enum="org.tuna.shell.dock.intellihide-mode">
+      <default>'FOCUS_APPLICATION_WINDOWS'</default>
+      <summary>Which windows the dock dodges</summary>
+      <description>
+        ALL_WINDOWS, FOCUS_APPLICATION_WINDOWS (the focused app's),
+        MAXIMIZED_WINDOWS, or ALWAYS_ON_TOP, which Tuna treats as
+        MAXIMIZED_WINDOWS.
+      </description>
+    </key>
+    <key name="autohide-in-fullscreen" type="b">
+      <default>false</default>
+      <summary>Allow revealing the dock over fullscreen windows</summary>
+    </key>
+    <key name="require-pressure-to-show" type="b">
+      <default>true</default>
+      <summary>Require pressure to show the dock</summary>
+      <description>Not read yet: Tuna reveals the dock on its edge after show-delay.</description>
+    </key>
+    <key name="pressure-threshold" type="d">
+      <default>100</default>
+      <summary>Pressure threshold</summary>
+      <description>Not read yet (see require-pressure-to-show).</description>
+    </key>
+    <key name="show-delay" type="d">
+      <default>0.25</default>
+      <summary>Seconds the pointer rests at the edge before the dock shows</summary>
+    </key>
+    <key name="hide-delay" type="d">
+      <default>0.20</default>
+      <summary>Seconds after the pointer leaves before the dock hides</summary>
+    </key>
+    <key name="animation-time" type="d">
+      <default>0.2</default>
+      <summary>Seconds the dock takes to slide in or out</summary>
+      <description>Not read yet: Tuna shows and hides the dock at once.</description>
+    </key>
+    <key name="extend-height" type="b">
+      <default>false</default>
+      <summary>Extend the dock to the screen edges (panel mode)</summary>
+    </key>
+    <key name="height-fraction" type="d">
+      <default>0.90</default>
+      <summary>Longest the dock may be, as a fraction of its edge</summary>
+    </key>
+    <key name="dash-max-icon-size" type="i">
+      <default>48</default>
+      <summary>Largest icon size, in pixels</summary>
+    </key>
+    <key name="icon-size-fixed" type="b">
+      <default>false</default>
+      <summary>Keep the icon size when the dock is full</summary>
+      <description>
+        Off: icons shrink to Dash to Dock's sizes until the dock fits
+        height-fraction of its edge. On: the dock scrolls instead.
+      </description>
+    </key>
+    <key name="show-show-apps-button" type="b">
+      <default>true</default>
+      <summary>Show the Show Apps button</summary>
+    </key>
+    <key name="show-running" type="b">
+      <default>true</default>
+      <summary>Show running apps that are not favorites</summary>
+    </key>
+    <key name="show-favorites" type="b">
+      <default>true</default>
+      <summary>Show favorite apps</summary>
     </key>
   </schema>
   <schema id="org.tuna.shell.screenshot" path="/org/tuna/shell/screenshot/">

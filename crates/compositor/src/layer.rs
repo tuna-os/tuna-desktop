@@ -215,6 +215,47 @@ pub fn arrange(
     out
 }
 
+/// Whether `namespace` names a top bar: the shell panels and GNOME
+/// Initial Setup's panel. A top bar's exclusive zone is not a further
+/// work-area reservation: the work area already keeps the bar's strip
+/// for it ([`crate::windows::WORK_AREA_TOP`]), so counting the zone
+/// too would inset maximized windows twice below the bar.
+fn is_top_bar_namespace(namespace: &str) -> bool {
+    matches!(
+        namespace,
+        tuna_shell_control::GTK_PANEL_NAMESPACE
+            | tuna_shell_control::PANEL_NAMESPACE
+            | tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE
+    )
+}
+
+/// What layer surfaces with exclusive zones reserve along each edge of
+/// their output, as [`arrange`] cuts the usable area: `(top, right,
+/// bottom, left)` in logical pixels, each zone plus its margin.
+pub fn reserved(reqs: &[LayerRequest]) -> (i32, i32, i32, i32) {
+    let (mut top, mut right, mut bottom, mut left) = (0, 0, 0, 0);
+    for req in reqs {
+        let ExclusiveZone::Exclusive(zone) = req.zone else {
+            continue;
+        };
+        let Some(edge) = exclusive_edge(req.anchor) else {
+            continue;
+        };
+        let (mt, mr, mb, ml) = req.margin;
+        let zone = zone as i32;
+        if edge == Anchor::TOP {
+            top += zone + mt;
+        } else if edge == Anchor::BOTTOM {
+            bottom += zone + mb;
+        } else if edge == Anchor::LEFT {
+            left += zone + ml;
+        } else {
+            right += zone + mr;
+        }
+    }
+    (top, right, bottom, left)
+}
+
 /// Arranged size of one surface against an output of `output` size
 /// with no other layer surfaces (kept for callers that size a lone
 /// surface; the runtime arranges per output with [`arrange`]).
@@ -630,6 +671,50 @@ impl State {
         Some(keynav.unwrap_or(search))
     }
 
+    /// What the layer surfaces on the primary output (and the unbound
+    /// ones, which arrange against it) reserve along its edges:
+    /// [`reserved`]'s `(top, right, bottom, left)`. A fixed Dash to
+    /// Dock dock's zone is among them, which maximized and tiled
+    /// windows keep clear of.
+    ///
+    /// The top bar is left out: the work area keeps GNOME's strip under
+    /// it ([`crate::windows::WORK_AREA_TOP`]) whatever its zone, so the
+    /// window geometry every proof measures is unchanged until a dock
+    /// reserves space.
+    pub fn primary_reserved(&self) -> (i32, i32, i32, i32) {
+        let primary = self.primary_output_name();
+        let bar = |surface: &WlSurface| {
+            self.panel_surfaces
+                .iter()
+                .any(|record| &record.surface == surface && is_top_bar_namespace(&record.namespace))
+        };
+        let reqs: Vec<LayerRequest> = output_requests(self)
+            .into_iter()
+            .filter(|(key, _)| key.is_none() || *key == primary)
+            .flat_map(|(_, list)| list.into_iter())
+            .filter(|(surface, _, _)| !bar(surface))
+            .map(|(_, req, _)| req)
+            .collect();
+        reserved(&reqs)
+    }
+
+    /// The GTK dash surfaces with the output each is on (the primary's
+    /// name for an unbound one): the docks Dash to Dock's intellihide
+    /// watches.
+    pub fn gtk_dashes(&self) -> Vec<(WlSurface, Option<String>)> {
+        let primary = self.primary_output_name();
+        self.panel_surfaces
+            .iter()
+            .filter(|record| record.namespace == tuna_shell_control::DASH_NAMESPACE)
+            .map(|record| {
+                (
+                    record.surface.clone(),
+                    record.output_name.clone().or_else(|| primary.clone()),
+                )
+            })
+            .collect()
+    }
+
     /// Whether `surface` is the GTK shell's top bar, whose popovers are
     /// GNOME's BoxPointer menus (`crate::menu_close`). A namespace names a
     /// role, not an owner: this only chooses a visual effect.
@@ -655,9 +740,31 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::{
-        front_to_back, hit_layer_rect, is_shell_peer, press_takes_keyboard, KeyboardInteractivity,
-        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
+        front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
+        KeyboardInteractivity, OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
     };
+
+    #[test]
+    fn every_sessions_top_bar_is_a_top_bar() {
+        // The shell's two panels and GNOME Initial Setup's panel: each
+        // is its session's bar, whose zone the work area's strip
+        // already counts. The initial-setup panel was the one left
+        // out, which inset that session's maximized windows by the
+        // panel height a second time.
+        assert!(is_top_bar_namespace(
+            tuna_shell_control::GTK_PANEL_NAMESPACE
+        ));
+        assert!(is_top_bar_namespace(tuna_shell_control::PANEL_NAMESPACE));
+        assert!(is_top_bar_namespace(
+            tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE
+        ));
+        // A dock reserves real work-area space; it is not a bar.
+        assert!(!is_top_bar_namespace(tuna_shell_control::DOCK_NAMESPACE));
+        assert!(!is_top_bar_namespace(tuna_shell_control::DASH_NAMESPACE));
+        assert!(!is_top_bar_namespace(
+            tuna_shell_control::OVERVIEW_NAMESPACE
+        ));
+    }
 
     #[test]
     fn ctrl_alt_tab_and_the_bar_it_focuses_hold_the_overview_keyboard_first() {
@@ -798,6 +905,37 @@ mod arrange_tests {
             rects[2],
             Rectangle::new((0, 32 + 64).into(), (1280, 800 - 32 - 60 - 64 - 112).into())
         );
+    }
+
+    #[test]
+    fn reserved_sums_each_edges_zones_and_margins() {
+        let req = |anchor, zone, margin| LayerRequest {
+            anchor,
+            size: Size::from((0, 0)),
+            margin,
+            zone,
+        };
+        let bar = req(
+            Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            ExclusiveZone::Exclusive(32),
+            (0, 0, 0, 0),
+        );
+        let dock = req(Anchor::BOTTOM, ExclusiveZone::Exclusive(64), (0, 0, 8, 0));
+        let left = req(
+            Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+            ExclusiveZone::Exclusive(70),
+            (0, 0, 0, 4),
+        );
+        // A floating dock and a corner anchor reserve nothing.
+        let floating = req(Anchor::BOTTOM, ExclusiveZone::Neutral, (0, 0, 8, 0));
+        let corner = req(
+            Anchor::BOTTOM | Anchor::LEFT,
+            ExclusiveZone::Exclusive(50),
+            (0, 0, 0, 0),
+        );
+        assert_eq!(reserved(&[bar, dock, floating, corner]), (32, 0, 72, 0));
+        assert_eq!(reserved(&[bar, left]), (32, 0, 0, 74));
+        assert_eq!(reserved(&[]), (0, 0, 0, 0));
     }
 
     #[test]
