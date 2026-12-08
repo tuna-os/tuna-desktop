@@ -62,14 +62,23 @@ Every key applies live.
 | `autohide` | A hidden dock shows when the pointer rests on its screen edge for `show-delay`, and hides `hide-delay` after the pointer leaves it. With intellihide off, the dock is hidden whenever it is not revealed |
 | `autohide-in-fullscreen` | Off (default): no dock over a fullscreen window. On: the edge reveals it there |
 | `show-delay`, `hide-delay` | Honoured, in seconds |
-| `animation-time` | Not read yet: the dock shows and hides at once, without Dash to Dock's slide |
-| `require-pressure-to-show`, `pressure-threshold` | Not read yet: the edge reveals the dock after `show-delay` without pointer-barrier pressure |
+| `animation-time` | The dock fades in and out over it, ease-out-quad (Dash to Dock slides as it fades; Tuna fades only). Animations off make it instant; reduced motion keeps the fade; the slow-down factor stretches it |
+| `require-pressure-to-show`, `pressure-threshold` | Honoured. On (default), a hidden dock's edge strip is a pointer barrier in the compositor (`dock_pressure.rs`, GNOME's `PressureBarrier`): relative pointer motion pushing past it adds up, and `pressure-threshold` logical pixels within a second reveal the dock (`SetDockPressure`/`DockPressure`, control protocol 0.73). A nested session has no relative motion: reaching the strip is the push. Off, resting on the strip for `show-delay` reveals it |
+| `multi-monitor` | Honoured: a dock on every monitor, each dodging its own windows; one appears or goes as a monitor is plugged or unplugged. The docks on other monitors show the same apps, places and Show Apps with the same click and scroll actions, but take no drag-to-pin |
+| `preferred-monitor-by-connector` | Honoured: the dock's monitor by connector (`DP-1`...), `primary` by default; one that is not plugged in falls back to the primary. `preferred-monitor` (an index) is not read |
 | `extend-height` | Panel mode: the dock spans its whole edge (below the top bar on a side), square, icons from the start |
 | `height-fraction` | The longest a dock that is not extended may be, as a fraction of its edge |
 | `dash-max-icon-size` | Icon size, 16 to 128 px (default 48) |
 | `icon-size-fixed` | Off (default): icons shrink to Dash to Dock's sizes (16, 22, 24, 32, 48, 64, 96, 128) until the dock fits `height-fraction`; on: the dock scrolls |
 | `show-favorites`, `show-running` | Honoured |
 | `show-show-apps-button` | Honoured. Outside the overview, Show Apps opens the overview on the app grid |
+| `show-apps-at-top` | Honoured: Show Apps leads the dock |
+| `click-action`, `shift-click-action`, `middle-click-action`, `shift-middle-click-action` | Dash to Dock's actions on a running app (defaults `cycle-windows`, `minimize`, `launch`, `launch`): `skip` (GNOME's raise), `minimize`, `launch` (a new instance), `cycle-windows` (in creation order, wrapping), `minimize-or-overview`, `focus-or-appspread`, `focus-minimize-or-appspread` and `quit`. Tuna has no window-preview menu: `previews`, `minimize-or-previews`, `focus-or-previews` and `focus-minimize-or-previews` cycle where Dash to Dock would show previews, and the app spread is the overview. A stopped app always launches. Right click keeps GNOME's app menu |
+| `scroll-action` | `do-nothing` (default), `cycle-windows` (the app under the pointer), `switch-workspace` (anywhere on the dock) |
+| `running-indicator-style` | `DEFAULT` and `DOT`: GNOME's one dot; `DOTS`, `SQUARES`, `DASHES`: one mark per window up to four; `SEGMENTED`: a bar split per window; `SOLID`: one bar. `CILIORA`, `METRO` and `BINARY` draw as `DOTS`. Marks sit on the dock's screen-edge side |
+| `show-trash` | Trash after the apps (full or empty icon, live); it opens `trash:///` in the file manager |
+| `show-mounts`, `show-mounts-network` | Mounted volumes the user can unmount or eject, live; network ones only with `show-mounts-network`. They open in the file manager |
+| `show-mounts-only-mounted` | Read; volumes that are not mounted are never shown yet |
 
 Keys not listed are not read yet; the follow-up work is tracked in
 [parity-ledger.md](parity-ledger.md) row P-EX-01.
@@ -94,12 +103,30 @@ dock is on, as Dash to Dock's does.
   (`work_area_within`) subtracts every layer surface's zone on the primary
   output, and maximized and tiled windows refit when it changes.
 
+Super+1 to Super+9 stay GNOME's `switch-to-application-N` (the
+favourites in order), which Dash to Dock's `hot-keys` mirror. Every dock
+item is a button named after its app (or Trash, or the volume), so Orca
+reads it; the minimized state of windows a dock action minimized is
+tracked by the dock, since the shell's window model keeps the last
+focused window marked active until another takes the focus.
+
 ### Proof
+
+Across real outputs, `scripts/tuna-dock-monitors-proof` (CI: the hotplug
+lane on vkms, step "Dash to Dock on several outputs and its pressure
+barrier"): D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI (plugging and
+unplugging), D-DOCK-PRESSURE (a uinput relative mouse pushing at the
+edge). On a laptop with an external monitor,
+`scripts/tuna-dock-hardware-check` runs the same steps on the installed
+session over ssh with portal screenshots, putting every key it changes
+back.
 
 `scripts/tuna-gtk-shell-proof --dock-only` (CI: the gtk-shell lane, step
 "Dash to Dock dock"; frames in `gtk-shell-artifacts/dock/dock-*.png`):
 G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT,
-G-DOCK-POSITION, G-DOCK-ICON-SIZE (`scripts/lib/tuna-dock-proof.sh`).
+G-DOCK-POSITION, G-DOCK-ICON-SIZE, G-DOCK-CLICK, G-DOCK-SCROLL,
+G-DOCK-INDICATOR, G-DOCK-PLACES, G-DOCK-ANIMATION
+(`scripts/lib/tuna-dock-proof.sh`).
 
 ## Blur
 
@@ -138,10 +165,23 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `panel unblur-in-overview` | Always: the bar is see-through in the overview, as GNOME draws it |
 | `dash-to-dock blur` | `dash`: the overview's dash and the dock outside the overview |
 | `popup blur-quick-settings` | `quick-settings` |
-| `sigma`, `brightness`, pipelines | Not read: the compositor blurs with Mutter's radius, and each part keeps a tint that holds white text at 4.5:1 over a white wallpaper |
+| `sigma`, `brightness` | Honoured, as `org.tuna.shell.blur-my-shell` at the extension's root path with its key names and types, for the shell's own surfaces (bar, dash and dock, quick settings and menus) and the windows of `applications`: the blur radius is twice `sigma` (at most 200), and the blurred backdrop is multiplied by `brightness`. Tuna's defaults differ: `sigma` 12 and `brightness` 1 are Mutter's own blur (Blur my Shell's are 30 and 0.6), as the shell's tints already darken it. Apps that ask for a region themselves keep Mutter's look |
+| pipelines, per-component `customize`, `sigma`, `brightness` | Not read: one sigma and brightness apply to every part |
 | `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51. The overview's backdrop is the compositor's flat #222226 under the previews, and the app folder dialog is opaque |
-| `applications blur`, `whitelist`, `enable-all`, `blacklist` | Not yet: only apps that request a blur region (ext-background-effect-v1, GTK 4.24's `backdrop-filter`) get one. An opt-in list for others, such as terminals with a translucent background, needs a compositor-side region for whole windows |
+| `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). Tuna's defaults differ: `blur` is on (the shell blur itself is off by default) and `whitelist` holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
 | `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
+
+The shell sends the windows to blur behind with `SetBlurWindows`
+(control protocol 0.71); the compositor gives each matching toplevel a
+blur region covering its window frame (`WindowManager::blurred_windows`,
+`BackgroundEffects::set_blurred_windows`), drawn like any client's.
+High contrast turns it off with the rest of the blur.
+
+`scripts/tuna-gtk-shell-proof --blur-apps-only` (CI: gtk-shell, "Blur
+behind application windows"; frames `blur-apps-*.png`): G-BLUR-APPS-OFF,
+G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE (brightness 0.5 darkens the
+backdrop; sigma 30 blurs with radius 60). The shell sends the look with
+`SetBlurStyle` (control protocol 0.72).
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.

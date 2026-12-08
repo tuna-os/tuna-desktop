@@ -303,9 +303,17 @@ impl ProtocolVersion {
     /// `0.70` appends compositor-to-shell `DockOverlap`: which windows reach the
     /// shell's dock on one output, for Dash to Dock's intellihide.
     /// Positional postcard peers must ship together.
+    /// `0.71` appends the shell-to-compositor `SetBlurWindows` command:
+    /// the windows blurred behind as a whole (Blur my Shell's
+    /// applications). Positional postcard peers must ship together.
+    /// `0.72` appends `SetBlurStyle` (Blur my Shell's sigma and
+    /// brightness). Positional postcard peers must ship together.
+    /// `0.73` appends `SetDockPressure` and compositor-to-shell
+    /// `DockPressure` (Dash to Dock's pressure reveal). Positional
+    /// postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 70,
+        minor: 73,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -627,7 +635,35 @@ pub enum CommandKind {
     /// while the session is unlocked (`_wakeUpScreen` returns unless the
     /// shield is active).
     WakeUpScreen,
+    /// Since 0.71: which windows the compositor blurs behind as a whole,
+    /// though their clients ask for no blur region (Blur my Shell's
+    /// `applications` component): windows whose app id is in `apps`, or
+    /// every window with `all`, but never one in `except`. Matching is
+    /// case-insensitive on the whole app id or its last dot-separated
+    /// part. A window with its own ext-background-effect region keeps it.
+    /// Empty `apps` without `all` blurs no window. At most
+    /// [`MAX_BLUR_APPS`] names each.
+    SetBlurWindows {
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    },
+    /// Since 0.72: Blur my Shell's `sigma` (logical pixels; the blur
+    /// radius is twice it, clamped to 200) and `brightness` (thousandths,
+    /// clamped to 2000) for the shell's own surfaces and the windows of
+    /// `SetBlurWindows`; other clients' blur regions keep Mutter's look.
+    SetBlurStyle { sigma: u32, brightness_milli: u32 },
+    /// Since 0.73: Dash to Dock's `require-pressure-to-show`: a hidden
+    /// dock's edge strip (the `tuna-shell-dock-edge` layer surface) is a
+    /// pointer barrier that reveals the dock once the pointer pushes this
+    /// many logical pixels past it within a second (GNOME's
+    /// `PressureBarrier`, 1000 ms); 0 turns the barrier off. A backend
+    /// without relative pointer motion (nested) reports the push at once.
+    SetDockPressure { threshold: u32 },
 }
+
+/// The longest [`CommandKind::SetBlurWindows`] lists.
+pub const MAX_BLUR_APPS: usize = 64;
 
 /// Since 0.54: what a remote access grant is: the subclass of mutter 51's
 /// `MetaRemoteAccessHandle` its session announces.
@@ -1515,6 +1551,10 @@ pub enum Message {
         maximized: bool,
         fullscreen: bool,
     },
+    /// Since 0.73: the pointer pushed past the hidden dock's edge strip on
+    /// `output` by the `SetDockPressure` threshold: the dock shows. Sent
+    /// once per push, only to peers advertising minor >= 73.
+    DockPressure { output: String },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2659,6 +2699,22 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             ));
         }
         Message::Command {
+            kind: CommandKind::SetBlurWindows { apps, except, .. },
+            ..
+        } => {
+            for list in [apps, except] {
+                if list.len() > MAX_BLUR_APPS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: list.len(),
+                        max: MAX_BLUR_APPS,
+                    });
+                }
+                for name in list {
+                    check_title(name)?;
+                }
+            }
+        }
+        Message::Command {
             kind: CommandKind::SetSwitcherThumbnails { thumbnails },
             ..
         } if thumbnails.len() > MAX_SWITCHER_THUMBNAILS => {
@@ -2771,7 +2827,9 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 check_title(&output.connector_sysfs)?;
             }
         }
-        Message::DockOverlap { output, .. } => check_title(output)?,
+        Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
+            check_title(output)?
+        }
         // Names and values share the title bound: short by nature.
         Message::Environment { vars } => {
             for (name, value) in vars {
@@ -3176,11 +3234,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_70() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 70));
-        // A 0.69 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 69).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 71).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_73() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 73));
+        // A 0.72 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 72).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 74).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -5128,5 +5186,87 @@ mod input_panel_wire_tests {
             fullscreen: false,
         };
         assert!(decode_frame(&encode_frame(&message)).is_err());
+    }
+
+    #[test]
+    fn set_blur_windows_follows_wake_up_screen_and_is_bounded() {
+        let mut buffer = [0u8; 256];
+        let wake = postcard::to_slice(&CommandKind::WakeUpScreen, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetBlurWindows {
+            apps: vec!["org.tunaos.blueshell".into()],
+            all: false,
+            except: vec!["Plank".into()],
+        };
+        let mut buffer = [0u8; 256];
+        let bytes = postcard::to_slice(&kind, &mut buffer).unwrap();
+        assert_eq!(bytes[0], wake + 1);
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let too_many = Message::Command {
+            id: 4,
+            kind: CommandKind::SetBlurWindows {
+                apps: vec!["a".into(); MAX_BLUR_APPS + 1],
+                all: false,
+                except: Vec::new(),
+            },
+        };
+        assert!(decode_frame(&encode_frame(&too_many)).is_err());
+    }
+
+    #[test]
+    fn set_blur_style_follows_set_blur_windows() {
+        let mut buffer = [0u8; 256];
+        let windows = postcard::to_slice(
+            &CommandKind::SetBlurWindows {
+                apps: Vec::new(),
+                all: false,
+                except: Vec::new(),
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetBlurStyle {
+            sigma: 30,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 256];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            windows + 1
+        );
+        let message = Message::Command { id: 9, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn dock_pressure_follows_dock_overlap_and_set_dock_pressure_set_blur_style() {
+        let overlap = encode_frame(&Message::DockOverlap {
+            output: String::new(),
+            any: false,
+            focused_app: false,
+            maximized: false,
+            fullscreen: false,
+        })[4];
+        let message = Message::DockPressure {
+            output: "DP-1".into(),
+        };
+        let frame = encode_frame(&message);
+        assert_eq!(frame[4], overlap + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+        let mut buffer = [0u8; 64];
+        let style = postcard::to_slice(
+            &CommandKind::SetBlurStyle {
+                sigma: 0,
+                brightness_milli: 0,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let mut buffer = [0u8; 64];
+        let kind = CommandKind::SetDockPressure { threshold: 100 };
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            style + 1
+        );
     }
 }

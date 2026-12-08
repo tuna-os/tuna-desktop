@@ -1,0 +1,11 @@
+# Custom Command Menu as a Tuna extension (docs/extension-ports.md).
+# Reads org.gnome.shell.extensions.custom-command-list in place.
+id = "org.tuna.extensions.CommandMenu"
+name = "Custom Command Menu"
+description = "A top-bar menu of your own commands, from the Custom Command Menu settings"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-command-menu"
+api = 1
+capabilities = ["add-panel-menu"]
+license = "GPL-3.0-or-later"
+url = "https://github.com/StorageB/custom-command-menu"
+gnome-uuid = ["custom-command-list@storageb.github.com"]

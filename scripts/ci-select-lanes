@@ -129,6 +129,10 @@ VM_REFERENCES = [
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
     ("crates/compositor/src/drm.rs", ["hotplug"]),
+    # The dock on several outputs and its pressure barrier on DRM
+    # (scripts/tuna-dock-monitors-proof).
+    ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
+    ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
@@ -291,6 +295,10 @@ OWNED = [
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --dock-only slice (Dash to Dock, G-DOCK-*).
     ("scripts/lib/tuna-dock-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/tuna-dock-monitors-proof", ["hotplug"]),
+    # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
+    ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-blur-app-window.py", ["gtk-shell"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),

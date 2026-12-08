@@ -203,6 +203,10 @@ pub enum Handled {
         maximized: bool,
         fullscreen: bool,
     },
+    /// A push past the hidden dock's edge on `output` reveals it (0.73).
+    DockPressure {
+        output: String,
+    },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
         kind: tuna_shell_control::PointerTimeoutKind,
@@ -682,6 +686,51 @@ impl ControlClient {
             kind: CommandKind::SetInputSettings(Box::new(settings)),
         })?;
         self.model.set_fixed_workspace_count(fixed_count);
+        Ok(id)
+    }
+
+    /// Name the windows the compositor blurs behind as a whole (Blur my
+    /// Shell's applications). Returns the request id.
+    pub fn set_blur_windows(
+        &mut self,
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurWindows { apps, all, except },
+        })?;
+        Ok(id)
+    }
+
+    /// Dash to Dock's pressure threshold for the hidden dock's edge (0:
+    /// off). Returns the request id.
+    pub fn set_dock_pressure(&mut self, threshold: u32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetDockPressure { threshold },
+        })?;
+        Ok(id)
+    }
+
+    /// Send Blur my Shell's sigma and brightness (thousandths). Returns
+    /// the request id.
+    pub fn set_blur_style(
+        &mut self,
+        sigma: u32,
+        brightness_milli: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyle {
+                sigma,
+                brightness_milli,
+            },
+        })?;
         Ok(id)
     }
 
@@ -1398,6 +1447,7 @@ impl ControlClient {
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
+            Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::DockOverlap {
                 output,
                 any,
@@ -1725,6 +1775,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WindowAttention { .. } => "WindowAttention",
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
         Message::DockOverlap { .. } => "DockOverlap",
+        Message::DockPressure { .. } => "DockPressure",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

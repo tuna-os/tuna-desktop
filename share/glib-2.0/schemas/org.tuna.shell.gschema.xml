@@ -15,6 +15,37 @@
     <value value="2" nick="MAXIMIZED_WINDOWS"/>
     <value value="3" nick="ALWAYS_ON_TOP"/>
   </enum>
+  <enum id="org.tuna.shell.dock.click-action">
+    <value value="0" nick="skip"/>
+    <value value="1" nick="minimize"/>
+    <value value="2" nick="launch"/>
+    <value value="3" nick="cycle-windows"/>
+    <value value="4" nick="minimize-or-overview"/>
+    <value value="5" nick="previews"/>
+    <value value="6" nick="minimize-or-previews"/>
+    <value value="7" nick="focus-or-previews"/>
+    <value value="8" nick="focus-or-appspread"/>
+    <value value="9" nick="focus-minimize-or-previews"/>
+    <value value="10" nick="focus-minimize-or-appspread"/>
+    <value value="11" nick="quit"/>
+  </enum>
+  <enum id="org.tuna.shell.dock.scroll-action">
+    <value value="0" nick="do-nothing"/>
+    <value value="1" nick="cycle-windows"/>
+    <value value="2" nick="switch-workspace"/>
+  </enum>
+  <enum id="org.tuna.shell.dock.running-indicator-style">
+    <value value="0" nick="DEFAULT"/>
+    <value value="1" nick="DOTS"/>
+    <value value="2" nick="SQUARES"/>
+    <value value="3" nick="DASHES"/>
+    <value value="4" nick="SEGMENTED"/>
+    <value value="5" nick="SOLID"/>
+    <value value="6" nick="CILIORA"/>
+    <value value="7" nick="METRO"/>
+    <value value="8" nick="BINARY"/>
+    <value value="9" nick="DOT"/>
+  </enum>
   <enum id="org.tuna.shell.FocusIndicator">
     <value nick="paperwm" value="0"/>
     <value nick="ring" value="1"/>
@@ -99,6 +130,65 @@
       </description>
     </key>
   </schema>
+  <!-- Blur my Shell's root keys, at the extension's dconf path with its
+       key names and types: how the shell blur looks. -->
+  <schema id="org.tuna.shell.blur-my-shell" path="/org/gnome/shell/extensions/blur-my-shell/">
+    <key name="sigma" type="i">
+      <range min="0" max="200"/>
+      <default>12</default>
+      <summary>Blur strength (gaussian sigma, logical pixels)</summary>
+      <description>
+        The blur behind the shell and the windows of applications is a
+        gaussian of this sigma (its radius is twice it, at most 200).
+        Tuna's default, 12, is Mutter's own blur (radius 24); Blur my
+        Shell's is 30. Apps that ask for a blur region themselves keep
+        Mutter's.
+      </description>
+    </key>
+    <key name="brightness" type="d">
+      <range min="0" max="1"/>
+      <default>1.0</default>
+      <summary>Brightness of the blurred backdrop</summary>
+      <description>
+        The blurred backdrop is multiplied by this. Tuna's default, 1,
+        leaves it as Mutter draws it (the shell's own tints darken it);
+        Blur my Shell's is 0.6.
+      </description>
+    </key>
+  </schema>
+  <!-- Blur my Shell's applications component, at the extension's dconf
+       path with its key names and types: windows the compositor blurs
+       behind as a whole. Read only while org.tuna.shell.blur is on (or
+       blur-my-shell@aunetx is enabled). docs/dock-and-blur.md. -->
+  <schema id="org.tuna.shell.blur-my-shell.applications" path="/org/gnome/shell/extensions/blur-my-shell/applications/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur behind application windows</summary>
+      <description>
+        Blur behind the windows of the apps in whitelist (or every app with
+        enable-all), so a translucent window, such as a terminal with a
+        background opacity, shows its backdrop blurred. On by default in
+        Tuna (Blur my Shell's is off): the shell blur itself is off by
+        default. Apps that ask for a blur region themselves keep theirs.
+      </description>
+    </key>
+    <key name="enable-all" type="b">
+      <default>false</default>
+      <summary>Blur behind every window</summary>
+    </key>
+    <key name="whitelist" type="as">
+      <default>['org.tunaos.blueshell', 'com.mitchellh.ghostty']</default>
+      <summary>Apps blurred behind</summary>
+      <description>
+        App ids, or their last part, matched case-insensitively:
+        "Ghostty" names com.mitchellh.ghostty.
+      </description>
+    </key>
+    <key name="blacklist" type="as">
+      <default>['Plank', 'Conky']</default>
+      <summary>Apps never blurred behind, even with enable-all</summary>
+    </key>
+  </schema>
   <!-- Tuna's built-in Dash to Dock. Every key but "enabled" is the
        extension's own (name, type, nicks and default), at the
        extension's dconf path, so its users' settings carry over:
@@ -158,12 +248,17 @@
     <key name="require-pressure-to-show" type="b">
       <default>true</default>
       <summary>Require pressure to show the dock</summary>
-      <description>Not read yet: Tuna reveals the dock on its edge after show-delay.</description>
+      <description>
+        A hidden dock's edge is a pointer barrier: the pointer has to push
+        pressure-threshold pixels past it within a second. Off, resting on
+        the edge for show-delay reveals the dock. Without relative pointer
+        motion (a nested session), reaching the edge is the push.
+      </description>
     </key>
     <key name="pressure-threshold" type="d">
       <default>100</default>
       <summary>Pressure threshold</summary>
-      <description>Not read yet (see require-pressure-to-show).</description>
+      <description>Logical pixels of push past the edge (see require-pressure-to-show).</description>
     </key>
     <key name="show-delay" type="d">
       <default>0.25</default>
@@ -176,7 +271,7 @@
     <key name="animation-time" type="d">
       <default>0.2</default>
       <summary>Seconds the dock takes to slide in or out</summary>
-      <description>Not read yet: Tuna shows and hides the dock at once.</description>
+      <description>Tuna fades the dock in and out over it.</description>
     </key>
     <key name="extend-height" type="b">
       <default>false</default>
@@ -209,6 +304,76 @@
     <key name="show-favorites" type="b">
       <default>true</default>
       <summary>Show favorite apps</summary>
+    </key>
+    <key name="multi-monitor" type="b">
+      <default>false</default>
+      <summary>Show a dock on every monitor</summary>
+    </key>
+    <key name="preferred-monitor-by-connector" type="s">
+      <default>'primary'</default>
+      <summary>The monitor the dock goes on</summary>
+      <description>
+        A connector name (DP-1, HDMI-A-1...) or "primary". A monitor that is
+        not connected falls back to the primary; with multi-monitor every
+        monitor gets one.
+      </description>
+    </key>
+    <key name="show-apps-at-top" type="b">
+      <default>false</default>
+      <summary>Put Show Apps first</summary>
+    </key>
+    <key name="show-trash" type="b">
+      <default>true</default>
+      <summary>Show the trash</summary>
+      <description>A Trash icon after the apps; it opens the trash in the file manager.</description>
+    </key>
+    <key name="show-mounts" type="b">
+      <default>true</default>
+      <summary>Show mounted volumes and devices</summary>
+    </key>
+    <key name="show-mounts-only-mounted" type="b">
+      <default>true</default>
+      <summary>Only volumes that are mounted</summary>
+      <description>Off: volumes that are not mounted yet show too, and mount when opened.</description>
+    </key>
+    <key name="show-mounts-network" type="b">
+      <default>false</default>
+      <summary>Show network volumes</summary>
+    </key>
+    <key name="click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'cycle-windows'</default>
+      <summary>Action on clicking a running app</summary>
+      <description>
+        Dash to Dock's actions. Tuna has no window-preview menu: the
+        previews actions cycle the app's windows instead, and the app
+        spread opens the overview.
+      </description>
+    </key>
+    <key name="shift-click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'minimize'</default>
+      <summary>Action on Shift+click</summary>
+    </key>
+    <key name="middle-click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'launch'</default>
+      <summary>Action on middle click</summary>
+    </key>
+    <key name="shift-middle-click-action" enum="org.tuna.shell.dock.click-action">
+      <default>'launch'</default>
+      <summary>Action on Shift+middle click</summary>
+    </key>
+    <key name="scroll-action" enum="org.tuna.shell.dock.scroll-action">
+      <default>'do-nothing'</default>
+      <summary>Action on scrolling over the dock</summary>
+      <description>do-nothing, cycle-windows (the app under the pointer) or switch-workspace.</description>
+    </key>
+    <key name="running-indicator-style" enum="org.tuna.shell.dock.running-indicator-style">
+      <default>'DEFAULT'</default>
+      <summary>Running indicator style</summary>
+      <description>
+        DEFAULT and DOT draw GNOME's one dot; DOTS, SQUARES and DASHES one
+        mark per window (up to four); SEGMENTED a bar split per window;
+        SOLID one bar. CILIORA, METRO and BINARY draw as DOTS.
+      </description>
     </key>
   </schema>
   <schema id="org.tuna.shell.screenshot" path="/org/tuna/shell/screenshot/">
