@@ -1516,6 +1516,49 @@ class ShadowedSurfacePointer(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'more than one placed popup'):
             self.desktop()._field_pixels(actor, tree, tree['nodes'][3])
 
+    def test_surface_coordinate_popover_widgets_use_the_surface_origin(self):
+        # Run 47981407963: Weather's location popover keeps its widgets in
+        # the toplevel surface's coordinates, not the popover's own: its
+        # containers sit at [114, 102] and [137, 123], which the surface
+        # origin [321, 182] carries exactly onto the placed popup's buffer
+        # corner [435, 284] and geometry corner [458, 305]. Each container
+        # reports 6 px less height than its surface (402x346 for the
+        # 402x352 buffer, 356x300 for the 356x306 geometry), so the
+        # exact-size popover match missed both and the frame fallback read
+        # the entry [143, 129] through the window geometry [346, 207]:
+        # the preedit crop landed at [489, 336] instead of the drawn
+        # [464, 311] and OCR found no preedit in it.
+        window = {'id': 52, 'rect': [346, 207, 587, 506], 'buffer_rect': [321, 182, 637, 556],
+                  'popups': [{'rect': [547, 338, 0, 0], 'buffer_rect': None},
+                             {'rect': [458, 305, 356, 306], 'buffer_rect': [435, 284, 402, 352]}],
+                  'subsurfaces': []}
+        actor = {'id': 'org.gnome.Weather', 'window_id': 52, 'a11y_scope': '/weather'}
+        entry_path = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0]
+        ancestors = [([0, 0, 587, 506], 'panel'), ([0, 0, 587, 506], 'panel'),
+                     ([0, 0, 587, 506], 'panel'), ([0, 0, 587, 506], 'grouping'),
+                     ([0, 0, 587, 506], 'panel'), ([0, 0, 587, 506], 'grouping'),
+                     ([0, 46, 587, 460], 'panel'), ([0, 46, 587, 460], 'panel'),
+                     ([0, 46, 587, 460], 'grouping'), ([0, 46, 587, 460], 'panel'),
+                     ([0, 46, 587, 460], 'panel'), ([0, 64, 587, 424], 'panel'),
+                     ([18, 64, 551, 86], 'panel'), ([112, 64, 132, 34], 'button'),
+                     ([114, 102, 402, 346], 'panel'), ([137, 123, 356, 300], 'panel'),
+                     ([137, 123, 356, 300], 'panel'), ([143, 129, 344, 34], 'panel')]
+        nodes = [{'object_path': '/weather', 'path': [0], 'role': 'frame', 'bounds': [0, 0, 587, 506]}]
+        nodes += [{'object_path': '/ancestor-%d' % depth, 'path': entry_path[:depth], 'role': role,
+                   'bounds': bounds}
+                  for depth, (bounds, role) in enumerate(ancestors, start=2)]
+        entry = {'object_path': '/entry', 'path': entry_path, 'role': 'entry',
+                 'bounds': [143, 129, 344, 34]}
+        nodes.append(entry)
+        tree = {'state': {'windows': [window]}, 'nodes': nodes}
+        self.assertEqual(self.desktop()._field_pixels(actor, tree, entry), (464, 311, 344, 34))
+        # The surface placement reaches only the aligned subtree: a node
+        # outside it keeps the frame's own placement (here the frame's size
+        # is the window geometry's, so the geometry origin).
+        header = {'object_path': '/header', 'path': [0, 1], 'role': 'panel', 'bounds': [0, 0, 587, 46]}
+        tree['nodes'].append(header)
+        self.assertEqual(self.desktop()._field_pixels(actor, tree, header), (346, 207, 587, 46))
+
 
 class PickerRevealsOffscreenCell(unittest.TestCase):
     """Run 46095497198: Decibels' chooser built cells for twelve of the

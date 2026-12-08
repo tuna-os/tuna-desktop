@@ -442,6 +442,19 @@ class Desktop(NativeDesktop):
         outermost ancestor that exactly fills a placed popup or subsurface
         rectangle supplies the same origin, whether its extents are
         geometry- or buffer-relative.
+
+        A third form keeps the toplevel surface's coordinates without
+        exactly filling any placed rectangle. Weather's location popover
+        (run 47981407963) reports its containers at [114, 102, 402, 346]
+        and [137, 123, 356, 300]: the surface origin [321, 182] carries
+        their corners exactly onto the placed popup's buffer corner
+        [435, 284] and geometry corner [458, 305], but each container is
+        6 px shorter than its surface (the 402x352 buffer, the 356x306
+        geometry), so the exact-size match misses both. An ancestor whose
+        width is a placed surface's, whose height falls short of it by no
+        more than that inset, and whose corner the surface origin carries
+        onto the surface's corner proves the subtree shares the surface's
+        coordinates; its origin is the surface origin.
         """
         surfaces = [[popup['rect'], popup.get('buffer_rect')] for popup in window.get('popups') or ()]
         surfaces += [[rect] for rect in window.get('subsurfaces') or ()]
@@ -475,6 +488,23 @@ class Desktop(NativeDesktop):
                     and node['bounds'][0] + node['bounds'][2] <= x + width
                     and node['bounds'][1] + node['bounds'][3] <= y + height):
                 return rect[0] - x, rect[1] - y
+        # No exact-size placement either: the surface-coordinate form. The
+        # surface origin is the buffer's corner (the geometry's when the
+        # window exports no buffer) in the frame's coordinates.
+        surface = window.get('buffer_rect') or window['rect']
+        origin = (surface[0] - frame['bounds'][0], surface[1] - frame['bounds'][1])
+        for depth in range(len(frame['path']) + 1, len(node['path']) + 1):
+            ancestor = by_path.get(tuple(node['path'][:depth]))
+            if ancestor is None or ancestor['bounds'] is None or node['bounds'] is None:
+                continue
+            x, y, width, height = ancestor['bounds']
+            aligned = any(rect is not None and rect[2] == width and 0 <= rect[3] - height <= 8
+                          and (rect[0] - x, rect[1] - y) == origin
+                          for rects in surfaces for rect in rects)
+            if (aligned and x <= node['bounds'][0] and y <= node['bounds'][1]
+                    and node['bounds'][0] + node['bounds'][2] <= x + width
+                    and node['bounds'][1] + node['bounds'][3] <= y + height):
+                return origin
         return None
 
 
