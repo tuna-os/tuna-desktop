@@ -117,10 +117,13 @@ pub fn load_frames(metadata: &Path, wanted: u32) -> Option<Frames> {
         // Cursor vectors have no authority to load arbitrary external files:
         // both href resolvers deny every image, as the pre-0.51
         // `image_href_resolver` option did.
-        let mut resolvers = resvg::usvg::Resolvers::default();
-        resolvers.image_href = resvg::usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _, _| None),
-            resolve_data: Box::new(|_, _, _, _| None),
+        // The workspace builds resvg without text support, so
+        // `image_href` is the resolvers' only field to specify.
+        let resolvers = resvg::usvg::Resolvers {
+            image_href: resvg::usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _, _| None),
+                resolve_data: Box::new(|_, _, _, _| None),
+            },
         };
         let tree =
             resvg::usvg::Tree::from_str(std::str::from_utf8(&svg).ok()?, &options, &resolvers)
