@@ -294,6 +294,18 @@ def error_receipt(error, arguments):
         value = getattr(error, name, None)
         if type(value) is int and -4095 <= value <= 4095:
             result[name] = value
+    stderr = getattr(error, 'stderr', None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors='replace')
+    if isinstance(stderr, str):
+        # A failed child's own words are the only self-evidencing part of
+        # a subprocess failure: run 47981407963's EDS record kept the
+        # sites and returncode of data.py's _user child and dropped why
+        # it exited 1, so every readiness retry failed identically and
+        # opaquely. Keep the tail, bounded like the autotz message.
+        tail = stderr.strip()[-2000:]
+        if tail:
+            result['stderr'] = tail
     return result
 
 

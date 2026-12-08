@@ -486,13 +486,21 @@ class Tests(unittest.TestCase):
         diagnostic = {'domain': 'desktop', 'operation': 'prepare', 'exception_type': 'RuntimeError',
                       'sites': [{'module': 'guest.py', 'function': 'desktop', 'line': 44}]}
         valid = {'core_apps_error': diagnostic}
+        # A failed child's bounded stderr tail is part of the sanitized
+        # receipt (it is the only self-evidencing part of an EDS failure);
+        # anything beyond the bound, or not text, is not.
+        valid_stderr = {'core_apps_error': {**diagnostic, 'exception_type': 'CalledProcessError',
+                                            'returncode': 1, 'stderr': 'child said no'}}
         invalid = [
             {**valid, 'private': 'private field'},
             {'core_apps_error': {**diagnostic, 'domain': []}},
             {'core_apps_error': {**diagnostic, 'operation': 'private field'}},
             {'core_apps_error': {**diagnostic, 'message': 'private field'}},
-            {'core_apps_error': {**diagnostic, 'sites': diagnostic['sites'] * 5}}]
-        for record in [valid, *invalid]:
+            {'core_apps_error': {**diagnostic, 'sites': diagnostic['sites'] * 5}},
+            {'core_apps_error': {**diagnostic, 'stderr': 'private field' * 200}},
+            {'core_apps_error': {**diagnostic, 'stderr': ['private field']}},
+            {'core_apps_error': {**diagnostic, 'stderr': ''}}]
+        for record in [valid, valid_stderr, *invalid]:
             actor, peer = self.actor()
             def reply(peer, stop):
                 for value in ({'pid': 51}, {'exited': True, 'exitcode': 1,
@@ -510,9 +518,11 @@ class Tests(unittest.TestCase):
                 actor.run('core-apps', 'desktop', 'prepare', '{}')
             public = str(error.exception) + stream.getvalue()
             self.assertNotIn('private', public)
-            if record is valid:
-                self.assertIn('RuntimeError', public)
+            if record is valid or record is valid_stderr:
+                self.assertIn('RuntimeError' if record is valid else 'CalledProcessError', public)
                 self.assertIn('guest.py', public)
+                if record is valid_stderr:
+                    self.assertIn('child said no', public)
             else:
                 self.assertEqual(stream.getvalue(), '')
                 self.assertNotIn('sites', str(error.exception))

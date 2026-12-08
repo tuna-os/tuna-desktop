@@ -174,7 +174,10 @@ def valid_probe_frames(frames):
 
 def valid_core_apps_error(value):
     if (type(value) is not dict or not {'domain', 'operation', 'exception_type', 'sites'} <= set(value)
-            or not set(value) <= {'domain', 'operation', 'exception_type', 'sites', 'returncode', 'errno'}):
+            or not set(value) <= {'domain', 'operation', 'exception_type', 'sites', 'returncode', 'errno',
+                                  'stderr'}):
+        return False
+    if 'stderr' in value and (type(value['stderr']) is not str or not 0 < len(value['stderr']) <= 2000):
         return False
     if (type(value['domain']) is not str
             or value['domain'] not in {'arguments', 'desktop', 'basic', 'data', 'media', 'system', 'web', 'autotz'}):

@@ -86,6 +86,39 @@ def ledger_passes(verdict):
         return ledger.load_assertions([str(path)])
 
 
+class ErrorReceipt(unittest.TestCase):
+    """The guest failure record: sites and returncode, plus the failed
+    child's bounded stderr tail — run 47981407963's EDS record kept the
+    first two and dropped why the child exited 1."""
+
+    def receipt(self, error):
+        return guest.error_receipt(error, ['data', 'eds'])
+
+    def test_called_process_error_keeps_its_stderr_tail(self):
+        error = subprocess.CalledProcessError(1, ['eds-child'], stderr='registry not ready\n')
+        receipt = self.receipt(error)
+        self.assertEqual(receipt['returncode'], 1)
+        self.assertEqual(receipt['stderr'], 'registry not ready')
+
+    def test_stderr_is_bounded_to_its_tail(self):
+        error = subprocess.CalledProcessError(1, ['eds-child'], stderr='x' * 3000 + 'the reason')
+        receipt = self.receipt(error)
+        self.assertEqual(len(receipt['stderr']), 2000)
+        self.assertTrue(receipt['stderr'].endswith('the reason'))
+
+    def test_bytes_stderr_is_decoded(self):
+        error = subprocess.CalledProcessError(1, ['eds-child'], stderr=b'source registry exited\n')
+        self.assertEqual(self.receipt(error)['stderr'], 'source registry exited')
+
+    def test_no_stderr_no_field(self):
+        for error in (subprocess.CalledProcessError(1, ['eds-child']),
+                      subprocess.CalledProcessError(1, ['eds-child'], stderr='  \n'),
+                      RuntimeError('plain failure')):
+            receipt = self.receipt(error)
+            self.assertNotIn('stderr', receipt)
+            self.assertEqual(receipt['exception_type'], type(error).__name__)
+
+
 class Partition(unittest.TestCase):
     def test_every_installed_application_lands_in_exactly_one_leg(self):
         shares = legs.partition(guest.APP_PACKAGES)
