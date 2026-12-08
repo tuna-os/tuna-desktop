@@ -665,6 +665,15 @@ class DisksControls(unittest.TestCase):
         desktop.tree = lambda actor: {"nodes": [
             {"path": [1], "role": "text", "name": "", "text": kept,
              "focused": True, "editable": True, "showing": True}]}
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        desktop.await_state = await_state
         return desktop
 
     def test_write_entry_refuses_a_fat_truncated_label(self):
@@ -679,6 +688,48 @@ class DisksControls(unittest.TestCase):
         self.assertEqual(
             core_apps_system._write_entry(desktop, {"id": "create"}, {"path": [1]}, "TC7af6942270a1")["text"],
             "TC7af6942270a1")
+
+
+class FocusedEntry(unittest.TestCase):
+    """_focused_entry polls: focus is a landing, not a snapshot."""
+
+    @staticmethod
+    def desktop(focused_counts):
+        trees = [{"nodes": [
+            {"path": [0], "role": "panel", "name": "", "showing": True, "focused": count == 0},
+            *[{"path": [1, i], "role": "text", "name": "", "text": "",
+               "focused": True, "editable": True, "showing": True} for i in range(count)]]}
+            for count in focused_counts]
+        reads = []
+
+        def tree(actor):
+            reads.append(1)
+            return trees.pop(0) if len(trees) > 1 else trees[0]
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        return SimpleNamespace(tree=tree, await_state=await_state), reads
+
+    def test_focus_arriving_after_the_first_read_is_accepted(self):
+        desktop, reads = self.desktop([0, 0, 1])
+        entry = core_apps_system._focused_entry(desktop, {"id": "monitor"})
+        self.assertEqual(entry["path"], [1, 0])
+        self.assertGreaterEqual(len(reads), 3)
+
+    def test_focus_that_never_lands_keeps_the_original_failure(self):
+        desktop, _ = self.desktop([0])
+        with self.assertRaisesRegex(RuntimeError, "did not focus exactly one editable entry"):
+            core_apps_system._focused_entry(desktop, {"id": "monitor"})
+
+    def test_two_focused_entries_never_settle_to_one(self):
+        desktop, _ = self.desktop([2])
+        with self.assertRaisesRegex(RuntimeError, "did not focus exactly one editable entry"):
+            core_apps_system._focused_entry(desktop, {"id": "monitor"})
 
 
 if __name__ == "__main__":

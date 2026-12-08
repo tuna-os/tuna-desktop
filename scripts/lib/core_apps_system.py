@@ -81,9 +81,24 @@ def _await_text(desktop, actor, label, text, present=True, timeout=10):
 
 
 def _focused_entry(desktop, actor):
-    entries = [n for n in _visible(desktop.tree(actor)) if n.get("focused") and n.get("editable")
+    # Focus lands asynchronously: in System Monitor's crosscut the entry
+    # is present, showing and editable while focus still sits on a panel
+    # or nowhere, and this read's single instantaneous look aborted the
+    # leg on exactly that snapshot (runs 47952004210 and 47967836065).
+    # Poll like every other read in this harness; await_state retains
+    # the last tree it saw, and the failure message is unchanged when
+    # focus never settles on exactly one editable entry.
+    def settled(tree):
+        entries = [n for n in _visible(tree) if n.get("focused") and n.get("editable")
+                   and n.get("role") != "password text"]
+        return len(entries) == 1
+
+    try:
+        tree = desktop.await_state("focused-editable-entry", lambda: desktop.tree(actor), settled)
+    except TimeoutError:
+        raise RuntimeError("native keyboard action did not focus exactly one editable entry")
+    entries = [n for n in _visible(tree) if n.get("focused") and n.get("editable")
                and n.get("role") != "password text"]
-    _require(len(entries) == 1, "native keyboard action did not focus exactly one editable entry")
     return entries[0]
 
 
