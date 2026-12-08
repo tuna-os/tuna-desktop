@@ -149,6 +149,9 @@ install -Dm0644 packaging/marlin/tuna-portals.conf \
 # trigger on /usr/share/glib-2.0/schemas compiles them.
 install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     "$STAGE/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+# Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
+install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml \
+    "$STAGE/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"
 # Image construction adds Tuna to the pristine vendor GeoClue agent list
 # (dpkg backend); never changes live administrator policy or app consent.
 install -m0755 packaging/marlin/tuna-geoclue-agent-policy \

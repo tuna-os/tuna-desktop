@@ -150,6 +150,20 @@ fn place(bounds: Rectangle<i32, Logical>, req: &LayerRequest) -> Rectangle<i32, 
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
+/// Shell surfaces that, asking for no output, open where the user is:
+/// the pointer's monitor, else the focused window's, else the primary
+/// (wlr-layer-shell leaves a null output to the compositor, "generally
+/// the one that the user most recently interacted with"). The keyboard
+/// shortcuts overlay (Super+?) is one; every other unbound surface keeps
+/// the primary monitor.
+pub const CURRENT_OUTPUT_NAMESPACES: [&str; 1] = ["tuna-shortcuts"];
+
+/// Whether an unbound layer surface of `namespace` opens on the current
+/// monitor rather than the primary one.
+pub fn opens_on_current_output(namespace: &str) -> bool {
+    CURRENT_OUTPUT_NAMESPACES.contains(&namespace)
+}
+
 /// Arrange the layer surfaces of one output (wlr layer-shell semantics):
 /// surfaces with a positive exclusive zone are placed first, in order,
 /// each reserving its zone plus margin along its edge; neutral surfaces
@@ -352,7 +366,12 @@ impl WlrLayerShellHandler for State {
         let output_name = output
             .as_ref()
             .and_then(Output::from_resource)
-            .map(|bound| bound.name());
+            .map(|bound| bound.name())
+            .or_else(|| {
+                opens_on_current_output(&namespace)
+                    .then(|| self.new_window_output().map(|entry| entry.name.clone()))
+                    .flatten()
+            });
         self.panel_surfaces.push(PanelSurface {
             namespace,
             layer,
@@ -847,6 +866,15 @@ mod tests {
 #[cfg(test)]
 mod arrange_tests {
     use super::*;
+
+    #[test]
+    fn only_the_shortcuts_overlay_follows_the_current_monitor() {
+        assert!(opens_on_current_output("tuna-shortcuts"));
+        // The bar, the run dialog and the OSD keep the primary monitor.
+        for namespace in ["tuna-shell", "tuna-run-dialog", "tuna-osd", ""] {
+            assert!(!opens_on_current_output(namespace), "{namespace}");
+        }
+    }
 
     fn req(anchor: Anchor, w: i32, h: i32, zone: ExclusiveZone) -> LayerRequest {
         LayerRequest {
