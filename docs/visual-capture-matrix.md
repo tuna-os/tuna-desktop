@@ -173,6 +173,8 @@ state records its state observation next to its stills and clips.
 | P-PN-07 | Welcome dialog on first login | `unproven` | No adequate capture | the --welcome-only gates read the dialog from the accessibility tree; no capture state yet |
 | P-DS-05 | Switch-monitor popup (Super+P) | `unsupported-in-nested` | No adequate capture | the popup needs two monitors; the single nested output never shows it. V-SWITCH-MONITOR keeps QEMU frames of it (`switch-monitor-*-popup.png`) from the Marlin VM's two-head boot; no capture state yet |
 | P-WM-13 | Window demands attention after a refused xdg-activation | `unproven` | No adequate capture | G-WINDOW-ATTENTION drives a real GTK window and reads the banner and focus from compositor state and the accessibility tree; no capture state films the flagged window or the "is ready" banner yet |
+| P-EX-01 | Dash to Dock as a built-in dock (opt-in) | `unproven` | No adequate capture | the nested gtk-shell proof frames the dock (`gtk-shell-artifacts/dock/dock-*.png`) behind the G-DOCK-* gates; no capture state of its own yet |
+| P-EX-02 | Blur my Shell as built-in blur (opt-in) | `unproven` | No adequate capture | the blur-parity lane's G-SHELL-BLUR-* gates cover the bar, dash and quick settings in the nested session; no capture state films the blur yet |
 
 ## Walkthrough states
 
