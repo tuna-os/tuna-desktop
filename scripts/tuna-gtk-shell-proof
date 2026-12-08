@@ -661,6 +661,10 @@
 #               show (P-TR-01)
 #   G-TRAY-X11  the same library item from an XWayland (GDK_BACKEND=x11)
 #               client shows and fires its menu (P-TR-01)
+#   G-VALENT-QS Valent's Quick Settings tile against a stand-in Valent:
+#               subtitle, both devices with battery and connection, every
+#               row reaching Valent's D-Bus API, and the tile stopping it
+#               (docs/extension-ports.md)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -1948,7 +1952,7 @@ fi
 if [ "$INSTALLED_PACKAGE" = 0 ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
     # tuna-x11-frames sits beside the compositor, which runs it for X11
     # windows' title bars (G-X11-FRAME).
-    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
     if [ "$ONLY_NO_EXAMPLES" = 0 ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example icon-probe
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example shortcut-inhibit-client
@@ -3364,11 +3368,103 @@ EXT
     fi
 }
 
+# Valent's Quick Settings tile (docs/extension-ports.md, "Valent") against
+# a stand-in Valent on the session bus (scripts/lib/tuna-valent-mock.py):
+# "Pixel 8" connected at 64% and charging, "Galaxy Tab" disconnected.
+valent_gate() {
+    VALENT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-valent"
+    if [ ! -x "$VALENT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        VALENT_BIN=/usr/libexec/tuna-extensions/tuna-ext-valent
+    fi
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-VALENT-QS skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$VALENT_BIN" ] || fail G-VALENT-QS "no Valent extension at $VALENT_BIN"
+    VALENT_LOG="$ARTIFACTS/valent-mock.log"
+    VALENT_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Valent.toml"
+    : >"$VALENT_LOG"
+    "$PY" "$ROOT/scripts/lib/tuna-valent-mock.py" "$VALENT_LOG" >"$ARTIFACTS/valent-mock.out" 2>&1 &
+    VALENT_PID=$!
+    valent_fail() {
+        kill "$VALENT_PID" 2>/dev/null || true
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        xdotool key Escape
+        fail G-VALENT-QS "$1"
+    }
+    for _ in $(seq 1 20); do grep -q owns "$ARTIFACTS/valent-mock.out" 2>/dev/null && break; sleep 0.5; done
+    grep -q owns "$ARTIFACTS/valent-mock.out" || valent_fail "the Valent stand-in never owned its name"
+    # Installed, as Tuna's Valent Flatpak (org.tunaos.valent) exports its desktop file.
+    mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/tuna/extensions"
+    printf '[Desktop Entry]\nType=Application\nName=Valent\nExec=true\nNoDisplay=true\n' \
+        >"$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
+    sed "s|^exec = .*|exec = \"$VALENT_BIN\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
+    # Open Quick Settings, then the tile's menu.
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    VALENT_DUMP="$ARTIFACTS/a11y-valent.json"
+    for _ in $(seq 1 30); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        showing "$VALENT_DUMP" "Valent" && break
+        sleep 0.5
+    done
+    showing "$VALENT_DUMP" "Valent" || valent_fail "the Valent tile never showed in Quick Settings"
+    jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
+        valent_fail "the tile's subtitle does not name the connected device"
+    scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
+        valent_fail "could not open the tile's menu"
+    sleep 1
+    for _ in $(seq 1 10); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        showing "$VALENT_DUMP" "Valent Settings" && break
+        sleep 0.5
+    done
+    scrot "$ARTIFACTS/03e-valent-menu.png" >/dev/null
+    for row in "Devices" "Pixel 8, 64% (charging)" "Ring" "Send Files…" "Share Clipboard" "Messages" \
+        "Browse Files" "Ping" "Galaxy Tab, Disconnected" "Pair New Device…" "Valent Settings"; do
+        showing "$VALENT_DUMP" "$row" || valent_fail "the menu has no showing row \"$row\""
+    done
+    # Each row reaches Valent's public API, as its own shell extension's do.
+    valent_press() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "$1" >/dev/null 2>&1 ||
+            valent_fail "could not press \"$1\""
+        valent_end=$(($(date +%s) + 10))
+        until grep -qx "$2" "$VALENT_LOG" || [ "$(date +%s)" -gt "$valent_end" ]; do sleep 0.3; done
+        grep -qx "$2" "$VALENT_LOG" || valent_fail "\"$1\" did not reach Valent as \"$2\""
+    }
+    valent_press "Ring" "device phone findmyphone.ring"
+    valent_press "Share Clipboard" "device phone clipboard.push"
+    valent_press "Browse Files" "device phone sftp.browse"
+    valent_press "Ping" "device phone ping.ping"
+    valent_press "Send Files…" "app share-dialog"
+    valent_press "Messages" "app messages-window"
+    valent_press "Pixel 8, 64% (charging)" "app window phone"
+    valent_press "Galaxy Tab, Disconnected" "app window tablet"
+    valent_press "Pair New Device…" "app window main"
+    valent_press "Valent Settings" "app preferences"
+    # The tile itself stops the service, and the tile says so.
+    valent_press "Valent" "app quit"
+    for _ in $(seq 1 20); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        showing "$VALENT_DUMP" "Off" && break
+        sleep 0.5
+    done
+    showing "$VALENT_DUMP" "Off" || valent_fail "the tile did not show Off once Valent stopped"
+    xdotool key Escape
+    kill "$VALENT_PID" 2>/dev/null || true
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    rm -f "$VALENT_MANIFEST" "$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
+    pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
+    valent_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3776,6 +3872,7 @@ xdotool key Escape
 sleep 1
 
 extensions_gate
+valent_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

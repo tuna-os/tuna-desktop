@@ -439,6 +439,8 @@ fn check_items(items: &[MenuItem]) -> Result<(), String> {
     for item in items {
         check_text(&item.label)?;
         check_icon(&item.icon, false)?;
+        check_text(&item.detail)?;
+        check_icon(&item.detail_icon, false)?;
         match item.kind {
             MenuItemKind::Separator | MenuItemKind::Header => {}
             _ => {

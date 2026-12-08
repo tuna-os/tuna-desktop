@@ -9,6 +9,18 @@ description = "Tuna extensions that replace Dakota's GNOME Shell extensions (doc
 # its manifest in share/tuna/extensions/ (docs/extension-ports.md).
 
 [[bin]]
+name = "tuna-ext-valent"
+path = "src/bin/valent.rs"
+
+[[bin]]
+name = "tuna-ext-budslink"
+path = "src/bin/tuna-ext-budslink.rs"
+
+[[bin]]
+name = "tuna-ext-syncthing"
+path = "src/bin/tuna-ext-syncthing.rs"
+
+[[bin]]
 name = "tuna-ext-command-menu"
 path = "src/bin/command_menu.rs"
 
