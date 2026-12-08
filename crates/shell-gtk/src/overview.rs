@@ -92,6 +92,10 @@ struct MirrorItem {
     uri: Option<String>,
 }
 
+/// A pending dock re-placement (`OverviewUi::arm_mirror_retry`): the
+/// timer and the compositor outputs it was armed for.
+type MirrorRetry = Option<(gtk::glib::SourceId, Vec<(String, bool)>)>;
+
 /// A dock on another output than the dash's.
 struct Mirror {
     connector: String,
@@ -951,7 +955,7 @@ pub struct OverviewUi {
     dock_outputs: RefCell<Vec<(String, bool)>>,
     /// The pending re-placement for outputs GTK has not resolved yet,
     /// with the compositor outputs it was armed for.
-    mirror_retry: RefCell<Option<(gtk::glib::SourceId, Vec<(String, bool)>)>>,
+    mirror_retry: RefCell<MirrorRetry>,
     app: gtk::Application,
     /// Whether the grid is shown (it may still be fading out).
     apps_shown: Cell<bool>,
