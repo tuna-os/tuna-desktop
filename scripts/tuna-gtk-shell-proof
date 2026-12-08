@@ -1794,11 +1794,12 @@ WPCTL
 PW_DUMP_REAL="$(command -v pw-dump || true)"
 # G-GSD-* drive a real PipeWire beside the shell's stand-ins. WPCTL_REAL
 # and PW_CLI_REAL are read by those sections, which live in the sourced
-# scripts/lib/tuna-gtk-shell-proof-part-3.sh.
-# shellcheck disable=SC2034
+# scripts/lib/tuna-gtk-shell-proof-part-3.sh. shellcheck analyses this file
+# on its own, so the no-op reads below mark both as used.
 WPCTL_REAL="$(command -v wpctl || true)"
-# shellcheck disable=SC2034
+: "$WPCTL_REAL"
 PW_CLI_REAL="$(command -v pw-cli || true)"
+: "$PW_CLI_REAL"
 cat >"$ARTIFACTS/bin/pw-dump" <<PW_DUMP
 #!/bin/sh
 for arg do
@@ -4587,8 +4588,10 @@ cstate ".overview_open == false and .focused == $new_alpha" "new Alpha restored"
     fail G-SWITCHER-GROUP "could not restore the second Alpha fixture through its overview preview"
 second="$new_alpha"
 # fade_mark is read by the fade gates in the sourced parts 1 and 2.
-# shellcheck disable=SC2034
+# CI's shellcheck runs on this file alone, so the no-op read below marks
+# it as used.
 fade_mark="$(wc -c <"$LOG")"
+: "$fade_mark"
 xdotool keydown Alt_L key grave
 cstate '.switcher_thumbnails == 2' "thumbnails" 5 ||
     { xdotool keyup Alt_L; fail G-SWITCHER-GROUP "Alt+Above_Tab drew no window thumbnails"; }
