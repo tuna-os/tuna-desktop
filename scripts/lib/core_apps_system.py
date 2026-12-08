@@ -102,8 +102,33 @@ def _focused_entry(desktop, actor):
     return entries[0]
 
 
-def _write_entry(desktop, actor, node, value):
+def _click_entry(desktop, actor, node):
+    # The click that should focus the entry can be consumed without
+    # landing focus: in System Monitor's scale125 crosscut the first
+    # click after the display reconfigure left focus on a panel and
+    # then nowhere, the entry kept its old text, and the closing
+    # _focused_entry poll expired on a focus that was never going to
+    # arrive (run 47981407963). Poll for the click's own effect and
+    # click once more if it did not land, the discipline the web
+    # leg's location switch already uses; the exact-text read in
+    # _write_entry remains the judge either way.
+    def focused(tree):
+        return any(n.get("path") == node["path"] and n.get("focused") and n.get("editable")
+                   for n in _visible(tree))
+
     desktop.click_path(actor, node["path"])
+    try:
+        desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=5)
+    except TimeoutError:
+        desktop.click_path(actor, node["path"])
+        try:
+            desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=5)
+        except TimeoutError:
+            pass
+
+
+def _write_entry(desktop, actor, node, value):
+    _click_entry(desktop, actor, node)
     desktop.keys("ctrl", "a")
     desktop.type_ascii(value)
     actual = _focused_entry(desktop, actor)

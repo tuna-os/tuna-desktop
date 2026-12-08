@@ -689,6 +689,55 @@ class DisksControls(unittest.TestCase):
             core_apps_system._write_entry(desktop, {"id": "create"}, {"path": [1]}, "TC7af6942270a1")["text"],
             "TC7af6942270a1")
 
+    @staticmethod
+    def click_desktop(focus_lands_on_click):
+        state = {"clicks": 0, "text": "stale"}
+
+        def tree(actor):
+            return {"nodes": [
+                {"path": [1], "role": "text", "name": "", "text": state["text"],
+                 "focused": state["clicks"] >= focus_lands_on_click,
+                 "editable": True, "showing": True}]}
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        def type_ascii(text):
+            if state["clicks"] >= focus_lands_on_click:
+                state["text"] = text
+
+        desktop = SimpleNamespace(
+            click_path=lambda actor, path: state.__setitem__("clicks", state["clicks"] + 1),
+            keys=lambda *chord: None, type_ascii=type_ascii, tree=tree, await_state=await_state)
+        return desktop, state
+
+    def test_write_entry_clicks_once_when_the_click_lands(self):
+        desktop, state = self.click_desktop(1)
+        self.assertEqual(
+            core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")["text"],
+            "tcsel")
+        self.assertEqual(state["clicks"], 1)
+
+    def test_write_entry_reclicks_when_the_first_click_is_consumed(self):
+        # Run 47981407963: the first click after System Monitor's
+        # display reconfigure never focused the entry; the write must
+        # land on the second click instead of typing into the void.
+        desktop, state = self.click_desktop(2)
+        self.assertEqual(
+            core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")["text"],
+            "tcsel")
+        self.assertEqual(state["clicks"], 2)
+
+    def test_write_entry_still_fails_when_no_click_ever_focuses(self):
+        desktop, state = self.click_desktop(3)
+        with self.assertRaisesRegex(RuntimeError, "did not focus exactly one editable entry"):
+            core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")
+        self.assertEqual(state["clicks"], 2)
+
 
 class FocusedEntry(unittest.TestCase):
     """_focused_entry polls: focus is a landing, not a snapshot."""
