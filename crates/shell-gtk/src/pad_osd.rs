@@ -249,7 +249,12 @@ impl Diagram {
     /// Load a layout (`set image`): `None` when it does not parse, as
     /// gnome-shell's handle is then null and nothing draws.
     pub fn parse(source: String, left_handed: bool) -> Option<Self> {
-        let tree = usvg::Tree::from_str(&source, &usvg::Options::default()).ok()?;
+        let tree = usvg::Tree::from_str(
+            &source,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .ok()?;
         let doc = roxmltree::Document::parse_with_options(
             &source,
             roxmltree::ParsingOptions {
@@ -319,7 +324,12 @@ impl Diagram {
     /// The layout under `css` (`_composeStyledDiagram`).
     pub fn styled_tree(&self, css: &str) -> Option<usvg::Tree> {
         let styled = styled_source(&self.source, css)?;
-        usvg::Tree::from_str(&styled, &usvg::Options::default()).ok()
+        usvg::Tree::from_str(
+            &styled,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .ok()
     }
 }
 
