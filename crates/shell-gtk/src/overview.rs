@@ -949,6 +949,9 @@ pub struct OverviewUi {
     mirrors: RefCell<Vec<Mirror>>,
     /// The outputs the docks were last placed for.
     dock_outputs: RefCell<Vec<(String, bool)>>,
+    /// The pending re-placement for outputs GTK has not resolved yet,
+    /// with the compositor outputs it was armed for.
+    mirror_retry: RefCell<Option<(gtk::glib::SourceId, Vec<(String, bool)>)>>,
     app: gtk::Application,
     /// Whether the grid is shown (it may still be fading out).
     apps_shown: Cell<bool>,
@@ -1232,6 +1235,7 @@ impl OverviewUi {
             want_apps: std::cell::Cell::new(false),
             mirrors: RefCell::new(Vec::new()),
             dock_outputs: RefCell::new(Vec::new()),
+            mirror_retry: RefCell::new(None),
             app: app.clone(),
             folder_dialog: crate::folder_dialog::FolderDialog::new(
                 app,
@@ -2269,7 +2273,7 @@ impl OverviewUi {
         me.dash_icons = icons;
         drop(slots);
         me.fit_dash();
-        me.sync_mirrors(&mirror_items, icon, show_apps_shown);
+        me.sync_mirrors(ui, &mirror_items, icon, show_apps_shown);
         drop(me);
         // Ease once nothing is borrowed: an unanimated ease lands at once.
         let weak = Rc::downgrade(ui);
@@ -2525,7 +2529,13 @@ impl OverviewUi {
     /// Place the dash on its output and a dock on each other output
     /// `multi-monitor` asks for (Dash to Dock's `docking.js`
     /// `DockManager._createDocks`), each showing `items`.
-    fn sync_mirrors(&self, items: &[MirrorItem], icon: i32, show_apps: bool) {
+    fn sync_mirrors(
+        &self,
+        ui: &Rc<RefCell<Self>>,
+        items: &[MirrorItem],
+        icon: i32,
+        show_apps: bool,
+    ) {
         let prefs = self.dock.prefs();
         let outputs = self.actions.outputs();
         let targets = if prefs.enabled {
@@ -2546,9 +2556,20 @@ impl OverviewUi {
         };
         // The compositor can report a plugged output before GTK has its
         // monitor. Until every target has one, keep the outputs unrecorded
-        // so the next refresh places the docks again.
+        // so the next refresh places the docks again. That refresh is not
+        // guaranteed to come: GTK can resolve the monitor in place a
+        // roundtrip later without an `items_changed` on the monitor list,
+        // and an idle session rebuilds nothing, so the deferral also arms
+        // the poll in `arm_mirror_retry`.
         let missing: Vec<&String> = targets.iter().filter(|c| monitor(c).is_none()).collect();
         let resolved = missing.is_empty();
+        if resolved {
+            if let Some((id, _)) = self.mirror_retry.borrow_mut().take() {
+                id.remove();
+            }
+        } else {
+            self.arm_mirror_retry(ui, &outputs);
+        }
         if !resolved {
             let monitors = display.monitors();
             let known: Vec<String> = (0..monitors.n_items())
@@ -2687,6 +2708,40 @@ impl OverviewUi {
                 targets
             ));
         }
+    }
+
+    /// Re-run the placement `sync_mirrors` deferred until GTK resolves
+    /// every target's monitor. One timer at a time, armed for one outputs
+    /// set: a later deferral for the same set leaves it, for another set
+    /// replaces it. The timer ends the poll when the outputs have moved
+    /// on (another refresh owns the new set) and otherwise rebuilds,
+    /// which re-arms it while a target is still missing.
+    fn arm_mirror_retry(&self, ui: &Rc<RefCell<Self>>, outputs: &[(String, bool)]) {
+        {
+            let mut retry = self.mirror_retry.borrow_mut();
+            match retry.as_ref() {
+                Some((_, armed)) if armed.as_slice() == outputs => return,
+                _ => {}
+            }
+            if let Some((id, _)) = retry.take() {
+                id.remove();
+            }
+        }
+        let armed: Vec<(String, bool)> = outputs.to_vec();
+        let weak = Rc::downgrade(ui);
+        let id =
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.borrow().mirror_retry.borrow_mut().take();
+                if !ui.borrow().dock.active() {
+                    return;
+                }
+                if ui.borrow().actions.outputs() != armed {
+                    return;
+                }
+                Self::rebuild_dash(&ui, false);
+            });
+        *self.mirror_retry.borrow_mut() = Some((id, outputs.to_vec()));
     }
 
     /// A dock on `monitor`, the dash's look without its overview duties.
