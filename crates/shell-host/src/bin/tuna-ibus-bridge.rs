@@ -42,11 +42,11 @@ use std::time::{Duration, Instant};
 
 use gio::glib;
 use gio::prelude::*;
-use tuna_shell_host::eprintln;
-use tuna_shell_host::ibus::{
+use tuna_ibus::{
     address as ibus_address, daemon_plan, debug, parse_unit, restart_owned, session_unit,
     text as ibus_text, text_variant as ibus_text_variant, Daemon, Unit, SESSION_INITIALIZED_TARGET,
 };
+use tuna_shell_host::eprintln;
 use wayland_client::protocol::{wl_compositor, wl_registry, wl_seat, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use wayland_protocols_misc::zwp_input_method_v2::client::{

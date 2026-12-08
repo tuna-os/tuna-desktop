@@ -36,6 +36,7 @@ release.
 | `tuna-wallpaper` | library | compositor | internal |
 | `tuna-backlight` | library | shell-gtk | internal |
 | `tuna-magnifier` | library | compositor, shell-gtk | internal; its session JSON file is a cross-process contract |
+| `tuna-ibus` (`crates/ibus`) | library | shell-host (`tuna-ibus-bridge`), shell-gtk | internal; it reads IBus's wire format, which ibus-daemon defines |
 | `tuna-shell-host` | library + `tuna-shell-host`, `tuna-ibus-bridge` binaries | shell-gtk | internal |
 | `tuna-compositor` | library + `tuna-compositor`, `tuna-session` binaries | shell-host (tests only) | internal |
 | `tuna-shell-gtk` | binary | none | internal |

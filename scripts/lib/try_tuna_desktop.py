@@ -35,13 +35,13 @@ SHA = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?\Z")
 PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")
-# Audited upstream v3.1.4 cosign_checksums.txt; this source pin bootstraps
+# Audited upstream v3.1.6 cosign_checksums.txt; this source pin bootstraps
 # the verifier before any release manifest or Corral bytes are trusted.
 COSIGN_SHA256 = {
-    "linux-amd64": "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa",
-    "linux-arm64": "ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2",
-    "darwin-amd64": "9d1e4abe2b6be279ed0d2ff706fde1ccd738747c834e3e6d44039c238867334f",
-    "darwin-arm64": "9f9b8cd557cf2e5b3df3373a00baa005a86b02391e3e06dd0ce37b3a1533d3a4",
+    "linux-amd64": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
+    "linux-arm64": "bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334",
+    "darwin-amd64": "a91eebd5824c1d40a2f3fb730a65f470ec0acf99e5c63dc7b79c322eeb9b5549",
+    "darwin-arm64": "0ce6045c42e9f21427b3a8b70d54b130ca35cdd88a38358cc303fc6fec7366ba",
 }
 CHECKS = ("signatureAdmission", "declaredGuestArchitecture", "nativeExecution",
           "browserRfbConnected", "pristineFirstbootAccountCreated", "pristineTunaSession",
@@ -291,7 +291,7 @@ def verify_host_binary(path, host):
 def acquire_verifier(state):
     host = host_platform()
     name = "cosign-" + host
-    verifier = acquire(f"https://github.com/sigstore/cosign/releases/download/v3.1.4/{name}",
+    verifier = acquire(f"https://github.com/sigstore/cosign/releases/download/v3.1.6/{name}",
                        Path(state) / "tools" / name, 256 * 1024 * 1024,
                        expected=COSIGN_SHA256[host])
     verify_host_binary(verifier, host)

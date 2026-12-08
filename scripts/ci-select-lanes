@@ -337,6 +337,8 @@ OWNED = [
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     # The two-output leg the drm-smoke job runs after tuna-drm-smoke.
     ("scripts/tuna-drm-dual", ["drm-smoke"]),
+    # The idle wakeup budget the drm-smoke job runs after tuna-drm-smoke.
+    ("scripts/tuna-idle-wakeups-proof", ["drm-smoke"]),
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
@@ -378,6 +380,9 @@ OWNED = [
     # The in-binary identity probe: G-SCREENSHOT-WINDOWS-DENY and R-GRD-ENABLE.
     ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security"]),
     ("scripts/tuna-niri-*", ["niri-parity"]),
+    # The scroll comparison's capture and verify steps.
+    ("scripts/lib/tuna-scroll-*", ["niri-parity"]),
+    ("scripts/lib/tuna_strip_endpoint.py", ["niri-parity"]),
     ("tests/niri-reference/*", ["niri-parity"]),
     ("scripts/tuna-blur-parity", ["blur-parity"]),
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),

@@ -56,7 +56,7 @@ jobs:
           go-version: stable
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Install native image and disk tools
         run: |
           # Reuse marlin-tuna-nightly's disposable hosted-runner disk profile.
@@ -103,7 +103,7 @@ jobs:
           path: ${{ runner.temp }}/vm-release
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       # Sign the exact staged bytes once. These are not release assets yet.
       # The native jobs consume this same signed manifest offline; no unsigned
       # candidate path, alternate trust descriptor or post-gate rewrite exists.
@@ -212,7 +212,7 @@ jobs:
           path: ${{ runner.temp }}/vm-evidence-download
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Install signed artifact inspection tools
         run: |
           sudo apt-get update

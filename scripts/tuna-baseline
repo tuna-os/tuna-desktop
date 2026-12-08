@@ -4,13 +4,21 @@
 Boots the TunaOS Marlin GNOME live ISO (GNOME 51; autologin into the
 session) in QEMU/KVM at 1280x800, drives the same journey stages the Tuna Desktop
 proof harnesses run, and records a frame per stage, a short clip per
-stage, and a manifest naming the exact ISO (sha256, Last-Modified). The
-bundle is the evidence every parity-ledger row compares against.
+stage, and a manifest naming the exact ISO (sha256) and the signed ghcr
+source image it was built from (platform digest). The bundle is the
+evidence every parity-ledger row compares against.
+
+The ISO is built, not downloaded: the R2 download host is retired, and
+live ISOs are built from the ghcr-published bootc images with tacklebox,
+the same path tunaOS and Escape Hatch use. Build it first:
+
+  sudo scripts/tuna-baseline-build-iso --out /mnt/tuna-baseline
 
 Usage:
-  scripts/tuna-baseline [--out DIR] [--iso PATH] [--keep-iso]
+  scripts/tuna-baseline --iso PATH [--out DIR]
+      [--source-image REF] [--source-image-digest DIGEST]
 
-Needs: qemu-system-x86_64 (KVM strongly recommended), curl, ffmpeg.
+Needs: qemu-system-x86_64 (KVM strongly recommended), ffmpeg.
 Input goes in through QMP (keys via send-key, pointer via a USB tablet);
 frames come out through QMP screendump. Nothing runs inside the guest.
 """
@@ -24,8 +32,6 @@ import subprocess
 import sys
 import time
 
-ISO_URL = "https://download.tunaos.org/live-isos/marlin-gnome-latest.iso"
-SUM_URL = ISO_URL + ".sha256"
 WIDTH, HEIGHT = 1280, 800
 BOOT_TIMEOUT = 900
 GPU_PROFILE = "virtio-vga-pcie-pm-preserved-v1"
@@ -43,6 +49,10 @@ def gpu_devices(outputs=1):
 
 def log(msg):
     print(f"tuna-baseline: {msg}", flush=True)
+
+
+# QMP qcodes for the punctuation the typed commands below need.
+QCODE_PUNCT = {"-": "minus", ".": "dot", "/": "slash"}
 
 
 class Qmp:
@@ -88,6 +98,8 @@ class Qmp:
         for ch in text:
             if ch == " ":
                 self.keys("spc")
+            elif ch in QCODE_PUNCT:
+                self.keys(QCODE_PUNCT[ch])
             else:
                 self.keys(ch.lower())
 
@@ -117,25 +129,6 @@ def sha256(path):
         for chunk in iter(lambda: fh.read(1 << 22), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def fetch_iso(dest):
-    # curl, not urllib: the download host rejects urllib's user agent.
-    # Its multi-GB HTTP/2 stream can terminate with INTERNAL_ERROR after
-    # most of the ISO transfers. HTTP/1.1 avoids that transport failure;
-    # all errors retry within a bounded budget and SHA256 remains mandatory.
-    log(f"downloading {ISO_URL}")
-    head = subprocess.run(["curl", "--http1.1", "--connect-timeout", "30", "--max-time", "60", "-fsIL", ISO_URL], capture_output=True, text=True,
-                          check=True).stdout
-    last_modified = next((line.split(":", 1)[1].strip() for line in head.splitlines()
-                          if line.lower().startswith("last-modified:")), None)
-    subprocess.run(["curl", "--http1.1", "--connect-timeout", "30", "--max-time", "1200", "-fL", "--retry", "5", "--retry-all-errors", "--retry-max-time", "1500", "-o", dest, ISO_URL], check=True)
-    want = subprocess.run(["curl", "--http1.1", "--connect-timeout", "30", "--max-time", "60", "-fsL", SUM_URL], capture_output=True, text=True,
-                          check=True).stdout.split()[0]
-    got = sha256(dest)
-    if got != want:
-        sys.exit(f"tuna-baseline: checksum mismatch: {got} != {want}")
-    return got, last_modified
 
 
 def frame_bytes(qmp, scratch):
@@ -197,19 +190,20 @@ def record(qmp, out, scratch, name, action, seconds=3.0, fps=5):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="baseline-artifacts")
-    ap.add_argument("--iso")
-    ap.add_argument("--keep-iso", action="store_true")
+    ap.add_argument("--iso", required=True,
+                    help="live ISO built by scripts/tuna-baseline-build-iso")
+    ap.add_argument("--source-image",
+                    help="ghcr ref the ISO was built from, recorded in the manifest")
+    ap.add_argument("--source-image-digest",
+                    help="platform digest of the source image, recorded in the manifest")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     scratch = os.path.join(out, ".scratch")
     os.makedirs(scratch, exist_ok=True)
 
-    iso = a.iso or os.path.join(scratch, "marlin-gnome.iso")
-    if a.iso:
-        iso_sum, last_modified = sha256(iso), None
-    else:
-        iso_sum, last_modified = fetch_iso(iso)
+    iso = os.path.abspath(a.iso)
+    iso_sum = sha256(iso)
 
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     qmp_path = os.path.join(scratch, "qmp.sock")
@@ -237,8 +231,16 @@ def main():
         qmp = Qmp(qmp_path)
         boot_s = wait_for_desktop(qmp, scratch, out)
         log(f"desktop settled after {boot_s:.0f}s")
-        # Close what the live session auto-starts (the Marlin welcome
-        # window ignores Escape) so the baseline frame is the bare desktop.
+        # A stock GNOME session with no windows starts in the overview.
+        # The retired tunaOS install ISO hid it behind its installer with
+        # a live-session extension; the tacklebox-built ISO has no such
+        # layer, so dismiss the overview here, or every stage below is
+        # shifted by one Super toggle (the search would type at the bare
+        # desktop). Escape on the bare desktop is a no-op.
+        qmp.keys("esc")
+        time.sleep(1)
+        # Close anything else the first login put up (the GNOME welcome
+        # dialog ignores Escape) so the baseline frame is the bare desktop.
         qmp.keys("alt", "f4")
         time.sleep(3)
         nothing = lambda: None  # noqa: E731
@@ -262,10 +264,22 @@ def main():
         stages.append(record(qmp, out, scratch, "B-CAL-OPEN",
                              lambda: qmp.click(WIDTH // 2, 12)))
         stages.append(record(qmp, out, scratch, "B-CAL-CLOSE", lambda: qmp.keys("esc")))
-        # Capture the lock promptly (a long wait blanks the display),
-        # then wake it so the unlock screen is recorded too.
-        stages.append(record(qmp, out, scratch, "B-LOCK", lambda: qmp.keys("meta_l", "l"), 2))
-        stages.append(record(qmp, out, scratch, "B-LOCK-WAKE", lambda: qmp.keys("shift"), 3))
+        # Notification banner: the Alt+F2 run dialog starts notify-send
+        # in the live session (no guest agent, only QMP keys), so the
+        # banner frame is the real GNOME one. Capture while it is up.
+        def send_banner():
+            qmp.keys("alt", "f2")
+            time.sleep(1.5)
+            qmp.type_text("notify-send tuna-baseline banner-probe")
+            qmp.keys("ret")
+        stages.append(record(qmp, out, scratch, "B-BANNER", send_banner, 3))
+        # Lock: capture within a second, before the display blanks (a
+        # blanked VGA frame reads "Display output is not active"), then
+        # wake with a key press, which lifts the curtain to the unlock
+        # prompt. B-LOCK-WAKE must show that prompt, not the desktop.
+        stages.append(record(qmp, out, scratch, "B-LOCK", lambda: qmp.keys("meta_l", "l"), 1))
+        stages.append(record(qmp, out, scratch, "B-LOCK-WAKE",
+                             lambda: (qmp.keys("shift"), time.sleep(0.5), qmp.keys("spc")), 2))
         qmp.cmd("quit")
     finally:
         try:
@@ -277,9 +291,9 @@ def main():
     manifest = {
         "baseline": "GNOME 51",
         "image": "TunaOS Marlin GNOME live ISO",
-        "iso_url": ISO_URL,
+        "source_image": a.source_image,
+        "source_image_digest": a.source_image_digest,
         "iso_sha256": iso_sum,
-        "iso_last_modified": last_modified,
         "resolution": f"{WIDTH}x{HEIGHT}",
         "kvm": kvm,
         "qemu": qemu_version,
@@ -290,8 +304,6 @@ def main():
     }
     with open(os.path.join(out, "manifest.json"), "w") as fh:
         json.dump(manifest, fh, indent=2)
-    if not a.keep_iso and not a.iso:
-        os.remove(iso)
     shutil.rmtree(scratch, ignore_errors=True)
     missing = [s["still"] for s in stages if not os.path.exists(os.path.join(out, s["still"]))]
     if missing:

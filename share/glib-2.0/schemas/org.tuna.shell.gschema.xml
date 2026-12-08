@@ -2,6 +2,33 @@
 <!-- Tuna Desktop's own shell settings: features GNOME Shell 51 does not
      have, so none of them may change the GNOME 51 default. -->
 <schemalist gettext-domain="tuna-desktop">
+  <enum id="org.tuna.shell.FocusIndicator">
+    <value nick="paperwm" value="0"/>
+    <value nick="ring" value="1"/>
+    <value nick="none" value="2"/>
+  </enum>
+  <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Scrolling window layout</summary>
+      <description>
+        Arrange every window as a column of one horizontally scrolling
+        strip, as niri and PaperWM do, instead of floating. Off by
+        default: GNOME Shell 51 floats windows. Super+Shift+T and the
+        Quick Settings "Scrolling" toggle change this key, so the choice
+        is kept across logins.
+      </description>
+    </key>
+    <key name="focus-indicator" enum="org.tuna.shell.FocusIndicator">
+      <default>'paperwm'</default>
+      <summary>How the focused column is marked</summary>
+      <description>
+        "paperwm" draws PaperWM's selection: a translucent rounded
+        rectangle in the accent colour just outside the focused window.
+        "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.blur" path="/org/tuna/shell/blur/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -54,6 +81,18 @@
         the compositor honor, as currently set, with the touch gestures
         and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.screenshot" path="/org/tuna/shell/screenshot/">
+    <key name="gradia-integration" type="b">
+      <default>false</default>
+      <summary>Hand screenshots to Gradia</summary>
+      <description>
+        When Gradia is installed, the notification for a saved screenshot
+        offers Open in Gradia and Extract Text, as the Gradia integration
+        extension does. Off by default: GNOME Shell 51's notification has
+        no such actions.
       </description>
     </key>
   </schema>

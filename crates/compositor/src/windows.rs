@@ -223,14 +223,14 @@ const CONSTRAINED_STATES: [xdg_toplevel::State; 4] = [
 /// while a window tiles the other half beside it (its "tile match");
 /// Tuna Desktop does not pair tiles, so that edge stays free.
 ///
-/// The scroll-mode strip is Tuna Desktop's own: its columns are tiled
-/// on every edge, as niri tells its columns, so client decorations drop
-/// their shadows; nothing constrains them to the monitor.
+/// The scroll-mode strip is Tuna Desktop's own: its columns carry no
+/// edge state, as niri's default configuration (without `prefer-no-csd`)
+/// tells its columns nothing, so client decorations keep their rounded
+/// corners and shadows as in floating mode (#1497).
 pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
     use xdg_toplevel::State;
     let constrained: &[State] = match layout {
-        WindowLayout::Floating | WindowLayout::Fullscreen => &[],
-        WindowLayout::Strip => return TILED_STATES.to_vec(),
+        WindowLayout::Floating | WindowLayout::Fullscreen | WindowLayout::Strip => &[],
         WindowLayout::Maximized => &CONSTRAINED_STATES,
         WindowLayout::Tiled(TileSide::Left) => &[
             State::ConstrainedTop,
@@ -256,9 +256,9 @@ pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
 /// writes as `_GTK_EDGE_CONSTRAINTS` for the same layout
 /// (`update_gtk_edge_constraints` in src/x11/window-x11.c), on the frame
 /// of a framed window. A constrained edge is held by the monitor; a
-/// tiled one that is not (the strip's) is held by its neighbours, so a
-/// frames-client frame or a client-decorated X11 window drops its shadow
-/// on a strip column as a native one does, and keeps its resize edges.
+/// tiled one that is not is held by its neighbours. A strip column has
+/// neither, so a frames-client frame keeps its rounded corners and
+/// shadow there as a native client-decorated window does.
 #[cfg(feature = "xwayland")]
 pub fn x11_edge_constraints(layout: &WindowLayout) -> EdgeConstraints {
     use xdg_toplevel::State;
@@ -277,6 +277,31 @@ pub fn x11_edge_constraints(layout: &WindowLayout) -> EdgeConstraints {
         right: edge(State::TiledRight, State::ConstrainedRight),
         bottom: edge(State::TiledBottom, State::ConstrainedBottom),
         left: edge(State::TiledLeft, State::ConstrainedLeft),
+    }
+}
+
+/// How scroll mode marks the focused column (`org.tuna.shell.strip
+/// focus-indicator`, #1497).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusIndicator {
+    /// PaperWM's selection: a translucent accent rounded rectangle just
+    /// outside the focused window, behind it (the default).
+    #[default]
+    PaperWm,
+    /// niri's default focus ring: 4px of #7fc8ff around the column.
+    Ring,
+    /// Nothing.
+    None,
+}
+
+impl FocusIndicator {
+    /// The key's enum nick; anything unknown keeps the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "ring" => Self::Ring,
+            "none" => Self::None,
+            _ => Self::PaperWm,
+        }
     }
 }
 
@@ -655,6 +680,17 @@ pub struct WindowManager {
     /// Super+R preset slot or a pointer-resized fixed width. Columns
     /// with no member left drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
+    /// How the focused strip column is marked (`org.tuna.shell.strip
+    /// focus-indicator`, #1497).
+    focus_indicator: FocusIndicator,
+    /// `org.gnome.desktop.a11y.interface high-contrast`.
+    high_contrast: bool,
+    /// The PaperWM-style selection: the window it marks and its spring in
+    /// strip coordinates (the columns' own, before the view's offset).
+    selection: Option<(u64, crate::animation::ColumnSpring)>,
+    /// Session mode flips made from the keyboard, for the runtime to write
+    /// back to `org.tuna.shell.strip enabled` so the choice persists.
+    mode_writes: Vec<bool>,
     /// Last strip column id handed out.
     next_strip_column: u64,
     /// Tile heights of the column under a direct strip resize, for
@@ -954,6 +990,10 @@ impl WindowManager {
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
             strip_widths: HashMap::new(),
+            focus_indicator: FocusIndicator::default(),
+            high_contrast: false,
+            selection: None,
+            mode_writes: Vec::new(),
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
@@ -3704,8 +3744,8 @@ impl WindowManager {
                 // frame (meta_window_x11_set_net_wm_state): GTK draws a
                 // maximized frame without shadow and a fullscreen one
                 // without title bar, and the frame's extents follow. So
-                // do the edge constraints: a strip column or half tile
-                // is drawn square and without shadow on its tiled edges.
+                // do the edge constraints: a half tile is drawn square
+                // and without shadow on its tiled edges.
                 let buffer = X11Frame::of(surface).buffer_rect(window.geometry);
                 let edges = x11_edge_constraints(&layout);
                 if only_changes
@@ -3990,6 +4030,7 @@ impl WindowManager {
         // Direct pointer manipulation must not retain a spring target
         // behind the actual configure/input geometry.
         self.column_animations.clear();
+        self.selection = None;
     }
 
     /// The button that holds a direct strip move or resize, if one does.
@@ -7279,7 +7320,102 @@ impl WindowManager {
                 || self
                     .column_animations
                     .values()
-                    .any(crate::animation::ColumnSpring::running))
+                    .any(crate::animation::ColumnSpring::running)
+                || self.selection_moving())
+    }
+
+    /// How the focused column is marked.
+    pub fn focus_indicator(&self) -> FocusIndicator {
+        self.focus_indicator
+    }
+
+    /// Apply `org.tuna.shell.strip focus-indicator`.
+    pub fn set_focus_indicator(&mut self, indicator: FocusIndicator) {
+        self.focus_indicator = indicator;
+    }
+
+    /// Whether high contrast is on (the selection draws opaque).
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
+    }
+
+    /// Apply `org.gnome.desktop.a11y.interface high-contrast`.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+    }
+
+    /// Session mode flips made from the keyboard since the last call.
+    pub fn take_mode_writes(&mut self) -> Vec<bool> {
+        std::mem::take(&mut self.mode_writes)
+    }
+
+    /// The focused strip window and where its column is now, in strip
+    /// coordinates; `None` when nothing in the strip holds the focus.
+    fn selection_target(&self) -> Option<(u64, Rectangle<i32, Logical>)> {
+        if self.mode != SessionMode::Scroll {
+            return None;
+        }
+        let id = self.model.focused()?;
+        Some((id, self.column_animations.get(&id)?.value()))
+    }
+
+    /// Whether the selection still has to move: it springs between
+    /// windows, or focus moved since the last frame stepped it.
+    fn selection_moving(&self) -> bool {
+        if self.focus_indicator != FocusIndicator::PaperWm {
+            return false;
+        }
+        match (&self.selection, self.selection_target()) {
+            (Some((id, spring)), Some((target, _))) => *id != target || spring.running(),
+            (None, Some(_)) => true,
+            (Some(_), None) => true,
+            (None, None) => false,
+        }
+    }
+
+    /// Step the selection toward the focused column: it appears at once,
+    /// springs (niri's window-movement spring, as the columns) to a newly
+    /// focused window, and otherwise moves with its column. Reduced
+    /// motion jumps. True while it moves.
+    fn step_selection(&mut self, dt: f64) -> bool {
+        use crate::animation::ColumnSpring;
+        let Some((id, rect)) = self.selection_target() else {
+            self.selection = None;
+            return false;
+        };
+        let animate = self.animations_enabled;
+        match &mut self.selection {
+            Some((current, spring)) => {
+                if *current != id || spring.running() {
+                    spring.retarget(rect);
+                    *current = id;
+                } else {
+                    *spring = ColumnSpring::new(rect, rect);
+                }
+                spring.step(dt, animate)
+            }
+            None => {
+                self.selection = Some((id, ColumnSpring::new(rect, rect)));
+                false
+            }
+        }
+    }
+
+    /// Where the PaperWM selection's window rectangle is drawn this frame
+    /// (logical, on screen); the selection itself extends past it.
+    pub fn selection_rect(&self) -> Option<Rectangle<i32, Logical>> {
+        if self.focus_indicator != FocusIndicator::PaperWm {
+            return None;
+        }
+        let (target, _) = self.selection_target()?;
+        // A dragged window carries its column with the pointer.
+        if matches!(self.grab, Some(PointerGrab::StripMove { .. })) {
+            return self.render_geometry(target);
+        }
+        let (_, spring) = self.selection.as_ref()?;
+        let mut rect = spring.value();
+        rect.loc.x = rect.loc.x.saturating_sub(self.strip_shown.round() as i32);
+        Some(rect)
     }
 
     /// Jump the drawn view onto the target (no animation).
@@ -7471,6 +7607,7 @@ impl WindowManager {
             animation.retarget(rect);
             columns_moving |= animation.step(dt, self.animations_enabled);
         }
+        columns_moving |= self.step_selection(dt);
         if !self.animations_enabled {
             self.snap_strip_view();
             return edge_demand;
@@ -7911,6 +8048,8 @@ impl WindowManager {
     /// layouts keep their layout (forced membership is later work).
     pub fn set_scroll(&mut self, state: &mut State, scroll: bool) -> bool {
         self.cancel_strip_pointer(state);
+        // The selection appears on the focused column, never springs in.
+        self.selection = None;
         self.mode = if scroll {
             SessionMode::Scroll
         } else {
@@ -10145,6 +10284,8 @@ impl WindowManager {
             // the release still reaches clients.
             let scroll = self.mode != SessionMode::Scroll;
             self.set_scroll(state, scroll);
+            // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
+            self.mode_writes.push(scroll);
         } else if pressed && self.super_held && keycode == R_KEYCODE {
             // Strip preset cycling: Super+R steps forward,
             // Super+Shift+R backward through 1/3–1/2–2/3. Scroll-only:
@@ -11522,11 +11663,11 @@ mod introspect_type_tests {
             x11_edge_constraints(&WindowLayout::Maximized).to_gtk(),
             0b01_01_01_01
         );
-        // A strip column: tiled on every edge, still resizable, so its
-        // frame drops the shadow that would cover the focus ring.
+        // A strip column: free on every edge like a floating window, so
+        // its frame keeps its rounded corners and shadow (#1497).
         assert_eq!(
             x11_edge_constraints(&WindowLayout::Strip).to_gtk(),
-            0b11_11_11_11
+            0b10_10_10_10
         );
         // A left half tile: left, bottom and top held, the right edge
         // free (bits from the top edge up: top, right, bottom, left).

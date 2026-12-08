@@ -863,7 +863,7 @@ def validate_platform_verification(cosign_bytes, verification_bytes, platform_di
             'actual successful cosign invocation with exact certificate subject/issuer is missing')
     require(isinstance(tool.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', tool['sha256']) is not None
             and isinstance(tool.get('version'), str)
-            and re.search(r'(?m)^GitVersion:\s+v3\.1\.4\s*$', tool['version']) is not None,
+            and re.search(r'(?m)^GitVersion:\s+v3\.1\.6\s*$', tool['version']) is not None,
             'verification does not retain the actual pinned native cosign tool')
     require(type(witness.get('begin_host_monotonic_ns')) is int
             and type(witness.get('end_host_monotonic_ns')) is int

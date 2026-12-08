@@ -122,6 +122,7 @@ mod fd_watch;
 mod folder_dialog;
 mod folders;
 mod fonts;
+mod gradia;
 mod grid_animation;
 mod grid_pager;
 mod group_animation;
@@ -221,6 +222,8 @@ use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 use logic::ClockFormat;
 
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
+/// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
+const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 const COLOR_SCHEMA: &str = "org.gnome.settings-daemon.plugins.color";
@@ -299,6 +302,8 @@ struct Drained {
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    /// The output inventory changed: backlight capability follows it.
+    outputs_changed: bool,
 }
 
 /// One compositor message for the on-screen keyboard.
@@ -470,6 +475,7 @@ fn drain(
             // so the screen saver syncs after this drain.
             Handled::LockScreenShown(_) => {}
             Handled::RemoteAccess(handles) => out.remote_access = Some(handles),
+            Handled::Outputs { .. } => out.outputs_changed = true,
             Handled::CommandResult { id, status } => out.results.push((
                 id,
                 matches!(status, tuna_shell_control::CommandStatus::Applied),
@@ -1681,6 +1687,9 @@ fn quick_settings_popover(
     let dark = qs_tile("dark-mode-symbolic", "Dark Style", None);
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
     let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
+    // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
+    // `org.tuna.shell.strip enabled`, which the compositor follows live.
+    let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
     let kbd_menu_ui = QsMenu::new(kbd_backlight::ICON, kbd_backlight::TITLE);
@@ -1740,6 +1749,8 @@ fn quick_settings_popover(
     grid.add(&airplane_tile, None);
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
     grid.add(&auto_rotate, None);
+    // Tuna's own toggle after GNOME's.
+    grid.add(&scrolling, None);
     grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
     // Extension toggles follow the built-in ones, as GNOME's
     // `addExternalIndicator` items do.
@@ -1864,6 +1875,25 @@ fn quick_settings_popover(
                 let _ = iface.set_string("color-scheme", logic::color_scheme_for(t.is_active()));
             }
         });
+    }
+    // The Scrolling tile follows its key whoever changes it (Super+Shift+T
+    // in the compositor, gsettings), like Dark Style.
+    match settings(STRIP_SCHEMA) {
+        Some(strip) => {
+            scrolling.button.set_active(strip.boolean("enabled"));
+            {
+                let button = scrolling.button.clone();
+                strip.connect_changed(Some("enabled"), move |s, key| {
+                    button.set_active(s.boolean(key));
+                });
+            }
+            scrolling.button.connect_toggled(move |t| {
+                if strip.boolean("enabled") != t.is_active() {
+                    let _ = strip.set_boolean("enabled", t.is_active());
+                }
+            });
+        }
+        None => scrolling.present(false),
     }
     match settings(COLOR_SCHEMA) {
         Some(color) => {
@@ -2066,6 +2096,7 @@ fn quick_settings_popover(
         &dnd_outer,
         &kbd_tile.outer,
         &airplane_tile.outer,
+        &scrolling.outer,
         &caffeine_tile.outer,
     ] {
         tile.add_css_class("qs-dimmable");
@@ -2189,15 +2220,17 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                                 );
                                 return;
                             }
-                            let name = std::path::Path::new(&path)
+                            let file = std::path::Path::new(&path);
+                            let name = file
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or(path);
-                            notify.post(
-                                "Screenshot",
-                                "screenshot-recorded-symbolic",
+                                .unwrap_or_else(|| path.clone());
+                            // Gradia's hand-off when it is installed.
+                            gradia::post_saved(
+                                &notify,
                                 "Screenshot captured",
                                 &name,
+                                (!path.is_empty()).then_some(file),
                             );
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
@@ -3433,9 +3466,11 @@ fn build(app: &adw::Application) {
         screenshot_ui::ScreenshotUi::new(
             app.upcast_ref(),
             Rc::new(move || take_screenshot(true, notify_shot.clone())),
-            Rc::new(move |summary: &str, body: &str| {
-                notify_post.post("Screenshot", "screenshot-recorded-symbolic", summary, body);
-            }),
+            Rc::new(
+                move |summary: &str, body: &str, file: Option<&std::path::Path>| {
+                    gradia::post_saved(&notify_post, summary, body, file);
+                },
+            ),
             recorder.clone(),
             Rc::new(move |(x, y)| {
                 if let Some(control) = pointer_shell.borrow_mut().control.as_mut() {
@@ -4356,6 +4391,7 @@ fn build(app: &adw::Application) {
             let resync_after = resync_after.clone();
             let gnome_shell = gnome_shell.clone();
             let window_attention = window_attention.clone();
+            let brightness_controller = brightness_controller.clone();
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4379,7 +4415,11 @@ fn build(app: &adw::Application) {
                     window_attention: attention_updates,
                     osk_gestures,
                     remote_access: remote_access_update,
+                    outputs_changed,
                 } = drained;
+                if outputs_changed {
+                    brightness_controller.refresh_soon();
+                }
                 let mut shell = shell.borrow_mut();
                 let locked = shell.control.as_ref().is_some_and(|c| c.locked());
                 let lock_shown = shell

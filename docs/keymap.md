@@ -52,7 +52,7 @@ bridge yet.
 | Super+Up / Super+Down | Maximize / restore the focused window |
 | Super+Left / Super+Right | Tile the focused window left / right half |
 | Alt+F4 | Ask the focused window to close |
-| Super+Shift+T | Flip floating / strip session mode |
+| Super+Shift+T | Flip floating / strip session mode (saved in `org.tuna.shell.strip enabled`, like Quick Settings › Scrolling) |
 | Super+R / Super+Shift+R | Step the focused column through width presets (strip mode) |
 | Super+Left / Super+Right | Strip mode: focus the column left / right (plus Shift: move the column) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |

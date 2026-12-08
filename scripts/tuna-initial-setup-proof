@@ -636,7 +636,22 @@ while True:
                 pass
         for log in logs:
             log.close()
-        shutil.rmtree(runtime, ignore_errors=True)
+        # The document portal's FUSE mount outlives its killed daemon, and
+        # stat on it then fails with ECONNABORTED, which rmtree's
+        # ignore_errors does not cover (Python 3.12): unmount it first.
+        root = str(runtime)
+        with open("/proc/self/mounts", encoding="utf-8") as mounts:
+            points = [line.split()[1] for line in mounts if line.split()[1].startswith(root + "/")]
+        for point in sorted(points, reverse=True):
+            for tool in ("fusermount3", "fusermount"):
+                if shutil.which(tool):
+                    subprocess.run([tool, "-uz", point], check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    break
+        try:
+            shutil.rmtree(runtime, ignore_errors=True)
+        except OSError as error:
+            print(f"tuna-initial-setup-proof: left {runtime}: {error}", file=sys.stderr)
     return 0
 
 

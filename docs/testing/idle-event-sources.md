@@ -1,8 +1,10 @@
 # Compositor idle wake scheduling
 
 The native loop (#503, #678) sleeps until an event source fires or
-`Runtime::next_wake` says something time-driven is due, at most 500 ms
-(`IDLE_WAKE`). While anything moves it ticks at the 16 ms display rate
+`Runtime::next_wake` says something time-driven is due. With nothing due the
+first wait after activity lasts 500 ms (`IDLE_WAKE`), and each wait that
+nothing ended doubles it up to 32 s; after that the loop waits with no timeout
+at all (`idle_fallback`, `IDLE_BACKOFF_STEPS`, #1542), as GNOME Shell does. While anything moves it ticks at the 16 ms display rate
 (`FRAME_BUDGET`), and it keeps that pace for 500 ms (`ACTIVITY_LINGER`) after
 the last input event. The nested (winit) backend and proof-instrumented
 sessions (an animation-clock or synthetic-swipe file with a state document)
@@ -17,8 +19,10 @@ ready is dispatched and followed by a full tick, as always. If none does,
 nothing was received and nothing was due, and the tick that follows
 (`Runtime::idle_tick`) is an idle one:
 
-- It runs what a tick has always polled: a stalled client flush, the control
-  hub's token reissue, the supervisors.
+- It runs what a tick has always polled: a stalled client flush and the
+  supervisors. The back-off gives a flush that met a full client socket seven
+  more tries in the first minute; the control hub's token reissue is a
+  deadline of its own while a window holds a token.
 - It does not rebuild or draw the scene, and does not look at the wallpaper.
 - It draws after all only when the tick itself read something that arrived
   after the wait ended (client requests, a control frame or peer) or when its
@@ -166,13 +170,15 @@ the first rows; it is a single noisy host, not the paired GNOME lane:
 | `Wallpaper::maintenance_deadline` | 1 s while a picture is set | A full tick, a `tuna-wallpaper-identity` thread that reads and SHA-256-hashes the whole source file, then a second full tick for its completion | inotify on the source file and its directory, with the hash only after an event; a deadline for slideshow steps |
 | Mutter D-Bus thread scan (`mutter::start`) | 100 ms only while a session, grant or capture exists; none at idle since #503 | Three mutex snapshots of the remote, cast and input-capture sessions; owner checks when any exist | `NameOwnerChanged` for owners while sessions exist |
 | `orientation::SensorPoller` | None since #503 while its signals are subscribed; the former 100 ms / 5 s polling only as the fallback above | One read after each signal or flag change | Done (#503) |
-| Settings re-reads: Night Light, focus policy, tablet (with a tablet) | 5 s each | A full tick, an idle source on the reader's GIO thread, a second full tick for the completion | Their `changed` subscriptions already deliver changes; the re-read only heals a lost signal or a failed first read |
-| Control hub token reissue | 15 s | `model.reissue` and a delta per window, on the next tick | A deadline in `next_poll` |
-| Idle fallback | 500 ms when nothing else is due | An idle tick: polls, no frame | Nothing to replace; it is the safety net |
+| Settings re-reads: Night Light, focus policy, tablet (with a tablet) | None while the cache is fresh (#1542); 5 s only after a failed or unfinished read | A full tick, an idle source on the reader's GIO thread, a second full tick for the completion | Done: their `changed` subscriptions deliver changes |
+| Control hub token reissue | 15 s, only while a window holds a token for a connected shell (`ControlHub::token_deadline`) | `model.reissue` and a delta per window | Done (#1542) |
+| Idle fallback | 0.5, 1, 2 … 32 s after the last activity, then none (#1542) | An idle tick: polls, no frame | Done: the back-off ends in a wait with no timeout |
 | Hidden-window beat | 995 ms while a hidden window not yet told it is suspended waits on a frame callback | Frame callbacks to hidden surfaces | Suspension: after 3 s hidden a window is `suspended` and gets none (#503) |
 | Orca name watch | 1 s while the screen reader runs | One bus query | `NameOwnerChanged` |
 | `blocking` crate pool threads (zbus connects through `blocking::unblock`) | 500 ms per pool thread, for the life of the process (two in the compositor, one in the shell on the vkms replica) | A condvar timeout with no work; `blocking` 1.7 only retires threads above its limit | Connecting the bus socket ourselves and handing zbus the stream (`Builder::unix_stream`) at every connection site |
-| Shell brightness (`brightness_service::start`, `services::brightness`) | 500 ms each | A backlight inventory under `/sys/class/backlight` plus the slider's re-read | Kernel `backlight` uevents (every sysfs write and hotkey change emits one) and output-inventory changes; fixture roots (`TUNA_BACKLIGHT_ROOT`) would keep the poll |
+| Shell brightness (`brightness_service::start`, `services::brightness`) | None since #1542: the inventory is read again when the output inventory changes and when the backlight core `sysfs_notify`s a tracked device's `actual_brightness` (every write and hotkey change); the quick-settings slider re-reads every 500 ms only while quick settings show it | A backlight inventory under `/sys/class/backlight` | Done. Fixture roots (`TUNA_BACKLIGHT_ROOT`) get no notification; every D-Bus request and property read still reads the inventory first |
+| Shell printers tile (`printers::PrintersMenu`) | 1 s drain and a CUPS query every 5 s, only while the tile is on screen (#1542) | A worker thread's IPP snapshot | Showing the tile re-reads at once |
+| Shell break reminders (`wellbeing::break_tick`) | 2 s, only while a break type is selected (#1542); no `GetIdletime` round trip when disabled | One `GetIdletime` call and the break model | IdleMonitor watches, as GNOME's breakManager |
 | Blanked or locked desktop (measured 2026-11-13, idle-delay 30 s, vkms) | Shell main thread about 65 wake-ups a second, compositor main thread about 88 (against 7 and 38 awake) | Not attributed yet: the shell's main loop wakes at frame pace while the screen is blanked | Mutter stops the frame clock while outputs are off |
 
 ## Qualification

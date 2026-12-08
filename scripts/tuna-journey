@@ -61,18 +61,29 @@ OWNED_XVFB=""
 COMPOSITOR_PID=""
 OWNED_RUNTIME=""
 
-# Launch probe: a fake app only this journey can see. Its Exec
-# touches the marker, proving overview search actually launched it.
+# Launch probe: a fake app only this journey can see. Its Exec runs
+# probe-launch.sh, which touches the marker (proof overview search
+# launched it) and then maps a real libadwaita window, so the frames
+# after Enter show an app, not just the shell's fallback panel.
 # XDG_DATA_HOME redirects shell discovery (inherited by the
 # supervised shell child); the query below matches nothing else.
 PROBE_HOME="$ARTIFACTS/probe-home"
 MARKER="$ARTIFACTS/launch-marker"
+PY=/usr/bin/python3
+[ -x "$PY" ] || PY=python3
 rm -f "$MARKER"
 mkdir -p "$PROBE_HOME/applications"
+cat >"$ARTIFACTS/probe-launch.sh" <<EOF
+#!/bin/sh
+touch "$MARKER"
+WAYLAND_DISPLAY="$SOCKET" TUNA_TEST_APP_ID=tuna-journey-probe \
+    exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Tunaterm Probe" "#613583"
+EOF
+chmod +x "$ARTIFACTS/probe-launch.sh"
 cat >"$PROBE_HOME/applications/tunaterm-probe.desktop" <<EOF
 [Desktop Entry]
 Name=Tunaterm Probe
-Exec=touch "$MARKER"
+Exec="$ARTIFACTS/probe-launch.sh"
 Type=Application
 EOF
 XDG_DATA_HOME="$PROBE_HOME"
@@ -89,6 +100,7 @@ mkdir -p "$XDG_CONFIG_HOME"
 export GSETTINGS_BACKEND XDG_CONFIG_HOME
 
 cleanup() {
+    pkill -f "tuna-test-window.py Tunaterm Probe" 2>/dev/null || true
     if [ -n "$COMPOSITOR_PID" ] && kill -0 "$COMPOSITOR_PID" 2>/dev/null; then
         kill "$COMPOSITOR_PID" 2>/dev/null || true
         wait "$COMPOSITOR_PID" 2>/dev/null || true
@@ -272,13 +284,23 @@ if [ -z "$LAUNCHED" ]; then
 fi
 echo "tuna-journey: probe app launched"
 echo "J-OV-LAUNCH pass probe app launched from search" >>"$ASSERTIONS"
+# The probe must stay alive as a mapped client: a launcher that exits
+# at once would leave the later frames on the fallback panel again.
+sleep 3
+if ! pgrep -f "tuna-test-window.py Tunaterm Probe" >/dev/null 2>&1; then
+    echo "tuna-journey: probe window process is not running" >&2
+    echo "J-OV-WINDOW fail probe window stays mapped" >>"$ASSERTIONS"
+    exit 1
+fi
+echo "J-OV-WINDOW pass probe window process is running" >>"$ASSERTIONS"
+shot "04b-probe-window.png"
 xdotool key Escape
 assert_state J-OV-ESC '.overview.open == false' "Escape leaves the overview closed"
 keep_state 05-after-escape
 shot "05-after-escape.png"
 
-# Super+PageDown chord: switch to workspace 1. Both workspaces are
-# empty, so the shot matches baseline pixel-wise; the compositor's
+# Super+PageDown chord: switch to workspace 1 (the probe window stays
+# on workspace 0, so this frame is the empty workspace); the compositor's
 # "workspace now" log line is the signal, asserted below.
 xdotool key Super_L+Page_Down
 assert_state J-WS-NEXT '.workspaces.active == 1' "Super+PageDown activates workspace 1"
@@ -286,8 +308,8 @@ keep_state 06-workspace
 shot "06-workspace.png"
 
 # Alt+Tab chord: the compositor queues a switcher step on the Tab
-# tap and a commit on Alt release. No windows are mapped, so the
-# shell opens nothing visible; the "switcher Step" log line is the
+# tap and a commit on Alt release. The probe window is the only app
+# window, so the switcher may show a single tile; the "switcher Step" log line is the
 # signal, asserted below. Separate keydown/keyup (not a `key` chord)
 # so a frame lands mid-hold like a real switcher pause.
 xdotool keydown Alt_L
@@ -319,7 +341,7 @@ if ! grep -q "tuna-compositor: switcher Step" "$LOG"; then
     tail -30 "$LOG" >&2 || true
     exit 1
 fi
-for shot_file in 01-baseline 02-overview 03-search 04-after-enter 05-after-escape 06-workspace 07-switcher; do
+for shot_file in 01-baseline 02-overview 03-search 04-after-enter 04b-probe-window 05-after-escape 06-workspace 07-switcher; do
     path="$ARTIFACTS/$shot_file.png"
     if [ ! -s "$path" ]; then
         echo "tuna-journey: missing screenshot $path" >&2

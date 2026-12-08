@@ -1,0 +1,391 @@
+#!/usr/bin/env bash
+# RAM and CPU of GNOME Shell against Tuna Desktop, in identical QEMU/KVM VMs.
+#
+# Dakota (ghcr.io/projectbluefin/dakota, GNOME OS with GNOME Shell 51) and
+# Ohio (ghcr.io/tuna-os/ohio, the same image with GNOME Shell replaced by
+# Tuna Desktop) are installed to raw disks with their own `bootc install
+# to-disk`. Each measured run then boots a fresh copy-on-write overlay of that
+# disk twice under one QEMU configuration:
+#
+#   1. warm-up: first-boot work (initial-setup copies, caches, indexers)
+#      happens here; the variant is applied (GNOME extensions off for
+#      dakota-noext); the guest powers off;
+#   2. measured: GDM logs the bench user in automatically and
+#      scripts/lib/bench_workload.py runs the workload phases as root in the
+#      guest and writes summary.json, samples.csv and processes.json.
+#
+#   bench-vs-gnome install IMAGE DISK      install IMAGE to the raw DISK, prepared
+#   bench-vs-gnome run VARIANT DISK OUT    one warm-up + measured boot into OUT
+#   bench-vs-gnome all OUTROOT             install both images, run every
+#                                          variant REPS times interleaved, report
+#   bench-vs-gnome report OUTROOT          aggregate OUTROOT/*/summary.json
+#
+# VARIANT is dakota (GNOME, default extensions), dakota-noext (GNOME,
+# org.gnome.shell disable-user-extensions=true) or ohio (Tuna).
+#
+# Environment (defaults in brackets):
+#   REPS [3]  VM_CPUS [4]  VM_MEM [8192]  VM_RES [1920x1080]
+#   BENCH_GPU [virtio-vga]   virgl: virtio-vga-gl with egl-headless
+#   DAKOTA_IMAGE [ghcr.io/projectbluefin/dakota:stable]
+#   OHIO_IMAGE   [ghcr.io/tuna-os/ohio:stable]
+#   WORK [/var/tmp/bench-vs-gnome]   disks, keys and overlays
+#   WORKLOAD_ARGS []         extra bench_workload.py arguments (e.g. shorter
+#                            phases for a smoke test)
+#   KEEP_DISKS [0]           1 keeps installed disks after `all`
+#   BENCH_ACCEL [kvm]        tcg only to smoke-test the wiring on a host
+#                            without KVM; such runs are not results
+#
+#   INSTALL_VIA [bcvk]       bcvk: `bcvk to-disk` (bootc install in a KVM guest
+#                            on the image's own kernel); podman: bootc install
+#                            on this host (needs a recent kernel)
+#   BCVK [bcvk]              path to the bcvk binary
+#
+# Needs: podman, bcvk (github.com/bootc-dev/bcvk) with virtiofsd,
+# qemu-system-x86_64 with KVM, OVMF, qemu-img, socat, ssh, openssl, python3;
+# ImageMagick's convert for PNG screenshots (optional).
+# docs/benchmarks.md describes method, metrics and confounders.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WORKLOAD="$HERE/lib/bench_workload.py"
+REPORT="$HERE/lib/bench_report.py"
+WORK=${WORK:-/var/tmp/bench-vs-gnome}
+REPS=${REPS:-3}
+VM_CPUS=${VM_CPUS:-4}
+VM_MEM=${VM_MEM:-8192}
+VM_RES=${VM_RES:-1920x1080}
+BENCH_GPU=${BENCH_GPU:-virtio-vga}
+DAKOTA_IMAGE=${DAKOTA_IMAGE:-ghcr.io/projectbluefin/dakota:stable}
+OHIO_IMAGE=${OHIO_IMAGE:-ghcr.io/tuna-os/ohio:stable}
+BENCH_USER=bench
+SSH_PORT=${SSH_PORT:-2260}
+
+log() { printf '[%(%H:%M:%S)T] %s\n' -1 "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO=sudo
+
+key() {
+	mkdir -p "$WORK"
+	[ -f "$WORK/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C bench-vs-gnome -f "$WORK/id_ed25519"
+}
+
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+	-o ConnectTimeout=5 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
+gssh() { ssh "${SSH_OPTS[@]}" -i "$WORK/id_ed25519" -p "$SSH_PORT" root@127.0.0.1 "$@"; }
+gscp() { scp -q "${SSH_OPTS[@]}" -i "$WORK/id_ed25519" -P "$SSH_PORT" "$@"; }
+
+# ------------------------------------------------------------------ install --
+
+cmd_install() {
+	local image=${1:?IMAGE} disk=${2:?DISK}
+	key
+	mkdir -p "$(dirname "$disk")"
+	rm -f "$disk"
+	# The same bootc flags as ohio's `just generate-bootable-image`.
+	local flags=(--composefs-backend --bootloader systemd --filesystem btrfs
+		--karg systemd.firstboot=no --karg console=tty0 --karg "console=ttyS0,115200")
+	local digest
+	case "${INSTALL_VIA:-bcvk}" in
+	bcvk)
+		# `bcvk to-disk` runs `bootc install to-disk` inside a throwaway KVM
+		# guest booted from the image's own kernel, so the host's kernel
+		# and udev play no part (a 7.0 runner kernel failed bootc's
+		# partition-type check; a 6.8 one cannot mount the composefs EROFS).
+		# Both images go through exactly this path.
+		command -v "${BCVK:-bcvk}" >/dev/null || die "bcvk not found (set BCVK=/path/to/bcvk)"
+		log "pulling $image"
+		podman pull -q "$image" >/dev/null
+		digest=$(podman image inspect --format '{{.Digest}}' "$image")
+		printf '%s@%s\n' "${image%:*}" "$digest" > "$disk.image"
+		log "installing $image ($digest) to $disk with bcvk"
+		mkdir -p "$disk.install-logs"
+		"${BCVK:-bcvk}" to-disk "${flags[@]}" --disk-size 30G --format raw --memory 4G --vcpus "$VM_CPUS" \
+			--log-dir="journal,console=$disk.install-logs/" "$image" "$disk" \
+			|| die "bcvk to-disk of $image failed (logs: $disk.install-logs/)"
+		podman rmi -f "$image" >/dev/null 2>&1 || true
+		;;
+	podman)
+		# Directly on this host, as `just generate-bootable-image` does. Needs
+		# a host kernel that mounts composefs EROFS images from files.
+		log "pulling $image"
+		$SUDO podman pull -q "$image" >/dev/null
+		digest=$($SUDO podman image inspect --format '{{.Digest}}' "$image")
+		printf '%s@%s\n' "${image%:*}" "$digest" > "$disk.image"
+		log "installing $image ($digest) to $disk with podman"
+		truncate -s 30G "$disk"
+		$SUDO podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+			-v /dev:/dev -v /var/lib/containers:/var/lib/containers -v "$(dirname "$disk"):/output" \
+			"$image" bootc install to-disk --via-loopback --generic-image --wipe "${flags[@]}" \
+			"/output/$(basename "$disk")"
+		$SUDO chown "$(id -u):$(id -g)" "$disk"
+		$SUDO podman rmi -f "$image" >/dev/null 2>&1 || true
+		;;
+	*) die "INSTALL_VIA is bcvk or podman" ;;
+	esac
+	cmd_prepare "$disk"
+}
+
+# Offline, on the installed disk: the bench user, GDM automatic login for it,
+# sshd, and initial setup marked done so neither desktop starts its first-run
+# assistant. After scripts in tuna-os/ohio desktop-proof-prepare.sh.
+cmd_prepare() {
+	local disk=${1:?DISK}
+	key
+	$SUDO env BENCH_USER="$BENCH_USER" BENCH_PUBKEY="$(cat "$WORK/id_ed25519.pub")" bash -s "$disk" <<-'EOF'
+	set -euo pipefail
+	disk=$1
+	loop=$(losetup --find --show --partscan "$disk")
+	mnt=$(mktemp -d)
+	trap 'umount -R "$mnt" 2>/dev/null || true; losetup -d "$loop"; rmdir "$mnt"' EXIT
+	udevadm settle || true
+	root=""
+	for part in "$loop"p*; do
+		mount "$part" "$mnt" 2>/dev/null || continue
+		if [ -d "$mnt/state/deploy" ]; then root=$part; break; fi
+		umount "$mnt"
+	done
+	[ -n "$root" ] || { echo "no composefs root on $disk" >&2; exit 1; }
+	var="$mnt/state/os/default/var"
+	[ -d "$var" ] || { echo "no $var" >&2; ls -la "$mnt/state/os" >&2; exit 1; }
+	shopt -s nullglob
+	etcs=("$mnt"/state/deploy/*/etc)
+	(( ${#etcs[@]} )) || { echo "no deployment /etc" >&2; exit 1; }
+	hash=$(openssl passwd -6 bench)
+	for etc in "${etcs[@]}"; do
+		# GNOME OS keeps system accounts in /usr/lib (nss altfiles); /etc
+		# carries the local ones. uid/gid 1000 is the first user's anywhere.
+		touch "$etc/passwd" "$etc/shadow" "$etc/group" "$etc/gshadow"
+		if ! grep -q "^$BENCH_USER:" "$etc/passwd"; then
+			echo "$BENCH_USER:x:1000:1000:Bench:/var/home/$BENCH_USER:/bin/bash" >> "$etc/passwd"
+			echo "$BENCH_USER:$hash:20000:0:99999:7:::" >> "$etc/shadow"
+			echo "$BENCH_USER:x:1000:" >> "$etc/group"
+			echo "$BENCH_USER:!::" >> "$etc/gshadow"
+		fi
+		if grep -q '^wheel:' "$etc/group"; then
+			sed -i "/^wheel:/{/[:,]$BENCH_USER\(,\|$\)/! s/\$/,$BENCH_USER/; s/:,/:/}" "$etc/group"
+		fi
+		mkdir -p "$etc/gdm"
+		conf="$etc/gdm/custom.conf"
+		touch "$conf"
+		sed -i '/^AutomaticLogin/d' "$conf"
+		if grep -q '^\[daemon\]' "$conf"; then
+			sed -i "/^\[daemon\]/a AutomaticLoginEnable=True\nAutomaticLogin=$BENCH_USER" "$conf"
+		else
+			printf '[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=%s\n' "$BENCH_USER" >> "$conf"
+		fi
+		mkdir -p "$etc/systemd/system/multi-user.target.wants"
+		for unit in sshd.service; do
+			ln -sf "/usr/lib/systemd/system/$unit" "$etc/systemd/system/multi-user.target.wants/$unit"
+		done
+		echo "prepared ${etc#"$mnt"}"
+	done
+	ssh="$var/roothome/.ssh"
+	mkdir -p "$ssh"
+	printf '%s\n' "$BENCH_PUBKEY" > "$ssh/authorized_keys"
+	chmod 700 "$ssh"; chmod 600 "$ssh/authorized_keys"; chown -R 0:0 "$ssh"
+	home="$var/home/$BENCH_USER"
+	mkdir -p "$home/.config"
+	echo yes > "$home/.config/gnome-initial-setup-done"
+	chown -R 1000:1000 "$home"
+	chmod 700 "$home"
+	EOF
+}
+
+# --------------------------------------------------------------------- boot --
+
+ovmf() {
+	local c
+	for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd \
+		/usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/qemu/OVMF_CODE.fd; do
+		[ -f "$c" ] && { echo "$c"; return; }
+	done
+	die "OVMF firmware not found"
+}
+
+QEMU_PID=""
+boot() { # boot OVERLAY VARS RUNDIR
+	local overlay=$1 vars=$2 rundir=$3 code xres=${VM_RES%x*} yres=${VM_RES#*x}
+	code=$(ovmf)
+	local gpu=(-device "virtio-vga,xres=$xres,yres=$yres" -display none)
+	if [ "$BENCH_GPU" = virgl ]; then
+		gpu=(-device "virtio-vga-gl,xres=$xres,yres=$yres" -display egl-headless)
+	fi
+	local accel=(-machine "q35,accel=kvm" -cpu host)
+	if [ "${BENCH_ACCEL:-kvm}" = tcg ]; then
+		log "WARNING: TCG emulation: a wiring smoke test, not a result"
+		accel=(-machine "q35,accel=tcg" -cpu max)
+	else
+		[ -w /dev/kvm ] || die "/dev/kvm is not writable: this benchmark needs KVM"
+	fi
+	rm -f "$rundir/monitor.sock"
+	# restrict=on: the guest reaches nothing outside (no update checks,
+	# flatpak installs or NTP during a run), only the forwarded ssh port.
+	qemu-system-x86_64 -name bench "${accel[@]}" \
+		-smp "$VM_CPUS" -m "$VM_MEM" \
+		-drive "if=pflash,format=raw,readonly=on,file=$code" \
+		-drive "if=pflash,format=raw,file=$vars" \
+		-drive "file=$overlay,format=qcow2,if=virtio" \
+		"${gpu[@]}" \
+		-device virtio-rng-pci \
+		-netdev "user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" \
+		-device virtio-net-pci,netdev=n0 \
+		-serial "file:$rundir/serial.log" \
+		-monitor "unix:$rundir/monitor.sock,server,nowait" \
+		>"$rundir/qemu.log" 2>&1 &
+	QEMU_PID=$!
+	echo "$QEMU_PID" > "$rundir/qemu.pid"
+	echo "qemu-system-x86_64 ${accel[*]} -smp $VM_CPUS -m $VM_MEM ${gpu[*]} (OVMF $code)" \
+		> "$rundir/qemu-config.txt"
+}
+
+monitor() { echo "$2" | socat - "UNIX-CONNECT:$1/monitor.sock" >/dev/null 2>&1 || true; }
+
+screenshot() { # screenshot RUNDIR NAME
+	local dir=$1/shots
+	mkdir -p "$dir"
+	monitor "$1" "screendump $dir/$2.ppm"
+	sleep 1
+	if command -v convert >/dev/null && [ -s "$dir/$2.ppm" ]; then
+		convert "$dir/$2.ppm" -resize 50% "$dir/$2.png" && rm -f "$dir/$2.ppm"
+	fi
+}
+
+wait_ssh() {
+	local deadline=$((SECONDS + ${1:-600}))
+	while ((SECONDS < deadline)); do
+		kill -0 "$QEMU_PID" 2>/dev/null || die "QEMU exited during boot (see serial.log)"
+		gssh true 2>/dev/null && return 0
+		sleep 3
+	done
+	die "no ssh within ${1:-600}s"
+}
+
+wait_ready() { # graphical-session.target in the bench user's manager
+	local deadline=$((SECONDS + ${1:-600}))
+	while ((SECONDS < deadline)); do
+		if gssh "systemctl --user -M $BENCH_USER@ is-active -q graphical-session.target" 2>/dev/null; then
+			return 0
+		fi
+		sleep 3
+	done
+	return 1
+}
+
+poweroff() {
+	gssh 'systemctl poweroff' 2>/dev/null || true
+	local _
+	for _ in $(seq 1 60); do
+		kill -0 "$QEMU_PID" 2>/dev/null || { QEMU_PID=""; return 0; }
+		sleep 2
+	done
+	monitor "$1" quit
+	sleep 2
+	kill "$QEMU_PID" 2>/dev/null || true
+	wait "$QEMU_PID" 2>/dev/null || true
+	QEMU_PID=""
+}
+
+cleanup_vm() { [ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null || true; }
+
+# ---------------------------------------------------------------------- run --
+
+guest_extensions() { # evidence of the extension state, as the session sees it
+	gssh "systemd-run --user -M $BENCH_USER@ --wait --pipe --quiet sh -c '
+		echo disable-user-extensions=\$(gsettings get org.gnome.shell disable-user-extensions 2>&1)
+		echo enabled-extensions=\$(gsettings get org.gnome.shell enabled-extensions 2>&1)
+		command -v gnome-extensions >/dev/null && { echo active:; gnome-extensions list --active 2>&1; } || true'" 2>&1 || true
+}
+
+cmd_run() {
+	local variant=${1:?VARIANT} disk=${2:?DISK} out=${3:?OUT}
+	case "$variant" in dakota | dakota-noext | ohio) ;; *) die "unknown variant $variant" ;; esac
+	key
+	mkdir -p "$out"
+	out=$(cd "$out" && pwd)
+	local overlay="$out/disk.qcow2" vars="$out/OVMF_VARS.fd" varsrc
+	varsrc=$(ovmf); varsrc=${varsrc/CODE/VARS}
+	cp "$varsrc" "$vars"
+	qemu-img create -q -f qcow2 -F raw -b "$(realpath "$disk")" "$overlay"
+	trap cleanup_vm EXIT
+	cp "$disk.image" "$out/image.txt" 2>/dev/null || true
+	echo "$variant" > "$out/variant.txt"
+
+	log "$variant: warm-up boot"
+	mkdir -p "$out/warmup"
+	boot "$overlay" "$vars" "$out/warmup"
+	wait_ssh 900
+	wait_ready 600 || { screenshot "$out/warmup" no-session; die "warm-up: no graphical session"; }
+	sleep 120 # first-boot work, the same wait for every variant
+	if [ "$variant" = dakota-noext ]; then
+		gssh "systemd-run --user -M $BENCH_USER@ --wait --quiet gsettings set org.gnome.shell disable-user-extensions true"
+	fi
+	guest_extensions > "$out/warmup/extensions.txt"
+	screenshot "$out/warmup" desktop
+	poweroff "$out/warmup"
+
+	log "$variant: measured boot"
+	local m="$out/measured"
+	mkdir -p "$m"
+	boot "$overlay" "$vars" "$m"
+	wait_ssh 900
+	gscp "$WORKLOAD" root@127.0.0.1:/var/tmp/bench_workload.py
+	gssh "python3 /var/tmp/bench_workload.py --user $BENCH_USER --out /var/tmp/bench-out --label $variant ${WORKLOAD_ARGS:-}" \
+		2> "$m/workload.stderr" | while IFS= read -r line; do
+		printf '%s\n' "$line" >> "$m/workload.log"
+		case "$line" in
+		"SHOT "*) screenshot "$m" "${line#SHOT }" ;;
+		"PHASE "*) log "$variant: phase ${line#PHASE }" ;;
+		esac
+	done || true
+	guest_extensions > "$m/extensions.txt"
+	gssh 'tar -C /var/tmp/bench-out -cf - .' | tar -C "$out" -xf - || true
+	gssh 'journalctl -b --no-pager -o short-monotonic' > "$m/journal.txt" 2>/dev/null || true
+	gssh 'systemd-analyze 2>&1; free -m; uname -a' > "$m/system.txt" 2>/dev/null || true
+	poweroff "$m"
+	trap - EXIT
+	rm -f "$overlay" "$vars"
+	[ -s "$out/summary.json" ] || die "$variant: no summary.json (see $m/workload.stderr)"
+	python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s.get("complete") else 1)' "$out/summary.json" \
+		|| die "$variant: workload did not complete (see $m/workload.stderr)"
+	log "$variant: done -> $out"
+}
+
+cmd_report() {
+	python3 "$REPORT" "${1:?OUTROOT}"
+}
+
+cmd_all() {
+	local root=${1:?OUTROOT}
+	mkdir -p "$root"
+	root=$(cd "$root" && pwd)
+	local disks="$WORK/disks"
+	mkdir -p "$disks"
+	[ -s "$disks/dakota.raw" ] || cmd_install "$DAKOTA_IMAGE" "$disks/dakota.raw"
+	[ -s "$disks/ohio.raw" ] || cmd_install "$OHIO_IMAGE" "$disks/ohio.raw"
+	# The installed disks hold everything; the container images are no longer needed.
+	$SUDO podman rmi -f "$DAKOTA_IMAGE" "$OHIO_IMAGE" >/dev/null 2>&1 || true
+	local rep variant failures=0
+	# Interleaved, so drift on the host (thermal, noisy neighbours) spreads
+	# over every variant instead of landing on one.
+	for rep in $(seq 1 "$REPS"); do
+		for variant in dakota dakota-noext ohio; do
+			local disk="$disks/${variant%-noext}.raw"
+			if ! (cmd_run "$variant" "$disk" "$root/$variant-$rep"); then
+				log "$variant rep $rep failed"
+				failures=$((failures + 1))
+			fi
+		done
+	done
+	cmd_report "$root" | tee "$root/report.md"
+	[ "${KEEP_DISKS:-0}" = 1 ] || rm -f "$disks"/*.raw
+	return "$failures"
+}
+
+case "${1:-}" in
+install) shift; cmd_install "$@" ;;
+prepare) shift; cmd_prepare "$@" ;;
+run) shift; cmd_run "$@" ;;
+all) shift; cmd_all "$@" ;;
+report) shift; cmd_report "$@" ;;
+*) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
