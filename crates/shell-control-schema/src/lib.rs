@@ -42,10 +42,11 @@ pub const MAX_TITLE_LEN: usize = 512;
 pub mod layer_namespaces;
 pub use layer_namespaces::{
     APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE,
-    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_NAMESPACE, END_SESSION_NAMESPACE,
-    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE,
-    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
-    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE,
+    END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
+    IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
+    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
+    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
     SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
     WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
@@ -293,14 +294,23 @@ impl ProtocolVersion {
     /// text) and the `OskInput::Delete` variant (`toggleDelete`: the
     /// compositor deletes character by character, then word by word).
     /// Positional postcard peers must ship together.
-    /// `0.69` appends GNOME's switch-monitor popup (#1195): the
+    /// `0.69` appends GNOME's
+    /// remaining window-manager key actions to `WindowAction`
+    /// (`ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
+    /// `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
+    /// `MoveTo` and `ToggleShowDesktop`). Positional postcard peers must
+    /// ship together.
+    /// `0.70` appends compositor-to-shell `DockOverlap`: which windows reach the
+    /// shell's dock on one output, for Dash to Dock's intellihide.
+    /// Positional postcard peers must ship together.
+    /// `0.71` appends GNOME's switch-monitor popup (#1195): the
     /// shell-to-compositor `SwitchMonitor` command and the
     /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
     /// panel present, switch configuration in effect). Positional
     /// postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 69,
+        minor: 71,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -622,7 +632,7 @@ pub enum CommandKind {
     /// while the session is unlocked (`_wakeUpScreen` returns unless the
     /// shield is active).
     WakeUpScreen,
-    /// Since 0.69: the switch-monitor popup's choice
+    /// Since 0.71: the switch-monitor popup's choice
     /// (`MonitorManager.switch_config`, gnome-shell 51
     /// `switchMonitor.js _finish`): the compositor builds and applies
     /// mutter's layout for it as a temporary display configuration.
@@ -1021,6 +1031,59 @@ pub enum WindowAction {
     ToggleTiledLeft,
     /// Tile the right half, or untile (`toggle-tiled-right`).
     ToggleTiledRight,
+    /// Fullscreen, or leave fullscreen (`toggle-fullscreen`).
+    ToggleFullscreen,
+    /// Raise above the other windows (`raise`).
+    Raise,
+    /// Lower below the other windows (`lower`).
+    Lower,
+    /// Lower when nothing overlapping is above it, else raise
+    /// (`raise-or-lower`).
+    RaiseOrLower,
+    /// Fill the work area's height, or go back (`maximize-vertically`).
+    MaximizeVertically,
+    /// Fill the work area's width, or go back (`maximize-horizontally`).
+    MaximizeHorizontally,
+    /// Move to the neighbouring monitor that way (`move-to-monitor-*`).
+    MoveToMonitor {
+        /// Which way.
+        direction: Direction,
+    },
+    /// Move to a corner, side or the centre of the work area
+    /// (`move-to-corner-*`, `move-to-side-*`, `move-to-center`).
+    MoveTo {
+        /// Where.
+        place: WindowPlace,
+    },
+    /// Show the desktop, or bring back what that hid (`show-desktop`).
+    /// Not per window: the window id is ignored, and it applies with no
+    /// window at all.
+    ToggleShowDesktop,
+}
+
+/// A direction on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where `move-to-corner-*`, `move-to-side-*` and `move-to-center` put a
+/// window in its work area (mutter's `handle_move_to_corner_*`,
+/// `handle_move_to_side_*` and `handle_move_to_center`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowPlace {
+    NorthWest,
+    NorthEast,
+    SouthWest,
+    SouthEast,
+    North,
+    South,
+    East,
+    West,
+    Center,
 }
 
 /// Grabbed accelerators held at once.
@@ -1459,14 +1522,31 @@ pub enum Message {
     /// `OnScreenKeyboard` update it belongs to. Sent only to peers
     /// advertising minor >= 68.
     OskAutoShift { shift: Option<bool> },
-    /// Since 0.69: what GNOME's switch-monitor popup (`switchMonitor.js`)
+    /// Since 0.70: which windows reach the shell's dock (the dash layer
+    /// surface while it stays out of the overview, Dash to Dock) on
+    /// `output`: normal windows and dialogs shown on the active workspace
+    /// whose frames intersect the dock surface's rectangle. `any` counts
+    /// every such window, `focused_app` only the focused window's app
+    /// (Dash to Dock's `FOCUS_APPLICATION_WINDOWS`), `maximized` only
+    /// maximized or fullscreen ones (`MAXIMIZED_WINDOWS`), and
+    /// `fullscreen` whether a fullscreen window is shown on the output.
+    /// Sent on change and in each handshake for every dock surface,
+    /// only to peers advertising minor >= 70.
+    DockOverlap {
+        output: String,
+        any: bool,
+        focused_app: bool,
+        maximized: bool,
+        fullscreen: bool,
+    },
+    /// Since 0.71: what GNOME's switch-monitor popup (`switchMonitor.js`)
     /// reads from mutter's monitor manager: `can_switch`
     /// (`meta_monitor_manager_can_switch_config`: more than one available
     /// monitor), `has_builtin` (`has_builtin_panel`, which adds External
     /// Only and Built-in Only) and `current` (`get_switch_config`: the
     /// switch configuration in effect, `None` for any other). Sent on
     /// connect and whenever it changes, only to peers advertising minor
-    /// >= 69.
+    /// >= 71.
     MonitorSwitch {
         can_switch: bool,
         has_builtin: bool,
@@ -2728,6 +2808,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 check_title(&output.connector_sysfs)?;
             }
         }
+        Message::DockOverlap { output, .. } => check_title(output)?,
         // Names and values share the title bound: short by nature.
         Message::Environment { vars } => {
             for (name, value) in vars {
@@ -3133,11 +3214,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_69() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 69));
-        // A 0.68 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 68).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 70).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_71() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 71));
+        // A 0.70 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 70).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 72).is_compatible_with(&CURRENT_VERSION));
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
@@ -5056,6 +5137,36 @@ mod input_panel_wire_tests {
             assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
         }
     }
+
+    #[test]
+    fn dock_overlap_follows_the_osk_auto_shift_and_round_trips() {
+        let previous = encode_frame(&Message::OskAutoShift { shift: None })[4];
+        let message = Message::DockOverlap {
+            output: "eDP-1".into(),
+            any: true,
+            focused_app: false,
+            maximized: true,
+            fullscreen: false,
+        };
+        let frame = encode_frame(&message);
+        // The variant tag, the name, then the four flags.
+        assert_eq!(frame[4], previous + 1);
+        assert_eq!(&frame[5..11], &[5, b'e', b'D', b'P', b'-', b'1']);
+        assert_eq!(&frame[11..], &[1, 0, 1, 0]);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn dock_overlap_names_are_bounded_like_titles() {
+        let message = Message::DockOverlap {
+            output: "x".repeat(MAX_TITLE_LEN + 1),
+            any: false,
+            focused_app: false,
+            maximized: false,
+            fullscreen: false,
+        };
+        assert!(decode_frame(&encode_frame(&message)).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -5063,11 +5174,20 @@ mod monitor_switch_wire_tests {
     use super::*;
 
     #[test]
-    fn monitor_switch_follows_the_0_68_osk_auto_shift_and_roundtrips() {
+    fn monitor_switch_follows_the_0_70_dock_overlap_and_roundtrips() {
         let tag = |bytes: &[u8]| bytes[0];
         let mut buffer = [0_u8; 64];
-        let auto_shift =
-            tag(postcard::to_slice(&Message::OskAutoShift { shift: None }, &mut buffer).unwrap());
+        let dock_overlap = tag(postcard::to_slice(
+            &Message::DockOverlap {
+                output: "eDP-1".into(),
+                any: true,
+                focused_app: false,
+                maximized: false,
+                fullscreen: false,
+            },
+            &mut buffer,
+        )
+        .unwrap());
         let state = Message::MonitorSwitch {
             can_switch: true,
             has_builtin: true,
@@ -5075,7 +5195,7 @@ mod monitor_switch_wire_tests {
         };
         assert_eq!(
             tag(postcard::to_slice(&state, &mut buffer).unwrap()),
-            auto_shift + 1
+            dock_overlap + 1
         );
         let wake = tag(postcard::to_slice(&CommandKind::WakeUpScreen, &mut buffer).unwrap());
         for config in [

@@ -156,7 +156,7 @@ pub enum Handled {
     /// Every active remote access grant, whole (0.54, #1162 F2): GNOME's
     /// screen sharing and recording indicators follow it.
     RemoteAccess(Vec<tuna_shell_control::RemoteAccessHandle>),
-    /// What the switch-monitor popup reads from the compositor (0.69):
+    /// What the switch-monitor popup reads from the compositor (0.71):
     /// whether the monitors can be switched, whether there is a built-in
     /// panel (Built-in Only and External Only), and the choice in effect.
     MonitorSwitch {
@@ -201,6 +201,15 @@ pub enum Handled {
         window: u64,
         demands_attention: bool,
         urgent: bool,
+    },
+    /// Which windows reach the dock on `output` (0.70), for Dash to
+    /// Dock's intellihide.
+    DockOverlap {
+        output: String,
+        any: bool,
+        focused_app: bool,
+        maximized: bool,
+        fullscreen: bool,
     },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
@@ -1423,6 +1432,19 @@ impl ControlClient {
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
+            Message::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => Ok(Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            }),
             Message::WindowAttention {
                 window,
                 demands_attention,
@@ -1736,6 +1758,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
+        Message::DockOverlap { .. } => "DockOverlap",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

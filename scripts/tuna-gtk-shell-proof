@@ -92,6 +92,10 @@
 #   G-SHELL-STABLE only (needs pipewire, wireplumber and the portal).
 #   --grid-cancel-only --grid-cancel-admission FILE is an exact CI comparison slice.
 #   --expect-grid-cancel-old-negative is permitted only in that admitted slice.
+#   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
+#   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT,
+#   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
+#   and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 # end of --help
 #
@@ -519,6 +523,9 @@
 #   G-WINDOW-MENU  GNOME's window menu: Always on Top, Hide, and the
 #                  overview brings the hidden window back
 #   G-WM-KEYS      Alt+Space, Alt+F10, Super+End/Home (wm keybindings)
+#   G-EXT-RESTORE  keys Tiling Shell cleared come back once at start
+#   G-GSD-CUSTOM   a custom shortcut (Ctrl+Alt+T) runs through gsd
+#   G-WM-KEYS-PARITY show-desktop and toggle-fullscreen by real keys
 #   G-WM-REBIND    GNOME's maximize key rebinds through its settings:
 #                  the old chord stops, the new one maximizes
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
@@ -745,6 +752,7 @@ PREVIEW_CLOSE_ONLY=0
 LOCK_MENU_ONLY=0
 APP_MENU_ONLY=0
 PANEL_DASH_ONLY=0
+DOCK_ONLY=0
 EXTENSIONS_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
@@ -804,6 +812,7 @@ while [ $# -gt 0 ]; do
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --folder-dnd-only) FOLDER_DND_ONLY=1; only_mode "$1" no-examples; shift ;;
+        --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dnd-overview-only) DND_OVERVIEW_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1334,6 +1343,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
+. "$ROOT/scripts/lib/tuna-dock-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
@@ -1553,6 +1563,40 @@ if [ "$APP_MENU_ONLY" = 1 ]; then
 else
     gsettings set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
 fi
+# G-EXT-RESTORE: a GNOME home Tiling Shell left behind (himachal,
+# migrated from Bluefin): maximize and toggle-tiled-left cleared, the
+# originals in its overridden-settings. The extension's schema is never
+# installed under Tuna, and Mutter's may not be: fixtures stand in.
+mkdir -p "$ARTIFACTS/schemas"
+cat >"$ARTIFACTS/schemas/org.tuna.fixture-tilingshell.gschema.xml" <<'XML'
+<schemalist>
+  <schema id="org.gnome.shell.extensions.tilingshell" path="/org/gnome/shell/extensions/tilingshell/">
+    <key name="overridden-settings" type="s"><default>'{}'</default></key>
+  </schema>
+</schemalist>
+XML
+if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.mutter.keybindings; then
+    cat >"$ARTIFACTS/schemas/org.tuna.fixture-mutter-keybindings.gschema.xml" <<'XML'
+<schemalist>
+  <schema id="org.gnome.mutter.keybindings" path="/org/gnome/mutter/keybindings/">
+    <key name="toggle-tiled-left" type="as"><default>['&lt;Super&gt;Left']</default></key>
+    <key name="toggle-tiled-right" type="as"><default>['&lt;Super&gt;Right']</default></key>
+  </schema>
+</schemalist>
+XML
+fi
+glib-compile-schemas "$ARTIFACTS/schemas"
+case ":${GSETTINGS_SCHEMA_DIR:-}:" in
+*":$ARTIFACTS/schemas:"*) ;;
+*) GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}" ;;
+esac
+export GSETTINGS_SCHEMA_DIR
+gsettings set org.gnome.shell.extensions.tilingshell overridden-settings \
+    '{"org.gnome.mutter.keybindings":{"toggle-tiled-right":"['"'"'<Super>Right'"'"']","toggle-tiled-left":"['"'"'<Super>Left'"'"']"},"org.gnome.desktop.wm.keybindings":{"maximize":"['"'"'<Super>Up'"'"']","unmaximize":"['"'"'<Super>Down'"'"']"}}'
+gsettings set org.gnome.desktop.wm.keybindings maximize "[]"
+gsettings set org.gnome.mutter.keybindings toggle-tiled-left "[]"
+# Changed by the user since: kept.
+gsettings set org.gnome.desktop.wm.keybindings unmaximize "['<Super>Down', '<Alt>F5']"
 # Media settings are also exercised on lean hosts without gsd's schema.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.settings-daemon.plugins.media-keys; then
     mkdir -p "$ARTIFACTS/schemas"
@@ -1956,6 +2000,9 @@ x11f_launcher
 : >"$LOG"
 if [ "$PANEL_DASH_ONLY" = 1 ]; then
     panel_dash_setup
+fi
+if [ "$DOCK_ONLY" = 1 ]; then
+    dock_setup
 fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
@@ -3223,6 +3270,16 @@ if [ "$X11_FRAMES_ONLY" = 1 ]; then
     x11_unmanaged_proof
     # The same invisible-border hit-test for a native window.
     resize_border_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$DOCK_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "dock desktop ready" ||
+        fail G-DOCK-OFF "desktop never became ready"
+    # The startup cover must be gone before frames are read.
+    sleep 3
+    dock_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -10900,6 +10957,37 @@ WWW_DESKTOP
         fail G-GSD-LAUNCHER "XF86WWW did not fire gsd's grab exactly once"
     pass G-GSD-LAUNCHER "XF86WWW makes gsd-media-keys launch the default x-scheme-handler/http application"
 
+    # Bluefin and Dakota's custom shortcuts (02-bluefin-keybindings,
+    # 06-dakota-keybindings): Ctrl+Alt+T runs the terminal through
+    # gsd-media-keys' own grab on the shell.
+    gsd_custom_marker="$GSD_DIR/custom-terminal-ran"
+    gsd_custom_path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
+    gsd_custom="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$gsd_custom_path"
+    # gnome-settings-daemon before 49 has its own `terminal` launcher key
+    # on Ctrl+Alt+T, which GNOME 51 dropped; it would take the chord
+    # first. Unbind it where the host's daemon still has it.
+    gsd_old_terminal=""
+    if gsettings range org.gnome.settings-daemon.plugins.media-keys terminal >/dev/null 2>&1; then
+        gsd_old_terminal=1
+        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
+        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
+        sleep 1
+    fi
+    gsettings set "$gsd_custom" name 'Terminal'
+    gsettings set "$gsd_custom" command "touch $gsd_custom_marker"
+    gsettings set "$gsd_custom" binding '<Control><Alt>t'
+    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
+    sleep 2
+    xdotool key ctrl+alt+t
+    gsd_until 10 test -e "$gsd_custom_marker" ||
+        fail G-GSD-CUSTOM "Ctrl+Alt+T did not run the custom shortcut's command"
+    gsettings reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+    if [ -n "$gsd_old_terminal" ]; then
+        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal
+        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
+    fi
+    pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
+
     gsd_sink_held="$(real_volume @DEFAULT_AUDIO_SINK@)"
     gsd_off="$(log_mark)"
     kill "$GSD_MEDIA_KEYS_PID"
@@ -11142,6 +11230,53 @@ cstate ".active_workspace != $first_ws" "last workspace" || fail G-WM-KEYS "Supe
 xdotool key super+Home
 cstate ".active_workspace == $first_ws" "first workspace" || fail G-WM-KEYS "Super+Home did not come back"
 pass G-WM-KEYS "Alt+Space, Alt+F10 and Super+End/Home do what GNOME's window-manager keys do"
+
+# G-EXT-RESTORE: the shell put Tiling Shell's originals back once at
+# start, before grabbing, and left the key the user changed alone.
+grep -qF 'extension settings: tilingshell org.gnome.desktop.wm.keybindings maximize Restored' "$LOG" ||
+    fail G-EXT-RESTORE "maximize was not restored from Tiling Shell's backup"
+grep -qF 'extension settings: tilingshell org.gnome.desktop.wm.keybindings unmaximize Kept' "$LOG" ||
+    fail G-EXT-RESTORE "the user's unmaximize was not kept"
+[ "$(gsettings get org.gnome.desktop.wm.keybindings maximize)" = "['<Super>Up']" ] ||
+    fail G-EXT-RESTORE "maximize is $(gsettings get org.gnome.desktop.wm.keybindings maximize)"
+[ "$(gsettings get org.gnome.mutter.keybindings toggle-tiled-left)" = "['<Super>Left']" ] ||
+    fail G-EXT-RESTORE "toggle-tiled-left is $(gsettings get org.gnome.mutter.keybindings toggle-tiled-left)"
+grep -qx 'tilingshell org.gnome.desktop.wm.keybindings maximize' \
+    "$XDG_STATE_HOME/tuna-desktop/restored-extension-settings" ||
+    fail G-EXT-RESTORE "the restore was not recorded"
+before_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
+xdotool key super+Left
+cstate ".focused_rect[2] == $WIDTH / 2" "tiled left" ||
+    fail G-EXT-RESTORE "the restored Super+Left did not tile"
+xdotool key super+Left
+cstate ".focused_rect[2] == $before_w" "untiled" || fail G-EXT-RESTORE "Super+Left again did not untile"
+pass G-EXT-RESTORE "Tiling Shell's cleared maximize and toggle-tiled-left came back once; the user's unmaximize stayed"
+
+# G-WM-KEYS-PARITY: GNOME 51's other window keys, bound the way Dakota
+# binds show-desktop (Super+D) and as a user binds toggle-fullscreen.
+parity_mark="$(log_mark)"
+gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
+gsettings set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
+log_wait "$parity_mark" "tuna-shell-gtk: keybindings:" 10 ||
+    fail G-WM-KEYS-PARITY "the shell did not regrab after show-desktop and toggle-fullscreen were bound"
+sleep 1
+parity_focus="$(jq -r '.focused' "$CSTATE")"
+xdotool key super+d
+cstate ".focused == null and any(.minimized[]; . == $parity_focus)" "desktop shown" ||
+    fail G-WM-KEYS-PARITY "Super+D (show-desktop) did not hide the windows"
+grep -qF 'showing the desktop on workspace' "$LOG" || fail G-WM-KEYS-PARITY "no show-desktop in the log"
+xdotool key super+d
+cstate ".focused == $parity_focus and (any(.minimized[]; . == $parity_focus) | not)" "desktop hidden" ||
+    fail G-WM-KEYS-PARITY "Super+D again did not bring the windows back"
+fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
+cstate ".focused_rect[2] == $WIDTH and .focused_rect[3] == $HEIGHT and .focused_rect[1] == 0" "fullscreen" ||
+    fail G-WM-KEYS-PARITY "Super+F11 (toggle-fullscreen) did not fullscreen"
+fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
+cstate ".focused_rect[3] != $HEIGHT" "restored" || fail G-WM-KEYS-PARITY "Super+F11 again did not leave fullscreen"
+gsettings reset org.gnome.desktop.wm.keybindings show-desktop
+gsettings reset org.gnome.desktop.wm.keybindings toggle-fullscreen
+sleep 1
+pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound toggle-fullscreen fullscreens and restores"
 
 # The window-manager keys follow org.gnome.desktop.wm.keybindings, the
 # compositor's defaults standing aside: rebinding maximize moves it.

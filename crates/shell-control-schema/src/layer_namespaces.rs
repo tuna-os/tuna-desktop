@@ -16,12 +16,20 @@ pub const PANEL_NAMESPACE: &str = "tuna-shell-panel";
 /// The shell advertises this when creating the banner/notification layer.
 pub const BANNER_NAMESPACE: &str = "tuna-shell-banner";
 
+/// GTK dock edge strip: a 1 px surface along the screen edge of a hidden
+/// Dash to Dock dock, which reveals it under the pointer.
+pub const DOCK_EDGE_NAMESPACE: &str = "tuna-shell-dock-edge";
 /// Layer-shell namespace for the legacy shell's dock.
 pub const DOCK_NAMESPACE: &str = "tuna-shell-dock";
 /// Layer-shell namespace shared by both switcher frontends.
 pub const SWITCHER_NAMESPACE: &str = "tuna-shell-switcher";
 /// Existing GTK top-bar namespace, distinct from the legacy panel.
 pub const GTK_PANEL_NAMESPACE: &str = "tuna-panel";
+/// GNOME Initial Setup's panel namespace (the greeter's, in that
+/// session). That panel is its session's top bar, so the compositor
+/// treats its exclusive zone like the shell panels': the strip the
+/// work area already keeps for the bar, not a further reservation.
+pub const INITIAL_SETUP_PANEL_NAMESPACE: &str = "tuna-initial-setup-panel";
 /// Existing GTK notification-stack namespace, distinct from a legacy banner.
 pub const GTK_BANNERS_NAMESPACE: &str = "tuna-shell-banners";
 /// GTK Ctrl+Alt+Tab focus-group popup (gnome-shell's CtrlAltTabPopup).
@@ -65,7 +73,9 @@ pub const PREVIEW_CHROME_NAMESPACE: &str = "tuna-shell-preview-chrome";
 pub const APP_GRID_NAMESPACE: &str = "tuna-shell-appgrid";
 /// GTK overview dash surface. Like the app grid, it takes the keyboard
 /// from the search surface while it asks for it exclusively (keyboard
-/// navigation into GNOME's dash, its Ctrl+Alt+Tab group included).
+/// navigation into GNOME's dash, its Ctrl+Alt+Tab group included). It
+/// stays on screen as a dock outside the overview while Dash to Dock's
+/// dock is on.
 pub const DASH_NAMESPACE: &str = "tuna-shell-dash";
 /// GTK keyboard-accessibility confirmation surface (Sticky/Slow Keys).
 pub const KBD_A11Y_NAMESPACE: &str = "tuna-kbd-a11y";

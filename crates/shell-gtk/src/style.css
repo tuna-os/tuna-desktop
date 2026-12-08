@@ -2245,3 +2245,47 @@ window.tuna-ibus-candidates button.candidate-page-button-next {
 window.tuna-launch-zoom {
   background: none;
 }
+
+/* Tuna's built-in Dash to Dock (dock.rs): the dash as a dock flush with
+   its screen edge. The surface touches the edge (its edge strip reveals a
+   hidden dock); the gap is drawn inside it. */
+window.tuna-dock.dock-bottom .overview-dash { margin-bottom: 8px; }
+window.tuna-dock.dock-top .overview-dash { margin-top: 8px; }
+window.tuna-dock.dock-left .overview-dash { margin-left: 8px; }
+window.tuna-dock.dock-right .overview-dash { margin-right: 8px; }
+window.tuna-dock.dock-left .overview-dash,
+window.tuna-dock.dock-right .overview-dash {
+  padding: 10px 12px;
+}
+window.tuna-dock.dock-left .overview-dash .dash-tile,
+window.tuna-dock.dock-right .overview-dash .dash-tile {
+  margin: 2px 0;
+}
+window.tuna-dock .overview-dash .dash-separator {
+  min-height: 0;
+  min-width: 0;
+}
+window.tuna-dock.dock-bottom .overview-dash .dash-separator,
+window.tuna-dock.dock-top .overview-dash .dash-separator {
+  min-width: 1px;
+  margin: 0 4px;
+}
+window.tuna-dock.dock-left .overview-dash .dash-separator,
+window.tuna-dock.dock-right .overview-dash .dash-separator {
+  min-height: 1px;
+  margin: 4px 0;
+}
+/* Panel mode (extend-height): a bar along the whole edge, no gap. */
+window.tuna-dock.dock-extended .overview-dash {
+  margin: 0;
+  border-radius: 0;
+}
+/* A hidden dock's edge strip takes the pointer and draws next to
+   nothing: GTK attaches no buffer to a window that draws nothing at
+   all, and an unmapped strip would take no pointer. */
+window.tuna-dock-edge {
+  background: none;
+}
+window.tuna-dock-edge > box {
+  background-color: rgba(0, 0, 0, 0.004);
+}

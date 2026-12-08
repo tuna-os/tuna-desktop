@@ -30,6 +30,11 @@ use std::rc::{Rc, Weak};
 
 /// Tuna's shell blur settings.
 pub const SCHEMA: &str = "org.tuna.shell.blur";
+/// Blur my Shell's UUID: enabled in GNOME Shell's extension list (as the
+/// Extensions app leaves it), it turns the blur on like `enabled`.
+pub const EXTENSION_UUID: &str = "blur-my-shell@aunetx";
+/// GNOME Shell's extension list.
+const SHELL_SCHEMA: &str = "org.gnome.shell";
 /// GNOME's high contrast key lives here.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 /// The class a blurred part carries.
@@ -282,10 +287,17 @@ pub struct ShellBlur {
     quick_settings: gtk::Widget,
     settings: Option<gio::Settings>,
     a11y: Option<gio::Settings>,
+    shell: Option<gio::Settings>,
     now: Cell<Conditions>,
     shown: Cell<Blurred>,
-    /// Asked the first time blur is enabled, then kept.
-    supported: OnceCell<bool>,
+    /// Whether GTK and the compositor blur, once known. The compositor
+    /// offers blur only after its first frame passes renderer admission
+    /// (`admit_background_blur`), which a shell starting with blur already
+    /// on can beat: a "no" from it is asked again a few times.
+    supported: Cell<Option<bool>>,
+    /// Compositor probes so far that answered no.
+    probes: Cell<u32>,
+    me: OnceCell<Weak<Self>>,
     /// The [`css`] rules, once a part was blurred.
     style: OnceCell<gtk::CssProvider>,
 }
@@ -305,12 +317,16 @@ impl ShellBlur {
             quick_settings: quick_settings.clone().upcast(),
             settings: crate::settings(SCHEMA),
             a11y: crate::settings(A11Y_SCHEMA),
+            shell: crate::settings(SHELL_SCHEMA),
             now: Cell::default(),
             shown: Cell::default(),
-            supported: OnceCell::new(),
+            supported: Cell::new(None),
+            probes: Cell::new(0),
+            me: OnceCell::new(),
             style: OnceCell::new(),
         });
         let weak: Weak<Self> = Rc::downgrade(&blur);
+        let _ = blur.me.set(weak.clone());
         if let Some(settings) = &blur.settings {
             let weak = weak.clone();
             settings.connect_changed(None, move |_, _| {
@@ -318,6 +334,20 @@ impl ShellBlur {
                     blur.apply();
                 }
             });
+        }
+        if let Some(shell) = &blur.shell {
+            for key in [
+                "enabled-extensions",
+                "disabled-extensions",
+                "disable-user-extensions",
+            ] {
+                let weak = weak.clone();
+                shell.connect_changed(Some(key), move |_, _| {
+                    if let Some(blur) = weak.upgrade() {
+                        blur.apply();
+                    }
+                });
+            }
         }
         if let Some(a11y) = &blur.a11y {
             a11y.connect_changed(Some("high-contrast"), move |_, _| {
@@ -328,6 +358,41 @@ impl ShellBlur {
         }
         blur.apply();
         blur
+    }
+
+    /// Whether GTK sends blur regions and the compositor blurs: GTK's
+    /// answer is final; the compositor's "no" is asked again after 1, 2,
+    /// 4, 8 and 16 s, so blur that is on from the session's start comes on
+    /// once the compositor admits it.
+    fn supported(&self) -> bool {
+        if let Some(known) = self.supported.get() {
+            return known;
+        }
+        let gtk = gtk_sends_blur_regions();
+        let compositor = gtk && compositor_offers_blur();
+        if gtk && compositor {
+            self.supported.set(Some(true));
+            return true;
+        }
+        let probes = self.probes.get() + 1;
+        self.probes.set(probes);
+        if !gtk || probes > 5 {
+            eprintln!(
+                "tuna-shell-gtk: shell blur unavailable (GTK sends blur regions: {gtk}, compositor offers blur: {compositor}); the shell stays opaque"
+            );
+            self.supported.set(Some(false));
+            return false;
+        }
+        let weak = self.me.get().cloned();
+        gtk::glib::timeout_add_local_once(
+            std::time::Duration::from_secs(1 << (probes - 1)),
+            move || {
+                if let Some(blur) = weak.and_then(|weak| weak.upgrade()) {
+                    blur.apply();
+                }
+            },
+        );
+        false
     }
 
     /// The overview opened or closed.
@@ -350,7 +415,9 @@ impl ShellBlur {
     }
 
     fn apply(&self) {
-        let prefs = Prefs::read(self.settings.as_ref());
+        let mut prefs = Prefs::read(self.settings.as_ref());
+        prefs.enabled |=
+            crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
         let mut now = self.now.get();
         now.high_contrast = self.a11y.as_ref().is_some_and(|a11y| {
             a11y.settings_schema()
@@ -358,17 +425,7 @@ impl ShellBlur {
                 && a11y.boolean("high-contrast")
         });
         // Nothing is asked of GTK or the compositor while blur is off.
-        now.supported = prefs.enabled
-            && *self.supported.get_or_init(|| {
-                let gtk = gtk_sends_blur_regions();
-                let compositor = gtk && compositor_offers_blur();
-                if !(gtk && compositor) {
-                    eprintln!(
-                        "tuna-shell-gtk: shell blur unavailable (GTK sends blur regions: {gtk}, compositor offers blur: {compositor}); the shell stays opaque"
-                    );
-                }
-                gtk && compositor
-            });
+        now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
         if blurred == self.shown.replace(blurred) {
             return;
@@ -494,6 +551,30 @@ mod tests {
                 ..ALL
             }
         );
+    }
+
+    #[test]
+    fn enabling_blur_my_shell_in_gnome_shell_counts() {
+        let fixture = SettingsFixture::new(
+            r#"<schemalist>
+  <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="enabled-extensions" type="as"><default>[]</default></key>
+    <key name="disabled-extensions" type="as"><default>[]</default></key>
+    <key name="disable-user-extensions" type="b"><default>false</default></key>
+  </schema>
+</schemalist>"#,
+        );
+        let shell = fixture.settings("org.gnome.shell");
+        let on = |shell: &gio::Settings| {
+            crate::dock::shell_extension_enabled(Some(shell), &[EXTENSION_UUID])
+        };
+        assert!(!on(&shell));
+        shell
+            .set_strv("enabled-extensions", [EXTENSION_UUID])
+            .unwrap();
+        assert!(on(&shell));
+        shell.set_boolean("disable-user-extensions", true).unwrap();
+        assert!(!on(&shell));
     }
 
     #[test]

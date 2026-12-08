@@ -208,6 +208,19 @@ pub fn deny_all_tokens(_: &ActivationToken, _: Option<&str>) -> bool {
 }
 
 /// Outcome of [`Session::handle_next`]: what one inbound frame produced.
+/// Which windows reach one dock surface ([`Message::DockOverlap`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DockOverlap {
+    /// Any normal window or dialog on the active workspace.
+    pub any: bool,
+    /// One of the focused window's app.
+    pub focused_app: bool,
+    /// A maximized or fullscreen one.
+    pub maximized: bool,
+    /// A fullscreen window is shown on the dock's output.
+    pub fullscreen: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handled {
     /// A shell command was answered with `CommandResult`.
@@ -772,6 +785,26 @@ impl<'a> Session<'a> {
             .write_frame(&Message::OverviewWindowDrag { dragging })
     }
 
+    /// Send which windows reach the shell's dock on `output` (Dash to
+    /// Dock's intellihide). Peers older than 0.70 cannot decode it and
+    /// receive nothing.
+    pub fn send_dock_overlap(
+        &mut self,
+        output: &str,
+        overlap: DockOverlap,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 70 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::DockOverlap {
+            output: output.to_owned(),
+            any: overlap.any,
+            focused_app: overlap.focused_app,
+            maximized: overlap.maximized,
+            fullscreen: overlap.fullscreen,
+        })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -797,9 +830,9 @@ impl<'a> Session<'a> {
     }
 
     /// Send what GNOME's switch-monitor popup reads (#1195). Peers older
-    /// than 0.69 cannot decode it and receive nothing.
+    /// than 0.71 cannot decode it and receive nothing.
     pub fn send_monitor_switch(&mut self, state: MonitorSwitchState) -> Result<(), ControlError> {
-        if self.peer_minor < 69 {
+        if self.peer_minor < 71 {
             return Ok(());
         }
         self.conn.write_frame(&Message::MonitorSwitch {
@@ -1443,7 +1476,8 @@ impl<'a> Session<'a> {
             } => {
                 // The window manager carries it out (drained by the hub);
                 // unknown windows are denied here, like CloseWindow.
-                let known = model.windows().any(|w| w.id == window);
+                let known = model.windows().any(|w| w.id == window)
+                    || action == tuna_shell_control::WindowAction::ToggleShowDesktop;
                 let status = if known {
                     self.window_actions.push((window, action));
                     CommandStatus::Applied
@@ -1579,6 +1613,7 @@ impl<'a> Session<'a> {
             | Message::WindowNearPanel { .. }
             | Message::WindowAttention { .. }
             | Message::OverviewWindowDrag { .. }
+            | Message::DockOverlap { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1655,6 +1690,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::WindowNearPanel { .. } => "WindowNearPanel",
         Message::WindowAttention { .. } => "WindowAttention",
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
+        Message::DockOverlap { .. } => "DockOverlap",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2158,6 +2194,10 @@ pub struct ControlHub {
     /// holds.
     attention: std::collections::BTreeMap<u64, (bool, bool)>,
     attention_sent: std::collections::BTreeMap<u64, (bool, bool)>,
+    /// Which windows reach the shell's dock, per output, as last set by
+    /// the runtime, and what every live session holds.
+    docks: std::collections::BTreeMap<String, DockOverlap>,
+    docks_sent: std::collections::BTreeMap<String, DockOverlap>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2280,6 +2320,9 @@ impl ControlHub {
             window_drag_sent: false,
             attention: Default::default(),
             attention_sent: Default::default(),
+            // No window over a dock is what a shell assumes.
+            docks: Default::default(),
+            docks_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
             remote_access: std::rc::Rc::default(),
@@ -2465,6 +2508,7 @@ impl ControlHub {
             || self.panel_near_sent != Some(self.panel_near)
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
+            || self.docks != self.docks_sent
             || self.lock_shown_sent != Some(self.lock_shown)
             || self.remote_access != self.remote_access_sent
             || self.monitor_switch_sent != Some(self.monitor_switch)
@@ -2566,6 +2610,13 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_overview_window_drag(&mut self, dragging: bool) {
         self.window_drag = dragging;
+    }
+
+    /// Refresh which windows reach each dock surface, keyed by output;
+    /// the next [`poll`](Self::poll) broadcasts each change, a dock gone
+    /// from an output as nothing over it.
+    pub fn set_dock_overlap(&mut self, docks: std::collections::BTreeMap<String, DockOverlap>) {
+        self.docks = docks;
     }
 
     /// Refresh the flagged windows' attention flags; the next
@@ -3174,6 +3225,32 @@ impl ControlHub {
                 self.window_drag_sent = self.window_drag;
             }
         }
+        if self.docks != self.docks_sent {
+            let changed: Vec<(String, DockOverlap)> = self
+                .docks
+                .keys()
+                .chain(self.docks_sent.keys())
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|output| {
+                    let now = self.docks.get(&output).copied().unwrap_or_default();
+                    let sent = self.docks_sent.get(&output).copied().unwrap_or_default();
+                    (now != sent).then_some((output, now))
+                })
+                .collect();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                for (output, overlap) in &changed {
+                    if session.send_dock_overlap(output, *overlap).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.docks_sent = self.docks.clone();
+            }
+        }
         if self.attention != self.attention_sent {
             let changed: Vec<(u64, (bool, bool))> = self
                 .attention
@@ -3357,6 +3434,11 @@ impl ControlHub {
                 }
                 for (id, flags) in &self.attention {
                     let _ = session.send_window_attention(*id, *flags);
+                }
+                for (output, overlap) in &self.docks {
+                    if *overlap != DockOverlap::default() {
+                        let _ = session.send_dock_overlap(output, *overlap);
+                    }
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);

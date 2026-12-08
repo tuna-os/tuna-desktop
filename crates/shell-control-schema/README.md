@@ -125,8 +125,17 @@ before decoding.
   shell-to-compositor `OskInput::Delete { enabled }` is
   `KeyboardController.toggleDelete`. The compositor refuses it from a
   shell with an older minor.
-- Switch monitor (0.69): `Message::MonitorSwitch { can_switch,
-  has_builtin, current }` (peers >=69 only) is what GNOME's switch-monitor
+- Window-manager keys (0.69): `WindowAction` gains
+  `ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
+  `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
+  `MoveTo` and `ToggleShowDesktop` (window id ignored), GNOME 51's
+  remaining `org.gnome.desktop.wm.keybindings` actions.
+- Dock overlap (0.70): `Message::DockOverlap { output, any, focused_app,
+  maximized, fullscreen }` (peers >=70 only) says which windows on the
+  active workspace intersect the shell's dock surface on `output`, for
+  Dash to Dock's intellihide modes, on change and in each handshake.
+- Switch monitor (0.71): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=71 only) is what GNOME's switch-monitor
   popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
   `get_switch_config`), sent on connect and on change; the shell answers
   `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the

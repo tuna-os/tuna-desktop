@@ -421,6 +421,19 @@ menu's gates alone, the same functions the full GTK proof calls
 wall clock's next minute to see the world clocks tick. The Weather card is
 fed from `TUNA_WEATHER_FIXTURE`, so the slice needs no network.
 
+`scripts/tuna-gtk-shell-proof --dock-only --artifacts DIR` runs Tuna's
+built-in Dash to Dock gates (`scripts/lib/tuna-dock-proof.sh`,
+[dock-and-blur.md](dock-and-blur.md)), each step a live `gsettings` change
+with a frame saved as `dock-<step>.png`: G-DOCK-OFF (no dash outside the
+overview by default, and none once disabled again), G-DOCK-VISIBLE (the
+dock flush with the bottom edge and centred, naming the running app and
+Show Apps to screen readers), G-DOCK-INTELLIHIDE (the focused app's
+maximized window hides it, the bottom edge reveals it, leaving hides it,
+restoring the window shows it), G-DOCK-STRUT (with `dock-fixed` the
+maximized window ends at the dock's top), G-DOCK-POSITION (left, right and
+panel mode) and G-DOCK-ICON-SIZE (32 and 64 px icons differ by 32 px of
+thickness).
+
 `scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts DIR` runs
 GNOME 51's top bar and dash checks (`scripts/lib/tuna-panel-dash-proof.sh`,
 measured by `scripts/lib/tuna-panel-dash-check.py`). G-PANEL-LAYOUT (#1199)
