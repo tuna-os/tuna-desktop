@@ -6,7 +6,7 @@ use smithay::input::keyboard::xkb;
 use tuna_shell_control::OskInput;
 
 use crate::osk::{keysyms_for, level_modifier, pick_keycode};
-use crate::osk_text::{DeleteLoop, DeleteOp};
+use crate::osk_text::{DeleteLoop, DeleteOp, KeyRepeat};
 
 use super::Runtime;
 
@@ -100,6 +100,7 @@ impl Runtime {
     fn osk_delete_op(&mut self, op: DeleteOp) {
         match op {
             DeleteOp::PressBackspace => self.osk_keyval(KEY_BACKSPACE, true),
+            DeleteOp::RepeatBackspace => self.osk_keyval_repeat(KEY_BACKSPACE),
             DeleteOp::ReleaseBackspace => self.osk_keyval(KEY_BACKSPACE, false),
             DeleteOp::DeleteSurrounding { before, after } => {
                 let focus = self
@@ -190,7 +191,22 @@ impl Runtime {
                     .protocols
                     .text_inputs
                     .delete_field(focus.as_ref());
-                if let Some(op) = self.osk.delete.toggle(enabled, field) {
+                // The fallback's held BackSpace repeats on the seat's
+                // advertised repeat clock, taken from the same input
+                // settings the keyboard's repeat info is derived from;
+                // no repeat when those settings turn repeat off.
+                let settings = &self.input_settings;
+                let repeat =
+                    (settings.repeat && settings.repeat_interval_ms > 0).then(|| KeyRepeat {
+                        delay: std::time::Duration::from_millis(u64::from(
+                            settings.repeat_delay_ms,
+                        )),
+                        interval: std::time::Duration::from_millis(u64::from(
+                            settings.repeat_interval_ms,
+                        )),
+                    });
+                let now = std::time::Instant::now();
+                if let Some(op) = self.osk.delete.toggle(enabled, now, repeat, field) {
                     self.osk_delete_op(op);
                 }
             }
@@ -241,6 +257,21 @@ impl Runtime {
                 }
             }
         }
+    }
+
+    /// One repeat of a key the keyboard already holds: the key stays
+    /// down and its press is delivered again, as the seat's repeat
+    /// clock delivers a held physical key to the input method.
+    /// `osk_keyval` would refuse it — mutter's button count ignores a
+    /// second press — so a repeat goes straight to the held key. A key
+    /// that is not held repeats nothing.
+    fn osk_keyval_repeat(&mut self, keysym: u32) {
+        let Some(held) = self.osk.held.iter().find(|h| h.keysym == keysym) else {
+            return;
+        };
+        let key = held.key;
+        let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+        self.manager.keyboard_key(&mut self.state, key, true, time);
     }
 
     /// mutter's `notify_keyval`: the keysym's key in the current layout,
