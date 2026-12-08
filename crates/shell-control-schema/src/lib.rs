@@ -59,6 +59,17 @@ pub use layer_namespaces::{
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
 
+/// Set for the supervised shell when the session starts in the overview
+/// (`--startup-overview`, as a real login does). It is absent when the
+/// session starts on the desktop, so GNOME's one-shot login startup
+/// animation (`runStartupAnimation`) is not replayed on the first overview
+/// the user opens by hand.
+pub const STARTUP_OVERVIEW_ENV: &str = "TUNA_STARTUP_OVERVIEW";
+/// The only value [`STARTUP_OVERVIEW_ENV`] carries when the session starts
+/// in the overview. Absent otherwise: inherited values cannot enable the
+/// login animation in a desktop-first session.
+pub const STARTUP_OVERVIEW_ENV_VALUE: &str = "1";
+
 /// How close, in logical pixels, a window's top edge may come to the
 /// bottom of the top bar before [`Message::WindowNearPanel`] holds: Blur
 /// my Shell's `5 * scale_factor` margin (`window_proximity.js`), in

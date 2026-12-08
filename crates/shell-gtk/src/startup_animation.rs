@@ -14,6 +14,23 @@ use crate::grid_animation::{lerp, Curve, Motion};
 /// `STARTUP_ANIMATION_TIME`.
 pub const STARTUP_MS: f64 = 500.0;
 
+/// Whether this shell was started for the session's startup overview.
+///
+/// GNOME plays `runStartupAnimation` only when the session starts in the
+/// overview. A shell launched on the desktop (the usual nested/proof
+/// session) must not replay it on the first overview opened by hand.
+pub fn session_startup() -> bool {
+    startup_session(std::env::var_os(tuna_shell_control::STARTUP_OVERVIEW_ENV).as_deref())
+}
+
+/// [`session_startup`] over the marker's value, for tests.
+pub fn startup_session(marker: Option<&std::ffi::OsStr>) -> bool {
+    marker
+        == Some(std::ffi::OsStr::new(
+            tuna_shell_control::STARTUP_OVERVIEW_ENV_VALUE,
+        ))
+}
+
 /// What the overview's controls look like at one moment of the startup.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
@@ -162,5 +179,16 @@ mod tests {
     fn start_offsets_follow_gnome() {
         assert_eq!(search_start(40.0, 60.0), -100.0);
         assert_eq!(dash_start(64.0, 12.0), 76.0);
+    }
+
+    #[test]
+    fn only_a_login_startup_overview_plays_the_animation() {
+        use std::ffi::OsStr;
+        assert!(!startup_session(None), "desktop-first sessions");
+        assert!(startup_session(Some(OsStr::new(
+            tuna_shell_control::STARTUP_OVERVIEW_ENV_VALUE
+        ))));
+        assert!(!startup_session(Some(OsStr::new("0"))));
+        assert!(!startup_session(Some(OsStr::new("true"))));
     }
 }
