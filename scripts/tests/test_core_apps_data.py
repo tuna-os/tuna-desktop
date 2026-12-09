@@ -244,9 +244,24 @@ class GuestEdsContactsExport(unittest.TestCase):
     this sandbox, so the read is driven against a stub whose surface is
     the 3.62 one: VCardVersion present, VCardFormat absent, and
     e_vcard_to_string taking no format argument.
+
+    The stub's VCardVersion models the real PyGObject surface for
+    digit-leading enum members: they exist only under their literal
+    names ('21', '30', '40'), reached through getattr. The '_30'
+    spelling does not exist — run 48244928597's guest raised
+    "type object 'VCardVersion' has no attribute '_30'. Did you mean:
+    '30'?" on every eds op, against a previous stub that invented the
+    '_30' attribute and so passed against the wrong model.
     """
 
     NONCE = 'cafef00d'
+
+    @staticmethod
+    def vcard_version_stub():
+        # The real binding's surface: digit-leading members under their
+        # literal names only, so VCardVersion._30 raises AttributeError
+        # exactly as the guest's does and getattr(..., "30") resolves.
+        return type("VCardVersion", (), {"21": 21, "30": 30, "40": 40})
 
     @staticmethod
     def guest_module():
@@ -261,8 +276,7 @@ class GuestEdsContactsExport(unittest.TestCase):
         nonce = self.NONCE
         converted = []
 
-        class VCardVersion:
-            _21, _30, _40 = 21, 30, 40
+        VCardVersion = self.vcard_version_stub()
 
         class Contact:
             def get_const(self, field):
@@ -305,6 +319,15 @@ class GuestEdsContactsExport(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': repository}):
             result = guest._eds('contacts', self.NONCE, 'system-address-book')
         return result, converted
+
+    def test_the_stub_models_the_real_vcard_version_surface(self):
+        # Pin the model itself: a stub that grows a '_30' attribute
+        # would pass the export test against a surface the guest does
+        # not have, which is how run 48244928597's failure shipped.
+        stub = self.vcard_version_stub()
+        self.assertEqual(getattr(stub, "30"), 30)
+        with self.assertRaises(AttributeError):
+            stub._30
 
     def test_the_contacts_read_exports_each_contact_as_vcard_30(self):
         result, converted = self.run_eds()

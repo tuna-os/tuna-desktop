@@ -118,7 +118,12 @@ def _eds(kind, nonce, source_uid=None):
                     # e_vcard_convert_to_string; the guest image's 3.62
                     # bindings have no VCardFormat at all, and the old
                     # reference died on its first contact (run 48211350771).
-                    raw = contact.convert_to_string(EBookContacts.VCardVersion._30)
+                    # PyGObject exposes the digit-leading member under its
+                    # literal name only: VCardVersion._30 does not exist
+                    # (run 48244928597: "type object 'VCardVersion' has no
+                    # attribute '_30'. Did you mean: '30'?"), so the 3.0
+                    # member is reached through getattr.
+                    raw = contact.convert_to_string(getattr(EBookContacts.VCardVersion, "30"))
                     records.append({"source_uid": row["uid"], "uid": contact.get_const(EBookContacts.ContactField.UID),
                                     "full_name": contact.get_const(EBookContacts.ContactField.FULL_NAME),
                                     "payload": raw, "sha256": digest(raw.encode())})
