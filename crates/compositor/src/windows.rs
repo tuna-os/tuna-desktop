@@ -2187,7 +2187,9 @@ impl WindowManager {
                         keyboard.set_focus(state, Some(target.clone()), serial);
                     }
                     state.sync_selection_focus(Some(&target));
-                    eprintln!("tuna-compositor: overview focus parked");
+                    if *WINDOW_TRACE {
+                        eprintln!("tuna-compositor: overview focus parked");
+                    }
                     self.overview_held = Some(target);
                 }
                 (None, Some(_)) => {
@@ -2254,7 +2256,9 @@ impl WindowManager {
             }
         }
         self.apply_focus(state, restore);
-        eprintln!("tuna-compositor: overview focus restored");
+        if *WINDOW_TRACE {
+            eprintln!("tuna-compositor: overview focus restored");
+        }
     }
 
     /// Register one toplevel: model insert with cascaded geometry,
@@ -3342,7 +3346,9 @@ impl WindowManager {
             hidden.retain(|w| *w != id);
         }
         if let Some(window) = self.windows.remove(&id) {
-            eprintln!("tuna-compositor: window {id} unmapped");
+            if *WINDOW_TRACE {
+                eprintln!("tuna-compositor: window {id} unmapped");
+            }
             match window.surface.underlying_surface() {
                 WindowSurface::Wayland(toplevel) => {
                     self.surface_index.remove(toplevel.wl_surface());
@@ -9367,11 +9373,19 @@ pub const XKB_X11_OFFSET: u32 = 8;
 /// stderr reaches the journal at warning priority through
 /// gdm-wayland-session, where himachal's journal had every Super and
 /// Shift press and release twice. Proofs that count Super releases set `TUNA_MODIFIER_TRACE`.
+/// It also covers Alt, Ctrl and the cycle-chord near-miss.
 static MODIFIER_TRACE: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("TUNA_MODIFIER_TRACE").is_some());
 
-/// The trace line for a Super/Shift event, when tracing is on and the
-/// event changes the held state.
+/// Per-window and per-overview focus transitions (`window N unmapped`,
+/// `overview focus parked`/`restored`) are proof aids too: every
+/// overview open and window close was a warning-priority journal line.
+/// Proofs that read them set `TUNA_WINDOW_TRACE`.
+static WINDOW_TRACE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TUNA_WINDOW_TRACE").is_some());
+
+/// The trace line for a Super/Shift/Alt/Ctrl event, when tracing is on
+/// and the event changes the held state.
 fn modifier_trace_line(
     enabled: bool,
     name: &str,
@@ -10804,18 +10818,23 @@ impl WindowManager {
         keycode == ALT_LEFT_KEYCODE || keycode == ALT_RIGHT_KEYCODE
     }
 
-    /// Track Alt hold state for the switcher. The modifier events
-    /// themselves still forward to clients. Every transition is
-    /// logged: a press the harness never sent (or a release it never
-    /// delivered) shows up here first.
+    /// Track Alt and Ctrl hold state for the switcher. The modifier
+    /// events themselves still forward to clients. Under
+    /// `TUNA_MODIFIER_TRACE` every transition is logged once, as for
+    /// Super and Shift: a press the harness never sent (or a release
+    /// it never delivered) shows up here first.
     fn track_switcher_modifiers(&mut self, keycode: u32, pressed: bool) {
-        if self.is_alt(keycode) {
-            eprintln!("tuna-compositor: modifier alt keycode={keycode} pressed={pressed}");
-            self.alt_held = pressed;
+        let (name, held) = if self.is_alt(keycode) {
+            ("alt", &mut self.alt_held)
         } else if keycode == CTRL_LEFT_KEYCODE || keycode == CTRL_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier ctrl keycode={keycode} pressed={pressed}");
-            self.ctrl_held = pressed;
+            ("ctrl", &mut self.ctrl_held)
+        } else {
+            return;
+        };
+        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
+            eprintln!("{line}");
         }
+        *held = pressed;
     }
 
     /// The modifiers held now, as `MOD_*` bits.
@@ -10920,8 +10939,12 @@ impl WindowManager {
         {
             // Fixed-shape near-miss receipt for the CI journey: the
             // direct-cycle key arrived with the rebound keysym but the
-            // modifiers did not match, so no Cycle action queued.
-            eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
+            // modifiers did not match, so no Cycle action queued. Every
+            // F-key tap without its chord is one, so it is a
+            // `TUNA_MODIFIER_TRACE` line, not a session log line.
+            if *MODIFIER_TRACE {
+                eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
+            }
         }
         let key = key?;
         let flip = mods & MOD_SHIFT != 0 && key.mods & MOD_SHIFT == 0;
