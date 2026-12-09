@@ -193,6 +193,13 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: #525256;
 }
 
+/* GNOME 51 `.keyboard-brightness-level .button:checked` extends
+   %default_button: the checked level is drawn in the accent colour. */
+.tuna-qs .keyboard-brightness-level .qs-round:checked {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
 .tuna-qs .qs-toggle {
   /* GTK's min-width excludes padding: 149 + 15 + 12 = GNOME's 176. */
   min-width: 149px;

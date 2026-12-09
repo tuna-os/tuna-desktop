@@ -1629,6 +1629,16 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
+      # GNOME 51's Airplane Mode and keyboard backlight tiles (P-PN-05,
+      # #1038), emulated: real clicks against a gsd-rfkill and gsd-power
+      # stand-in over UPower's KbdBacklight, each write read back from the
+      # daemon with the shell as its writer.
+      - name: Airplane Mode and keyboard backlight tiles
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts gtk-shell-artifacts/airplane-kbd
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -2979,6 +2989,7 @@ jobs:
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
           --assertions ledger-in/gtk-shell/dock/assertions.txt
           --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
+          --assertions ledger-in/gtk-shell/airplane-kbd/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt

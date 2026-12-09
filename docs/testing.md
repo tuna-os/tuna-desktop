@@ -433,6 +433,23 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60).
 
+`scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
+GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
+daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
+and for gsd-power's keyboard interface, which fronts the UPower
+`KbdBacklight` (three levels) that `tuna-service-stubs.py` serves, as
+gsd-power does. Every press is a real pointer click at the control's
+on-screen centre (`scripts/lib/tuna-airplane-kbd-proof.sh` pins the
+popover's accessible bounds to the screen by its card), and every write is
+read back from the stand-in's log with `tuna-shell-gtk` as its writer:
+G-QS-AIRPLANE (AirplaneMode true and false, the tile and the panel icon
+follow, `ShouldShowAirplaneMode` false hides the tile), G-QS-KBD-BACKLIGHT
+(Brightness 100 and 0 from the tile, UPower levels 2 and 0; the level
+buttons draw the checked level in the accent colour and Low writes 50;
+off and on again restores 50, GNOME's saved brightness) and
+G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
+radio or keyboard backlight is touched; hardware qualification is #1049.
+
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
 lane's hardware: D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI and
