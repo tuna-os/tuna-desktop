@@ -73,16 +73,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter
+    -p tuna-x11-frames -p tuna-greeter -p tuna-identityd
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 install -Dpm0644 share/wayland-sessions/tuna.desktop %{buildroot}%{_datadir}/wayland-sessions/tuna.desktop
@@ -91,6 +91,8 @@ install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_data
 # tuna-rename: keep-end
 install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
+install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
+install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
 install -Dpm0644 share/xdg-desktop-portal/portals/tuna.portal %{buildroot}%{_datadir}/xdg-desktop-portal/portals/tuna.portal
 install -Dpm0644 packaging/marlin/tuna-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/tuna-portals.conf
@@ -121,6 +123,8 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 # tuna-rename: keep-end
 %{_userunitdir}/tuna-session.target
 %{_userunitdir}/tuna-greeter.service
+%{_userunitdir}/tuna-identityd.service
+%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf
