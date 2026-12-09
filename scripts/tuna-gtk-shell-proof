@@ -1425,6 +1425,10 @@ export TUNA_COMPOSITOR_STATE
 # keypress); G-INPUT-SOURCE-MRU counts the Super releases.
 TUNA_MODIFIER_TRACE=1
 export TUNA_MODIFIER_TRACE
+# Window unmaps and the overview's focus park are traced only on request
+# too; G-X11-FRAME-RECOVERY reads `window N unmapped`.
+TUNA_WINDOW_TRACE=1
+export TUNA_WINDOW_TRACE
 # The marker exists only during the unlocked media sequence, not lock proofs.
 TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
@@ -1921,7 +1925,8 @@ elif [ -n "${TUNA_REQUIRE_PAM_WRAPPER:-}" ]; then
 fi
 
 # The shell logs where it laid out IBus's candidates (G-IME-CANDIDATES
-# clicks one), the bridge each key's fate.
+# clicks one), the bridge each key's fate and each text field it
+# focuses or leaves (G-IME counts them).
 TUNA_IBUS=1
 TUNA_IBUS_DEBUG=1
 export TUNA_IBUS TUNA_IBUS_DEBUG
