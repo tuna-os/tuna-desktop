@@ -470,5 +470,50 @@ class AlarmMinuteCommit(unittest.TestCase):
         self.assertEqual(log[-2:], [('tab',), 'actual-native-alarm-minute-committed'])
 
 
+class WeatherPlaces(unittest.TestCase):
+    """The places button's name is its subtree's named content, not a label.
+
+    Run 48211350771: after the negative search left its unmatched
+    query in the popover entry, the button read "Paris, France Clear
+    Entry" and the exact-name lookup found 0, killing the leg before
+    the positive search was issued.
+    """
+
+    def desktop(self, *controls):
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [DIALOG] + list(controls)}
+        return Desktop()
+
+    def places(self, *controls):
+        from core_apps_web import _weather_places
+        return _weather_places(self.desktop(*controls), {'id': 'org.gnome.Weather'})
+
+    def test_welcome_label_matches(self):
+        found = self.places(node('Search for a city or country', 'button', [0, 1]))
+        self.assertEqual(found['path'], [0, 1])
+
+    def test_shown_city_matches_and_resolves_to_the_toggle(self):
+        found = self.places(node('Paris, France', 'button', [0, 1]),
+                            node('Paris, France', 'toggle button', [0, 1, 0]))
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_the_unmatched_query_left_in_the_entry_still_matches(self):
+        found = self.places(node('Paris, France Clear Entry', 'button', [0, 1]),
+                            node('Paris, France Clear Entry', 'toggle button', [0, 1, 0]),
+                            node('Paris, France', 'label', [0, 1, 0, 0]),
+                            node('', 'entry', [0, 1, 1, 0]))
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_the_open_popover_name_still_matches(self):
+        name = 'Paris, France Search for a city Paris France New York United States'
+        found = self.places(node(name, 'button', [0, 1]), node(name, 'toggle button', [0, 1, 0]))
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_an_unshown_city_does_not_match(self):
+        with self.assertRaisesRegex(RuntimeError, 'expected unique actual'):
+            self.places(node('Berlin, Germany Clear Entry', 'toggle button', [0, 1]))
+
+
 if __name__ == '__main__':
     unittest.main()

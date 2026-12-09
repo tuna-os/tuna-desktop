@@ -746,10 +746,26 @@ def _weather_places(desktop, actor):
     """Weather's places menu button: welcome-page label, else "<City>, <Country>".
 
     The city view relabels its places button with the shown location
-    (city.ts update: getNameAndCountry joined by ", ").
+    (city.ts update: getNameAndCountry joined by ", "). The button's
+    accessible name is computed from its whole subtree, though, so it
+    is exactly that label only while the popover is closed and its
+    entry empty: with the popover open the name grows the subtree's
+    other named content (run 48211350771: the unmatched query left in
+    the entry added its clear icon, "Paris, France Clear Entry", and
+    the positive search died here on observed 0 before any search was
+    issued). Match the shown city as the name's first segment.
     """
     shown = ("Paris, France", "New York, United States")
-    return control(desktop, actor, ("Search for a city or country",) + shown, ("push button", "button", "toggle button"))
+
+    def places(node):
+        if not node.get("sensitive") or node.get("role") not in ("push button", "button", "toggle button"):
+            return False
+        name = node.get("name") or ""
+        return name == "Search for a city or country" or any(
+            name == city or name.startswith(city + " ") for city in shown)
+
+    return unique(desktop.tree(actor), places,
+                  "/".join(("Search for a city or country",) + shown))
 
 
 def _weather_values(observation):
