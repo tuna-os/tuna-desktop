@@ -462,9 +462,9 @@ datemenu_over_overview_proof() {
             . as $ns | ($stack | index($ns)) as $at | $at == null or $at < $bar)' \
         "$ARTIFACTS/datemenu-over-overview-state.json" >/dev/null ||
         fail G-DATEMENU-OVER-OVERVIEW "the overview's surfaces stack over the top bar: $(jq -c '[.layers[].namespace]' "$ARTIFACTS/datemenu-over-overview-state.json")"
-    # shellcheck disable=SC2086 # left top right bottom
+    read -r -a over_edges <<<"$over_box" # left top right bottom
     over_layout covers "$ARTIFACTS/02g-datemenu-desktop.png" "$ARTIFACTS/02i-datemenu-over-app-grid.png" \
-        $over_box 32 ||
+        "${over_edges[@]}" 32 ||
         fail G-DATEMENU-OVER-OVERVIEW "the app grid is drawn over the open date menu"
     xdotool key Escape
     sleep 1
