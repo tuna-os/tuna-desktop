@@ -1582,6 +1582,9 @@ impl Runtime {
                                 rt.on_lid_maybe_changed();
                             });
                         }
+                        // Lock keys pressed in this dispatch light their
+                        // LEDs now, and a keyboard it added takes them.
+                        rt.sync_keyboard_leds();
                         // Touch mode follows hotplug and the tablet-mode
                         // switch; Mutter's managed panel follows it.
                         rt.sync_orientation_seat();
@@ -3305,6 +3308,15 @@ impl Runtime {
     #[cfg(feature = "xwayland")]
     pub fn on_xwayland_event(&mut self, event: smithay::xwayland::XWaylandEvent) {
         crate::xwayland::on_xwayland_event(self, event);
+    }
+
+    /// The seat's lock LEDs on every physical keyboard (Caps, Num and
+    /// Scroll Lock), applied when they changed.
+    fn sync_keyboard_leds(&mut self) {
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.sync_keyboard_leds(self.manager.keyboard_led_state());
+        }
     }
 
     /// Live libinput device configuration (#343): empty off hardware,
@@ -6944,6 +6956,9 @@ impl Runtime {
         if let Some(on) = self.numlock.tick(self.manager.keyboard_num_lock()) {
             self.manager.set_num_lock(&mut self.state, on);
         }
+        // Every other XKB state change (Num Lock restored, virtual and
+        // on-screen keyboards, a new keymap) reaches the keyboard LEDs.
+        self.sync_keyboard_leds();
         // GNOME's idle and lock settings, from the shell (#63).
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
