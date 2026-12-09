@@ -65,12 +65,12 @@ tested on virtual KMS in CI; physical GPU qualification is still open.
   ([details](docs/install.md#test-drive-in-a-vm-one-command)).
 
 - **On other distros** (packaging from #1365; none is published yet, so
-  build from this checkout):
+  build one yourself):
 
   | Distro | Command |
   |---|---|
   | Nix | `nix run github:tuna-os/tuna-desktop#nested` (flake, untested in CI) |
-  | Fedora 45 | `rpmbuild -ba packaging/copr/tuna-desktop.spec` (COPR spec) |
+  | Fedora 45 | `rpmbuild -ba --define '_disable_source_fetch 0' --define 'tuna_semver <version>' packaging/copr/tuna-desktop.spec` (COPR spec; `<version>` is a release tag without its `v`, and the build uses that release's tarball, not this checkout) |
   | Arch | `TUNA_LOCAL_SRC="$PWD" makepkg -f --dir packaging/arch` (AUR: planned) |
 
 - **Installed**: [docs/install.md](docs/install.md) covers the TunaOS image,
