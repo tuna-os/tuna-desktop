@@ -295,6 +295,9 @@ Design proposals, not yet decisions:
   placement and app relaunch after logout and reboot: upstream state
   (xdg-session-management, Mutter 51, GTK 4.24/4.26, gnome-session, the
   SaveRestore portal) and Tuna's slices. Proposed.
+- [design/ahead-of-gnome.md](design/ahead-of-gnome.md) — GNOME's
+  experimental and backlog shell ideas Tuna could ship first, off by
+  default, ranked by value per effort. Proposed.
 
 ## Releases
 
