@@ -33,6 +33,32 @@ BASE = 'ghcr.io/tuna-os/marlin@'
 CORRAL_SOURCE = '76b6dd52d35deab2b105038b2673f010d5b95191'
 
 
+def retry_call(operation, *, check=True, attempts=4, delay=5, sleep=time.sleep):
+    """Bounded retry for transient registry failures, with TLS left intact.
+
+    Fedora's registry has intermittently refused the TLS handshake with
+    `remote error: tls: certificate required` (run 48355344351); the first
+    run of the same lane succeeded. `operation` returns a completed process,
+    or raises; the last failure is reported after the final attempt.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            result = operation()
+        except RuntimeError:
+            if attempt == attempts:
+                raise
+        else:
+            if result.returncode == 0:
+                return result
+            if attempt == attempts:
+                if check:
+                    raise RuntimeError(f'{result.args[0]} failed ({result.returncode}); see commands.log')
+                return result
+        if attempt < attempts:
+            sleep(delay)
+    raise AssertionError('unreachable')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--corral', type=Path)
@@ -75,6 +101,9 @@ def main():
         if check and r.returncode:
             raise RuntimeError(f'{cmd[0]} failed ({r.returncode}); see commands.log')
         return r
+    def retry(cmd, *, attempts=4, delay=5, **kwargs):
+        return retry_call(lambda: run(cmd, check=False, **kwargs),
+                          attempts=attempts, delay=delay)
     token = 'tuna-q-colour-' + uuid.uuid4().hex[:12]
     container, image = token + '-tools', 'localhost/' + token + ':fixture'
     own_tool = 'localhost/' + token + ':tools'
@@ -174,7 +203,8 @@ stat -c '%n mode=%a uid=%u gid=%g device=%t:%T' /dev/dri/*''',
                 shutil.copy2(a.corral, w / 'corral')
                 report['tool_origin'] = 'approved immutable tools'
             else:
-                base = json.loads(run(['skopeo', 'inspect', 'docker://registry.fedoraproject.org/fedora:43']).stdout)
+                base = json.loads(retry(['skopeo', 'inspect',
+                                          'docker://registry.fedoraproject.org/fedora:43']).stdout)
                 pinned_base = 'registry.fedoraproject.org/fedora@' + base['Digest']
                 tools = w / 'tools'
                 tools.mkdir()
@@ -187,7 +217,8 @@ stat -c '%n mode=%a uid=%u gid=%g device=%t:%T' /dev/dri/*''',
                           'go build -mod=readonly -trimpath -o /usr/local/bin/corral .\n')
                 (tools / 'Containerfile').write_text(recipe)
                 (out / 'Containerfile.tools').write_text(recipe)
-                run(['podman', 'build', '-t', own_tool, tools])
+                retry(['podman', 'build', '--retry', '3', '--retry-delay', '5s',
+                       '-t', own_tool, tools])
                 tool_image = run(['podman', 'image', 'inspect', own_tool, '--format', '{{.Id}}']).stdout.decode().strip()
                 run(['podman', 'run', '--rm', '-v', str(w) + ':/w', tool_image,
                      'cp', '/usr/local/bin/corral', '/w/corral'])

@@ -38,7 +38,7 @@ pub const MAX_ADDRESS_SPACE: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_FILES: u64 = 256;
 
 /// Environment variables an extension inherits, when set.
-pub const PASSED_ENV: [&str; 14] = [
+pub const PASSED_ENV: [&str; 15] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -53,6 +53,11 @@ pub const PASSED_ENV: [&str; 14] = [
     "XDG_CACHE_HOME",
     "XDG_DATA_DIRS",
     "DBUS_SESSION_BUS_ADDRESS",
+    // The session's settings backend, so an extension reads the same
+    // dconf/keyfile store as the shell. Without it a test or proof that
+    // isolates GSettings in a keyfile sees the extension reading the
+    // user's dconf defaults instead.
+    "GSETTINGS_BACKEND",
 ];
 
 /// What to do after a failure.
@@ -216,6 +221,7 @@ mod tests {
             match k {
                 "HOME" => Some("/home/u".into()),
                 "DBUS_SESSION_BUS_ADDRESS" => Some("unix:path=/run/user/1000/bus".into()),
+                "GSETTINGS_BACKEND" => Some("keyfile".into()),
                 "WAYLAND_DISPLAY" | "DISPLAY" | "TUNA_SHELL_CONTROL_SOCKET" | "LD_PRELOAD" => {
                     Some("leak".into())
                 }
@@ -236,6 +242,7 @@ mod tests {
             assert!(!keys.contains(&forbidden.to_string()), "{forbidden} leaked");
         }
         assert!(keys.contains(&"HOME".to_string()));
+        assert!(keys.contains(&"GSETTINGS_BACKEND".to_string()));
         assert!(keys.contains(&"TUNA_EXTENSION_ID".to_string()));
     }
 

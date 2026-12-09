@@ -172,10 +172,13 @@ through a bounded queue.
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,
-`XDG_*` dirs, the session bus address, a fixed `PATH`, and
-`TUNA_EXTENSION_ID`. There is no `WAYLAND_DISPLAY` or `DISPLAY`, so an
-extension has no display connection and draws only through the shell.
-No compositor or shell control socket variable is passed either.
+`XDG_*` dirs, the session bus address, `GSETTINGS_BACKEND`, a fixed
+`PATH`, and `TUNA_EXTENSION_ID`. The settings backend is passed so an
+extension reads the same dconf/keyfile store as the shell (a proof's
+private keyfile, for example), not the user's dconf defaults. There is no
+`WAYLAND_DISPLAY` or `DISPLAY`, so an extension has no display connection
+and draws only through the shell. No compositor or shell control socket
+variable is passed either.
 Resource limits apply: no core dumps, 256 open files, and 2 GiB of
 address space.
 
