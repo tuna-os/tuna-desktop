@@ -34,6 +34,15 @@ pub const MOUSE_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.mouse";
 /// gnome-settings-daemon's touchscreen schema (orientation lock).
 pub const TOUCHSCREEN_SCHEMA: &str = "org.gnome.settings-daemon.peripherals.touchscreen";
 
+/// Tuna's pointer schema (#1647): `shake-to-find`.
+pub const POINTER_SCHEMA: &str = "org.tuna.shell.pointer";
+
+/// Whether `org.tuna.shell.pointer shake-to-find` is on; off without the
+/// schema (GNOME 51 has no shake to find).
+pub fn shake_to_find(settings: Option<&gio::Settings>) -> bool {
+    settings.is_some_and(|s| has(s, "shake-to-find") && s.boolean("shake-to-find"))
+}
+
 /// `schema`'s settings, when the schema is installed.
 pub fn settings(schema: &str) -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;
