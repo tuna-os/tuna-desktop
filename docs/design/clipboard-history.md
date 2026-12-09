@@ -581,7 +581,7 @@ lacks, off by default) pointing at these gates.
    with the grant prompt, `allowed-clients` and `denied-clients`, and
    compositor-sent `Paste`; then Compass's Tuna backend. Not small: it
    needs caller identification, a consent prompt over the control
-   socket, key injection and a D-Bus proof gate. It gets its own issue.
+   socket, key injection and a D-Bus proof gate: [#1651](https://github.com/tuna-os/tuna-desktop/issues/1651); Compass side [tuna-os/compass#480](https://github.com/tuna-os/compass/issues/480).
 5. **Upstream:** if GNOME implements the concept, follow its keys and
    protocol and retire ours (the owner's rule: build it in Tuna first,
    upstream what proved itself).
