@@ -913,3 +913,34 @@ push to `main` still prove what lands. Auto-merge does not apply to stacked
 pull requests; a stack is merged with the asynchronous merge endpoint
 (`PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` with
 `merge_action=merge_queue`) or the Merge button on its top pull request.
+
+## Proof lanes in the merge group (`CI_PROOF_LANES_AT`)
+
+By default a ready pull request runs the proof lanes that its diff selects,
+on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
+
+| Value | Pull request (ready) | Merge group | Push to `main` |
+|---|---|---|---|
+| unset or `pull_request` | `check` + selected proof lanes | `check` + `gtk-shell-smoke` | every lane |
+| `merge_group` | `check` + `gtk-shell-smoke` | `check` + the lanes the group's diff against `main` selects | every lane |
+
+Drafts and lower pull requests in a stack run `check` alone in both modes.
+
+Why: in the week to 2026-12-09, 176 pull request branches started 708 `ci`
+runs (four per branch). A sample of 40 averaged 117 runner-minutes; half
+were cancelled by the next push after about 95 runner-minutes. The queue
+builds each pull request once. Expected effect with the queue's current
+volume (120 merge groups a week): pull request `ci` falls from about 79,000
+to about 14,000 runner-minutes, and merge groups rise from about 2,900 to
+about 24,000 (more if failed groups rebuild the entries behind them), so
+about 40,000 runner-minutes and 2,000 jobs a week fewer.
+
+What it costs: a failing proof lane is found in the queue, not on the pull
+request, and removes the pull request from the queue; the entries behind it
+build again. A queue entry waits for the slowest selected lane (about two
+hours for `journey` with `marlin-vm`), so keep the queue's check timeout
+(5 h) and build concurrency (4). Set the variable back to `pull_request` to
+return to per-push proof lanes; no workflow change is needed.
+
+Turn it on with `gh variable set CI_PROOF_LANES_AT --body merge_group`.
+Off: `gh variable delete CI_PROOF_LANES_AT`.

@@ -75,6 +75,11 @@ jobs:
           STACK_POSITION: ${{ github.event.pull_request.stack.position }}
           STACK_SIZE: ${{ github.event.pull_request.stack.size }}
           STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
+          # Where the proof lanes run (repository variable, docs/ci-runners.md):
+          # unset or `pull_request` keeps them on every pull request push;
+          # `merge_group` runs them once per queued pull request instead.
+          PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -100,6 +105,26 @@ jobs:
               DRAFT=true
             fi
             BASE_SHA=$STACK_BASE_SHA
+          fi
+          # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+          # merge queue's fast battery (check and gtk-shell-smoke), and the
+          # merge group runs the proof lanes that its diff against main
+          # selects, as a pull request would. A pull request is pushed about
+          # four times (Dec 2026: 708 ci runs for 176 branches, half of them
+          # cancelled by the next push after ~95 runner-minutes); the queue
+          # builds each pull request once. The push to main still runs every
+          # lane.
+          if [ "$PROOF_LANES_AT" = merge_group ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
+              echo "CI_PROOF_LANES_AT=merge_group: the merge queue's battery here; proof lanes run in the merge group" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              scripts/ci-select-lanes --event merge_group >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+              git fetch --no-tags --quiet origin "$MERGE_GROUP_BASE_SHA"
+              git diff --name-only "$MERGE_GROUP_BASE_SHA...HEAD" | scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
@@ -468,7 +493,7 @@ jobs:
 
   journey:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
-    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
+    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
     # Runs beside check: runner minutes are free here, and a red check still
     # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
     # behind check: they check out its tested_sha output.)
@@ -2180,7 +2205,7 @@ jobs:
     runs-on: ubuntu-latest
     # Do not publish a package image before the workspace check succeeds.
     needs: [select-lanes, check, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request'
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     timeout-minutes: 40
     permissions:
       contents: read
@@ -2864,7 +2889,7 @@ jobs:
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
     # (select-lanes' vm_matrix).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
