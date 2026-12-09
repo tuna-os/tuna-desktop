@@ -61,11 +61,11 @@ longer.
 
 | # | Candidate | GNOME status | Tuna today | Effort | Home |
 |---|---|---|---|---|---|
-| 1 | Colour-vision filters | **issue**: [shell#6569](https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/6569), [g-c-c#2416](https://gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2416) | wellbeing grayscale in the scene (`compositor/src/wellbeing_effects.rs`) | S | built-in, off |
-| 2 | Quarter (corner) tiling | **MR, stalled**: [mutter!2597](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/2597), no activity since 2024-01 | edge halves (`windows.rs` `TileSide`, `half_of`) | S–M | built-in, off; Ohio on |
-| 3 | Editable Quick Settings | **MR (draft)**: [shell!4522](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4522), 2026-10-29; mockups by Allan Day | fixed GNOME 51 grid, with extension toggles appended | M | built-in, off; Ohio on |
-| 4 | Search overlay, filters, Ctrl+Enter | **MR**: [shell!4307](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4307), missed 51, updated 2026-12-04 | GNOME 51 search; async providers (`providers.rs`) | M | built-in, off; Ohio on |
-| 5 | Shake to find the pointer | **issue**: [shell#4027](https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/4027), whiteboards#229 | Ctrl locate-pointer ripples (`compositor/src/cursor.rs`) | S | built-in, off; Ohio on |
+| 1 | Colour-vision filters (#1643) | **issue**: [shell#6569](https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/6569), [g-c-c#2416](https://gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2416) | wellbeing grayscale in the scene (`compositor/src/wellbeing_effects.rs`) | S | built-in, off |
+| 2 | Quarter (corner) tiling (#1644) | **MR, stalled**: [mutter!2597](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/2597), no activity since 2024-01 | edge halves (`windows.rs` `TileSide`, `half_of`) | S–M | built-in, off; Ohio on |
+| 3 | Editable Quick Settings (#1645) | **MR (draft)**: [shell!4522](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4522), 2026-10-29; mockups by Allan Day | fixed GNOME 51 grid, with extension toggles appended | M | built-in, off; Ohio on |
+| 4 | Search overlay, filters, Ctrl+Enter (#1646) | **MR**: [shell!4307](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4307), missed 51, updated 2026-12-04 | GNOME 51 search; async providers (`providers.rs`) | M | built-in, off; Ohio on |
+| 5 | Shake to find the pointer (#1647) | **issue**: [shell#4027](https://gitlab.gnome.org/GNOME/gnome-shell/-/issues/4027), whiteboards#229 | Ctrl locate-pointer ripples (`compositor/src/cursor.rs`) | S | built-in, off; Ohio on |
 | 6 | Workspaces per monitor | **MR**: [mutter!5194](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/5194) and [shell!4557](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4557), behind an experimental key | `workspaces-only-on-primary` (P-WM-08) | L | built-in, off |
 | 7 | Window switcher redux | **mockup** (2024-09, refreshed 2026-07-29) | GNOME 51 Alt+Tab (P-WM-01) | M | built-in, off |
 | 8 | Recorder with microphone and system audio | **MR**: [shell!4343](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4343); draft [!4365](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4365) | compositor PipeWire screencast | M | built-in, off |
