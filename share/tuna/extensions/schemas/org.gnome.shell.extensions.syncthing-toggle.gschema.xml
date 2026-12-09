@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- From projectbluefin/bluefin-bling extensions/syncthing-toggle
+     (214818be7dcf22a52ef6818bc0595c81d1fb6394), GPL-3.0-or-later.
+     Shipped unchanged so the Tuna port reads the same keys at the same
+     dconf path (docs/extension-ports.md). -->
+<schemalist>
+	<schema id="org.gnome.shell.extensions.syncthing-toggle"
+		path="/org/gnome/shell/extensions/syncthing-toggle/">
+		<key name="start-stop-only" type="b">
+			<default>false</default>
+			<summary>Change sharing without changing login startup</summary>
+			<description>Set to true to start or stop the container without changing its login startup preference.</description>
+		</key>
+		<key name="service-name" type="s">
+			<default>'syncthing.service'</default>
+			<summary>Syncthing service name</summary>
+			<description>The name of the Syncthing systemd service to control.</description>
+		</key>
+		<key name="port" type="i">
+			<range min="1" max="65535" />
+			<default>8384</default>
+			<summary>Sharing web interface and API port</summary>
+			<description>The loopback port used by the container web interface and API.</description>
+		</key>
+		<key name="resume-when-unmetered" type="b">
+			<default>false</default>
+			<summary>Start sharing on the next unmetered connection</summary>
+			<description>Internal state written by the extension, not a preference: true while a request to turn sharing on is held back by a metered connection, so it survives logging out.</description>
+		</key>
+		<key name="icon-name" type="s">
+			<default>''</default>
+			<summary>Custom Syncthing icon name</summary>
+			<description>The custom icon to use instead of the default one.</description>
+		</key>
+	</schema>
+</schemalist>

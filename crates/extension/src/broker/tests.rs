@@ -447,3 +447,28 @@ fn remove_only_reports_existing_keys() {
     );
     assert_eq!(s.handle_frame(&rm("i"), now), Ok(Outcome::Nothing));
 }
+
+#[test]
+fn menu_details_are_bounded_like_labels() {
+    let (mut s, now) = session(&[Capability::AddQuickSettingsToggle]);
+    let with = |detail: &str, icon: &str| Request::SetToggle {
+        key: "t".into(),
+        title: "T".into(),
+        subtitle: String::new(),
+        icon: "a-symbolic".into(),
+        active: false,
+        menu_title: String::new(),
+        items: vec![MenuItem::action("d", "Phone").with_detail(detail, icon)],
+    };
+    assert!(matches!(
+        s.handle_frame(
+            &frame(&with("64%", "battery-level-60-charging-symbolic")),
+            now
+        ),
+        Ok(Outcome::Upsert(_))
+    ));
+    assert!(is_denied(
+        &s.handle_frame(&frame(&with("64%", "/etc/passwd")), now)
+    ));
+    assert!(is_denied(&s.handle_frame(&frame(&with("a\u{7}", "")), now)));
+}
