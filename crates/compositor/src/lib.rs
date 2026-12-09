@@ -1968,7 +1968,7 @@ impl TestCompositor {
     /// `SetClipboardHistory` does (#1556).
     pub fn set_clipboard_history(&mut self, enabled: bool, max_items: u32, max_age_secs: u32) {
         self.state.clipboard_history.set_settings(
-            clipboard_history::Settings::from_wire(enabled, max_items, max_age_secs),
+            clipboard_history::Settings::from_wire(enabled, max_items, max_age_secs, 300),
             std::time::Instant::now(),
         );
     }

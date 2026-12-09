@@ -212,6 +212,11 @@ pub enum Handled {
         current: Option<tuna_shell_control::ClipItem>,
         items: Vec<tuna_shell_control::ClipItem>,
     },
+    /// A sensitive clipboard entry's text, as asked for (0.74, #1556).
+    ClipboardRevealed {
+        id: u64,
+        text: tuna_shell_control::Secret,
+    },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
         kind: tuna_shell_control::PointerTimeoutKind,
@@ -717,6 +722,7 @@ impl ControlClient {
         enabled: bool,
         max_items: u32,
         max_age_secs: u32,
+        sensitive_max_age_secs: u32,
     ) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         self.write_message(&Message::Command {
@@ -725,6 +731,7 @@ impl ControlClient {
                 enabled,
                 max_items,
                 max_age_secs,
+                sensitive_max_age_secs,
             },
         })?;
         Ok(id)
@@ -1489,6 +1496,7 @@ impl ControlClient {
             Message::ClipboardHistory { current, items } => {
                 Ok(Handled::ClipboardHistory { current, items })
             }
+            Message::ClipboardRevealed { id, text } => Ok(Handled::ClipboardRevealed { id, text }),
             Message::DockOverlap {
                 output,
                 any,
@@ -1818,6 +1826,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::DockOverlap { .. } => "DockOverlap",
         Message::DockPressure { .. } => "DockPressure",
         Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

@@ -362,7 +362,7 @@ pub struct Session<'a> {
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
     dock_pressure: Option<u32>,
-    clipboard_settings: Option<(bool, u32, u32)>,
+    clipboard_settings: Option<(bool, u32, u32, u32)>,
     clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
@@ -783,6 +783,18 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send a sensitive clipboard entry's text the shell asked to show.
+    /// Peers older than 0.74 cannot decode it and receive nothing.
+    pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 74 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardRevealed {
+            id,
+            text: tuna_shell_control::Secret(text.to_owned()),
+        })
+    }
+
     /// Send whether a window reaches the GTK shell's top bar. Peers older
     /// than 0.63 cannot decode it and receive nothing.
     pub fn send_window_near_panel(&mut self, near: bool) -> Result<(), ControlError> {
@@ -1114,9 +1126,11 @@ impl<'a> Session<'a> {
                         enabled,
                         max_items,
                         max_age_secs,
+                        sensitive_max_age_secs,
                     },
             } => {
-                self.clipboard_settings = Some((enabled, max_items, max_age_secs));
+                self.clipboard_settings =
+                    Some((enabled, max_items, max_age_secs, sensitive_max_age_secs));
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1690,6 +1704,7 @@ impl<'a> Session<'a> {
             | Message::DockOverlap { .. }
             | Message::DockPressure { .. }
             | Message::ClipboardHistory { .. }
+            | Message::ClipboardRevealed { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1768,6 +1783,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::DockOverlap { .. } => "DockOverlap",
         Message::DockPressure { .. } => "DockPressure",
         Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2033,9 +2049,9 @@ pub struct PollOutcome {
     pub blur_style: Option<(u32, u32)>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
-    /// `org.tuna.shell.clipboard`: enabled, max items, max age (s), when
-    /// the shell sent them.
-    pub clipboard_settings: Option<(bool, u32, u32)>,
+    /// `org.tuna.shell.clipboard`: enabled, max items, max age and
+    /// sensitive max age (s), when the shell sent them.
+    pub clipboard_settings: Option<(bool, u32, u32, u32)>,
     /// What the user did in the clipboard history popover, in order.
     pub clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
@@ -2287,6 +2303,8 @@ pub struct ControlHub {
         Vec<tuna_shell_control::ClipItem>,
     ),
     clipboard_sent: bool,
+    /// Sensitive clipboard texts to show once, not yet sent.
+    clipboard_reveals: Vec<(u64, String)>,
     /// The active remote access grants as last set by the runtime, and
     /// the list every live session holds (#1162 F2).
     remote_access: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -2409,6 +2427,7 @@ impl ControlHub {
             lock_shown_sent: Some(false),
             clipboard: (None, Vec::new()),
             clipboard_sent: true,
+            clipboard_reveals: Vec::new(),
             remote_access: std::rc::Rc::default(),
             remote_access_sent: std::rc::Rc::default(),
             outputs: Vec::new(),
@@ -2594,6 +2613,7 @@ impl ControlHub {
             || self.docks != self.docks_sent
             || self.lock_shown_sent != Some(self.lock_shown)
             || !self.clipboard_sent
+            || !self.clipboard_reveals.is_empty()
             || self.remote_access != self.remote_access_sent
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
@@ -2733,6 +2753,12 @@ impl ControlHub {
     ) {
         self.clipboard = (current, items);
         self.clipboard_sent = false;
+    }
+
+    /// A sensitive clipboard entry's text the shell asked to show; the
+    /// next [`poll`](Self::poll) sends it once to every live session.
+    pub fn push_clipboard_reveal(&mut self, id: u64, text: String) {
+        self.clipboard_reveals.push((id, text));
     }
 
     /// Refresh the active remote access grants (#1162 F2); the next
@@ -3394,6 +3420,13 @@ impl ControlHub {
                 }
             }
             self.clipboard_sent = all_sent;
+        }
+        // Shown once, never retried: a reveal the shell missed is asked
+        // for again.
+        for (id, text) in std::mem::take(&mut self.clipboard_reveals) {
+            for session in &mut self.sessions {
+                let _ = session.send_clipboard_revealed(id, &text);
+            }
         }
         if self.lock_shown_sent != Some(self.lock_shown) {
             let mut all_sent = true;

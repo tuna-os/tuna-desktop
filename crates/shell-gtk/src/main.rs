@@ -313,6 +313,8 @@ struct Drained {
         Option<tuna_shell_control::ClipItem>,
         Vec<tuna_shell_control::ClipItem>,
     )>,
+    /// Sensitive clipboard entries' texts the user asked to see.
+    clipboard_reveals: Vec<(u64, tuna_shell_control::Secret)>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -321,8 +323,8 @@ struct Drained {
 }
 
 /// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
-/// items, max age in seconds (#1556).
-type ClipboardWire = (bool, u32, u32);
+/// items, max age and sensitive max age in seconds (#1556).
+type ClipboardWire = (bool, u32, u32, u32);
 
 /// One compositor message for the on-screen keyboard.
 enum OskUpdate {
@@ -486,6 +488,7 @@ fn drain(
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
             Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
+            Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
             Handled::DockOverlap {
                 output,
                 any,
@@ -4579,6 +4582,7 @@ fn build(app: &adw::Application) {
                     dock_overlaps,
                     dock_pressures,
                     clipboard: clipboard_update,
+                    clipboard_reveals,
                     osk_gestures,
                     remote_access: remote_access_update,
                     outputs_changed,
@@ -4884,6 +4888,9 @@ fn build(app: &adw::Application) {
                 if let Some((current, items)) = clipboard_update {
                     clipboard_ui.update(current, items);
                 }
+                for (id, text) in clipboard_reveals {
+                    clipboard_ui.revealed(id, text.0);
+                }
                 // The clipboard history's settings, sent again on each
                 // connection (#1556).
                 if let Ok(mut shell) = shell_rc.try_borrow_mut() {
@@ -4892,7 +4899,7 @@ fn build(app: &adw::Application) {
                         let key = (control.connection_generation(), wire);
                         if clipboard_sent.get() != Some(key)
                             && control
-                                .set_clipboard_history(wire.0, wire.1, wire.2)
+                                .set_clipboard_history(wire.0, wire.1, wire.2, wire.3)
                                 .is_ok()
                         {
                             clipboard_sent.set(Some(key));

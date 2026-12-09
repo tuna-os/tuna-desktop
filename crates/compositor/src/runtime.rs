@@ -6667,6 +6667,9 @@ impl Runtime {
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
             self.control.set_clipboard_history(current, items);
         }
+        for (id, text) in self.state.clipboard_history.take_reveals() {
+            self.control.push_clipboard_reveal(id, text);
+        }
         self.admit_security_contexts();
         crate::grid_trace::event(&self.state, "flush_begin", format_args!("site=pre_render"));
         let flushed = self.display.flush_clients();
@@ -6871,9 +6874,15 @@ impl Runtime {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
         }
-        if let Some((enabled, max_items, max_age_secs)) = outcome.clipboard_settings {
-            let settings =
-                crate::clipboard_history::Settings::from_wire(enabled, max_items, max_age_secs);
+        if let Some((enabled, max_items, max_age_secs, sensitive_max_age_secs)) =
+            outcome.clipboard_settings
+        {
+            let settings = crate::clipboard_history::Settings::from_wire(
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            );
             eprintln!(
                 "tuna-compositor: clipboard history {} ({} items, max age {:?})",
                 if settings.enabled { "on" } else { "off" },

@@ -1964,10 +1964,11 @@ fn clipboard_history_keeps_copies_and_activates_them() {
     assert_eq!(t.comp.clipboard_history().1.len(), 2, "the history stays");
 }
 
-/// A password manager's hint keeps the copy out of the history, and the
-/// shell is never sent its text; with the history off nothing is kept.
+/// A password manager's hint keeps the copy masked: the history holds it
+/// but the shell is never sent its text; with the history off nothing is
+/// kept.
 #[test]
-fn clipboard_history_skips_sensitive_copies_and_is_off_by_default() {
+fn clipboard_history_masks_sensitive_copies_and_is_off_by_default() {
     use tuna_shell_control::ClipKind;
     let mut t = Retention::new();
     t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
@@ -1984,7 +1985,9 @@ fn clipboard_history_skips_sensitive_copies_and_is_off_by_default() {
     t.wait_copy_saved();
     t.pump(|_, _| true);
     let (current, items) = t.comp.clipboard_history();
-    assert!(items.is_empty());
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, ClipKind::Sensitive);
+    assert!(items[0].preview.is_empty());
     let current = current.unwrap();
     assert_eq!(current.kind, ClipKind::Sensitive);
     assert!(current.preview.is_empty());

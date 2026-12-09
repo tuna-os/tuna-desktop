@@ -9,19 +9,26 @@
 //! only text. It lives in memory only. The shell is sent redacted
 //! [`ClipItem`] previews, never a sensitive selection's bytes.
 //!
+//! A selection whose source offers a password manager's hint type
+//! ([`SENSITIVE_TYPES`]) is kept as the mockup draws it: masked (its
+//! preview is never sent), shown once on request
+//! ([`ClipboardHistory::reveal`]), and dropped after
+//! `sensitive-max-age` (5 minutes) or when the screen locks. The owner
+//! chose this over never keeping it (2026-12-09). It is never exposed to
+//! other clients (the planned D-Bus API, #1651, leaves it out).
+//!
 //! Not recorded: anything while the history is off or the lock screen is
-//! up; a selection whose source offers a password manager's hint type
-//! ([`SENSITIVE_TYPES`]); the compositor's own selections (a retained
-//! copy, a history entry, a RemoteDesktop session's); empty or
-//! whitespace-only text; text over [`MAX_ENTRY_BYTES`] (a truncated copy
-//! must never be pasted back as if it were whole). Copying text already
-//! in the history moves that entry to the top.
+//! up; the compositor's own selections (a retained copy, a history entry,
+//! a RemoteDesktop session's); empty or whitespace-only text; text over
+//! [`MAX_ENTRY_BYTES`] (a truncated copy must never be pasted back as if
+//! it were whole). Copying text already in the history moves that entry
+//! to the top.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use tuna_shell_control::{ClipItem, ClipKind, MAX_CLIP_ITEMS, MAX_CLIP_PREVIEW};
+use tuna_shell_control::{ClipItem, ClipKind, MAX_CLIP_ITEMS, MAX_CLIP_PREVIEW, MAX_CLIP_REVEAL};
 
 /// Offered types that mark a selection as sensitive: KDE's password
 /// manager hint (KeePassXC, KDE apps; Klipper skips such items) and the
@@ -39,6 +46,11 @@ const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
 /// The types a history entry offers when it is the clipboard again.
 pub(crate) const OFFERED_TEXT_TYPES: [&str; 2] = TEXT_TYPES;
+
+/// What a sensitive entry also offers when it is the clipboard again, so
+/// other clipboard managers keep treating it as a secret: KDE's hint,
+/// whose value is `secret`.
+pub(crate) const SENSITIVE_HINT: (&str, &[u8]) = ("x-kde-passwordManagerHint", b"secret");
 
 /// The largest text the history keeps.
 pub(crate) const MAX_ENTRY_BYTES: usize = 1024 * 1024;
@@ -60,6 +72,8 @@ pub(crate) struct Settings {
     pub max_items: usize,
     /// `None`: entries stay until pushed out.
     pub max_age: Option<Duration>,
+    /// How long a sensitive entry stays.
+    pub sensitive_max_age: Duration,
 }
 
 impl Default for Settings {
@@ -68,16 +82,35 @@ impl Default for Settings {
             enabled: false,
             max_items: 25,
             max_age: Some(Duration::from_secs(3 * 3600)),
+            sensitive_max_age: Duration::from_secs(5 * 60),
         }
     }
 }
 
 impl Settings {
-    pub(crate) fn from_wire(enabled: bool, max_items: u32, max_age_secs: u32) -> Self {
+    pub(crate) fn from_wire(
+        enabled: bool,
+        max_items: u32,
+        max_age_secs: u32,
+        sensitive_max_age_secs: u32,
+    ) -> Self {
+        let max_age = (max_age_secs > 0).then(|| Duration::from_secs(u64::from(max_age_secs)));
+        // Never longer than ordinary entries stay.
+        let sensitive = Duration::from_secs(u64::from(sensitive_max_age_secs.max(1)));
         Self {
             enabled,
             max_items: (max_items as usize).clamp(1, MAX_CLIP_ITEMS),
-            max_age: (max_age_secs > 0).then(|| Duration::from_secs(u64::from(max_age_secs))),
+            max_age,
+            sensitive_max_age: max_age.map_or(sensitive, |max| sensitive.min(max)),
+        }
+    }
+
+    /// How long an entry stays.
+    fn age_limit(&self, sensitive: bool) -> Option<Duration> {
+        if sensitive {
+            Some(self.sensitive_max_age)
+        } else {
+            self.max_age
         }
     }
 }
@@ -87,14 +120,23 @@ struct Entry {
     data: Arc<[u8]>,
     copied_at: SystemTime,
     recorded: Instant,
+    sensitive: bool,
 }
 
 impl Entry {
     fn item(&self) -> ClipItem {
         ClipItem {
             id: self.id,
-            kind: ClipKind::Text,
-            preview: preview(&self.data),
+            kind: if self.sensitive {
+                ClipKind::Sensitive
+            } else {
+                ClipKind::Text
+            },
+            preview: if self.sensitive {
+                String::new()
+            } else {
+                preview(&self.data)
+            },
             copied_at: unix_secs(self.copied_at),
         }
     }
@@ -137,6 +179,8 @@ pub(crate) struct ClipboardHistory {
     locked: bool,
     /// Whether the shell has to be told.
     dirty: bool,
+    /// Sensitive texts the shell asked to show, not yet sent.
+    reveals: Vec<(u64, String)>,
 }
 
 impl Default for ClipboardHistory {
@@ -149,6 +193,7 @@ impl Default for ClipboardHistory {
             pending: None,
             locked: false,
             dirty: true,
+            reveals: Vec::new(),
         }
     }
 }
@@ -173,8 +218,20 @@ impl ClipboardHistory {
     }
 
     /// The lock screen came up or went away. Nothing is recorded while
-    /// it is up.
+    /// it is up, and locking drops every sensitive entry.
     pub(crate) fn set_locked(&mut self, locked: bool) {
+        if locked && !self.locked {
+            self.reveals.clear();
+            let mut index = 0;
+            while index < self.entries.len() {
+                if self.entries[index].sensitive {
+                    let entry = self.entries.remove(index).expect("index in range");
+                    self.forget_entry(entry);
+                } else {
+                    index += 1;
+                }
+            }
+        }
         self.locked = locked;
     }
 
@@ -236,7 +293,7 @@ impl ClipboardHistory {
             return;
         };
         self.dirty = true;
-        if pending.sensitive || !TEXT_TYPES.contains(&mime_type) {
+        if !TEXT_TYPES.contains(&mime_type) {
             return;
         }
         let blank = data.iter().all(u8::is_ascii_whitespace);
@@ -245,22 +302,33 @@ impl ClipboardHistory {
         }
         let keep = self.settings.enabled && !pending.locked && data.len() <= MAX_ENTRY_BYTES;
         if !keep {
-            self.current = Current::Text {
-                preview: preview(data),
-                copied_at: pending.copied_at,
-            };
+            // A sensitive copy stays shown as `Offered` (masked).
+            if !pending.sensitive {
+                self.current = Current::Text {
+                    preview: preview(data),
+                    copied_at: pending.copied_at,
+                };
+            }
             return;
         }
-        let id = self.insert(data.clone(), pending.copied_at, now);
+        let id = self.insert(data.clone(), pending.copied_at, now, pending.sensitive);
         self.current = Current::Entry(id);
     }
 
     /// Put `data` at the top: an entry with the same bytes moves there.
-    fn insert(&mut self, data: Arc<[u8]>, copied_at: SystemTime, now: Instant) -> u64 {
+    fn insert(
+        &mut self,
+        data: Arc<[u8]>,
+        copied_at: SystemTime,
+        now: Instant,
+        sensitive: bool,
+    ) -> u64 {
         if let Some(index) = self.entries.iter().position(|e| e.data == data) {
             let mut entry = self.entries.remove(index).expect("index from position");
             entry.copied_at = copied_at;
             entry.recorded = now;
+            // Once marked sensitive, the same text stays masked.
+            entry.sensitive |= sensitive;
             let id = entry.id;
             self.entries.push_front(entry);
             return id;
@@ -272,6 +340,7 @@ impl ClipboardHistory {
             data,
             copied_at,
             recorded: now,
+            sensitive,
         });
         self.trim();
         id
@@ -291,44 +360,84 @@ impl ClipboardHistory {
     fn forget_entry(&mut self, entry: Entry) {
         if self.current == Current::Entry(entry.id) {
             // Still the clipboard (the compositor serves it): show it,
-            // outside the history.
-            self.current = Current::Text {
-                preview: preview(&entry.data),
-                copied_at: entry.copied_at,
+            // outside the history, masked when sensitive.
+            self.current = if entry.sensitive {
+                Current::Offered {
+                    kind: ClipKind::Sensitive,
+                    copied_at: entry.copied_at,
+                }
+            } else {
+                Current::Text {
+                    preview: preview(&entry.data),
+                    copied_at: entry.copied_at,
+                }
             };
         }
+        self.reveals.retain(|(id, _)| *id != entry.id);
         self.dirty = true;
     }
 
-    /// Drop entries older than `max-age`.
+    /// Drop entries past `max-age` (`sensitive-max-age` for sensitive
+    /// ones).
     pub(crate) fn expire(&mut self, now: Instant) {
-        let Some(max_age) = self.settings.max_age else {
-            return;
-        };
-        while self
-            .entries
-            .back()
-            .is_some_and(|e| now.saturating_duration_since(e.recorded) >= max_age)
-        {
-            if let Some(entry) = self.entries.pop_back() {
+        let mut index = 0;
+        while index < self.entries.len() {
+            let entry = &self.entries[index];
+            let due = self
+                .settings
+                .age_limit(entry.sensitive)
+                .is_some_and(|limit| now.saturating_duration_since(entry.recorded) >= limit);
+            if due {
+                let entry = self.entries.remove(index).expect("index in range");
                 self.forget_entry(entry);
+            } else {
+                index += 1;
             }
         }
-        // Entries move to the front when copied again, so the back is
-        // always the oldest; nothing else can be due.
     }
 
-    /// When the oldest entry expires.
+    /// When the next entry expires.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        let max_age = self.settings.max_age?;
-        self.entries.back().map(|e| e.recorded + max_age)
+        self.entries
+            .iter()
+            .filter_map(|e| Some(e.recorded + self.settings.age_limit(e.sensitive)?))
+            .min()
+    }
+
+    /// Whether entry `id` is sensitive.
+    pub(crate) fn is_sensitive_entry(&self, id: u64) -> bool {
+        self.entries.iter().any(|e| e.id == id && e.sensitive)
+    }
+
+    /// Queue sensitive entry `id`'s text for the shell, once: at most
+    /// `MAX_CLIP_REVEAL` bytes, cut at a character boundary. Nothing for
+    /// an ordinary entry (its preview is already shown) or while locked.
+    pub(crate) fn reveal(&mut self, id: u64) {
+        if self.locked {
+            return;
+        }
+        let Some(entry) = self.entries.iter().find(|e| e.id == id && e.sensitive) else {
+            return;
+        };
+        let head = &entry.data[..entry.data.len().min(MAX_CLIP_REVEAL)];
+        let mut text = String::from_utf8_lossy(head).into_owned();
+        while text.len() > MAX_CLIP_REVEAL {
+            text.pop();
+        }
+        self.reveals.push((id, text));
+    }
+
+    /// Revealed texts to send the shell.
+    pub(crate) fn take_reveals(&mut self) -> Vec<(u64, String)> {
+        std::mem::take(&mut self.reveals)
     }
 
     /// The entry `id`'s bytes, to make it the clipboard again; it moves
     /// to the top.
     pub(crate) fn activate(&mut self, id: u64, now: Instant) -> Option<Arc<[u8]>> {
-        let data = self.entries.iter().find(|e| e.id == id)?.data.clone();
-        self.insert(data.clone(), SystemTime::now(), now);
+        let entry = self.entries.iter().find(|e| e.id == id)?;
+        let (data, sensitive) = (entry.data.clone(), entry.sensitive);
+        self.insert(data.clone(), SystemTime::now(), now, sensitive);
         self.pending = None;
         self.current = Current::Entry(id);
         self.dirty = true;
@@ -446,8 +555,11 @@ impl crate::State {
                 // The entry replaces whatever owned the clipboard; any
                 // copy of the old owner is dropped with it.
                 self.clipboard_manager.forget();
-                let mime_types: Vec<String> =
+                let mut mime_types: Vec<String> =
                     OFFERED_TEXT_TYPES.iter().map(|t| (*t).to_owned()).collect();
+                if self.clipboard_history.is_sensitive_entry(id) {
+                    mime_types.push(SENSITIVE_HINT.0.to_owned());
+                }
                 set_data_device_selection(
                     &self.dh,
                     &self.seat,
@@ -465,6 +577,7 @@ impl crate::State {
                 self.remote_clipboard.client_selection(None);
                 self.clipboard_history.cleared();
             }
+            A::Reveal { id } => self.clipboard_history.reveal(id),
         }
     }
 
@@ -475,6 +588,11 @@ impl crate::State {
         mime_type: &str,
         fd: std::os::fd::OwnedFd,
     ) -> bool {
+        if mime_type == SENSITIVE_HINT.0 && self.clipboard_history.is_sensitive_entry(id) {
+            return self
+                .clipboard_manager
+                .serve_bytes(Arc::from(SENSITIVE_HINT.1), fd);
+        }
         if !OFFERED_TEXT_TYPES.contains(&mime_type) {
             return false;
         }
@@ -491,7 +609,7 @@ mod tests {
 
     fn on() -> ClipboardHistory {
         let mut history = ClipboardHistory::default();
-        history.set_settings(Settings::from_wire(true, 25, 3600), Instant::now());
+        history.set_settings(Settings::from_wire(true, 25, 3600, 300), Instant::now());
         history
     }
 
@@ -559,22 +677,81 @@ mod tests {
         assert_eq!(history.current_item().unwrap().kind, ClipKind::Image);
     }
 
+    const SECRET: &[&str] = &["text/plain", "x-kde-passwordManagerHint"];
+
     #[test]
-    fn sensitive_hints_are_never_recorded_or_previewed() {
+    fn sensitive_copies_are_kept_masked_and_never_previewed() {
         for hint in SENSITIVE_TYPES {
             let mut history = on();
-            copy(
-                &mut history,
-                1,
-                &["text/plain;charset=utf-8", hint],
-                "hunter2",
-                Instant::now(),
-            );
-            assert!(history.items().is_empty(), "{hint}");
+            let offered = ["text/plain;charset=utf-8", hint];
+            copy(&mut history, 1, &offered, "hunter2", Instant::now());
+            let items = history.items();
+            assert_eq!(items.len(), 1, "{hint}");
+            assert_eq!(items[0].kind, ClipKind::Sensitive, "{hint}");
+            assert!(items[0].preview.is_empty(), "{hint}");
             let current = history.current_item().unwrap();
             assert_eq!(current.kind, ClipKind::Sensitive, "{hint}");
+            assert_eq!(current.id, items[0].id, "{hint}");
             assert!(current.preview.is_empty(), "{hint}");
+            assert!(!format!("{:?}", history.take_update()).contains("hunter2"));
         }
+    }
+
+    #[test]
+    fn a_sensitive_entry_is_revealed_once_and_only_on_request() {
+        let mut history = on();
+        copy(&mut history, 1, TEXT, "plain", Instant::now());
+        copy(&mut history, 2, SECRET, "hunter2", Instant::now());
+        let (secret, plain) = (history.items()[0].id, history.items()[1].id);
+        assert!(history.take_reveals().is_empty());
+        history.reveal(plain);
+        history.reveal(999);
+        assert!(
+            history.take_reveals().is_empty(),
+            "only sensitive entries reveal"
+        );
+        history.reveal(secret);
+        assert_eq!(history.take_reveals(), [(secret, "hunter2".to_owned())]);
+        assert!(history.take_reveals().is_empty());
+    }
+
+    #[test]
+    fn sensitive_entries_expire_sooner_and_go_on_lock() {
+        let mut history = ClipboardHistory::default();
+        let start = Instant::now();
+        history.set_settings(Settings::from_wire(true, 25, 3600, 300), start);
+        copy(&mut history, 1, TEXT, "plain", start);
+        copy(&mut history, 2, SECRET, "hunter2", start);
+        assert_eq!(
+            history.next_deadline(),
+            Some(start + Duration::from_secs(300))
+        );
+        history.expire(start + Duration::from_secs(300));
+        assert_eq!(previews(&history), ["plain"]);
+        // Still the clipboard, so still shown, masked.
+        let current = history.current_item().unwrap();
+        assert_eq!((current.id, current.kind), (0, ClipKind::Sensitive));
+        assert_eq!(
+            history.next_deadline(),
+            Some(start + Duration::from_secs(3600))
+        );
+
+        copy(&mut history, 3, SECRET, "hunter3", start);
+        let secret = history.items()[0].id;
+        assert_eq!(history.items().len(), 2);
+        history.set_locked(true);
+        assert_eq!(previews(&history), ["plain"]);
+        history.reveal(secret);
+        assert!(history.take_reveals().is_empty());
+        history.set_locked(false);
+    }
+
+    #[test]
+    fn sensitive_max_age_never_outlasts_max_age() {
+        let settings = Settings::from_wire(true, 25, 60, 300);
+        assert_eq!(settings.sensitive_max_age, Duration::from_secs(60));
+        let settings = Settings::from_wire(true, 25, 0, 0);
+        assert_eq!(settings.sensitive_max_age, Duration::from_secs(1));
     }
 
     #[test]
@@ -604,7 +781,7 @@ mod tests {
     fn max_items_and_max_age_drop_the_oldest() {
         let mut history = ClipboardHistory::default();
         let start = Instant::now();
-        history.set_settings(Settings::from_wire(true, 2, 60), start);
+        history.set_settings(Settings::from_wire(true, 2, 60, 30), start);
         copy(&mut history, 1, TEXT, "alpha", start);
         copy(
             &mut history,
@@ -638,7 +815,7 @@ mod tests {
     fn turning_it_off_drops_everything() {
         let mut history = on();
         copy(&mut history, 1, TEXT, "alpha", Instant::now());
-        history.set_settings(Settings::from_wire(false, 25, 3600), Instant::now());
+        history.set_settings(Settings::from_wire(false, 25, 3600, 300), Instant::now());
         assert!(history.items().is_empty());
     }
 

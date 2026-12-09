@@ -726,6 +726,12 @@ pub fn bindings(
     gsd_media_keys: bool,
     clipboard: &[String],
 ) -> Vec<Binding> {
+    // Tuna's clipboard history shortcut wins over the same chord in
+    // GNOME's own bindings, so an image can give it Super+V (Ohio does)
+    // even where GNOME's schema is not installed and its default
+    // toggle-message-tray ['<Super>v', '<Super>m'] applies; the other
+    // accelerators of that key keep working.
+    let taken: Vec<String> = clipboard.iter().map(|a| a.to_ascii_lowercase()).collect();
     let clipboard = clipboard.iter().map(|accelerator| Binding {
         action: Action::ToggleClipboardHistory,
         accelerator: accelerator.clone(),
@@ -759,6 +765,7 @@ pub fn bindings(
                     flags: spec.action.grab_flags(),
                 })
         })
+        .filter(|binding| !taken.contains(&binding.accelerator.to_ascii_lowercase()))
         .chain(clipboard)
         .collect()
 }
@@ -1319,6 +1326,21 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].accelerator, "<Super><Shift>v");
         assert_eq!(found[0].modes, MODE_NORMAL | MODE_OVERVIEW);
+        // Ohio's Super+V takes the chord from the notification list,
+        // which keeps Super+M.
+        let ohio = bindings(None, None, None, None, false, &["<Super>v".to_owned()]);
+        let tray: Vec<_> = ohio
+            .iter()
+            .filter(|b| b.action == Action::ToggleMessageTray)
+            .map(|b| b.accelerator.as_str())
+            .collect();
+        assert_eq!(tray, ["<Super>m"]);
+        let super_v: Vec<_> = ohio
+            .iter()
+            .filter(|b| b.accelerator == "<Super>v")
+            .map(|b| b.action)
+            .collect();
+        assert_eq!(super_v, [Action::ToggleClipboardHistory]);
         // GNOME 51 binds no Super+Shift+V of its own.
         assert!(!none
             .iter()

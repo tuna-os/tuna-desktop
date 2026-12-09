@@ -14,8 +14,13 @@
 #                          typing filters to one row; Enter makes it the
 #                          clipboard, which a GTK client then pastes.
 #   G-CLIPBOARD-SENSITIVE  a copy offering the concealed-content hint is
-#                          never shown: the current row reads as a hidden
-#                          password and no accessible name holds its text.
+#                          kept masked, as GNOME's mockup draws it: the
+#                          current row and its history row read as a
+#                          hidden password and no accessible name holds
+#                          its text until "Show password" is pressed;
+#                          closing the history hides it again, and
+#                          neither the nested log nor a closed popover
+#                          ever holds it.
 
 CLIP_REQUESTS="$ARTIFACTS/clipboard-requests.json"
 CLIP_GENERATION=0
@@ -145,16 +150,33 @@ clipboard_history_proof() {
     jq -e --arg s "$CLIP_SECRET" 'any(.[]; (.name | type == "string") and (.name | contains($s))) | not' \
         "$ARTIFACTS/a11y-clipboard-sensitive.json" >/dev/null ||
         fail G-CLIPBOARD-SENSITIVE "the concealed text shows in the shell"
-    jq -e 'any(.[]; .showing and (.name | type == "string") and (.name | test("^Password, copied .*, hidden$")))' \
-        "$ARTIFACTS/a11y-clipboard-sensitive.json" >/dev/null ||
-        fail G-CLIPBOARD-SENSITIVE "the current clipboard is not shown as a hidden password"
+    [ "$(jq '[.[] | select(.showing and (.name | type == "string") and (.name | test("^Password, copied .*, hidden$")))] | length' \
+        "$ARTIFACTS/a11y-clipboard-sensitive.json")" -ge 2 ] ||
+        fail G-CLIPBOARD-SENSITIVE "the current clipboard and its history row are not shown as a hidden password"
+    # The eye button asks for the text once.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-clipboard-reveal-press.json" 20 \
+        --press "Show password" >/dev/null 2>&1 ||
+        fail G-CLIPBOARD-SENSITIVE "no \"Show password\" button to press"
+    sleep 1.5
+    clip_dump revealed G-CLIPBOARD-SENSITIVE
+    jq -e --arg s ", $CLIP_SECRET" 'any(.[]; .showing and (.name | type == "string") and (.name | test("^Password, copied ")) and (.name | endswith($s)))' \
+        "$ARTIFACTS/a11y-clipboard-revealed.json" >/dev/null ||
+        fail G-CLIPBOARD-SENSITIVE "\"Show password\" did not show the text"
+    xdotool key Escape
+    sleep 1
+    xdotool key super+shift+v
+    sleep 1.5
+    clip_dump hidden-again G-CLIPBOARD-SENSITIVE
+    jq -e --arg s "$CLIP_SECRET" 'any(.[]; (.name | type == "string") and (.name | contains($s))) | not' \
+        "$ARTIFACTS/a11y-clipboard-hidden-again.json" >/dev/null ||
+        fail G-CLIPBOARD-SENSITIVE "the text stayed shown after the history closed"
     grep -qF "$CLIP_SECRET" "$LOG" &&
-        fail G-CLIPBOARD-SENSITIVE "the compositor log holds the concealed text"
+        fail G-CLIPBOARD-SENSITIVE "the nested log holds the concealed text"
     xdotool key Escape
     sleep 1
     [ "$(clip_paste)" = "$CLIP_SECRET" ] ||
         fail G-CLIPBOARD-SENSITIVE "the concealed copy no longer pastes"
-    pass G-CLIPBOARD-SENSITIVE "a copy offering the concealed-content hint pastes as before, is kept out of the history and shows only as a hidden password"
+    pass G-CLIPBOARD-SENSITIVE "a copy offering the concealed-content hint pastes as before and is kept masked: shown only after \"Show password\", hidden again once the history closes, never in the log"
 
     gsettings reset org.tuna.shell.clipboard enabled
     kill "$CLIP_PID" 2>/dev/null || true

@@ -386,9 +386,10 @@
         Keep recently copied text in memory and show the clipboard
         indicator and its history in the top bar. Off by default: GNOME
         Shell 51 has no clipboard history. Turning it off forgets the
-        history at once. The history is never written to disk, nothing
-        is recorded while the screen is locked, and text a password
-        manager marks as sensitive is never kept.
+        history at once. The history is never written to disk and
+        nothing is recorded while the screen is locked. Text a password
+        manager marks as sensitive is kept masked, shown only on request,
+        for sensitive-max-age minutes, and dropped when the screen locks.
       </description>
     </key>
     <key name="max-items" type="u">
@@ -409,12 +410,24 @@
         hours.
       </description>
     </key>
+    <key name="sensitive-max-age" type="u">
+      <range min="1" max="60"/>
+      <default>5</default>
+      <summary>Lifetime of sensitive copies</summary>
+      <description>
+        Minutes a copy a password manager marks as sensitive stays in the
+        history, as GNOME's mockup proposes (about 5 minutes). Never
+        longer than max-age.
+      </description>
+    </key>
     <key name="toggle-clipboard-history" type="as">
       <default>['&lt;Super&gt;&lt;Shift&gt;v']</default>
       <summary>Show the clipboard history</summary>
       <description>
         Open the clipboard history. Grabbed only while the history is
-        on. GNOME 51 binds Super+V to the notification list.
+        on. GNOME 51 binds Super+V to the notification list; a shortcut
+        set here wins over the same shortcut in GNOME's or the window
+        manager's bindings, so an image may set Super+V (Ohio does).
       </description>
     </key>
   </schema>

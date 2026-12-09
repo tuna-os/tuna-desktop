@@ -270,9 +270,12 @@ G-CLIPBOARD-HISTORY: with `org.tuna.shell.clipboard enabled` on, three
 copies show the indicator, Super+Shift+V lists them newest first, typing
 narrows the list and Enter makes the pick the clipboard the client then
 pastes. G-CLIPBOARD-SENSITIVE: a copy offering
-`application/x-nspasteboard-concealed-type` still pastes but shows only as a
-hidden password, and neither the shell's accessible tree nor the nested log
-holds its text. `clipboard-history.png` in DIR shows the open history.
+`application/x-nspasteboard-concealed-type` still pastes and is kept masked
+(current row and history row read "Password, copied …, hidden"); pressing
+"Show password" shows its text, closing the history hides it again, and the
+nested log never holds it. With `org.tuna.shell.clipboard
+toggle-clipboard-history` set to Super+V, the clipboard history takes that
+chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
 
 `scripts/tuna-gtk-shell-proof --gtk-notifications-only --artifacts DIR` runs
 the org.gtk.Notifications gates (#1531, GNOME 51's GtkNotificationDaemon).

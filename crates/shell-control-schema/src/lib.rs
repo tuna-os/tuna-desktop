@@ -312,8 +312,8 @@ impl ProtocolVersion {
     /// `DockPressure` (Dash to Dock's pressure reveal). Positional
     /// postcard peers must ship together.
     /// `0.74` appends `SetClipboardHistory` and `ClipboardHistory`
-    /// commands and the compositor-to-shell `ClipboardHistory` message
-    /// (clipboard history, #1556). Positional postcard peers must ship
+    /// commands and the compositor-to-shell `ClipboardHistory` and
+    /// `ClipboardRevealed` messages (clipboard history, #1556). Positional postcard peers must ship
     /// together.
     pub const CURRENT: Self = Self {
         major: 0,
@@ -667,12 +667,14 @@ pub enum CommandKind {
     /// Since 0.74: `org.tuna.shell.clipboard`: keep a history of the
     /// clipboard's text in the compositor's memory, at most `max_items`
     /// entries (clamped to [`MAX_CLIP_ITEMS`]), each dropped
-    /// `max_age_secs` after it was copied (0: kept until pushed out).
+    /// `max_age_secs` after it was copied (0: kept until pushed out), a
+    /// sensitive one after `sensitive_max_age_secs` (at least 1 s).
     /// Turning it off drops every entry at once.
     SetClipboardHistory {
         enabled: bool,
         max_items: u32,
         max_age_secs: u32,
+        sensitive_max_age_secs: u32,
     },
     /// Since 0.74: act on the clipboard history.
     ClipboardHistory { action: ClipboardHistoryAction },
@@ -689,6 +691,9 @@ pub enum ClipboardHistoryAction {
     Clear,
     /// Empty the clipboard itself.
     ClearCurrent,
+    /// Show a sensitive entry's text once: the compositor answers with
+    /// [`Message::ClipboardRevealed`].
+    Reveal { id: u64 },
 }
 
 /// Since 0.74: what a clipboard item holds, as far as the shell may know.
@@ -699,7 +704,8 @@ pub enum ClipKind {
     /// An image; no preview is sent.
     Image,
     /// Content its app marked sensitive (a password manager's hint): no
-    /// preview is ever sent, and it is never kept in the history.
+    /// preview is ever sent; the history keeps it masked for a few
+    /// minutes, and only [`ClipboardHistoryAction::Reveal`] shows it.
     Sensitive,
     /// Content of a type the history does not keep.
     Other,
@@ -736,6 +742,8 @@ impl std::fmt::Debug for ClipItem {
 pub const MAX_CLIP_ITEMS: usize = 100;
 /// The longest [`ClipItem::preview`], in bytes.
 pub const MAX_CLIP_PREVIEW: usize = 1024;
+/// The longest [`Message::ClipboardRevealed`] text, in bytes.
+pub const MAX_CLIP_REVEAL: usize = 4096;
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
 pub const MAX_BLUR_APPS: usize = 64;
@@ -1639,6 +1647,10 @@ pub enum Message {
         current: Option<ClipItem>,
         items: Vec<ClipItem>,
     },
+    /// Since 0.74: a sensitive entry's text, answering
+    /// [`ClipboardHistoryAction::Reveal`]; at most [`MAX_CLIP_REVEAL`]
+    /// bytes, cut at a character boundary. Its `Debug` never shows it.
+    ClipboardRevealed { id: u64, text: Secret },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2926,6 +2938,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 .chain(items)
                 .any(|item| item.preview.len() > MAX_CLIP_PREVIEW)
             {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::ClipboardRevealed { text, .. } => {
+            if text.0.len() > MAX_CLIP_REVEAL {
                 return Err(DecodeError::Malformed(
                     postcard::Error::DeserializeBadEncoding,
                 ));
@@ -5400,6 +5419,7 @@ mod input_panel_wire_tests {
             enabled: true,
             max_items: 25,
             max_age_secs: 3 * 3600,
+            sensitive_max_age_secs: 300,
         };
         let mut buffer = [0u8; 64];
         assert_eq!(postcard::to_slice(&set, &mut buffer).unwrap()[0], dock + 1);
@@ -5425,6 +5445,23 @@ mod input_panel_wire_tests {
         );
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains("preview_len: 7"), "{shown}");
+        let revealed = Message::ClipboardRevealed {
+            id: 1,
+            text: Secret("hunter2".into()),
+        };
+        assert!(!format!("{revealed:?}").contains("hunter2"));
+        let history = encode_frame(&Message::ClipboardHistory {
+            current: None,
+            items: Vec::new(),
+        })[4];
+        let frame = encode_frame(&revealed);
+        assert_eq!(frame[4], history + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), revealed);
+        let too_long = Message::ClipboardRevealed {
+            id: 1,
+            text: Secret("x".repeat(MAX_CLIP_REVEAL + 1)),
+        };
+        assert!(decode_frame(&encode_frame(&too_long)).is_err());
     }
 
     #[test]

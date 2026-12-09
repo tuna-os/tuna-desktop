@@ -9,10 +9,12 @@
 //! `org.tuna.shell.clipboard enabled` is set (Ohio sets it). The history
 //! itself lives in the compositor; the shell is only sent redacted
 //! previews ([`ClipItem`]) and sends back what the user picked. A
-//! sensitive item never has a preview: it shows as a hidden password.
+//! sensitive item never has a preview: it shows as a hidden password
+//! with the mockup's reveal (eye) button, which asks the compositor for
+//! its text once; the text is forgotten when the popover closes.
 //!
 //! Not in this slice: the Edit sub-view, the indicator's flash on copy,
-//! masked sensitive history rows with reveal, picture thumbnails.
+//! picture thumbnails.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -36,14 +38,15 @@ pub fn settings() -> Option<gio::Settings> {
 
 /// The history settings as the compositor takes them: enabled, max
 /// items, max age in seconds. GNOME 51's (none: off) without the schema.
-pub fn wire_settings(settings: Option<&gio::Settings>) -> (bool, u32, u32) {
+pub fn wire_settings(settings: Option<&gio::Settings>) -> (bool, u32, u32, u32) {
     match settings {
         Some(s) => (
             s.boolean("enabled"),
             s.uint("max-items"),
             s.uint("max-age").saturating_mul(60),
+            s.uint("sensitive-max-age").saturating_mul(60),
         ),
-        None => (false, 25, 3 * 3600),
+        None => (false, 25, 3 * 3600, 5 * 60),
     }
 }
 
@@ -153,12 +156,14 @@ pub fn copied(copied_at: i64, clock: ClockFormat) -> String {
     format!("Copied {time}")
 }
 
-/// The row's accessible label: kind, time and text, never a password.
-pub fn accessible_label(item: &ClipItem, clock: ClockFormat) -> String {
+/// The row's accessible label: kind, time and text; a password only
+/// once the user revealed it (`revealed`).
+pub fn accessible_label(item: &ClipItem, clock: ClockFormat, revealed: Option<&str>) -> String {
     let shown = Shown::of(item);
     let time = copied(item.copied_at, clock).to_lowercase();
-    let text = match shown {
-        Shown::Password => "hidden".to_owned(),
+    let text = match (shown, revealed) {
+        (Shown::Password, Some(text)) => text.replace('\n', " "),
+        (Shown::Password, None) => "hidden".to_owned(),
         _ => title(item).replace('\n', " "),
     };
     format!("{}, {time}, {text}", shown.name())
@@ -187,6 +192,8 @@ pub struct Clipboard {
     clear_all: gtk::Button,
     empty: gtk::Label,
     state: RefCell<(Option<ClipItem>, Vec<ClipItem>)>,
+    /// Passwords the user revealed, by entry id, until the popover closes.
+    revealed: RefCell<std::collections::HashMap<u64, String>>,
     enabled: Cell<bool>,
     clock: Cell<ClockFormat>,
     send: Rc<dyn Fn(ClipboardHistoryAction)>,
@@ -252,6 +259,7 @@ impl Clipboard {
             clear_all,
             empty,
             state: RefCell::default(),
+            revealed: RefCell::default(),
             enabled: Cell::new(false),
             clock: Cell::new(ClockFormat::TwentyFourHour),
             send,
@@ -340,6 +348,11 @@ impl Clipboard {
         self.popover.connect_closed(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.search.set_text("");
+                // A revealed password is hidden again on every close.
+                if !this.revealed.borrow().is_empty() {
+                    this.revealed.borrow_mut().clear();
+                    this.fill();
+                }
                 // Opened by the shortcut over an empty clipboard: the
                 // indicator hides again.
                 let shown = this.enabled.get() && this.state.borrow().0.is_some();
@@ -358,14 +371,19 @@ impl Clipboard {
     }
 
     /// GNOME's `clock-format` changed.
-    pub fn set_clock(&self, clock: ClockFormat) {
+    pub fn set_clock(self: &Rc<Self>, clock: ClockFormat) {
         if self.clock.replace(clock) != clock {
             self.fill();
         }
     }
 
     /// The compositor's `ClipboardHistory`.
-    pub fn update(&self, current: Option<ClipItem>, items: Vec<ClipItem>) {
+    pub fn update(self: &Rc<Self>, current: Option<ClipItem>, items: Vec<ClipItem>) {
+        // An entry that left (expired, removed, the screen locked) takes
+        // its revealed text with it.
+        self.revealed
+            .borrow_mut()
+            .retain(|id, _| items.iter().any(|item| item.id == *id));
         *self.state.borrow_mut() = (current, items);
         self.fill();
         self.sync_visible();
@@ -398,18 +416,61 @@ impl Clipboard {
         self.button.set_visible(shown || self.button.is_active());
     }
 
+    /// The compositor's `ClipboardRevealed`: show the password while the
+    /// popover stays open.
+    pub fn revealed(self: &Rc<Self>, id: u64, text: String) {
+        if !self.button.is_active() {
+            return;
+        }
+        let known = self.state.borrow().1.iter().any(|item| item.id == id);
+        if known {
+            self.revealed.borrow_mut().insert(id, text);
+            self.fill();
+        }
+    }
+
+    /// The eye button: reveal (ask the compositor) or hide again.
+    fn eye(self: &Rc<Self>, item: &ClipItem) -> Option<gtk::ToggleButton> {
+        if item.kind != ClipKind::Sensitive || item.id == 0 {
+            return None;
+        }
+        let shown = self.revealed.borrow().contains_key(&item.id);
+        let eye = gtk::ToggleButton::new();
+        eye.set_icon_name(if shown {
+            "view-conceal-symbolic"
+        } else {
+            "view-reveal-symbolic"
+        });
+        eye.add_css_class("flat");
+        eye.set_active(shown);
+        eye.update_property(&[gtk::accessible::Property::Label("Show password")]);
+        eye.set_tooltip_text(Some("Show password"));
+        let (weak, id) = (Rc::downgrade(self), item.id);
+        eye.connect_toggled(move |eye| {
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            if eye.is_active() {
+                (this.send)(ClipboardHistoryAction::Reveal { id });
+            } else if this.revealed.borrow_mut().remove(&id).is_some() {
+                this.fill();
+            }
+        });
+        Some(eye)
+    }
+
     fn activate(&self, id: u64) {
         (self.send)(ClipboardHistoryAction::Activate { id });
         crate::accessibility::announce(&self.button, "Copied to clipboard");
         self.button.popdown();
     }
 
-    fn fill(&self) {
+    fn fill(self: &Rc<Self>) {
         self.fill_current();
         self.fill_history();
     }
 
-    fn fill_current(&self) {
+    fn fill_current(self: &Rc<Self>) {
         while let Some(child) = self.current.first_child() {
             self.current.remove(&child);
         }
@@ -427,18 +488,26 @@ impl Clipboard {
         clear.set_tooltip_text(Some("Clear clipboard"));
         let send = self.send.clone();
         clear.connect_clicked(move |_| send(ClipboardHistoryAction::ClearCurrent));
-        let row = item_row(&item, self.clock.get(), &clear);
+        let revealed = self.revealed.borrow().get(&item.id).cloned();
+        let eye = self.eye(&item);
+        let row = item_row(
+            &item,
+            self.clock.get(),
+            revealed.as_deref(),
+            eye.as_ref(),
+            &clear,
+        );
         row.add_css_class("clipboard-current");
         self.current.append(&row);
     }
 
-    fn fill_history(&self) {
+    fn fill_history(self: &Rc<Self>) {
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
-        let (_, items) = &*self.state.borrow();
+        let items = self.state.borrow().1.clone();
         let query = self.search.text();
-        let shown = filter(items, &query);
+        let shown = filter(&items, &query);
         self.clear_all.set_sensitive(!items.is_empty());
         self.empty.set_visible(shown.is_empty());
         self.empty.set_label(if items.is_empty() {
@@ -453,10 +522,19 @@ impl Clipboard {
             copy.set_tooltip_text(Some("Copy"));
             let row = gtk::ListBoxRow::new();
             row.set_widget_name(&format!("clip-{}", item.id));
-            row.set_child(Some(&item_row(item, self.clock.get(), &copy)));
+            let revealed = self.revealed.borrow().get(&item.id).cloned();
+            let eye = self.eye(item);
+            row.set_child(Some(&item_row(
+                item,
+                self.clock.get(),
+                revealed.as_deref(),
+                eye.as_ref(),
+                &copy,
+            )));
             row.update_property(&[gtk::accessible::Property::Label(&accessible_label(
                 item,
                 self.clock.get(),
+                revealed.as_deref(),
             ))]);
             let row_weak = row.downgrade();
             copy.connect_clicked(move |_| {
@@ -480,9 +558,15 @@ fn row_id(row: &gtk::ListBoxRow) -> Option<u64> {
     row.widget_name().strip_prefix("clip-")?.parse().ok()
 }
 
-/// The mockup's row: kind icon, two-line title, "Kind · Copied HH:MM",
-/// and `action` at the end.
-fn item_row(item: &ClipItem, clock: ClockFormat, action: &gtk::Button) -> gtk::Box {
+/// The mockup's row: kind icon, two-line title (a password's text once
+/// `revealed`), "Kind · Copied HH:MM", then the `eye` and `action`.
+fn item_row(
+    item: &ClipItem,
+    clock: ClockFormat,
+    revealed: Option<&str>,
+    eye: Option<&gtk::ToggleButton>,
+    action: &gtk::Button,
+) -> gtk::Box {
     let shown = Shown::of(item);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.add_css_class("clipboard-item");
@@ -492,7 +576,7 @@ fn item_row(item: &ClipItem, clock: ClockFormat, action: &gtk::Button) -> gtk::B
     row.append(&icon);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     text.set_hexpand(true);
-    let title_label = gtk::Label::new(Some(&title(item)));
+    let title_label = gtk::Label::new(Some(&revealed.map_or_else(|| title(item), str::to_owned)));
     title_label.set_xalign(0.0);
     title_label.set_wrap(true);
     title_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -512,10 +596,14 @@ fn item_row(item: &ClipItem, clock: ClockFormat, action: &gtk::Button) -> gtk::B
     subtitle.add_css_class("caption");
     text.append(&subtitle);
     row.append(&text);
+    if let Some(eye) = eye {
+        eye.set_valign(gtk::Align::Center);
+        row.append(eye);
+    }
     action.set_valign(gtk::Align::Center);
     row.append(action);
     row.update_property(&[gtk::accessible::Property::Label(&accessible_label(
-        item, clock,
+        item, clock, revealed,
     ))]);
     row
 }
@@ -554,10 +642,10 @@ mod tests {
         assert_eq!(title(&list), "Shopping list:\n - 2kg carrots");
         let secret = item(ClipKind::Sensitive, "");
         assert_eq!(title(&secret), "••••••••");
-        assert!(
-            accessible_label(&secret, ClockFormat::TwentyFourHour).starts_with("Password, copied ")
-        );
-        assert!(accessible_label(&secret, ClockFormat::TwentyFourHour).ends_with(", hidden"));
+        let label = |revealed| accessible_label(&secret, ClockFormat::TwentyFourHour, revealed);
+        assert!(label(None).starts_with("Password, copied "));
+        assert!(label(None).ends_with(", hidden"));
+        assert!(label(Some("hunter2")).ends_with(", hunter2"));
         assert_eq!(Shown::of(&secret).name(), "Password");
     }
 
