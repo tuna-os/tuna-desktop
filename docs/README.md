@@ -291,6 +291,10 @@ Design proposals, not yet decisions:
 - [design/clipboard-history.md](design/clipboard-history.md) — GNOME's
   clipboard feedback and history mockup in Tuna: compositor-owned
   history, a top-bar indicator and popover, off by default. Proposed.
+- [design/session-restore.md](design/session-restore.md) — window
+  placement and app relaunch after logout and reboot: upstream state
+  (xdg-session-management, Mutter 51, GTK 4.24/4.26, gnome-session, the
+  SaveRestore portal) and Tuna's slices. Proposed.
 
 ## Releases
 
