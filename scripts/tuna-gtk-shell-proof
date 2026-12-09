@@ -12121,10 +12121,25 @@ xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$moved_x" -lt "$probe_x" ] || fail G-SCROLL-COLUMNS "Super+Shift+Left did not move the column"
+# Plain scrolling is the client's in scroll mode, as in niri: the strip
+# and focus stay put. Only niri's Super wheel binds act on the strip.
 wheel_before="$(jq .strip_offset "$CSTATE")"
-xdotool mousemove --window "$WID" $((WIDTH - 10)) 400 click 5
-cstate ".strip_offset != $wheel_before" "strip wheel" || fail G-SCROLL-WHEEL "wheel did not move view"
-pass G-SCROLL-WHEEL "wheel moves the strip view without changing membership"
+wheel_focus="$(jq .focused "$CSTATE")"
+wheel_count="$(jq '.windows | length' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400 click 5 click 5 click 4
+sleep 0.5
+cstate ".strip_offset == $wheel_before and .focused == $wheel_focus" "plain wheel left the strip" ||
+    fail G-SCROLL-WHEEL "a plain wheel moved the strip or focus instead of reaching the client"
+# Super+Shift+wheel up focuses the column to the left (niri
+# focus-column-left); Super+Shift+wheel down returns.
+xdotool keydown super keydown shift click 4 keyup shift keyup super
+cstate ".focused != $wheel_focus and (.windows | length) == $wheel_count" "Super+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel up did not focus the column to the left"
+strip_whole "wheel-focused column whole" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus"
+xdotool keydown super keydown shift click 5 keyup shift keyup super
+cstate ".focused == $wheel_focus" "Super+Shift+wheel down" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus the column back"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel focuses columns without changing membership"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
