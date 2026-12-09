@@ -147,6 +147,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [soak.md](soak.md) — endurance evidence and the bounded nightly soak.
 - [datetime-proof.md](datetime-proof.md) — Date & Time qualification gates.
 - [niri-parity.md](niri-parity.md) — scroll mode compared with niri.
+- [experimental-modes.md](experimental-modes.md) — the window layouts beyond
+  GNOME 51: scrolling and the Mosaic experiment.
 - [window-minimize-qualification.md](window-minimize-qualification.md) —
   minimize and restore against GNOME Shell 51.
 - [greeter.md](greeter.md): the Tuna greeter that replaces GDM's GNOME

@@ -8473,3 +8473,61 @@ fn move_to_monitor_follows_the_neighbouring_output() {
     assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Maximized));
     assert_eq!((back.loc.x, back.size.w), (0, primary.w));
 }
+
+/// Mosaic (experiment, `org.tuna.shell.mosaic`): the manager moves its
+/// floating windows to `mosaic_layout`'s arrangement, keeps their sizes,
+/// floats the newest one when it does not fit, and stands aside in
+/// scroll mode.
+#[test]
+fn mosaic_arranges_floating_windows_without_overlap() {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(!f.manager.mosaic_enabled());
+    let before = f.manager.geometry(f.id_a);
+    f.manager.reconcile(&mut f.comp.state);
+    // Off by default: GNOME placement stands.
+    assert_eq!(f.manager.geometry(f.id_a), before);
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    // Work area 1280x768 from y 32; one row 500 + 8 + 300 wide, centred
+    // inside an 8px margin, the shorter window centred in the row.
+    let (first, second) = (f.id_a.min(f.id_b), f.id_a.max(f.id_b));
+    let rect = |m: &WindowManager, id| {
+        let g = m.geometry(id).unwrap();
+        (g.loc.x, g.loc.y, g.size.w, g.size.h)
+    };
+    let (wide, narrow) = if first == f.id_a {
+        ((236, 216, 500, 400), (744, 316, 300, 200))
+    } else {
+        ((544, 216, 500, 400), (236, 316, 300, 200))
+    };
+    assert_eq!(rect(&f.manager, f.id_a), wide);
+    assert_eq!(rect(&f.manager, f.id_b), narrow);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([first, second]));
+    assert_eq!(summary["work_area"], serde_json::json!([0, 32, 1280, 768]));
+
+    // Too wide to fit: the newest window floats centred, the other is
+    // laid out alone.
+    assert!(f.manager.resize_window(second, 1300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([second]));
+    assert_eq!(rect(&f.manager, second), (0, 316, 1300, 200));
+    let alone = f.manager.geometry(first).unwrap();
+    assert_eq!(
+        (
+            alone.loc.x * 2 + alone.size.w,
+            alone.loc.y * 2 + alone.size.h
+        ),
+        (1280, 2 * 32 + 768),
+        "a lone window is centred in the work area"
+    );
+
+    // Scroll mode wins while it is on.
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_summary()["active"], false);
+}
