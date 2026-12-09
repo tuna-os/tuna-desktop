@@ -288,6 +288,10 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/session-restore.md](design/session-restore.md) — window
+  placement and app relaunch after logout and reboot: upstream state
+  (xdg-session-management, Mutter 51, GTK 4.24/4.26, gnome-session, the
+  SaveRestore portal) and Tuna's slices. Proposed.
 
 ## Releases
 
