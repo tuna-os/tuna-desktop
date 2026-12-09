@@ -633,7 +633,7 @@ pub fn watch(conn: &gio::DBusConnection) {
         gio::DBusSignalFlags::NONE,
         |signal| {
             let params = signal.parameters;
-            if !params.is_type(glib::VariantTy::new("(sa{sv})").unwrap()) {
+            if !glib::VariantTy::new("(sa{sv})").is_ok_and(|ty| params.is_type(ty)) {
                 return;
             }
             let Some(uri) = params.child_value(0).str().map(str::to_owned) else {
@@ -716,7 +716,7 @@ fn query(conn: &gio::DBusConnection, sender: &str, path: &str) {
         IFACE,
         "Query",
         None,
-        Some(glib::VariantTy::new("(sa{sv})").unwrap()),
+        glib::VariantTy::new("(sa{sv})").ok(),
         gio::DBusCallFlags::NO_AUTO_START,
         2000,
         None::<&gio::Cancellable>,
