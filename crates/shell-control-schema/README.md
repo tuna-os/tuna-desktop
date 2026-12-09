@@ -144,6 +144,9 @@ before decoding.
 - Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
   a hidden dock's edge strip a pointer barrier; the compositor answers a
   push past it with `Message::DockPressure { output }` (peers >=73).
+- Activities bounds (0.74): `CommandKind::SetActivitiesBounds { start,
+  width }` tells the compositor where the shell drew Activities, so its
+  overview press follows the button when an extension menu sits first.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

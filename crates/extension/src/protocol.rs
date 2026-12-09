@@ -118,6 +118,30 @@ pub enum MenuItemKind {
     Separator,
 }
 
+/// One of the top bar's three boxes (GNOME's `Main.panel._leftBox`,
+/// `_centerBox` and `_rightBox`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PanelBox {
+    Left,
+    Center,
+    Right,
+}
+
+/// Where a panel menu goes: GNOME's
+/// `Main.panel.addToStatusArea(role, indicator, position, box)`.
+/// Added within v1 (append-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelPlacement {
+    #[serde(rename = "box")]
+    pub panel_box: PanelBox,
+    /// The index among the box's children when the menu is added, as
+    /// Clutter's `insert_child_at_index`: past the end appends. The
+    /// left box starts with Activities, the center box with the clock.
+    #[serde(default)]
+    pub position: u32,
+}
+
 /// Extension to shell. Each contribution has a `key` chosen by the
 /// extension; sending the same kind with the same key again updates
 /// it in place.
@@ -145,6 +169,11 @@ pub enum Request {
         tooltip: String,
         #[serde(default)]
         items: Vec<MenuItem>,
+        /// Without one, the menu sits with the other extension items
+        /// left of the tray. Changing it moves the menu, as GNOME
+        /// extensions re-add theirs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<PanelPlacement>,
     },
     /// Needs [`Capability::AddQuickSettingsToggle`]. With `items` the
     /// toggle gets a menu arrow (GNOME's QuickMenuToggle).
@@ -451,6 +480,49 @@ mod tests {
     fn unknown_fields_are_ignored_for_forward_compatibility() {
         let r = decode_request(br#"{"type":"remove","key":"a","future":1}"#).unwrap();
         assert_eq!(r, Request::Remove { key: "a".into() });
+    }
+
+    #[test]
+    fn panel_menu_placement_is_optional_and_round_trips() {
+        // A menu from before placement existed still decodes, unplaced.
+        let r =
+            decode_request(br#"{"type":"set-panel-menu","key":"m","icon":"face-smile-symbolic"}"#)
+                .unwrap();
+        assert!(matches!(
+            r,
+            Request::SetPanelMenu {
+                placement: None,
+                ..
+            }
+        ));
+        let placed = decode_request(
+            br#"{"type":"set-panel-menu","key":"m","icon":"face-smile-symbolic","placement":{"box":"left","position":0}}"#,
+        )
+        .unwrap();
+        let Request::SetPanelMenu { placement, .. } = &placed else {
+            panic!("not a panel menu: {placed:?}");
+        };
+        assert_eq!(
+            *placement,
+            Some(PanelPlacement {
+                panel_box: PanelBox::Left,
+                position: 0
+            })
+        );
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &placed).unwrap();
+        assert_eq!(decode_request(&wire[4..]).unwrap(), placed);
+        // An unplaced menu says nothing about placement on the wire.
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &r).unwrap();
+        assert!(!String::from_utf8_lossy(&wire[4..]).contains("placement"));
+        // Only GNOME's three boxes exist.
+        assert!(matches!(
+            decode_request(
+                br#"{"type":"set-panel-menu","key":"m","icon":"x","placement":{"box":"dock"}}"#
+            ),
+            Err(DecodeError::Malformed(_))
+        ));
     }
 
     #[test]

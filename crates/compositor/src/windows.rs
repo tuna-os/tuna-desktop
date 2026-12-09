@@ -9467,7 +9467,9 @@ pub const HOT_CORNER_PX: f64 = 8.0;
 pub const ACTIVITIES_STRIP_PX: f64 = PANEL_HEIGHT as f64;
 /// Activities-strip trigger width: only presses on the Activities
 /// control at the strip's left end toggle the overview, as in GNOME.
-/// Clicks on the clock, indicators, or tray belong to the shell.
+/// Clicks on the clock, indicators, or tray belong to the shell. A shell
+/// that reports where it drew Activities (`SetActivitiesBounds`, control
+/// 0.74) replaces this span with the button's own.
 pub const ACTIVITIES_WIDTH_PX: f64 = 96.0;
 
 /// What an input event means for the overview (002 R1), decided purely
@@ -9550,6 +9552,10 @@ pub struct TriggerState {
     right_to_left: bool,
     pressure_only: bool,
     client_drag: bool,
+    /// The Activities button's span on the primary panel, in logical
+    /// pixels from its leading edge.
+    activities_start: f64,
+    activities_width: f64,
     /// `org.gnome.mutter overlay-key`, as last parsed.
     overlay: OverlayKey,
     /// The evdev keycodes producing it in the current keymap.
@@ -9564,6 +9570,8 @@ impl Default for TriggerState {
             right_to_left: false,
             pressure_only: false,
             client_drag: false,
+            activities_start: 0.0,
+            activities_width: ACTIVITIES_WIDTH_PX,
             overlay: OverlayKey::default(),
             // Super_L and Super_R in every evdev keymap.
             overlay_keycodes: vec![SUPER_LEFT_KEYCODE, SUPER_RIGHT_KEYCODE],
@@ -9698,6 +9706,14 @@ impl TriggerState {
         self.right_to_left = right_to_left;
     }
 
+    /// Where the shell drew Activities (`SetActivitiesBounds`): an
+    /// extension's menu may sit ahead of it, and presses on that menu are
+    /// the shell's, not the overview's.
+    pub fn set_activities_bounds(&mut self, start: u32, width: u32) {
+        self.activities_start = f64::from(start);
+        self.activities_width = f64::from(width);
+    }
+
     /// Follow `org.gnome.mutter overlay-key` live and resolve it against
     /// `keymap`, each evdev keycode with the keysyms it produces in any
     /// layout (mutter re-resolves its overlay combo on every keymap
@@ -9751,7 +9767,8 @@ impl TriggerState {
             _ => pointer,
         };
         let strip = (0.0..ACTIVITIES_STRIP_PX).contains(&pointer.y)
-            && (0.0..ACTIVITIES_WIDTH_PX).contains(&pointer.x);
+            && (self.activities_start..self.activities_start + self.activities_width)
+                .contains(&pointer.x);
         self.feed_regions(input, overview_open, corner, strip)
     }
 
@@ -9802,9 +9819,9 @@ impl TriggerState {
         } else {
             false
         };
-        let strip = outputs.clone().any(|(_, (rect, primary))| {
-            primary && in_region(pointer, rect, ACTIVITIES_WIDTH_PX, ACTIVITIES_STRIP_PX)
-        });
+        let strip = outputs
+            .clone()
+            .any(|(_, (rect, primary))| primary && self.in_activities(pointer, rect));
         self.feed_regions(input, overview_open, corner, strip)
     }
 
@@ -9825,9 +9842,7 @@ impl TriggerState {
                 // would close what the corner just opened.
                 let corner = !self.hot_corner_off
                     && self.in_region(pointer, rect, HOT_CORNER_PX, HOT_CORNER_PX);
-                primary
-                    && !corner
-                    && self.in_region(pointer, rect, ACTIVITIES_WIDTH_PX, ACTIVITIES_STRIP_PX)
+                primary && !corner && self.in_activities(pointer, rect)
             })
     }
 
@@ -9840,16 +9855,41 @@ impl TriggerState {
         w: f64,
         h: f64,
     ) -> bool {
+        self.in_span(pos, rect, 0.0, w, h)
+    }
+
+    /// `pos` on the Activities button of the panel along `rect`'s top.
+    fn in_activities(&self, pos: Point<f64, Logical>, rect: Rectangle<i32, Logical>) -> bool {
+        self.in_span(
+            pos,
+            rect,
+            self.activities_start,
+            self.activities_width,
+            ACTIVITIES_STRIP_PX,
+        )
+    }
+
+    /// `pos` within the `w` x `h` region `start` pixels in from `rect`'s
+    /// top-left corner (top-right in right-to-left).
+    fn in_span(
+        &self,
+        pos: Point<f64, Logical>,
+        rect: Rectangle<i32, Logical>,
+        start: f64,
+        w: f64,
+        h: f64,
+    ) -> bool {
         let x = if self.right_to_left {
             f64::from(rect.loc.x) + f64::from(rect.size.w) - pos.x
         } else {
             pos.x - f64::from(rect.loc.x)
         };
         let y = pos.y - f64::from(rect.loc.y);
+        let end = (start + w).min(f64::from(rect.size.w));
         let within_x = if self.right_to_left {
-            x > 0.0 && x <= w.min(f64::from(rect.size.w))
+            x > start && x <= end
         } else {
-            (0.0..w.min(f64::from(rect.size.w))).contains(&x)
+            (start..end).contains(&x)
         };
         within_x && (0.0..h.min(f64::from(rect.size.h))).contains(&y)
     }
@@ -11874,6 +11914,67 @@ mod tests {
             TriggerAction::Toggle,
             "valid Activities click remains active"
         );
+    }
+
+    /// A menu placed ahead of Activities (Bluefin's logo menu, left box
+    /// index 0) owns its own presses: once the shell reports where it
+    /// drew Activities, only that span toggles the overview or takes a
+    /// held drag, on the primary output and mirrored in right-to-left.
+    #[test]
+    fn activities_bounds_move_the_strip_past_a_menu_ahead_of_it() {
+        use smithay::utils::Rectangle;
+        let primary = || {
+            [
+                (Rectangle::new((0, 0).into(), (1280, 800).into()), true),
+                (Rectangle::new((1280, 0).into(), (1280, 800).into()), false),
+            ]
+            .into_iter()
+        };
+        let press = |triggers: &mut TriggerState, x: f64| {
+            let action =
+                triggers.feed_on_outputs(&button(true), false, (x, 10.0).into(), primary());
+            triggers.feed_on_outputs(&button(false), false, (x, 10.0).into(), primary());
+            action
+        };
+        let mut triggers = TriggerState::default();
+        assert_eq!(press(&mut triggers, 10.0), TriggerAction::Toggle);
+        // Menu 0..44, Activities 44..130.
+        triggers.set_activities_bounds(44, 86);
+        assert_eq!(
+            press(&mut triggers, 10.0),
+            TriggerAction::None,
+            "the menu's press"
+        );
+        assert_eq!(press(&mut triggers, 43.5), TriggerAction::None);
+        assert_eq!(press(&mut triggers, 44.0), TriggerAction::Toggle);
+        assert_eq!(
+            press(&mut triggers, 120.0),
+            TriggerAction::Toggle,
+            "past the old 96 px"
+        );
+        assert_eq!(press(&mut triggers, 130.0), TriggerAction::None);
+        assert_eq!(
+            press(&mut triggers, 1290.0),
+            TriggerAction::None,
+            "not the primary"
+        );
+        assert!(triggers.activities_at((60.0, 10.0).into(), primary()));
+        assert!(!triggers.activities_at((20.0, 10.0).into(), primary()));
+        assert!(!triggers.activities_at((60.0, 40.0).into(), primary()));
+        // The output-less path follows too.
+        assert_eq!(
+            triggers.feed(&button(true), false, (20.0, 10.0).into()),
+            TriggerAction::None
+        );
+        assert_eq!(
+            triggers.feed(&button(true), false, (50.0, 10.0).into()),
+            TriggerAction::Toggle
+        );
+        // Right to left: the span counts from the right edge.
+        triggers.set_right_to_left(true);
+        assert_eq!(press(&mut triggers, 1270.0), TriggerAction::None);
+        assert_eq!(press(&mut triggers, 1200.0), TriggerAction::Toggle);
+        assert_eq!(press(&mut triggers, 1140.0), TriggerAction::None);
     }
 
     #[test]

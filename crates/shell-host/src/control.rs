@@ -716,6 +716,17 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Where Activities is on the primary panel, in logical pixels from
+    /// its leading edge. Returns the request id.
+    pub fn set_activities_bounds(&mut self, start: u32, width: u32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetActivitiesBounds { start, width },
+        })?;
+        Ok(id)
+    }
+
     /// Send Blur my Shell's sigma and brightness (thousandths). Returns
     /// the request id.
     pub fn set_blur_style(

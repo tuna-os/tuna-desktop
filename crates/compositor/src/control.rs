@@ -362,6 +362,7 @@ pub struct Session<'a> {
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
     dock_pressure: Option<u32>,
+    activities_bounds: Option<(u32, u32)>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -493,6 +494,7 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             dock_pressure: None,
+            activities_bounds: None,
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -1081,6 +1083,17 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SetDockPressure { threshold },
             } => {
                 self.dock_pressure = Some(threshold);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetActivitiesBounds { start, width },
+            } => {
+                self.activities_bounds = Some((start, width));
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1919,6 +1932,7 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetDockPressure { .. }
+        | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1982,6 +1996,8 @@ pub struct PollOutcome {
     pub blur_style: Option<(u32, u32)>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
+    /// Where the shell drew Activities (`start`, `width`), when sent.
+    pub activities_bounds: Option<(u32, u32)>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -3068,6 +3084,9 @@ impl ControlHub {
                     }
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);
+                    }
+                    if let Some(bounds) = session.activities_bounds.take() {
+                        outcome.activities_bounds = Some(bounds);
                     }
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);

@@ -35,7 +35,9 @@ use gtk4::prelude::*;
 use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::discovery::{self, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
-use tuna_extension::protocol::{Event, FrameError, FrameReader, MenuItem, MenuItemKind};
+use tuna_extension::protocol::{
+    Event, FrameError, FrameReader, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
+};
 use tuna_extension::{supervisor, Capability};
 
 use self::registry::{Action, Registry, Settings, State};
@@ -80,6 +82,8 @@ enum Drawn {
         /// The menu rows' box, for panel menus.
         list: Option<gtk::Box>,
         popover: Option<gtk::Popover>,
+        /// Where a panel menu asked to go.
+        placement: Option<PanelPlacement>,
     },
     Toggle {
         tile: services::Tile,
@@ -98,10 +102,18 @@ struct Conn {
     drawn: BTreeMap<String, Drawn>,
 }
 
+/// The top bar's left, center and right boxes.
+struct PanelBoxes {
+    left: gtk::Box,
+    center: gtk::Box,
+    right: gtk::Box,
+}
+
 pub struct Host {
     registry: RefCell<Registry>,
     conns: RefCell<HashMap<String, Conn>>,
     panel: gtk::Box,
+    boxes: RefCell<Option<PanelBoxes>>,
     qs: RefCell<Option<QsHooks>>,
     notify: Rc<crate::notify::NotifyUi>,
     settings: Option<gio::Settings>,
@@ -119,6 +131,7 @@ impl Host {
             registry: RefCell::new(Registry::default()),
             conns: RefCell::new(HashMap::new()),
             panel,
+            boxes: RefCell::new(None),
             qs: RefCell::new(None),
             notify,
             settings: crate::settings(SCHEMA),
@@ -143,6 +156,39 @@ impl Host {
     /// The box of extension indicators and menus for the top bar.
     pub fn panel(&self) -> gtk::Box {
         self.panel.clone()
+    }
+
+    /// The top bar's three boxes, for panel menus placed in them. Until
+    /// they are set every menu goes into [`Host::panel`].
+    pub fn set_panel_boxes(&self, left: &gtk::Box, center: &gtk::Box, right: &gtk::Box) {
+        *self.boxes.borrow_mut() = Some(PanelBoxes {
+            left: left.clone(),
+            center: center.clone(),
+            right: right.clone(),
+        });
+    }
+
+    /// Add a panel widget where `placement` says, as GNOME's
+    /// `addToStatusArea` inserts into its box at `position`.
+    fn place(&self, widget: &gtk::Widget, placement: Option<PanelPlacement>) {
+        let boxes = self.boxes.borrow();
+        let (Some(placement), Some(boxes)) = (placement, boxes.as_ref()) else {
+            self.panel.append(widget);
+            return;
+        };
+        let target = match placement.panel_box {
+            PanelBox::Left => &boxes.left,
+            PanelBox::Center => &boxes.center,
+            PanelBox::Right => &boxes.right,
+        };
+        let mut children = Vec::new();
+        let mut child = target.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            children.push(c);
+        }
+        let after = insert_after(children.len(), placement.position).map(|i| &children[i]);
+        target.insert_child_after(widget, after);
     }
 
     pub fn attach_quick_settings(&self, hooks: QsHooks) {
@@ -484,7 +530,9 @@ impl Host {
                 if let Some(popover) = popover {
                     popover.popdown();
                 }
-                self.panel.remove(&widget);
+                if let Some(parent) = widget.parent().and_downcast::<gtk::Box>() {
+                    parent.remove(&widget);
+                }
             }
             Drawn::Toggle { tile, .. } => {
                 if let Some(qs) = self.qs.borrow().as_ref() {
@@ -519,6 +567,7 @@ impl Host {
                     label: text,
                     list: None,
                     popover: None,
+                    placement: None,
                 }),
             ) => {
                 set_panel(&widget, &image, &text, &icon, &label, &tooltip);
@@ -528,6 +577,7 @@ impl Host {
                     label: text,
                     list: None,
                     popover: None,
+                    placement: None,
                 }
             }
             (
@@ -536,6 +586,7 @@ impl Host {
                     label,
                     tooltip,
                     items,
+                    placement,
                 },
                 Some(Drawn::Panel {
                     widget,
@@ -543,8 +594,9 @@ impl Host {
                     label: text,
                     list: Some(list),
                     popover: Some(popover),
+                    placement: drawn_at,
                 }),
-            ) => {
+            ) if placement == drawn_at => {
                 set_panel(&widget, &image, &text, &icon, &label, &tooltip);
                 self.fill_menu(&list, id, key, &items, Some(&popover), None);
                 Drawn::Panel {
@@ -553,6 +605,7 @@ impl Host {
                     label: text,
                     list: Some(list),
                     popover: Some(popover),
+                    placement,
                 }
             }
             (
@@ -625,6 +678,7 @@ impl Host {
                     label: text,
                     list: None,
                     popover: None,
+                    placement: None,
                 })
             }
             Contribution::PanelMenu {
@@ -632,6 +686,7 @@ impl Host {
                 label,
                 tooltip,
                 items,
+                placement,
             } => {
                 let (content, image, text) = panel_content();
                 let popover = crate::transient::MenuPopover::new_popover();
@@ -645,13 +700,14 @@ impl Host {
                 let button = crate::panel_menu_button(&content, name, &popover);
                 set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
                 self.fill_menu(&list, id, key, &items, Some(&popover), None);
-                self.panel.append(&button);
+                self.place(button.upcast_ref(), placement);
                 Some(Drawn::Panel {
                     widget: button.upcast(),
                     image,
                     label: text,
                     list: Some(list),
                     popover: Some(popover),
+                    placement,
                 })
             }
             Contribution::Toggle {
@@ -939,6 +995,14 @@ fn encode(event: &Event) -> Vec<u8> {
     frame
 }
 
+/// Which of `children` existing children a widget added at `position`
+/// follows (`None`: it goes first), as Clutter's
+/// `insert_child_at_index`: a position past the end appends.
+fn insert_after(children: usize, position: u32) -> Option<usize> {
+    let position = usize::try_from(position).unwrap_or(usize::MAX);
+    position.min(children).checked_sub(1)
+}
+
 fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let image = gtk::Image::new();
@@ -1016,5 +1080,23 @@ fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
         });
     if let Err(e) = spawned {
         eprintln!("tuna-shell-gtk: extension writer: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::insert_after;
+
+    /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
+    /// item at `position` in the box: 0 first, past the end last.
+    #[test]
+    fn placement_inserts_at_the_position_like_add_to_status_area() {
+        // The left box holds Activities: 0 goes before it, 1 after it.
+        assert_eq!(insert_after(1, 0), None);
+        assert_eq!(insert_after(1, 1), Some(0));
+        assert_eq!(insert_after(1, 20), Some(0));
+        assert_eq!(insert_after(1, u32::MAX), Some(0));
+        assert_eq!(insert_after(0, 3), None);
+        assert_eq!(insert_after(8, 2), Some(1));
     }
 }

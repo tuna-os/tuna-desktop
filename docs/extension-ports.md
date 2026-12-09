@@ -332,11 +332,24 @@ the extension's label grammar:
 
 Rows stop at 32, and a final "…" marks any cut.
 
+The menu goes where the upstream extension's `enable()` adds it with
+`Main.panel.addToStatusArea`, from `menulocation-setting` and
+`menuposition-setting` (a `set-panel-menu` placement):
+
+- 0 (the default): the left box right after Activities; the position is
+  ignored.
+- 1: the left box at the position. projectbluefin/common's
+  `04-bluefin-custom-command-menu` sets 1 and 0, so Bluefin's logo menu
+  is first in the bar, ahead of Activities, on Dakota and on Ohio.
+- 2: the right box at the position, counting the bar's own items there.
+
+Changing either key moves the menu within the 2 s poll. Presses on a menu
+ahead of Activities are the menu's: the shell reports where it drew
+Activities (control `SetActivitiesBounds`) and only that span toggles the
+overview (G-PANEL-EXT-PLACEMENT).
+
 Known gaps:
 
-- Bluefin's logo menu sits at the left of the bar, but v1 puts the menu
-  left of the tray. `menulocation-setting` and `menuposition-setting` are
-  ignored until a placement hint exists.
 - `##showapplications` calls `org.gnome.Shell.ShowApplications`. Tuna's
   shell answers that only for allowlisted callers, so it does nothing.
 - With `menuoptions-setting` 0 or 1, the button shows

@@ -6859,6 +6859,10 @@ impl Runtime {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
         }
+        if let Some((start, width)) = outcome.activities_bounds {
+            eprintln!("tuna-compositor: Activities at {start}+{width}");
+            self.triggers.set_activities_bounds(start, width);
+        }
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
                 "tuna-compositor: blur behind windows: apps {:?} all {} except {:?}",
