@@ -159,6 +159,8 @@ XML = """
     <property name="Percentage" type="d" access="readwrite"/>
     <property name="TimeToEmpty" type="x" access="readwrite"/>
     <property name="TimeToFull" type="x" access="readwrite"/>
+    <property name="ChargeThresholdEnabled" type="b" access="readwrite"/>
+    <property name="IconName" type="s" access="readwrite"/>
   </interface>
   <interface name="org.freedesktop.UPower.PowerProfiles">
     <property name="ActiveProfile" type="s" access="readwrite"/>
@@ -331,6 +333,8 @@ state = {
         "IsPresent": GLib.Variant("b", False), "Type": GLib.Variant("u", 2),
         "State": GLib.Variant("u", 2), "Percentage": GLib.Variant("d", 37.0),
         "TimeToEmpty": GLib.Variant("x", 5400), "TimeToFull": GLib.Variant("x", 1800),
+        "ChargeThresholdEnabled": GLib.Variant("b", False),
+        "IconName": GLib.Variant("s", "battery-good-symbolic"),
     },
     **{(path, "org.freedesktop.login1.Session"): {
         "Id": GLib.Variant("s", sid), "Name": GLib.Variant("s", user),

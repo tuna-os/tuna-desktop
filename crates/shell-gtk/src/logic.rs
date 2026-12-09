@@ -996,7 +996,9 @@ pub fn power_mode_icon(profile: &str) -> &'static str {
     match profile {
         "power-saver" => "power-profile-power-saver-symbolic",
         "performance" => "power-profile-performance-symbolic",
-        _ => "power-profile-balanced-symbolic",
+        "balanced" => "power-profile-balanced-symbolic",
+        // powerProfiles.js FALLBACK_PARAMS.
+        _ => "gnome-power-manager-symbolic",
     }
 }
 
@@ -1005,7 +1007,9 @@ pub fn power_mode_label(profile: &str) -> &'static str {
     match profile {
         "power-saver" => "Power Saver",
         "performance" => "Performance",
-        _ => "Balanced",
+        "balanced" => "Balanced",
+        // A profile GNOME has no name for (powerProfiles.js FALLBACK_PARAMS).
+        _ => "Custom",
     }
 }
 
@@ -1126,7 +1130,13 @@ mod service_tests {
         assert_eq!(power_mode_after_click("power-saver"), "balanced");
         assert_eq!(power_mode_after_click("performance"), "balanced");
         assert_eq!(power_mode_label("power-saver"), "Power Saver");
-        assert_eq!(power_mode_label("unknown"), "Balanced");
+        assert_eq!(power_mode_label("balanced"), "Balanced");
+        assert_eq!(power_mode_label("unknown"), "Custom");
+        assert_eq!(power_mode_icon("unknown"), "gnome-power-manager-symbolic");
+        assert_eq!(
+            power_mode_icon("balanced"),
+            "power-profile-balanced-symbolic"
+        );
     }
 
     #[test]
