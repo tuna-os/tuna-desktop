@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""Add a Matrix account in Settings > Online Accounts in a Corral VM, then
+check what apps see over D-Bus and that removing it signs the device out.
+
+The accounts phase-1 exit criterion (#1546): on an installed Ohio image, the
+GNOME Online Accounts Matrix provider (tuna-os/gnome-online-accounts) signs
+in against a homeserver through the browser, the account shows in Settings,
+GetAccessToken refreshes, and Remove revokes the device on the server. One
+run covers one server; run it once per server (Spindle's built-in provider,
+Synapse with the Matrix Authentication Service).
+
+The VM is a `corral bootc create` KubeVirt VM with a USB tablet, already
+booted to GDM or to the test user's Tuna session; this script does not
+create or delete it. The homeserver is a throwaway one listening on this
+host's loopback. An SSH reverse tunnel publishes its ports on the guest's
+own loopback, so the guest reaches it at the same http://127.0.0.1:PORT
+address as the host. The provider accepts plain http only for a loopback
+address that the person typed (ohio patch 0004), and loopback addresses are
+also the only ones that are the same on both sides.
+
+Settings, the provider dialog and the browser are driven with the VM's
+keyboard and pointer through `corral key`, `corral type` and `corral
+pointer`. Each step saves `corral screenshot` and its checks to
+manifest.json, as scripts/tuna-corral-journey does. The checks come from
+goa-daemon on the guest's session bus (scripts/lib/goa_matrix_guest.py)
+and from the homeserver's client API, read with a separate password
+session (device "OBSERVER"). Access and refresh tokens are recorded only as
+SHA-256 prefixes. See docs/accounts-matrix-journey.md.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+import urllib.error
+import urllib.parse
+import urllib.request
+
+USER, PASSWORD = 'tuna-test', 'tuna'  # public fixture account, as in tuna-corral-journey
+TRANSIENT = ('cluster unreachable', 'does not exist', 'did not open port')
+GUEST_HELPER = Path(__file__).resolve().parent / 'lib' / 'goa_matrix_guest.py'
+
+
+class NotExercised(Exception):
+    """The step could not be exercised; the reason is recorded."""
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()[:16] if token else None
+
+
+def run(cmd, timeout=120, check=True, input=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input)
+    if check and r.returncode:
+        raise RuntimeError(json.dumps({'argv': cmd, 'exit': r.returncode,
+                                       'stdout': r.stdout[-800:], 'stderr': r.stderr[-800:]}))
+    return r
+
+
+def wait_for(predicate, timeout, what, interval=3):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(interval)
+    raise TimeoutError(f'{what}: not within {timeout}s (last: {last!r})')
+
+
+class Guest:
+    """Root shell, input and frames of the VM through Corral."""
+
+    def __init__(self, vm, ssh):
+        self.vm = vm
+        self.ssh = ssh   # argv prefix of a root shell in the guest
+        self.unconfirmed = 0
+
+    def sh(self, script, user=False, timeout=120, input=None):
+        if user:
+            # In the user's own service manager: its session bus, Wayland
+            # display and keyring, as an app started in the session has them.
+            script = (f'systemd-run -M {USER}@ --user --pipe --wait --quiet --collect '
+                      f'sh -c {shlex.quote(script)}')
+        try:
+            r = run([*self.ssh, script], timeout=timeout, check=False, input=input)
+        except subprocess.TimeoutExpired:
+            return 124, '', f'guest shell timed out after {timeout}s'
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+    def out(self, script, user=False, timeout=120):
+        code, out, err = self.sh(script, user, timeout)
+        if code:
+            raise RuntimeError(f'guest command failed ({code}): {script[:200]}: {err[-400:]}')
+        return out
+
+    def goa(self, *argv):
+        """goa_matrix_guest.py in the user's session; its JSON answer."""
+        helper = shlex.quote(GUEST_HELPER.read_text())
+        script = f'python3 -c {helper} {" ".join(shlex.quote(a) for a in argv)}'
+        code, out, err = self.sh(script, user=True, timeout=180)
+        try:
+            return json.loads(out.splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RuntimeError(f'goa helper {argv[0]} failed ({code}): {out[-300:]} {err[-600:]}')
+
+    def corral(self, argv, timeout=120):
+        """Corral with retries when it fails before it acts: its cluster
+        lookup, the VM briefly missing from the fleet, or the console proxy
+        not ready yet."""
+        for attempt in range(10):
+            try:
+                r = run(['corral', *argv], timeout=timeout, check=False)
+            except subprocess.TimeoutExpired:
+                # Corral hangs at times while it opens the console; nothing
+                # was sent, or the step's checks show what was.
+                r = SimpleNamespace(returncode=124, stdout='', stderr='did not open port: timed out')
+            transient = any(s in r.stderr for s in TRANSIENT)
+            if not (r.returncode and transient) or attempt == 9:
+                return r
+            time.sleep(20)
+
+    def input(self, argv):
+        """Corral delivers the events over the VM's VNC console. On KubeVirt
+        it can report "waiting for the server to confirm input ... i/o
+        timeout" after sending them; that is recorded, not fatal."""
+        r = self.corral([argv[0], self.vm, *argv[1:]])
+        if r.returncode and 'waiting for the server to confirm input' not in r.stderr:
+            raise RuntimeError(f'corral {argv[0]} failed ({r.returncode}): {r.stderr[-300:]}')
+        self.unconfirmed += bool(r.returncode)
+        time.sleep(0.5)
+
+    def key(self, *keys):
+        self.input(['key', *keys])
+
+    def type(self, text):
+        self.input(['type', text])
+
+    def click(self, x, y):
+        self.input(['pointer', str(x), str(y), '--click', 'left'])
+        time.sleep(0.5)
+
+    def play(self, sequence, values=None):
+        """Input in order: key names joined by + ("ctrl+q"), type:TEXT with
+        {name} taken from values, click:X,Y, or sleep:SECONDS."""
+        for item in sequence:
+            if item.startswith('type:'):
+                self.type(item[5:].format(**(values or {})))
+            elif item.startswith('click:'):
+                x, y = item[6:].split(',')
+                self.click(int(x), int(y))
+            elif item.startswith('sleep:'):
+                time.sleep(float(item[6:]))
+            else:
+                self.key(*item.split('+'))
+
+    def frame(self, path):
+        r = self.corral(['screenshot', self.vm, '-o', str(path)], timeout=120)
+        if r.returncode:
+            raise RuntimeError(f'corral screenshot failed ({r.returncode}): {r.stderr[-300:]}')
+
+    def cursor(self):
+        return self.out('journalctl -b -n0 --show-cursor --no-pager | sed -n "s/^-- cursor: //p"')
+
+    def journal(self, cursor, limit=40):
+        """goa-daemon, Settings and the browser's lines since the step began."""
+        code, out, _ = self.sh(
+            f'journalctl -b --after-cursor={shlex.quote(cursor)} _UID=$(id -u {USER}) -o short-monotonic '
+            '--no-pager | grep -i -E "goa|matrix|control-center|firefox|online.?accounts|portal" '
+            # not the units that run the guest helper: they carry its source
+            '| grep -v "\\[systemd-run\\] sh -c" | tail -n '
+            f'{limit}')
+        return out.splitlines() if not code else [f'unavailable ({code})']
+
+    def seat_session(self):
+        sid = self.out(f"loginctl list-sessions --no-legend | awk '$3==\"{USER}\" && $4==\"seat0\"{{print $1}}'")
+        if not sid:
+            return None
+        props = self.out(f'loginctl show-session {sid.split()[0]} -p Type -p Class -p State -p Desktop -p LockedHint')
+        return dict(line.split('=', 1) for line in props.splitlines())
+
+    def unlocked(self):
+        """The session is on screen: not behind the lock screen."""
+        sess = self.seat_session()
+        return bool(sess) and sess.get('LockedHint') == 'no'
+
+    def running(self, pattern):
+        code, out, _ = self.sh(f'pgrep -u {USER} -a -f {shlex.quote(pattern)} | head -n 3')
+        return out if not code and out else None
+
+
+class Server:
+    """The homeserver as the host reaches it (the same URLs the guest uses)."""
+
+    def __init__(self, args):
+        self.base = args.homeserver.rstrip('/')
+        self.login_base = (args.login_api or args.homeserver).rstrip('/')
+        self.user = args.username
+        self.password = Path(args.password_file).read_text().strip()
+        self.observer = None
+
+    def http(self, method, url, body=None, token=None, form=False):
+        data, headers = None, {}
+        if body is not None:
+            if form:
+                data = urllib.parse.urlencode(body).encode()
+                headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            else:
+                data = json.dumps(body).encode()
+                headers['Content-Type'] = 'application/json'
+        if token:
+            headers['Authorization'] = f'Bearer {token}'
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                return r.status, json.loads(r.read() or b'{}')
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, {'raw': raw[:200].decode(errors='replace')}
+
+    def metadata(self):
+        return self.http('GET', f'{self.base}/_matrix/client/v1/auth_metadata')[1]
+
+    def login_observer(self):
+        status, body = self.http('POST', f'{self.login_base}/_matrix/client/v3/login', {
+            'type': 'm.login.password', 'identifier': {'type': 'm.id.user', 'user': self.user},
+            'password': self.password, 'device_id': 'OBSERVER',
+            'initial_device_display_name': 'accounts journey observer'})
+        if status != 200:
+            raise RuntimeError(f'observer login: {status} {body}')
+        self.observer = body['access_token']
+        return body['user_id']
+
+    def devices(self):
+        status, body = self.http('GET', f'{self.base}/_matrix/client/v3/devices', token=self.observer)
+        if status != 200:
+            raise RuntimeError(f'device list: {status} {body}')
+        return {d['device_id']: d.get('display_name') for d in body.get('devices', [])}
+
+    def whoami(self, token):
+        return self.http('GET', f'{self.base}/_matrix/client/v3/account/whoami', token=token)
+
+    def logout_observer(self):
+        if self.observer:
+            self.http('POST', f'{self.login_base}/_matrix/client/v3/logout', {}, token=self.observer)
+
+
+def virtctl_ssh(args, *opts):
+    """`virtctl ssh` to root in the KubeVirt VM: a guest shell without
+    Corral's fleet lookup on every call, and the reverse tunnel."""
+    argv = ['virtctl', 'ssh', f'root@vm/{args.vm_name}', '-n', args.namespace, '--context', args.kube_context]
+    if args.identity:
+        argv += ['-i', args.identity]
+    for o in ('-o StrictHostKeyChecking=no', '-o UserKnownHostsFile=/dev/null', '-o LogLevel=ERROR', *opts):
+        argv += ['-t', o]
+    return argv
+
+
+class Tunnel:
+    """ssh -R from this host into the guest: the guest's 127.0.0.1:PORT is the
+    host's 127.0.0.1:PORT. KubeVirt VMs are reached with `virtctl ssh`."""
+
+    def __init__(self, args, ports):
+        self.args, self.ports, self.proc = args, ports, None
+
+    def argv(self):
+        # Its own connection: a shared ControlMaster would take the forward
+        # over and keep it after this run ends.
+        opts = ['-o ControlMaster=no', '-o ControlPath=none', '-o ExitOnForwardFailure=yes',
+                '-o ServerAliveInterval=15', '-N']
+        opts += [f'-R 127.0.0.1:{p}:127.0.0.1:{p}' for p in self.ports]
+        return virtctl_ssh(self.args, *opts)
+
+    def start(self):
+        # Its own process group: virtctl starts ssh and a port-forward helper,
+        # and all of them go when the run ends.
+        self.proc = subprocess.Popen(self.argv(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     start_new_session=True)
+
+    def stop(self):
+        if self.proc:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.wait(10)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+class Journey:
+    def __init__(self, args, guest, server, out):
+        self.args, self.g, self.server, self.out = args, guest, server, out
+        self.receipt = {
+            'argv': [x if x != args.password_file else '<password file>' for x in sys.argv[1:]],
+            'journey': 'accounts-matrix', 'issue': 'tuna-os/tuna-desktop#1546', 'started': now(),
+            'vm': args.vm, 'image': args.image, 'server': {'label': args.label, 'homeserver': args.homeserver,
+                                                           'typed': args.matrix_id, 'user': args.username},
+            'steps': []}
+        self.account = None    # the account goa-daemon reports
+        self.tokens = {}
+
+    def step(self, sid, title, action):
+        record = {'id': sid, 'title': title, 'started': now(), 'checks': [], 'result': 'fail'}
+        self.receipt['steps'].append(record)
+        try:
+            cursor = self.g.cursor()
+        except RuntimeError:
+            cursor = None
+        checks = record['checks']
+
+        def check(name, ok, observed):
+            checks.append({'name': name, 'ok': bool(ok), 'observed': observed})
+            return ok
+        exercised = True
+        try:
+            action(check)
+        except NotExercised as e:
+            exercised = False
+            record['reason'] = str(e)
+        except Exception as e:  # recorded; the journey goes on with the next step
+            check('step ran', False, f'{type(e).__name__}: {e}')
+        frame = self.out / f'{self.args.label}-{len(self.receipt["steps"]):02d}-{sid}.png'
+        try:
+            self.g.frame(frame)
+            record['frame'] = frame.name
+            record['frame_sha256'] = hashlib.sha256(frame.read_bytes()).hexdigest()
+        except Exception as e:
+            record['frame'] = f'unavailable: {e}'
+        if cursor:
+            record['journal'] = self.g.journal(cursor)
+        record['result'] = ('not-exercised' if not exercised else
+                            'pass' if checks and all(c['ok'] for c in checks) else 'fail')
+        record['finished'] = now()
+        print(f"{record['result']:4}  {self.args.label} {sid}: {title}", flush=True)
+        self.save()
+        return record['result'] == 'pass'
+
+    def save(self):
+        (self.out / f'manifest-{self.args.label}.json').write_text(json.dumps(self.receipt, indent=2) + '\n')
+
+    # The steps -------------------------------------------------------------------
+
+    def run(self):
+        g, s, a = self.g, self.server, self.args
+        values = {'user': s.user, 'password': s.password, 'matrix_id': a.matrix_id}
+
+        def preflight(check):
+            code, out, _ = g.sh(f'curl -s -o /dev/null -w "%{{http_code}}" {a.homeserver}/_matrix/client/v1/auth_metadata')
+            check('guest reaches the homeserver on its own loopback', out == '200', out)
+            meta = s.metadata()
+            check('server offers OAuth 2.0 sign-in (auth_metadata)', 'authorization_endpoint' in meta,
+                  {k: meta.get(k) for k in ('issuer', 'authorization_endpoint', 'registration_endpoint',
+                                            'revocation_endpoint', 'account_management_uri')})
+            self.receipt['observer_user_id'] = s.login_observer()
+            check('observer session on the server', self.receipt['observer_user_id'], self.receipt['observer_user_id'])
+            self.receipt['server']['devices_before'] = sorted(s.devices())
+            accounts = g.goa('list')['accounts']
+            check('no Matrix account in GOA yet', accounts == [], [x['identity'] for x in accounts])
+            lib = g.out('strings /usr/lib/x86_64-linux-gnu/libgoa-backend-1.0.so.2 | '
+                        'grep -c "https://tunaos.org/accounts" || true')
+            check('the image carries the Matrix provider', lib not in ('', '0'), f'{lib} client_uri strings')
+            self.receipt['image_os_release'] = g.out('grep -E "^(IMAGE_VERSION|VERSION|BUILD_ID|PRETTY_NAME)=" '
+                                                      '/usr/lib/os-release || true').splitlines()
+            self.receipt['booted_digest'] = g.out(
+                'bootc status --format=json | python3 -c "import json,sys; '
+                'print(json.load(sys.stdin)[\'status\'][\'booted\'][\'image\'][\'imageDigest\'])"')
+
+        def session(check):
+            if g.seat_session() is None:
+                # At GDM: the only user row, then the password.
+                g.key('ret')
+                time.sleep(2)
+                g.type(PASSWORD)
+                g.key('ret')
+                wait_for(g.seat_session, 180, 'user session on seat0')
+            elif not g.unlocked():
+                g.key('ret')
+                time.sleep(2)
+                g.type(PASSWORD)
+                g.key('ret')
+                wait_for(g.unlocked, 60, 'session unlocked')
+            # The journey is slow through the VM's console; keep the screen
+            # from blanking and locking under it (test account only).
+            g.sh('gsettings set org.gnome.desktop.session idle-delay 0; '
+                 'gsettings set org.gnome.desktop.screensaver lock-enabled false', user=True)
+            sess = g.seat_session()
+            check('test user session on seat0, unlocked', sess and sess.get('Class') == 'user'
+                  and sess.get('LockedHint') == 'no', sess)
+            check('idle lock off for the run', g.sh('gsettings get org.gnome.desktop.session idle-delay',
+                                                    user=True)[1] == 'uint32 0', 'idle-delay 0')
+            check('tuna-shell-gtk running', g.running('tuna-shell-gtk'), 'pgrep tuna-shell-gtk')
+            check('goa-daemon running', wait_for(lambda: g.running('goa-daemon'), 60, 'goa-daemon'), 'pgrep goa-daemon')
+
+        def open_settings(check):
+            # A fresh Settings window; the browser must not be open yet, so
+            # that the one sign-in opens is the one checked below.
+            g.sh(f'pkill -u {USER} -f gnome-control-center; true')
+            time.sleep(2)
+            check('no browser running before sign-in', not g.running(a.browser_process), a.browser_process)
+            g.sh(f'systemd-run -M {USER}@ --user --collect --unit=accounts-journey-settings-{a.label} '
+                 'gnome-control-center online-accounts')
+            wait_for(lambda: g.running('gnome-control-center online-accounts'), 60, 'Settings started')
+            time.sleep(a.settle)
+            check('Settings runs with the Online Accounts panel',
+                  g.running('gnome-control-center online-accounts'), 'gnome-control-center online-accounts')
+
+        def provider(check):
+            g.play(a.provider_input, values)
+            time.sleep(a.settle)
+            # The dialog has no D-Bus face: its frame is the evidence, and
+            # the sign-in step can only open the browser from it.
+            check('session on screen (not locked)', g.unlocked(), 'LockedHint=no')
+            check('Settings still running', g.running('gnome-control-center online-accounts'), 'pgrep')
+
+        def sign_in(check):
+            g.type(a.matrix_id)
+            g.key('ret')
+            browser = wait_for(lambda: g.running(a.browser_process), 240, 'browser started')
+            url = g.out(f'pgrep -u {USER} -a -f {shlex.quote(a.browser_process)} | grep -o "http[^ ]*authorize[^ ]*" '
+                        '| head -n1 | sed "s/[?].*//" || true')
+            meta = s.metadata()
+            check('the browser opens the server\'s authorization endpoint',
+                  url and url == meta.get('authorization_endpoint'), url or browser)
+            time.sleep(a.browser_settle)
+
+        def browser(check):
+            if a.manual_browser:
+                input(f'Complete the {a.label} sign-in in the VM console, then press Enter here: ')
+            else:
+                g.play(a.browser_input, values)
+            check('session on screen (not locked)', g.unlocked(), 'LockedHint=no')
+            accounts = wait_for(lambda: g.goa('list')['accounts'], 180, 'GOA account added')
+            check('goa-daemon holds one Matrix account', len(accounts) == 1, [x['identity'] for x in accounts])
+            self.account = accounts[0]
+            time.sleep(2)
+
+        def account(check):
+            if self.account is None:
+                raise NotExercised('no account was added')
+            # Leave the browser as a person would, back to Settings.
+            g.play(a.after_browser_input, values)
+            time.sleep(a.settle)
+            acc, m = self.account, self.account['matrix'] or {}
+            meta = s.metadata()
+            devices = s.devices()
+            check('provider type matrix', acc['provider_type'] == 'matrix', acc['provider_type'])
+            check('Matrix.UserId is the signed-in user', m.get('UserId') == self.receipt.get('observer_user_id'),
+                  m.get('UserId'))
+            check('Matrix.HomeserverUrl', (m.get('HomeserverUrl') or '').rstrip('/') == s.base, m.get('HomeserverUrl'))
+            check('Matrix.DeviceId is a device of the user on the server', m.get('DeviceId') in devices,
+                  {'DeviceId': m.get('DeviceId'), 'server': sorted(devices)})
+            check('Matrix.AccountManagementUrl is the server\'s account_management_uri',
+                  m.get('AccountManagementUrl') == meta.get('account_management_uri'), m.get('AccountManagementUrl'))
+            check('Chat and OAuth2Based interfaces',
+                  {'org.gnome.OnlineAccounts.Chat', 'org.gnome.OnlineAccounts.OAuth2Based'} <= set(acc['interfaces']),
+                  acc['interfaces'])
+            check('no attention needed', not acc['attention_needed'], acc['attention_needed'])
+            check('Settings is still open on the panel', g.running('gnome-control-center online-accounts'),
+                  'gnome-control-center online-accounts')
+            self.receipt['account'] = {k: acc[k] for k in ('id', 'identity', 'presentation_identity', 'matrix')}
+
+        def token(check):
+            if self.account is None:
+                raise NotExercised('no account was added')
+            t = g.goa('token', self.account['id'])
+            status, who = s.whoami(t.get('access_token'))
+            check('GetAccessToken returns a token', t.get('access_token'),
+                  {'sha256': digest(t.get('access_token')), 'expires_in': t.get('expires_in'), 'error': t.get('error')})
+            check('whoami with it: the same user and device', status == 200
+                  and who.get('user_id') == self.account['matrix']['UserId']
+                  and who.get('device_id') == self.account['matrix']['DeviceId'],
+                  {'status': status, 'user_id': who.get('user_id'), 'device_id': who.get('device_id')})
+            again = g.goa('token', self.account['id'])
+            check('a second call returns the same unexpired token', again.get('access_token') == t.get('access_token'),
+                  digest(again.get('access_token')))
+            self.tokens['first'] = t.get('access_token')
+
+        def refresh(check):
+            if not self.tokens.get('first'):
+                raise NotExercised('no token to refresh')
+            before = g.goa('stored', self.account['id'])
+            forced = g.goa('expire', self.account['id'])
+            check('stored expiry moved to the past (keyring)', forced.get('expires_at_now_us'),
+                  {k: forced.get(k) for k in ('goa_identity', 'keys', 'expires_at_before_us', 'expires_at_now_us')})
+            t = g.goa('token', self.account['id'])
+            status, who = s.whoami(t.get('access_token'))
+            check('GetAccessToken after expiry returns a new token',
+                  t.get('access_token') and t['access_token'] != self.tokens['first'],
+                  {'sha256': digest(t.get('access_token')), 'expires_in': t.get('expires_in'), 'error': t.get('error')})
+            check('the new token works, for the same device', status == 200
+                  and who.get('device_id') == self.account['matrix']['DeviceId'],
+                  {'status': status, 'device_id': who.get('device_id')})
+            after = g.goa('stored', self.account['id'])
+            check('the refresh token was rotated', after.get('refresh_token') != before.get('refresh_token'),
+                  {'before': digest(before.get('refresh_token')), 'after': digest(after.get('refresh_token'))})
+            status, body = s.http('POST', before['token_endpoint'], {
+                'grant_type': 'refresh_token', 'refresh_token': before['refresh_token'],
+                'client_id': before['client_id']}, form=True)
+            check('the rotated-out refresh token is refused', status in (400, 401),
+                  {'status': status, 'error': body.get('error')})
+            check('the device is unchanged on the server', self.account['matrix']['DeviceId'] in s.devices(),
+                  sorted(s.devices()))
+            ensure = g.goa('ensure', self.account['id'])
+            check('Account.EnsureCredentials', ensure.get('ok'), ensure)
+            self.tokens['refreshed'] = t.get('access_token')
+
+        def remove(check):
+            if self.account is None:
+                raise NotExercised('no account was added')
+            device = self.account['matrix']['DeviceId']
+            if a.remove_input:
+                check('session on screen (not locked)', g.unlocked(), 'LockedHint=no')
+                g.play(a.remove_input, values)
+                how = 'Settings: account row, Remove…, Remove'
+            else:
+                g.goa('remove', self.account['id'])
+                how = 'D-Bus Account.Remove'
+            wait_for(lambda: g.goa('list')['accounts'] == [], 90, 'account gone from GOA')
+            check(f'account removed ({how})', True, how)
+            gone = wait_for(lambda: device not in s.devices(), 60, 'device gone from the server')
+            check('the device is gone from the server\'s device list', gone,
+                  {'device': device, 'server': sorted(s.devices())})
+            for name in ('first', 'refreshed'):
+                if self.tokens.get(name):
+                    status, body = s.whoami(self.tokens[name])
+                    check(f'the {name} access token is refused', status == 401,
+                          {'status': status, 'errcode': body.get('errcode')})
+
+        steps = [
+            ('preflight', 'Homeserver reachable from the guest, no account yet', preflight),
+            ('session', 'Logged in to the Tuna session', session),
+            ('settings', 'Settings > Online Accounts open', open_settings),
+            ('provider', 'Matrix chosen under Connect an Account', provider),
+            ('sign-in', 'Matrix ID entered; Sign In opens the browser on the server', sign_in),
+            ('browser', 'Sign-in page completed in the browser', browser),
+            ('account', 'Account in Settings and on D-Bus with the Matrix properties', account),
+            ('token', 'GetAccessToken returns a working token', token),
+            ('refresh', 'Expired token: GetAccessToken refreshes and rotates', refresh),
+            ('remove', 'Removing the account in Settings revokes the device', remove),
+        ]
+        for sid, title, action in steps:
+            self.step(sid, title, action)
+        s.logout_observer()
+        self.receipt['unconfirmed_input_events'] = g.unconfirmed
+        self.receipt['finished'] = now()
+        self.receipt['result'] = 'pass' if all(st['result'] == 'pass' for st in self.receipt['steps']) else 'fail'
+        self.save()
+        return self.receipt['result'] == 'pass'
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--vm', required=True, help='Corral VM (name or canonical ID)')
+    p.add_argument('--vm-name', help='KubeVirt VM name for the tunnel (default: last part of --vm)')
+    p.add_argument('--namespace', default='corral-vms')
+    p.add_argument('--kube-context', required=True)
+    p.add_argument('--identity', help='SSH key for virtctl ssh')
+    p.add_argument('--image', help='image reference, for the receipt')
+    p.add_argument('--label', required=True, help='server label, e.g. spindle or synapse-mas')
+    p.add_argument('--homeserver', required=True, help='client API base, http://127.0.0.1:PORT')
+    p.add_argument('--login-api', help='where m.login.password goes, if not the homeserver (MAS compat)')
+    p.add_argument('--tunnel-port', type=int, action='append', required=True)
+    p.add_argument('--matrix-id', required=True, help='what to type in the dialog')
+    p.add_argument('--username', required=True)
+    p.add_argument('--password-file', required=True)
+    seq = dict(action='append', default=[], metavar='INPUT',
+               help='input in order: keys joined by +, type:TEXT ({user}, {password}), click:X,Y, sleep:S')
+    p.add_argument('--provider-input', **seq)
+    p.add_argument('--browser-input', **seq)
+    p.add_argument('--after-browser-input', **seq)
+    p.add_argument('--remove-input', **seq)
+    p.add_argument('--browser-process', default='firefox')
+    p.add_argument('--manual-browser', action='store_true', help='wait for a person to finish the sign-in page')
+    p.add_argument('--settle', type=float, default=4)
+    p.add_argument('--browser-settle', type=float, default=20)
+    p.add_argument('--out', required=True)
+    a = p.parse_args()
+    a.vm_name = a.vm_name or a.vm.rsplit('/', 1)[-1]
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    tunnel = Tunnel(a, a.tunnel_port)
+    tunnel.start()
+    time.sleep(5)
+    if tunnel.proc.poll() is not None:
+        sys.exit(f'tunnel failed: {tunnel.proc.stderr.read()[-600:]}')
+    try:
+        ok = Journey(a, Guest(a.vm, [*virtctl_ssh(a), '-c']), Server(a), out).run()
+    finally:
+        tunnel.stop()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()

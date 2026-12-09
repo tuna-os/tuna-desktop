@@ -5,6 +5,8 @@ on:
     paths:
       - scripts/tuna-corral-visual-capture
       - scripts/tuna-corral-journey
+      - scripts/tuna-corral-accounts-journey
+      - scripts/lib/goa_matrix_guest.py
       - scripts/tuna-corral-guest-cpu
       - scripts/tuna-vm-perf
       - scripts/tuna-corral-perf-pairs
@@ -32,6 +34,8 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p 'test_corral_*.py' -v
       - run: python3 scripts/tuna-corral-visual-capture --help
       - run: python3 scripts/tuna-corral-guest-cpu --help
+      - run: python3 scripts/tuna-corral-accounts-journey --help
+      - run: python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" scripts/lib/goa_matrix_guest.py
       - run: python3 scripts/tuna-corral-perf-pairs --help && python3 scripts/tuna-corral-benchmark-import --help && python3 scripts/tuna-vm-perf --help
       - run: python3 scripts/lib/tuna-perf-tests.py
       - run: python3 scripts/lib/tuna-perf-repeatability-tests.py
