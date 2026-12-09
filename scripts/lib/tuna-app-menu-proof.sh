@@ -29,6 +29,11 @@
 #                   `flatpak uninstall --user -y <id> --delete-data`
 #                   (a recording flatpak stub), after which the app
 #                   leaves the grid
+#   G-UPDATES       the update indicator (org.tuna.shell.updates): with
+#                   the flatpak stub reporting two apps and a runtime, the
+#                   top bar's icon and a Quick Settings "Updates" tile
+#                   show the counts, the tile opens the store, and turning
+#                   the indicator off hides them
 #   G-FAVORITES-IMPORT the pins an older Tuna Desktop kept in
 #                   ~/.local/share/tuna-shell/favorites.json are imported
 #                   once into an unset favorite-apps when the shell starts
@@ -503,6 +508,7 @@ am_seed_flatpak() {
 echo "\$*" >>"$ARTIFACTS/amf-flatpak.log"
 case "\$1 \$2" in
 "info --user") exit 0 ;;
+"remote-ls --updates") printf 'app/org.tuna.TestFlatpak/x86_64/stable\napp/org.tuna.TestOther/x86_64/stable\nruntime/org.gnome.Platform/x86_64/51\n'; exit 0 ;;
 "uninstall --user") rm -f "$AMF_EXPORTS/applications/\$4.desktop"; exit 0 ;;
 esac
 exit 1
@@ -615,6 +621,42 @@ EOF
     gsettings reset org.tuna.shell.app-menu flatpak-store-pages
     gsettings reset org.tuna.shell.app-menu store-app-id
     pass G-APP-MENU-FLATPAK "a Flatpak app's App Details launches the store with appstream:<id>, and Uninstall… asks Keep or Delete Data and runs flatpak uninstall, as Bazaar Companion"
+}
+
+updates_indicator_proof() {
+    AM_GATE=G-UPDATES
+    upd_label="Updates available: 2 apps, 1 runtime"
+    gsettings set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
+    gsettings set org.tuna.shell.updates enabled true
+    am_try=0
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/upd-panel.json" 20 >/dev/null &&
+        showing "$ARTIFACTS/upd-panel.json" "$upd_label" || [ "$am_try" -gt 30 ]; do
+        am_try=$((am_try + 1))
+        sleep 0.5
+    done
+    showing "$ARTIFACTS/upd-panel.json" "$upd_label" ||
+        fail G-UPDATES "the top bar shows no '$upd_label' icon"
+    grep -qx "remote-ls --updates --columns=ref" "$ARTIFACTS/amf-flatpak.log" ||
+        fail G-UPDATES "the check did not ask flatpak remote-ls --updates"
+    scrot "$ARTIFACTS/upd-panel.png" >/dev/null
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    am_dump upd-qs
+    showing "$ARTIFACTS/upd-qs.json" "Updates" || fail G-UPDATES "Quick Settings has no Updates tile"
+    scrot "$ARTIFACTS/upd-quick-settings.png" >/dev/null
+    rm -f "$ARTIFACTS/amf-store"
+    am_press upd-pressed "Updates"
+    am_try=0
+    until [ -e "$ARTIFACTS/amf-store" ] || [ "$am_try" -gt 25 ]; do am_try=$((am_try + 1)); sleep 0.4; done
+    [ -e "$ARTIFACTS/amf-store" ] || fail G-UPDATES "the Updates tile did not open the store"
+    sleep 1
+    gsettings set org.tuna.shell.updates enabled false
+    sleep 1.5
+    am_dump upd-off
+    hidden "$ARTIFACTS/upd-off.json" "$upd_label" || fail G-UPDATES "the icon stayed after the indicator was turned off"
+    gsettings reset org.tuna.shell.updates enabled
+    gsettings reset org.tuna.shell.app-menu store-app-id
+    pass G-UPDATES "the update indicator shows Flatpak updates in the top bar and Quick Settings, its tile opens the store, and it hides when turned off"
 }
 
 favorites_import_proof() {

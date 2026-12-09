@@ -3198,6 +3198,7 @@ if [ "$APP_MENU_ONLY" = 1 ]; then
     favorites_import_proof
     app_menu_proof
     app_menu_flatpak_proof
+    updates_indicator_proof
     dash_pin_dnd_proof
     favorites_live_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
