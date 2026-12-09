@@ -23,10 +23,10 @@ use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
     AxisStop, FocusIndicator, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide,
     WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
-    ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE,
-    ESCAPE_KEYCODE, F4_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE, PAGE_DOWN_KEYCODE,
-    PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE,
-    TAB_KEYCODE, T_KEYCODE,
+    ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
+    DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
+    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
+    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -3608,6 +3608,102 @@ fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
     assert!(!f.manager.strip_animating());
 }
 
+/// niri's three-finger horizontal swipe in scroll mode (#1648): the view
+/// follows the fingers (1200 units per work-area width) without moving
+/// focus, then settles on the nearest column edge with the fingers'
+/// momentum and focuses the furthest column wholly shown toward the
+/// swipe.
+#[test]
+fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_view(), 0.0);
+
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f.manager.strip_swiping());
+    f.manager.strip_swipe_update(&mut f.comp.state, 150.0, 1010);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+    assert_eq!(f.manager.strip_view(), 160.0);
+    assert_eq!(screen_xs(&f), (-144, 488, 1120));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // Held still, then lifted: no momentum. The strip start is the
+    // nearest edge, where alpha and beta are whole; beta is furthest
+    // toward the swipe.
+    f.manager.strip_swipe_end(&mut f.comp.state, 1600);
+    assert!(!f.manager.strip_swiping());
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(
+        f.manager.strip_view(),
+        160.0,
+        "the view springs from the fingers"
+    );
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_view(), 0.0);
+
+    // A flick: 120 units in 40 ms carries past the end; gamma is focused
+    // and the view leaves with the fingers' velocity.
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 2000));
+    f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2020);
+    f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2040);
+    assert_eq!(f.manager.strip_view(), 128.0);
+    f.manager.strip_swipe_end(&mut f.comp.state, 2040);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    f.manager.step_strip_view(1.0 / 60.0);
+    let carried = f.manager.strip_view();
+    // From rest the spring covers about 9% of 504px in the first frame;
+    // the fingers' 3200px/s carry it further.
+    assert!(carried > 128.0 + 60.0, "{carried}");
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_view(), 632.0);
+    assert_eq!(screen_xs(&f), (-616, 16, 648));
+
+    // Back the other way to the start: alpha, furthest left.
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 3000));
+    f.manager
+        .strip_swipe_update(&mut f.comp.state, -300.0, 3020);
+    f.manager.strip_swipe_end(&mut f.comp.state, 3020);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// Fingers past an end stop the view there, and turning back moves it at
+/// once; the release still snaps.
+#[test]
+fn strip_swipe_clamps_at_the_ends_without_storing_overscroll() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    f.manager
+        .strip_swipe_update(&mut f.comp.state, -600.0, 1010);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    f.manager.strip_swipe_update(&mut f.comp.state, 30.0, 1020);
+    assert_eq!(f.manager.strip_offset(), 32.0);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1500);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+}
+
+/// Outside scroll mode, or with no column, the swipe is not the strip's.
+#[test]
+fn strip_swipe_needs_scroll_mode_and_a_column() {
+    let mut f = three_windows();
+    assert!(!f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(!f.manager.strip_swiping());
+    f.manager.strip_swipe_update(&mut f.comp.state, 300.0, 1010);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1020);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1100));
+    // Leaving scroll mode drops the held swipe.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(!f.manager.strip_swiping());
+}
+
 #[test]
 fn super_wheel_is_the_clients_in_gnome_mode() {
     let mut f = three_windows();
@@ -6710,6 +6806,59 @@ fn gnome_mode_forwards_column_chords_untouched() {
     sync_three(&mut f);
     assert_eq!(rects3(&f), before);
     assert!(f.client_a.keys.contains(&(LEFT_BRACE_KEYCODE, true)));
+}
+
+/// niri's Mod+F `maximize-column` and Mod+C `center-column` (GNOME 51
+/// binds neither): Super+F gives the focused column the full work-area
+/// width and gives its width back on repeat; Super+C centers it as far
+/// as the strip's ends allow.
+#[test]
+fn super_f_toggles_full_width_and_super_c_centers_like_niri() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    let [a, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, b.size.w), (16, 1280 - 32));
+    assert_eq!((a.size.w, c.size.w), (616, 616));
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 616);
+
+    // Centered: gap + start - (work - width) / 2 = 16 + 632 - 332.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x, 332);
+    // The first column cannot center past the strip's start.
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(C_KEYCODE, true)));
+
+    // Super+R after Super+F steps on from the full width: the first
+    // preset, as nothing is wider.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 1248);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 405);
+}
+
+#[test]
+fn gnome_mode_forwards_super_f_and_super_c() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let before = rects3(&f);
+    clear_three(&mut f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    sync_three(&mut f);
+    assert_eq!(rects3(&f), before);
+    assert!(f.client_a.keys.contains(&(F_KEYCODE, true)));
+    assert!(f.client_a.keys.contains(&(C_KEYCODE, true)));
 }
 
 #[test]

@@ -42,6 +42,9 @@ const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
 pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const KEY_STRIP_ENABLED: &str = "enabled";
 const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
+/// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
+/// only when the installed schema has it.
+const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
@@ -75,6 +78,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) enabled: bool,
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
+    /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
+    pub(crate) touchpad_swipe: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -433,6 +438,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_XWAYLAND_GRAB_ACCESS_RULES
             || key == KEY_STRIP_ENABLED
             || key == KEY_FOCUS_INDICATOR
+            || key == KEY_TOUCHPAD_SWIPE
             || key == KEY_HIGH_CONTRAST
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
@@ -455,6 +461,8 @@ struct GioReader {
     wayland: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with both keys.
     strip: Option<gio::Settings>,
+    /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
+    touchpad_swipe: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
@@ -494,6 +502,8 @@ impl GioReader {
                 )
             })
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.touchpad_swipe = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -535,6 +545,7 @@ impl GioReader {
             check_alive,
             wayland,
             strip: None,
+            touchpad_swipe: false,
             a11y: None,
             handlers,
         })
@@ -598,6 +609,16 @@ impl NativeReader for GioReader {
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
                     .ok_or_else(error)?,
+                touchpad_swipe: if self.touchpad_swipe {
+                    Some(
+                        strip
+                            .value(KEY_TOUCHPAD_SWIPE)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
             }),
             None => None,
         };
