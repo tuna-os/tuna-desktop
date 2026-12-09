@@ -110,8 +110,7 @@ def _click_entry(desktop, actor, node):
     # _focused_entry poll expired on a focus that was never going to
     # arrive (run 47981407963). Poll for the click's own effect and
     # click once more if it did not land, the discipline the web
-    # leg's location switch already uses; the exact-text read in
-    # _write_entry remains the judge either way. Each poll waits the
+    # leg's location switch already uses. Each poll waits the
     # smallest designed readiness budget: await_state refuses any
     # other value, and an ad-hoc 5 here aborted the system leg on its
     # first app before any click landed (run 48158274227).
@@ -127,7 +126,16 @@ def _click_entry(desktop, actor, node):
         try:
             desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=10)
         except TimeoutError:
-            pass
+            # Never type blind. Run 48211350771's crosscut write went
+            # on from here with focus on a panel through both polls:
+            # the ctrl+a reached no entry, the typed text appended to
+            # the query the entry already held, and the exact-text
+            # read convicted the consumer ("differs from requested
+            # text") for a focus that had never landed, leaving the
+            # entry corrupted for later phases. Focus is the write's
+            # precondition; when it never settles, the failure is
+            # the focus failure, in _focused_entry's own words.
+            raise RuntimeError("native keyboard action did not focus exactly one editable entry")
 
 
 def _write_entry(desktop, actor, node, value):

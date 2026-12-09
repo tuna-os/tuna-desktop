@@ -744,6 +744,51 @@ class DisksControls(unittest.TestCase):
             core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")
         self.assertEqual(state["clicks"], 2)
 
+    @staticmethod
+    def late_focus_desktop():
+        # Focus settles only after both of _click_entry's polls have
+        # expired, and keystrokes sent before then still reach the
+        # entry (run 48211350771: the AT-SPI focus flag sat on a panel
+        # through both polls while the entry held keyboard delivery).
+        state = {"reads": 0, "text": "tcsel", "typed": []}
+
+        def tree(actor):
+            state["reads"] += 1
+            return {"nodes": [
+                {"path": [1], "role": "text", "name": "", "text": state["text"],
+                 "focused": state["reads"] > 12, "editable": True, "showing": True}]}
+
+        def await_state(label, read, predicate, timeout=10):
+            if timeout not in (10, 30, 180):
+                raise ValueError("readiness budget must be explicitly designed")
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        def type_ascii(text):
+            state["typed"].append(text)
+            state["text"] += text
+
+        desktop = SimpleNamespace(
+            click_path=lambda actor, path: None,
+            keys=lambda *chord: None, type_ascii=type_ascii, tree=tree, await_state=await_state)
+        return desktop, state
+
+    def test_write_entry_never_types_into_an_unfocused_entry(self):
+        # Run 48211350771's System Monitor crosscut: focus sat on a
+        # panel through both click polls, the write typed anyway, the
+        # lost select-all left the entry's retained query in place and
+        # the text appended to it, and the leg reported a consumer
+        # mismatch for a focus that had never landed. The write must
+        # stop at the focus failure and leave the entry untouched.
+        desktop, state = self.late_focus_desktop()
+        with self.assertRaisesRegex(RuntimeError, "did not focus exactly one editable entry"):
+            core_apps_system._write_entry(desktop, {"id": "monitor"}, {"path": [1]}, "tcsel")
+        self.assertEqual(state["typed"], [])
+        self.assertEqual(state["text"], "tcsel")
+
 
 class FocusedEntry(unittest.TestCase):
     """_focused_entry polls: focus is a landing, not a snapshot."""
