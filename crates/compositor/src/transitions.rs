@@ -14,7 +14,9 @@
 //! long as the session is locked ([`crate::lock::content_visible`]).
 //! While locking, the curtain only moves the lock surface and its
 //! background over the plain lock clear; after authentication it lifts
-//! a copy of the lock background off the session.
+//! a copy of the lock background off the session. A manual lock's
+//! short-lightbox fade to black ([`ManualFade`]) likewise darkens only
+//! the landed lock screen.
 
 use std::time::Duration;
 
@@ -209,6 +211,148 @@ impl Curtain {
     }
 }
 
+/// `screenShield.js` `MANUAL_FADE_TIME`: after a manual lock's curtain
+/// lands, the shield takes a beat of this long (a GLib timeout, never
+/// adjusted), then fades its short lightbox to black over this long
+/// (an ease, adjusted).
+pub const MANUAL_FADE_MS: f64 = 300.0;
+
+/// Where a manual lock's short lightbox is.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum Shade {
+    /// No manual lock, or its curtain has not landed yet.
+    #[default]
+    Idle,
+    /// The curtain landed at this time: `_lockScreenShown`'s beat.
+    Beat(Duration),
+    /// `_activateFade(this._shortLightbox, MANUAL_FADE_TIME)`.
+    Fading { start: Duration, duration: f64 },
+    /// Faded to black: `_onShortLightbox` set the shield active.
+    Lit,
+    /// User activity lit it off (`_onUserBecameActive`).
+    Off,
+}
+
+/// The short lightbox of a manual lock (`screenShield.js` `lock(true)`):
+/// once the curtain has landed, a 300 ms beat, then a 300 ms ease-out
+/// quad fade to black over the lock screen, and only then is the screen
+/// saver active (`_onShortLightbox` → `_setActive(true)`), the moment
+/// gnome-settings-daemon blanks the screen.
+///
+/// The session is locked from the start, as always: like GNOME's, the
+/// lightbox darkens only the landed lock screen, and the lock is never
+/// delayed for it. User activity once the fade has begun lights it off
+/// at once without taking the event (GNOME's lightbox takes pointer
+/// input); an interrupted fade never reports the shield active, as in
+/// GNOME.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ManualFade {
+    /// This lock was asked for by the user.
+    armed: bool,
+    shade: Shade,
+    /// `_setActive(true)` happened during this lock.
+    active: bool,
+    stats: Counter,
+}
+
+impl ManualFade {
+    /// The current lock is a manual one (the shell's Lock command).
+    pub fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    /// Follow the lock once per frame: `shown` says the curtain has
+    /// landed over the locked session. Returns whether a fade began.
+    pub fn advance(
+        &mut self,
+        locked: bool,
+        shown: bool,
+        now: Duration,
+        policy: MotionPolicy,
+    ) -> bool {
+        if !locked {
+            self.armed = false;
+            self.shade = Shade::Idle;
+            self.active = false;
+            return false;
+        }
+        if !self.armed {
+            return false;
+        }
+        let mut began = false;
+        if self.shade == Shade::Idle && shown {
+            self.shade = Shade::Beat(now);
+        }
+        if let Shade::Beat(landed) = self.shade {
+            let start = landed + Duration::from_secs_f64(MANUAL_FADE_MS / 1000.0);
+            if now >= start {
+                self.shade = Shade::Fading {
+                    start,
+                    duration: policy.adjust_ms(MANUAL_FADE_MS),
+                };
+                self.stats.started += 1;
+                began = true;
+            }
+        }
+        if let Shade::Fading { start, duration } = self.shade {
+            if ms(now.saturating_sub(start)) >= duration {
+                self.shade = Shade::Lit;
+                self.active = true;
+            }
+        }
+        began
+    }
+
+    /// The lightbox's opacity at `now`.
+    pub fn alpha(&self, now: Duration) -> f32 {
+        match self.shade {
+            Shade::Fading { start, duration } if duration > 0.0 => {
+                ease_out_quad(ms(now.saturating_sub(start)) / duration) as f32
+            }
+            Shade::Fading { .. } | Shade::Lit => 1.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether the screen saver is active as far as this lock goes:
+    /// any lock that is not manual, or a manual one whose fade ended.
+    pub fn active(&self) -> bool {
+        !self.armed || self.active
+    }
+
+    /// User activity (`_onUserBecameActive`): the watch exists only once
+    /// the fade has begun; it lights the lightbox off at once.
+    pub fn user_active(&mut self) {
+        if matches!(self.shade, Shade::Fading { .. } | Shade::Lit) {
+            self.shade = Shade::Off;
+        }
+    }
+
+    /// `_wakeUpScreen` (resume, a lock-screen notification): only an
+    /// active shield wakes.
+    pub fn wake_up_screen(&mut self) {
+        if self.armed && self.active {
+            self.user_active();
+        }
+    }
+
+    /// Whether frames are needed: the beat's deadline or the fade.
+    pub fn running(&self) -> bool {
+        matches!(self.shade, Shade::Beat(_) | Shade::Fading { .. })
+    }
+
+    fn phase(&self) -> &'static str {
+        match self.shade {
+            Shade::Idle if self.armed => "landing",
+            Shade::Idle => "none",
+            Shade::Beat(_) => "beat",
+            Shade::Fading { .. } => "fading",
+            Shade::Lit => "lit",
+            Shade::Off => "off",
+        }
+    }
+}
+
 /// `.ripple-box`: 50px plus its 2px border. The rings' timing is
 /// `ripples.js`'s, shared with locate-pointer (`crate::cursor::RIPPLES`).
 pub const RIPPLE_SIZE: i32 = 52;
@@ -330,6 +474,7 @@ pub struct Transitions {
     now: Duration,
     born: Duration,
     curtain: Curtain,
+    manual_fade: ManualFade,
     ripples: Option<(Point<i32, Logical>, bool, Duration)>,
     revealed: Option<Duration>,
     /// The startup cover was skipped (see [`Transitions::skip_startup`]).
@@ -362,6 +507,7 @@ impl Transitions {
             now,
             born: now,
             curtain: Curtain::default(),
+            manual_fade: ManualFade::default(),
             ripples: None,
             revealed: None,
             startup_skipped: false,
@@ -400,6 +546,12 @@ impl Transitions {
         let moving = self.curtain.moving(now);
         let lift = self.curtain.frame(now).map(|c| c.lift);
         self.stats[CURTAIN].sample(moving, lift);
+        let shown = self.curtain.shown(now);
+        self.manual_fade.advance(locked, shown, now, self.policy);
+        let fading = matches!(self.manual_fade.shade, Shade::Fading { .. });
+        let alpha =
+            (self.manual_fade.armed && locked).then(|| f64::from(self.manual_fade.alpha(now)));
+        self.manual_fade.stats.sample(fading, alpha);
         if self.revealed.is_none()
             && (shell_ready || locked || ms(now.saturating_sub(self.born)) >= STARTUP_HOLD_MS)
         {
@@ -444,10 +596,33 @@ impl Transitions {
         self.curtain.frame(self.now)
     }
 
-    /// Whether the lock screen is shown this frame (see
-    /// [`Curtain::shown`]).
+    /// Whether the screen saver is active this frame: the curtain has
+    /// landed ([`Curtain::shown`]) and, for a manual lock, its short
+    /// lightbox has faded to black ([`ManualFade::active`]).
     pub fn lock_shown(&self) -> bool {
-        self.curtain.shown(self.now)
+        self.curtain.shown(self.now) && self.manual_fade.active()
+    }
+
+    /// The current lock was asked for by the user: it gets GNOME's
+    /// manual-lock beat and short-lightbox fade once its curtain lands.
+    pub fn lock_manually(&mut self) {
+        self.manual_fade.arm();
+    }
+
+    /// The manual lock's black lightbox opacity this frame, drawn over
+    /// the whole output with the idle shield.
+    pub fn manual_fade_alpha(&self) -> f32 {
+        self.manual_fade.alpha(self.now)
+    }
+
+    /// User input: lights a manual lock's lightbox off.
+    pub fn user_active(&mut self) {
+        self.manual_fade.user_active();
+    }
+
+    /// `_wakeUpScreen`: lights an active manual lock's lightbox off.
+    pub fn wake_up_screen(&mut self) {
+        self.manual_fade.wake_up_screen();
     }
 
     /// Whether an effect still needs frames (as of the last
@@ -457,6 +632,7 @@ impl Transitions {
     pub fn running(&self) -> bool {
         self.curtain.waiting.is_some()
             || self.curtain.leg.is_some()
+            || self.manual_fade.running()
             || self.startup_cover().is_some()
             || self.ripples.is_some()
             || self.screen.is_some()
@@ -631,8 +807,11 @@ impl Transitions {
     pub fn diagnostics(&self) -> serde_json::Value {
         let mut curtain = self.stats[CURTAIN].json();
         curtain["alpha"] = serde_json::json!(self.curtain().map(|c| c.alpha));
+        let mut manual_fade = self.manual_fade.stats.json();
+        manual_fade["phase"] = serde_json::json!(self.manual_fade.phase());
         serde_json::json!({
             "lock_curtain": curtain,
+            "manual_fade": manual_fade,
             "hot_corner_ripples": self.stats[RIPPLE].json(),
             "startup": self.stats[STARTUP].json(),
             "monitor_change": self.stats[SCREEN].json(),
@@ -742,6 +921,136 @@ mod tests {
         assert!(!fx.lock_shown(), "mid fade");
         fx.advance(at(t, 250), true, true, true);
         assert!(fx.lock_shown());
+    }
+
+    /// screenShield.js `_lockScreenShown` for `lock(true)`: the curtain
+    /// lands, a 300 ms beat, the short lightbox eases to black over
+    /// MANUAL_FADE_TIME, and only then is the screen saver active.
+    #[test]
+    fn a_manual_lock_beats_then_fades_to_black_before_going_active() {
+        let t = Duration::ZERO;
+        let mut fx = Transitions::new(t);
+        fx.set_policy(policy(MotionLevel::Full));
+        fx.advance(t, false, false, true);
+        fx.lock_manually();
+        fx.advance(t, true, true, true);
+        assert_eq!(fx.manual_fade.phase(), "landing");
+        fx.advance(at(t, 250), true, true, true);
+        assert_eq!(fx.curtain().unwrap().lift, 0.0, "landed");
+        assert_eq!(fx.manual_fade.phase(), "beat");
+        assert!(!fx.lock_shown(), "not active during the beat");
+        assert!(fx.running(), "the beat needs its deadline");
+        fx.advance(at(t, 549), true, true, true);
+        assert_eq!(fx.manual_fade_alpha(), 0.0, "still the beat");
+        fx.advance(at(t, 550), true, true, true);
+        assert_eq!(fx.manual_fade.phase(), "fading");
+        assert_eq!(fx.manual_fade_alpha(), 0.0);
+        assert_eq!(fx.manual_fade.stats.started, 1);
+        fx.advance(at(t, 700), true, true, true);
+        assert!(
+            (fx.manual_fade_alpha() - 0.75).abs() < 1e-6,
+            "ease-out quad half way"
+        );
+        assert!(!fx.lock_shown(), "not active mid fade");
+        fx.advance(at(t, 850), true, true, true);
+        assert_eq!(fx.manual_fade.phase(), "lit");
+        assert_eq!(fx.manual_fade_alpha(), 1.0);
+        assert!(fx.lock_shown(), "active once black");
+        assert!(!fx.running(), "a lit lightbox needs no frames");
+        let doc = fx.diagnostics();
+        assert_eq!(doc["manual_fade"]["phase"], "lit");
+        assert_eq!(doc["manual_fade"]["value"], 1.0);
+        // Activity lights it off at once; the shield stays active.
+        fx.user_active();
+        fx.advance(at(t, 900), true, true, true);
+        assert_eq!(fx.manual_fade_alpha(), 0.0);
+        assert!(fx.lock_shown());
+        // Unlocking ends it; the next lock is not manual unless asked.
+        fx.advance(at(t, 2000), false, true, true);
+        assert_eq!(
+            fx.diagnostics()["manual_fade"]["value"],
+            serde_json::Value::Null
+        );
+        fx.advance(at(t, 3000), true, true, true);
+        fx.advance(at(t, 3250), true, true, true);
+        assert!(
+            fx.lock_shown(),
+            "idle and logind locks are active as they land"
+        );
+        assert_eq!(fx.manual_fade.phase(), "none");
+        assert_eq!(fx.manual_fade_alpha(), 0.0);
+    }
+
+    #[test]
+    fn input_during_the_beat_is_ignored_and_during_the_fade_cancels_active() {
+        let t = Duration::ZERO;
+        let mut fx = Transitions::new(t);
+        fx.set_policy(policy(MotionLevel::Full));
+        fx.lock_manually();
+        fx.advance(t, true, true, true);
+        fx.advance(at(t, 250), true, true, true);
+        // No user-active watch before `_activateFade`.
+        fx.user_active();
+        fx.advance(at(t, 400), true, true, true);
+        assert_eq!(fx.manual_fade.phase(), "beat");
+        fx.advance(at(t, 700), true, true, true);
+        fx.user_active();
+        fx.advance(at(t, 701), true, true, true);
+        assert_eq!(fx.manual_fade_alpha(), 0.0, "lit off at once");
+        fx.advance(at(t, 2000), true, true, true);
+        assert!(
+            !fx.lock_shown(),
+            "an interrupted fade never sets the shield active"
+        );
+        // `_wakeUpScreen` wakes only an active shield.
+        let mut fade = ManualFade::default();
+        fade.arm();
+        let full = policy(MotionLevel::Full);
+        fade.advance(true, true, t, full);
+        fade.advance(true, true, at(t, 300), full);
+        fade.wake_up_screen();
+        assert_eq!(fade.phase(), "fading", "not active yet: no wake");
+        fade.advance(true, true, at(t, 600), full);
+        fade.wake_up_screen();
+        assert_eq!(fade.phase(), "off");
+    }
+
+    #[test]
+    fn the_beat_is_never_adjusted_and_the_fade_follows_the_motion_policy() {
+        let t = Duration::ZERO;
+        // Animations off: the curtain lands at once, the beat still
+        // waits 300 ms, then the lightbox is black at once.
+        let mut fx = Transitions::new(t);
+        fx.set_policy(policy(MotionLevel::Off));
+        fx.lock_manually();
+        fx.advance(t, true, true, true);
+        assert_eq!(fx.manual_fade.phase(), "beat");
+        fx.advance(at(t, 299), true, true, true);
+        assert!(!fx.lock_shown());
+        fx.advance(at(t, 300), true, true, true);
+        assert_eq!(fx.manual_fade_alpha(), 1.0);
+        assert!(fx.lock_shown());
+        // Reduced Motion keeps the fade; the slow-down stretches it but
+        // not the beat.
+        let mut fade = ManualFade::default();
+        fade.arm();
+        let reduced = policy(MotionLevel::FadeOnly);
+        fade.advance(true, true, t, reduced);
+        fade.advance(true, true, at(t, 450), reduced);
+        assert!((fade.alpha(at(t, 450)) - 0.75).abs() < 1e-6);
+        let mut fade = ManualFade::default();
+        fade.arm();
+        let slow = MotionPolicy::new(MotionLevel::Full, 2.0);
+        fade.advance(true, true, t, slow);
+        assert!(
+            fade.advance(true, true, at(t, 300), slow),
+            "the beat is 300 ms"
+        );
+        fade.advance(true, true, at(t, 600), slow);
+        assert!((fade.alpha(at(t, 600)) - 0.75).abs() < 1e-6, "600 ms fade");
+        assert!(!fade.active());
+        fade.advance(true, true, at(t, 900), slow);
+        assert!(fade.active());
     }
 
     #[test]
