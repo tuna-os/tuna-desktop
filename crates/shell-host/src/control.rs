@@ -207,6 +207,16 @@ pub enum Handled {
     DockPressure {
         output: String,
     },
+    /// The clipboard and its history, newest first (0.74, #1556).
+    ClipboardHistory {
+        current: Option<tuna_shell_control::ClipItem>,
+        items: Vec<tuna_shell_control::ClipItem>,
+    },
+    /// A sensitive clipboard entry's text, as asked for (0.74, #1556).
+    ClipboardRevealed {
+        id: u64,
+        text: tuna_shell_control::Secret,
+    },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
         kind: tuna_shell_control::PointerTimeoutKind,
@@ -701,6 +711,41 @@ impl ControlClient {
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::SetBlurWindows { apps, all, except },
+        })?;
+        Ok(id)
+    }
+
+    /// `org.tuna.shell.clipboard`'s history settings (#1556). Returns
+    /// the request id.
+    pub fn set_clipboard_history(
+        &mut self,
+        enabled: bool,
+        max_items: u32,
+        max_age_secs: u32,
+        sensitive_max_age_secs: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetClipboardHistory {
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            },
+        })?;
+        Ok(id)
+    }
+
+    /// Act on the clipboard history (#1556). Returns the request id.
+    pub fn clipboard_history(
+        &mut self,
+        action: tuna_shell_control::ClipboardHistoryAction,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::ClipboardHistory { action },
         })?;
         Ok(id)
     }
@@ -1448,6 +1493,10 @@ impl ControlClient {
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
+            Message::ClipboardHistory { current, items } => {
+                Ok(Handled::ClipboardHistory { current, items })
+            }
+            Message::ClipboardRevealed { id, text } => Ok(Handled::ClipboardRevealed { id, text }),
             Message::DockOverlap {
                 output,
                 any,
@@ -1776,6 +1825,8 @@ fn message_label(msg: &Message) -> &'static str {
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
         Message::DockOverlap { .. } => "DockOverlap",
         Message::DockPressure { .. } => "DockPressure",
+        Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

@@ -195,6 +195,15 @@ client copies ──▶ compositor: ClipboardManager reads best type (existing, 
 
 Append-only within the current major, as the schema requires.
 
+Slice 1 (wire 0.74) ships the subset it needs:
+`SetClipboardHistory { enabled, max_items, max_age_secs }`,
+`ClipboardHistory { action: Activate | Remove | Clear | ClearCurrent }`
+and `Message::ClipboardHistory { current, items }`, whose `ClipItem` is
+`{ id, kind: Text | Image | Sensitive | Other, preview, copied_at }`
+(the shell tells a URL from text itself). `ClipItem`'s `Debug` prints
+the preview's length, never its text. The rest below arrives with
+slices 2 and 3, appended.
+
 ```rust
 // shell → compositor
 CommandKind::SetClipboardHistory(ClipboardHistorySettings {

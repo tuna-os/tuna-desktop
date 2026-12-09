@@ -362,6 +362,8 @@ pub struct Session<'a> {
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
     dock_pressure: Option<u32>,
+    clipboard_settings: Option<(bool, u32, u32, u32)>,
+    clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -493,6 +495,8 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             dock_pressure: None,
+            clipboard_settings: None,
+            clipboard_actions: Vec::new(),
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -760,6 +764,34 @@ impl<'a> Session<'a> {
         }
         self.conn.write_frame(&Message::DockPressure {
             output: output.to_owned(),
+        })
+    }
+
+    /// Send the clipboard and its history (#1556). Peers older than 0.74
+    /// cannot decode it and receive nothing.
+    pub fn send_clipboard_history(
+        &mut self,
+        current: &Option<tuna_shell_control::ClipItem>,
+        items: &[tuna_shell_control::ClipItem],
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 74 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardHistory {
+            current: current.clone(),
+            items: items.to_vec(),
+        })
+    }
+
+    /// Send a sensitive clipboard entry's text the shell asked to show.
+    /// Peers older than 0.74 cannot decode it and receive nothing.
+    pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 74 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardRevealed {
+            id,
+            text: tuna_shell_control::Secret(text.to_owned()),
         })
     }
 
@@ -1081,6 +1113,35 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SetDockPressure { threshold },
             } => {
                 self.dock_pressure = Some(threshold);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetClipboardHistory {
+                        enabled,
+                        max_items,
+                        max_age_secs,
+                        sensitive_max_age_secs,
+                    },
+            } => {
+                self.clipboard_settings =
+                    Some((enabled, max_items, max_age_secs, sensitive_max_age_secs));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::ClipboardHistory { action },
+            } => {
+                self.clipboard_actions.push(action);
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1642,6 +1703,8 @@ impl<'a> Session<'a> {
             | Message::OverviewWindowDrag { .. }
             | Message::DockOverlap { .. }
             | Message::DockPressure { .. }
+            | Message::ClipboardHistory { .. }
+            | Message::ClipboardRevealed { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1719,6 +1782,8 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
         Message::DockOverlap { .. } => "DockOverlap",
         Message::DockPressure { .. } => "DockPressure",
+        Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -1919,6 +1984,8 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetDockPressure { .. }
+        | CommandKind::SetClipboardHistory { .. }
+        | CommandKind::ClipboardHistory { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1982,6 +2049,11 @@ pub struct PollOutcome {
     pub blur_style: Option<(u32, u32)>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
+    /// `org.tuna.shell.clipboard`: enabled, max items, max age and
+    /// sensitive max age (s), when the shell sent them.
+    pub clipboard_settings: Option<(bool, u32, u32, u32)>,
+    /// What the user did in the clipboard history popover, in order.
+    pub clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -2224,6 +2296,15 @@ pub struct ControlHub {
     /// the value every live session holds.
     lock_shown: bool,
     lock_shown_sent: Option<bool>,
+    /// The clipboard and its history (#1556) as last set by the runtime,
+    /// and whether every live session has it.
+    clipboard: (
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    ),
+    clipboard_sent: bool,
+    /// Sensitive clipboard texts to show once, not yet sent.
+    clipboard_reveals: Vec<(u64, String)>,
     /// The active remote access grants as last set by the runtime, and
     /// the list every live session holds (#1162 F2).
     remote_access: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
@@ -2344,6 +2425,9 @@ impl ControlHub {
             docks_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
+            clipboard: (None, Vec::new()),
+            clipboard_sent: true,
+            clipboard_reveals: Vec::new(),
             remote_access: std::rc::Rc::default(),
             remote_access_sent: std::rc::Rc::default(),
             outputs: Vec::new(),
@@ -2528,6 +2612,8 @@ impl ControlHub {
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
             || self.lock_shown_sent != Some(self.lock_shown)
+            || !self.clipboard_sent
+            || !self.clipboard_reveals.is_empty()
             || self.remote_access != self.remote_access_sent
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
@@ -2656,6 +2742,23 @@ impl ControlHub {
     /// locked session); the next [`poll`](Self::poll) broadcasts a change.
     pub fn set_lock_screen_shown(&mut self, shown: bool) {
         self.lock_shown = shown;
+    }
+
+    /// The clipboard or its history changed (#1556); the next
+    /// [`poll`](Self::poll) broadcasts it.
+    pub fn set_clipboard_history(
+        &mut self,
+        current: Option<tuna_shell_control::ClipItem>,
+        items: Vec<tuna_shell_control::ClipItem>,
+    ) {
+        self.clipboard = (current, items);
+        self.clipboard_sent = false;
+    }
+
+    /// A sensitive clipboard entry's text the shell asked to show; the
+    /// next [`poll`](Self::poll) sends it once to every live session.
+    pub fn push_clipboard_reveal(&mut self, id: u64, text: String) {
+        self.clipboard_reveals.push((id, text));
     }
 
     /// Refresh the active remote access grants (#1162 F2); the next
@@ -3069,6 +3172,12 @@ impl ControlHub {
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);
                     }
+                    if let Some(settings) = session.clipboard_settings.take() {
+                        outcome.clipboard_settings = Some(settings);
+                    }
+                    outcome
+                        .clipboard_actions
+                        .append(&mut session.clipboard_actions);
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);
                     }
@@ -3300,6 +3409,25 @@ impl ControlHub {
                 self.attention_sent = self.attention.clone();
             }
         }
+        if !self.clipboard_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session
+                    .send_clipboard_history(&self.clipboard.0, &self.clipboard.1)
+                    .is_err()
+                {
+                    all_sent = false;
+                }
+            }
+            self.clipboard_sent = all_sent;
+        }
+        // Shown once, never retried: a reveal the shell missed is asked
+        // for again.
+        for (id, text) in std::mem::take(&mut self.clipboard_reveals) {
+            for session in &mut self.sessions {
+                let _ = session.send_clipboard_revealed(id, &text);
+            }
+        }
         if self.lock_shown_sent != Some(self.lock_shown) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3462,6 +3590,9 @@ impl ControlHub {
                 }
                 if !self.remote_access.is_empty() {
                     let _ = session.send_remote_access(&self.remote_access);
+                }
+                if self.clipboard.0.is_some() || !self.clipboard.1.is_empty() {
+                    let _ = session.send_clipboard_history(&self.clipboard.0, &self.clipboard.1);
                 }
                 if self.pointer_output.is_some() {
                     let _ = session.send_window_menu(&Message::PointerOutput {

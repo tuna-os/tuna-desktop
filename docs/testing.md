@@ -261,6 +261,22 @@ a click on the banner must focus the window and withdraw the notification, and
 after a second refusal a click on the window itself must withdraw it too.
 `window-attention.png` in DIR shows the banner.
 
+`scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
+clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
+GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
+on request. G-CLIPBOARD-OFF: at the default (off, as GNOME 51 has no
+history) a copy shows no indicator and Super+Shift+V opens nothing.
+G-CLIPBOARD-HISTORY: with `org.tuna.shell.clipboard enabled` on, three
+copies show the indicator, Super+Shift+V lists them newest first, typing
+narrows the list and Enter makes the pick the clipboard the client then
+pastes. G-CLIPBOARD-SENSITIVE: a copy offering
+`application/x-nspasteboard-concealed-type` still pastes and is kept masked
+(current row and history row read "Password, copied …, hidden"); pressing
+"Show password" shows its text, closing the history hides it again, and the
+nested log never holds it. With `org.tuna.shell.clipboard
+toggle-clipboard-history` set to Super+V, the clipboard history takes that
+chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+
 `scripts/tuna-gtk-shell-proof --gtk-notifications-only --artifacts DIR` runs
 the org.gtk.Notifications gates (#1531, GNOME 51's GtkNotificationDaemon).
 The shell must own the name (G-GTK-NOTIFY-OWNER) and refuse an app id with

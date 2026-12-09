@@ -2153,6 +2153,8 @@ impl Runtime {
         runtime.animation_clock =
             crate::animation_clock::AnimationClock::from_env(runtime.state_publisher.is_some());
         runtime.wallpaper.set_wake(&runtime.wake);
+        // A finished clipboard copy reaches the history at once (#1556).
+        runtime.state.clipboard_manager.set_wake(&runtime.wake);
         // Night Light (#339): D-Bus preview/clear/temp-disable
         // records ping the already-registered wake above; its no-op
         // callback plus the unconditional tick/render below serve
@@ -6524,6 +6526,8 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            // The oldest clipboard history entry's expiry (#1556).
+            self.state.clipboard_history.next_deadline(),
             // A client's drag resting on the Activities button or a
             // window preview (#1189).
             self.dnd_overview.deadline(),
@@ -6703,8 +6707,19 @@ impl Runtime {
             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
         self.state.send_color_information();
         // Smithay has stored this dispatch's selections: copy a new one,
+        // Clipboard history (#1556): nothing is recorded while locked.
+        let locked = self.is_locked();
+        self.state.clipboard_history.set_locked(locked);
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        // Entries past their age go; the shell hears of any change.
+        self.state.clipboard_history.expire(Instant::now());
+        if let Some((current, items)) = self.state.clipboard_history.take_update() {
+            self.control.set_clipboard_history(current, items);
+        }
+        for (id, text) in self.state.clipboard_history.take_reveals() {
+            self.control.push_clipboard_reveal(id, text);
+        }
         self.admit_security_contexts();
         crate::grid_trace::event(&self.state, "flush_begin", format_args!("site=pre_render"));
         let flushed = self.display.flush_clients();
@@ -6908,6 +6923,28 @@ impl Runtime {
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
+        }
+        if let Some((enabled, max_items, max_age_secs, sensitive_max_age_secs)) =
+            outcome.clipboard_settings
+        {
+            let settings = crate::clipboard_history::Settings::from_wire(
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            );
+            eprintln!(
+                "tuna-compositor: clipboard history {} ({} items, max age {:?})",
+                if settings.enabled { "on" } else { "off" },
+                settings.max_items,
+                settings.max_age
+            );
+            self.state
+                .clipboard_history
+                .set_settings(settings, Instant::now());
+        }
+        for action in outcome.clipboard_actions {
+            self.state.clipboard_history_action(action);
         }
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
