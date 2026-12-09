@@ -98,6 +98,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
   Shell extensions lives in Tuna (built-in, Tuna extension or elsewhere)
   and how its settings carry over.
+- [valent-parity.md](valent-parity.md) — Valent compared with GSConnect,
+  feature by feature, and what Tuna does about the gaps.
 - [ci-runners.md](ci-runners.md) — the self-hosted CI runners and fork
   isolation.
 - [ci-fast-iteration.md](ci-fast-iteration.md) — trying guest-side changes
