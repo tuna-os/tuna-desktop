@@ -4312,8 +4312,10 @@ dependencies = [
  "glib",
  "glib-build-tools",
  "gtk4",
+ "gtk4-layer-shell",
  "roxmltree",
  "serde_json",
+ "tuna-shell-control",
 ]
 
 [[package]]

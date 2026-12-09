@@ -16,8 +16,11 @@
 //! - Screen Reader: the compositor's trusted Orca (`SetScreenReader`).
 //! - Zoom: the compositor's magnifier, through the session snapshot
 //!   `tuna_magnifier::gsettings` publishes (as the shell does).
-//! - Screen Keyboard: the prompt's own keyboard (`tuna_osk`'s
-//!   `PromptKeyboard`), which edits only the prompt.
+//! - Screen Keyboard: at the login screen the prompt's own keyboard
+//!   (`tuna_osk`'s `PromptKeyboard`), which edits only the prompt; in
+//!   GNOME Initial Setup's session the session keyboard (`tuna_osk`'s
+//!   `SessionKeyboard`, as the shell's), which types into
+//!   gnome-initial-setup through the compositor (#1503).
 //! - Large Text: this process's font DPI (`gtk-xft-dpi`).
 //! - High Contrast: the login screen's high-contrast style.
 //! - Visual Alerts and the keyboard aids: the compositor, inside the
@@ -40,6 +43,7 @@ use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use tuna_osk::prompt::PromptKeyboard;
+use tuna_osk::session::SessionKeyboard;
 use tuna_shell_control::gsettings::settings;
 
 use crate::control::Control;
@@ -275,29 +279,47 @@ fn toggle_button(toggle: &Toggle) -> gtk::ToggleButton {
     button
 }
 
+/// The on-screen keyboard `screen-keyboard-enabled` switches.
+#[derive(Clone)]
+pub enum ScreenKeyboard {
+    /// The login screen's: it edits only the prompt.
+    Prompt(Rc<PromptKeyboard>),
+    /// GNOME Initial Setup's session's: it types into gnome-initial-setup
+    /// through the compositor, as the shell's keyboard does.
+    Session(Rc<SessionKeyboard>),
+}
+
+impl ScreenKeyboard {
+    /// keyboard.js `_syncEnabled` from `screen-keyboard-enabled`.
+    pub fn set_enabled(&self, on: bool) {
+        match self {
+            Self::Prompt(keyboard) => keyboard.set_enabled(on),
+            Self::Session(keyboard) => keyboard.set_setting(on),
+        }
+    }
+}
+
 /// Follow the keys GNOME's login screen follows in-process: now, and on
-/// every change, for the life of the greeter. `keyboard` is the prompt's
-/// (the login screen has one; GNOME Initial Setup's panel has none).
-pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: Option<&Rc<PromptKeyboard>>) {
+/// every change, for the life of the greeter. `keyboard` is the screen's
+/// on-screen keyboard.
+pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: &ScreenKeyboard) {
     if let Some(apps) = settings(APPLICATIONS_SCHEMA) {
         let reader = |apps: &gio::Settings, control: &Control| {
             if has_key(apps, SCREEN_READER) {
                 screen_reader(apps.boolean(SCREEN_READER), control);
             }
         };
-        let osk = |apps: &gio::Settings, keyboard: Option<&Rc<PromptKeyboard>>| {
+        let osk = |apps: &gio::Settings, keyboard: &ScreenKeyboard| {
             if has_key(apps, "screen-keyboard-enabled") {
                 let on = apps.boolean("screen-keyboard-enabled");
                 crate::trace(&format!("greeter a11y screen-keyboard={on}"));
-                if let Some(keyboard) = keyboard {
-                    keyboard.set_enabled(on);
-                }
+                keyboard.set_enabled(on);
             }
         };
         reader(&apps, control);
         osk(&apps, keyboard);
         let control = control.clone();
-        let keyboard = keyboard.cloned();
+        let keyboard = keyboard.clone();
         apps.connect_changed(None, move |apps, key| match key {
             // GLib's keyfile backend emits `changed` before it writes the
             // file (gkeyfilesettingsbackend.c `write`). Starting Orca from
@@ -310,7 +332,7 @@ pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: Option<&Rc<
                 let control = control.clone();
                 glib::idle_add_local_once(move || reader(&apps, &control));
             }
-            "screen-keyboard-enabled" => osk(apps, keyboard.as_ref()),
+            "screen-keyboard-enabled" => osk(apps, &keyboard),
             _ => {}
         });
         keep(apps);

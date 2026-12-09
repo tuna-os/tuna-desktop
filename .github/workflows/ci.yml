@@ -1481,10 +1481,11 @@ jobs:
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
-      # G-INITIAL-SETUP (#1430, #1442): tuna-compositor --initial-setup
+      # G-INITIAL-SETUP (#1430, #1442, #1503): tuna-compositor --initial-setup
       # hosts GNOME Initial Setup's session with only GNOME's initial-setup
       # panel (tuna-greeter): its accessibility menu and effects,
-      # Super+Alt+S, and nothing that launches a program. Its own
+      # Super+Alt+S, the session on-screen keyboard typing into the
+      # client (G-INITIAL-SETUP-OSK), and nothing that launches a program. Its own
       # assertions file: the walkthrough's assertions.txt is sealed by hash.
       - name: Prove GNOME Initial Setup's restricted session
         run: /usr/bin/python3 scripts/tuna-initial-setup-proof --artifacts gtk-shell-artifacts/initial-setup
