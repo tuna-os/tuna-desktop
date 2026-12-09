@@ -137,6 +137,7 @@ mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
+mod launcher_entry;
 mod live_apps;
 mod location;
 mod lock;

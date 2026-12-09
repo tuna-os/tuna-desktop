@@ -295,6 +295,8 @@ OWNED = [
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --dock-only slice (Dash to Dock, G-DOCK-*).
     ("scripts/lib/tuna-dock-proof.sh", ["gtk-shell", "journey"]),
+    # Its G-DOCK-BADGE app with a Unity launcher entry.
+    ("scripts/lib/tuna-launcher-entry.py", ["gtk-shell"]),
     ("scripts/tuna-dock-monitors-proof", ["hotplug"]),
     # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
     ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),

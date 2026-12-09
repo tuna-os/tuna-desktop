@@ -2327,3 +2327,19 @@ window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
   min-width: 3px;
   min-height: 32px;
 }
+/* Unity launcher entries (launcher_entry.rs): Dash to Dock's
+   .notification-badge at the icon's top-right; the font scales with the
+   icon through Pango. The progress bar is drawn in code. Urgent: a ring
+   (Dash to Dock wiggles the icon). */
+.dash-tile .launcher-badge {
+  color: #ffffff;
+  background-color: #ff0000;
+  padding: 0.2em 0.5em;
+  border-radius: 1em;
+  font-weight: bold;
+  margin: 2px;
+}
+.dash-tile .launcher-entry.launcher-urgent {
+  border-radius: 8px;
+  box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
+}
