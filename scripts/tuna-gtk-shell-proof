@@ -157,6 +157,10 @@
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
+#   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
+#                      a restart: switched off in
+#                      org.gnome.desktop.search-providers, the result
+#                      leaves; switched on again, it returns
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
@@ -5401,6 +5405,35 @@ cstate '.overview_open | not' "closed" || fail G-SEARCH-ACTIVATE "overview staye
 cstate '.overview_search | not' "search reset" ||
     fail G-SEARCH-ACTIVATE "search state outlived the overview"
 pass G-SEARCH-ACTIVATE "clicking a provider result activates it and closes the overview"
+
+# The providers are loaded again when their settings change
+# (remoteSearch.js `_reloadRemoteProviders`), as for a store such as
+# Bazaar switched on in Settings or installed after login.
+provider_reload_search() {
+    xdotool key Super_L
+    cstate '.overview_open' "overview" || fail G-SEARCH-PROVIDER-RELOAD "overview did not reopen"
+    sleep 1
+    xdotool type --delay 40 "report"
+    sleep 1.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1.json" 20 ||
+        fail G-SEARCH-PROVIDER-RELOAD "accessibility dump failed"
+    xdotool key Escape
+    if ! cstate '.overview_open | not' "closed" 3; then
+        xdotool key Escape
+        cstate '.overview_open | not' "closed" || fail G-SEARCH-PROVIDER-RELOAD "overview would not close"
+    fi
+}
+gsettings set org.gnome.desktop.search-providers disabled "['tuna-probe.desktop']"
+sleep 1
+provider_reload_search a11y-provider-off
+hidden "$ARTIFACTS/a11y-provider-off.json" "Quarterly Report.odt" ||
+    fail G-SEARCH-PROVIDER-RELOAD "the provider still answered after it was switched off"
+gsettings reset org.gnome.desktop.search-providers disabled
+sleep 1
+provider_reload_search a11y-provider-on
+showing "$ARTIFACTS/a11y-provider-on.json" "Quarterly Report.odt" ||
+    fail G-SEARCH-PROVIDER-RELOAD "the provider did not come back when switched on"
+pass G-SEARCH-PROVIDER-RELOAD "search providers follow org.gnome.desktop.search-providers without a restart"
 
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"

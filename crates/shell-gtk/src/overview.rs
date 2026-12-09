@@ -896,6 +896,9 @@ pub struct OverviewUi {
     provider_box: gtk::Box,
     /// Providers on the session bus, once it connects.
     remotes: Rc<RefCell<Vec<providers::Remote>>>,
+    /// `org.gnome.desktop.search-providers`, kept so its `changed`
+    /// reloads the providers.
+    _provider_settings: Option<gio::Settings>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -1097,11 +1100,37 @@ impl OverviewUi {
         column.append(&provider_box);
         search.set_child(Some(&column));
 
-        // Search providers: discovered once, bound when the bus is up.
+        // Search providers: bound when the bus is up, and loaded again
+        // when GNOME's provider keys change or an app is installed or
+        // removed (remoteSearch.js `_reloadRemoteProviders`).
         let remotes = Rc::new(RefCell::new(Vec::new()));
+        let bus: Rc<RefCell<Option<gio::DBusConnection>>> = Rc::default();
+        let reload_providers = {
+            let (remotes, apps, bus) = (remotes.clone(), apps.clone(), bus.clone());
+            providers::Coalesce::new(move || {
+                let Some(conn) = bus.borrow().clone() else {
+                    return;
+                };
+                let found = providers::discover(&providers::data_dirs());
+                let chosen = providers::select(found, &providers::ProviderSettings::load(), |id| {
+                    providers::provider_app(&apps.get(), id).is_some()
+                });
+                eprintln!(
+                    "tuna-shell-gtk: search providers: {}",
+                    chosen
+                        .iter()
+                        .map(|p| p.desktop_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                *remotes.borrow_mut() = chosen
+                    .into_iter()
+                    .map(|info| providers::Remote::new(info, &conn))
+                    .collect();
+            })
+        };
         {
-            let remotes = remotes.clone();
-            let apps = apps.clone();
+            let (bus, reload) = (bus.clone(), reload_providers.clone());
             gio::bus_get(
                 gio::BusType::Session,
                 None::<&gio::Cancellable>,
@@ -1109,26 +1138,19 @@ impl OverviewUi {
                     let Ok(conn) = conn else {
                         return;
                     };
-                    let found = providers::discover(&providers::data_dirs());
-                    let chosen =
-                        providers::select(found, &providers::ProviderSettings::load(), |id| {
-                            providers::provider_app(&apps.get(), id).is_some()
-                        });
-                    eprintln!(
-                        "tuna-shell-gtk: search providers: {}",
-                        chosen
-                            .iter()
-                            .map(|p| p.desktop_id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    *remotes.borrow_mut() = chosen
-                        .into_iter()
-                        .map(|info| providers::Remote::new(info, &conn))
-                        .collect();
+                    *bus.borrow_mut() = Some(conn);
+                    reload.request();
                 },
             );
         }
+        {
+            let reload = reload_providers.clone();
+            apps.connect_changed(move || reload.request());
+        }
+        let provider_settings = {
+            let reload = reload_providers.clone();
+            providers::watch_settings(move || reload.request())
+        };
 
         // Dash: bottom center, as wide as its tiles (GNOME's dash is as
         // wide as its icons); past the monitor's width they scroll. A
@@ -1199,6 +1221,7 @@ impl OverviewUi {
             results,
             provider_box,
             remotes,
+            _provider_settings: provider_settings,
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
