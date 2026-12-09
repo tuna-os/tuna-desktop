@@ -40,6 +40,7 @@ for path in \
     usr/bin/tuna-greeter \
     usr/share/wayland-sessions/tuna.desktop \
     usr/lib/systemd/user/tuna-session.target \
+    usr/lib/systemd/user/tuna-session-services.target \
     usr/lib/systemd/user/tuna-greeter.service \
     usr/share/tuna-desktop/greeter/gnome-login.session.conf \
     usr/lib/systemd/user/tuna-initial-setup.service \
@@ -65,6 +66,7 @@ dpkg-deb -x "$PKG" "$DIR"
 python3 "$ROOT/scripts/tuna-cursor-assets-check" "$DIR/usr/share/tuna-desktop/icons/Adwaita" \
     || fail "bundled cursor assets rejected"
 for path in usr/share/wayland-sessions/tuna.desktop usr/lib/systemd/user/tuna-session.target \
+    usr/lib/systemd/user/tuna-session-services.target \
     usr/lib/systemd/user/tuna-greeter.service usr/share/tuna-desktop/greeter/gnome-login.session.conf \
     usr/lib/systemd/user/tuna-initial-setup.service \
     usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf \

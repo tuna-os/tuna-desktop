@@ -140,9 +140,10 @@ const SHUTDOWN_GNOME_SESSION: &[&str] = &[
 /// `gnome-session-ctl.c`.
 const LEADER_FIFO: &str = "gnome-session-leader-fifo";
 
-/// The session leader's end of GNOME's session monitor. tuna-session.target
-/// pulls in gnome-session.target (for the settings daemon plugins, whose
-/// units require gnome-session-initialized.target); that target binds to
+/// The session leader's end of GNOME's session monitor.
+/// tuna-session-services.target pulls in gnome-session.target (for the
+/// settings daemon plugins, whose units require
+/// gnome-session-initialized.target); that target binds to
 /// gnome-session-monitor.service, which runs `gnome-session-ctl --monitor`
 /// on the read end of the FIFO and starts gnome-session-shutdown.target
 /// when the writer hangs up. gnome-session 51's leader holds the write end
@@ -321,9 +322,11 @@ fn send_notify(socket: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> 
 /// graphical-session.target exists blocks for the whole D-Bus timeout
 /// instead of failing fast as on dbus-broker, so gating the target on the
 /// shell's bus name could skip it, and with it the portals, for good.
-/// GDM is told the session is ready only once the shell owns its name;
-/// then the Inhibit portal's backend is started again over the shell's
-/// screen saver ([`refresh_inhibit_portal`]).
+/// GDM is told the session is ready only once the shell owns its name.
+/// Once the shell also owns its screen saver, GNOME's session and the
+/// settings daemon plugins start ([`start_session_services`]) and the
+/// Inhibit portal's backend is started again over it
+/// ([`refresh_inhibit_portal`]).
 fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Duration)) {
     if !start_graphical_session(alive, run) {
         return;
@@ -331,10 +334,37 @@ fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Dura
     if wait_for_name(alive, run, sleep, SHELL_NAME) {
         register_with_gdm(run);
         if wait_for_name(alive, run, sleep, SCREEN_SAVER_NAME) {
+            start_session_services(run);
             refresh_inhibit_portal(run);
         }
     }
 }
+
+/// GNOME 51 orders the shell (`org.gnome.Shell@.service`, `Type=notify`)
+/// `Before=gnome-session-initialized.target`, and every settings daemon
+/// plugin after it, so the shell's names are on the bus before any plugin
+/// asks for them: gsd-usb-protection reads `org.gnome.ScreenSaver`'s
+/// `GetActive` once, when it starts, and logged "was not provided by any
+/// .service files" when Tuna started it with the display (#1624). The
+/// graphical session cannot wait on the shell ([`bring_up`]); this
+/// second target can, so it starts once the shell's screen saver is up.
+fn start_session_services(run: &mut Runner<'_>) {
+    if run("systemctl", &argv(QUEUE_SERVICES)) {
+        eprintln!(
+            "tuna-compositor: session services: GNOME session services started after the shell"
+        );
+    } else {
+        eprintln!("tuna-compositor: session services: GNOME session services failed to start");
+    }
+}
+
+/// Enqueue the session services without waiting for them.
+const QUEUE_SERVICES: &[&str] = &[
+    "--user",
+    "--no-block",
+    "start",
+    "tuna-session-services.target",
+];
 
 /// The shell's bus name, which GDM's registration waits for.
 const SHELL_NAME: &str = "org.gnome.Shell";
@@ -652,6 +682,7 @@ mod tests {
 
     const INHIBIT_PORTAL: &str =
         "systemctl --user --no-block try-restart xdg-desktop-portal-gtk.service";
+    const SERVICES: &str = "systemctl --user --no-block start tuna-session-services.target";
 
     /// [`session`], with `org.gnome.ScreenSaver` claimed after
     /// `screen_saver_after`.
@@ -737,16 +768,46 @@ mod tests {
         );
     }
 
+    /// #1624: GNOME's session and the settings daemon plugins start once,
+    /// only after the shell owns `org.gnome.ScreenSaver` (gsd-usb-protection
+    /// reads it when it starts), and long after the graphical session.
+    #[test]
+    fn the_settings_daemon_plugins_start_once_the_shells_screen_saver_is_up() {
+        let calls = session_names(
+            Some(Duration::from_secs(2)),
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(60),
+        );
+        let start = position(&calls, START);
+        let saver_polls: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.contains("org.gnome.ScreenSaver"))
+            .map(|(i, _)| i)
+            .collect();
+        let services = position(&calls, SERVICES);
+        let restart = position(&calls, INHIBIT_PORTAL);
+        assert!(start < services, "{calls:#?}");
+        // Right after the poll that found the name, before the portal.
+        assert_eq!(services, saver_polls.last().unwrap() + 1, "{calls:#?}");
+        assert!(services < restart, "{calls:#?}");
+        assert_eq!(calls.iter().filter(|c| c.contains(SERVICES)).count(), 1);
+    }
+
     #[test]
     fn a_session_that_ends_before_the_screen_saver_leaves_the_backend_alone() {
         let calls = session_names(Some(Duration::from_secs(1)), None, Duration::from_secs(30));
         assert!(calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(
-            !calls.iter().any(|c| c.contains(INHIBIT_PORTAL)),
+            !calls
+                .iter()
+                .any(|c| c.contains(INHIBIT_PORTAL) || c.contains(SERVICES)),
             "{calls:#?}"
         );
         let never = session(None, Duration::from_secs(30));
-        assert!(!never.iter().any(|c| c.contains(INHIBIT_PORTAL)));
+        assert!(!never
+            .iter()
+            .any(|c| c.contains(INHIBIT_PORTAL) || c.contains(SERVICES)));
     }
 
     #[test]
@@ -844,13 +905,42 @@ mod tests {
         );
     }
 
-    /// `Wants=` units of the shipped session target.
-    fn wanted() -> Vec<String> {
-        include_str!("../../../share/systemd/user/tuna-session.target")
-            .lines()
-            .filter_map(|line| line.strip_prefix("Wants="))
+    const SESSION_TARGET: &str = include_str!("../../../share/systemd/user/tuna-session.target");
+    const SERVICES_TARGET: &str =
+        include_str!("../../../share/systemd/user/tuna-session-services.target");
+
+    /// Values of `key=` in a unit, space-separated lists split.
+    fn unit_values(unit: &str, key: &str) -> Vec<String> {
+        let prefix = format!("{key}=");
+        unit.lines()
+            .filter_map(|line| line.strip_prefix(prefix.as_str()))
             .flat_map(|units| units.split_whitespace().map(str::to_owned))
             .collect()
+    }
+
+    /// `Wants=` units of the shipped session services target.
+    fn wanted() -> Vec<String> {
+        unit_values(SERVICES_TARGET, "Wants")
+    }
+
+    /// #1624: the graphical session starts with the display, before the
+    /// shell; nothing that needs the shell's names may come with it.
+    #[test]
+    fn the_graphical_session_target_leaves_gnomes_session_to_the_services_target() {
+        let early = unit_values(SESSION_TARGET, "Wants");
+        assert_eq!(early, ["graphical-session-pre.target"], "{early:?}");
+        assert_eq!(
+            unit_values(SESSION_TARGET, "BindsTo"),
+            ["graphical-session.target"]
+        );
+        // The services target lives and dies with the session.
+        for key in ["Requisite", "PartOf", "After"] {
+            assert_eq!(
+                unit_values(SERVICES_TARGET, key),
+                ["tuna-session.target"],
+                "{key}="
+            );
+        }
     }
 
     #[test]

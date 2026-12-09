@@ -10758,7 +10758,7 @@ rm -f "$TUNA_MEDIA_DIAGNOSTICS"
 pass G-MEDIA-VOLUME "native volume/precise/mute/microphone keys mutate PipeWire state; unmute preserves the level"
 
 # gnome-settings-daemon's real gsd-media-keys against this same shell
-# (G-GSD-*). A hardware session starts it (tuna-session.target); the nested
+# (G-GSD-*). A hardware session starts it (tuna-session-services.target); the nested
 # preview does not, which is why the native proofs above remain the
 # fallback. CI runs the distribution's build (Ubuntu's gnome-settings-daemon
 # is older than GNOME 51; gsd-media-keys/version.txt records which): its

@@ -125,6 +125,8 @@ install -m0644 share/wayland-sessions/tuna.desktop \
     "$STAGE/usr/share/wayland-sessions/tuna.desktop"
 install -Dm0644 share/systemd/user/tuna-session.target \
     "$STAGE/usr/lib/systemd/user/tuna-session.target"
+install -Dm0644 share/systemd/user/tuna-session-services.target \
+    "$STAGE/usr/lib/systemd/user/tuna-session-services.target"
 # The login screen (#1164): its user unit, and GDM's gnome-login drop-in that
 # selects it, installed inactive (gdm3 owns the active drop-in's path; an
 # image or administrator copies this one over it in /etc, docs/greeter.md).
