@@ -216,10 +216,10 @@ class InstalledPolicy(unittest.TestCase):
                 self.assertEqual(M.observe(100, 'owned', base, prior, True)['shell']['pid'], 102)
 
 
-def copy_shipped_icons(destination):
+def copy_shipped_icons(destination, source='share/tuna-desktop/icons'):
     # Local worktrees may use a group-writable checkout umask. Build an
     # immutable fixture payload with the same bytes/symlinks as the CI source.
-    shutil.copytree(ROOT / 'share/tuna-desktop/icons', destination, symlinks=True)
+    shutil.copytree(ROOT / source, destination, symlinks=True)
     for path in destination.rglob('*'):
         if path.is_file() and not path.is_symlink():
             path.chmod(path.stat().st_mode & ~0o022)
@@ -475,6 +475,8 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                 shutil.copyfile(ROOT / name, path)
                 path.chmod(0o644)
             copy_shipped_icons(root / 'share/tuna-desktop/icons')
+            # tuna-release stages the extensions' icon theme (#1680).
+            copy_shipped_icons(root / 'share/tuna/extensions/icons', 'share/tuna/extensions/icons')
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
