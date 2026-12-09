@@ -242,7 +242,8 @@ every change; at 100 x 1 KiB it is far below the frame limit.
 Owner direction (2026-12-09): Tuna's shell owns the one clipboard
 history store, and other programs use it instead of keeping their own.
 The first is [Compass](https://github.com/tuna-os/compass), the owner's
-launcher, which today keeps a separate history (`compass-clipboard`: an
+launcher, a general-purpose Vicinae replacement that keeps its own history
+and may use Tuna's as an optional backend. Today it keeps a separate history (`compass-clipboard`: an
 SQLite store fed by its GNOME helper extension's `ClipboardChanged`
 signal, contract `org.tunaos.compass.Shell.Clipboard` v4 in Compass's
 `compass-shell` crate).
@@ -393,17 +394,31 @@ a named grant, given by the user, revocable, and denied by default.
 
 ### Compass on Tuna
 
-Compass gets a Tuna backend beside its GNOME helper-extension backend.
-It picks the Tuna backend when `org.tuna.Shell.ClipboardHistory` has an
-owner. It then stops ingesting copies itself and drops its own store
-for this session. Its launcher view comes from `List` and `Changed`,
-its paste action calls `Paste(id, shift_app_ids)`, and its search runs
-over the 1 KiB previews, or over `Get` for full text. Compass keeps
-features of its own, such as pinning and keywords, by mapping them onto
-the interface's `a{sv}` extras when Tuna adds them (proposed:
-`Pin(t, b)` in version 1.1, kept across expiry, and persisted only
-with `persist`). Until then they stay in a small Compass-side table
-keyed by Tuna's item id.
+Compass stays a general-purpose Vicinae replacement. It keeps its own
+history store (`compass-clipboard`), and that store stays its default on
+every desktop. Tuna's interface is an **optional backend** that Compass
+may pick on Tuna; Compass never requires it.
+
+- **Picking the backend.** Compass uses the Tuna backend only when all
+  three hold:
+  - `org.tuna.Shell.ClipboardHistory` has an owner;
+  - `Enabled` is true;
+  - the grant is given, or the user enables the backend in Compass's
+    settings.
+
+  Otherwise Compass uses its own store, fed by its GNOME helper
+  extension or another monitor, as today.
+- **While on the Tuna backend.** Compass does not ingest copies itself,
+  so there is one history and the privacy rules here, sensitive items
+  included, apply to it. Its view comes from `List` and `Changed`, its
+  paste action calls `Paste(id, shift_app_ids)`, and its search runs over
+  the previews or over `Get`.
+- **Compass's own features.** Pinning and keywords stay in a small
+  Compass-side table keyed by Tuna's item id until Tuna adds them.
+  Proposed: `Pin(t, b)` in version 1.1, kept across expiry, and
+  persisted only with `persist`.
+- **What Tuna does not depend on.** Tuna never relies on Compass. The
+  interface is general, and any granted client may use it the same way.
 
 ## Mockup element → implementation
 
