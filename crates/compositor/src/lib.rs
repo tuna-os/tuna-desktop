@@ -1247,6 +1247,14 @@ impl State {
         self.popup_grab.last().map(|popup| popup.wl_surface())
     }
 
+    /// The toplevel or layer surface the explicit grab's popup chain
+    /// hangs off, if a grab is active and its root is still alive.
+    pub(crate) fn popup_grab_root(&self) -> Option<wl_surface::WlSurface> {
+        let popup = self.popup_grab.first()?;
+        smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
+            .ok()
+    }
+
     /// Whether `surface` is a popup holding (part of) the explicit grab.
     pub(crate) fn popup_grabbed(&self, surface: &wl_surface::WlSurface) -> bool {
         self.popup_grab.iter().any(|p| p.wl_surface() == surface)
