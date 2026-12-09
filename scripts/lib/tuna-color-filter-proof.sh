@@ -52,8 +52,8 @@ color_filter_gates() {
         fail G-COLOR-FILTER-MENU "a11y dump failed"
     color_filter_button="$(jq -er '[.[] | select(.showing and .name == "Accessibility" and ((.bounds[2] // 0) > 0) and ((.bounds[3] // 0) > 0))][0].bounds | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-color-filter-button.json")" ||
         fail G-COLOR-FILTER-MENU "no Accessibility button in the top bar"
-    # shellcheck disable=SC2086
-    xdotool mousemove --window "$WID" $color_filter_button click 1
+    read -r color_filter_x color_filter_y <<<"$color_filter_button"
+    xdotool mousemove --window "$WID" "$color_filter_x" "$color_filter_y" click 1
     cstate '.menu_close.retained == 1' "accessibility menu open" 5 ||
         fail G-COLOR-FILTER-MENU "the Accessibility menu did not open"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-color-filter-menu.json" 20 ||
