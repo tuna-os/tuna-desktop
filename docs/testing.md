@@ -234,8 +234,8 @@ This matches Mutter 51's initial-focus path:
 and [drag focus sends the destination its offer while restricting source-less drags to the origin client](https://github.com/GNOME/mutter/blob/51.0/src/wayland/meta-wayland-data-device.c#L337-L397).
 
 `scripts/tuna-gtk-shell-proof --app-menu-only --artifacts DIR` runs
-G-FAVORITES-IMPORT, G-APP-MENU, G-DASH-PIN-DND and G-FAVORITES-LIVE (#1182,
-#1183): the old `tuna-shell/favorites.json` pins, seeded before the shell
+G-FAVORITES-IMPORT, G-APP-MENU, G-APP-MENU-FLATPAK, G-DASH-PIN-DND and
+G-FAVORITES-LIVE (#1182, #1183, #1708): the old `tuna-shell/favorites.json` pins, seeded before the shell
 starts with `favorite-apps` unset, imported once into the key and shown in the
 dash; the app-icon
 menu from a right click, a long press and Shift+F10 or Menu (rows pressed
