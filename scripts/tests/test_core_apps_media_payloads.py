@@ -623,15 +623,18 @@ class CrashJournalRecord(unittest.TestCase):
     """crash_journal hands the caller the crash's backtrace-bearing record."""
 
     @staticmethod
-    def context(dumped):
+    def context(dumped, worker=()):
         class Context:
             uid = 1000
 
             def command(self, argv, check=True):
                 if argv[-1].startswith("COREDUMP_PID="):
-                    stdout = "".join(json.dumps(entry) + "\n" for entry in dumped)
+                    entries = dumped
+                elif argv[-1] == "_COMM=coredump-worker":
+                    entries = worker
                 else:
-                    stdout = ""
+                    entries = ()
+                stdout = "".join(json.dumps(entry) + "\n" for entry in entries)
                 return mock.Mock(returncode=0, stdout=stdout, stderr="")
 
         return Context()
@@ -658,6 +661,31 @@ class CrashJournalRecord(unittest.TestCase):
         record = native_guest.crash_journal(self.context([self.entry("")]), 47210)
         self.assertEqual(record["coredump_message"], "")
         self.assertEqual(record["exe"], "/usr/bin/snapshot")
+
+    def test_the_worker_entry_supplies_the_backtrace_the_structured_records_lack(self):
+        # Run 48211350771: on the image's systemd the coredump worker
+        # logs the "dumped core" message as its own entry, outside the
+        # COREDUMP_PID match, and every structured record's message is
+        # empty; the preference above then has nothing to prefer and
+        # the exact-signature check rejects the recorded crash again.
+        worker = [{"MESSAGE": SNAPSHOT_COREDUMP}]
+        record = native_guest.crash_journal(
+            self.context([self.entry(""), self.entry("")], worker), 47210)
+        self.assertIn("Stack trace of thread", record["coredump_message"])
+        self.assertEqual(record["exe"], "/usr/bin/snapshot")
+        self.assertEqual(record["signal"], 11)
+
+    def test_a_worker_entry_for_another_crash_is_not_adopted(self):
+        worker = [{"MESSAGE": SNAPSHOT_COREDUMP.replace("Process 47210 (", "Process 9999 (")}]
+        record = native_guest.crash_journal(
+            self.context([self.entry("")], worker), 47210)
+        self.assertEqual(record["coredump_message"], "")
+
+    def test_a_structured_backtrace_still_wins_over_the_worker_entry(self):
+        worker = [{"MESSAGE": SNAPSHOT_COREDUMP.replace("47232", "11111")}]
+        record = native_guest.crash_journal(
+            self.context([self.entry(SNAPSHOT_COREDUMP)], worker), 47210)
+        self.assertIn("Stack trace of thread 47232", record["coredump_message"])
 
 
 class SnapshotLaunchStart(unittest.TestCase):

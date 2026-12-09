@@ -358,9 +358,27 @@ def crash_journal(context, pid):
     # one, and the caller's signature is unchanged either way.
     record = next((entry for entry in reversed(dumped)
                    if 'Stack trace of thread' in _journal_message(entry)), dumped[-1])
+    message = _journal_message(record)
+    if 'Stack trace of thread' not in message:
+        # On this image's systemd the coredump worker logs the "dumped
+        # core" message, backtraces included, as its own journal entry
+        # under its own identity: no COREDUMP_PID field, so the match
+        # above never returns it, and the structured records' messages
+        # stay empty (run 48211350771: the collector read the journal
+        # 30 s after the worker's entry was written and still selected
+        # an empty message, and the exact-signature check rejected the
+        # crash again). The worker's entry names the crash in its text
+        # ("Process <pid> (<comm>) of user <uid> dumped core."); adopt
+        # that entry's message for this pid. Nothing else about the
+        # record changes, and the caller's signature is unchanged.
+        worker = [entry for entry in entries('_COMM=coredump-worker')
+                  if f'Process {pid} (' in _journal_message(entry)
+                  and 'Stack trace of thread' in _journal_message(entry)]
+        if worker:
+            message = _journal_message(worker[-1])
     own = entries(f'_PID={pid}')[-40:]
     return {'pid': pid, 'exe': record.get('COREDUMP_EXE'), 'signal': int(record.get('COREDUMP_SIGNAL', 0)),
-            'coredump_message': _journal_message(record)[:65536],
+            'coredump_message': message[:65536],
             'app_messages': [_journal_message(entry)[:2000] for entry in own
                              if entry.get('_UID') == str(context.uid)]}
 
