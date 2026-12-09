@@ -237,6 +237,174 @@ every change; at 100 x 1 KiB it is far below the frame limit.
   substring, as the app grid's search is, plus the kind's name).
   Sensitive rows never match.
 
+## The store and its client API
+
+Owner direction (2026-12-09): Tuna's shell owns the one clipboard
+history store, and other programs use it instead of keeping their own.
+The first is [Compass](https://github.com/tuna-os/compass), the owner's
+launcher, which today keeps a separate history (`compass-clipboard`: an
+SQLite store fed by its GNOME helper extension's `ClipboardChanged`
+signal, contract `org.tunaos.compass.Shell.Clipboard` v4 in Compass's
+`compass-shell` crate).
+
+### GNOME's direction
+
+GNOME has not named a history format or interface. The 2026-12-03 mockup
+shows UI only. No gnome-shell or mutter merge request exists, and no
+portal or Wayland protocol exists (see [Upstream status](#upstream-status)).
+So there is nothing to match yet. The API below is built so that a
+GNOME one can be adapted to later:
+
+- it carries what the mockup shows (kind, preview, copy time,
+  "sensitive" as a kind, expiry) and nothing GNOME would have to invent;
+- it keeps the shape of Compass's existing contract, so on GNOME Compass
+  goes on using its helper extension, on Tuna it uses this interface,
+  and a GNOME interface becomes one more backend;
+- its name is Tuna's (`org.tuna.*`), never `org.gnome.*`, so a future
+  GNOME interface cannot clash with it.
+
+If GNOME publishes an interface, Tuna implements it next to this one,
+and this one is retired once Compass has moved over.
+
+### Who owns the store
+
+"The shell" here is the compositor process. It already holds every
+copied selection in memory (P-SY-11 retention), so it holds the history
+and serves the D-Bus interface itself. The GTK shell process (the UI)
+gets only previews over the control socket, as described above. The
+store stays in memory. Persistence is a later, opt-in `persist` key
+backed by an encrypted file in `$XDG_STATE_HOME/tuna/` whose key lives in
+the login keyring. Sensitive items are never persisted.
+
+### Interface
+
+Bus name `org.tuna.Shell.ClipboardHistory`, object
+`/org/tuna/Shell/ClipboardHistory`, interface
+`org.tuna.Shell.ClipboardHistory1`. The `1` is the major version;
+additions within version 1 only append.
+
+```xml
+<interface name="org.tuna.Shell.ClipboardHistory1">
+  <property name="Version" type="u" access="read"/>   <!-- 1 -->
+  <property name="Enabled" type="b" access="read"/>   <!-- org.tuna.shell.clipboard enabled -->
+  <property name="MaxItems" type="u" access="read"/>
+  <property name="MaxAge" type="u" access="read"/>    <!-- seconds, 0 = none -->
+  <property name="MaxItemSize" type="u" access="read"/> <!-- 1 MiB -->
+
+  <!-- Newest first. Each item: id, kind ("text", "url", "image"),
+       copy time (Unix seconds), preview (at most 1 KiB of text), and
+       a{sv} extras (e.g. "mime-type", "size", later "pinned"). -->
+  <method name="List">
+    <arg type="u" name="offset" direction="in"/>
+    <arg type="u" name="limit" direction="in"/>
+    <arg type="a(tsxsa{sv})" name="items" direction="out"/>
+  </method>
+
+  <!-- One item's bytes in mime_type (one the item offers). -->
+  <method name="Get">
+    <arg type="t" name="id" direction="in"/>
+    <arg type="s" name="mime_type" direction="in"/>
+    <arg type="ay" name="content" direction="out"/>
+  </method>
+
+  <!-- Make the item the clipboard (the mockup's copy button). -->
+  <method name="Select">
+    <arg type="t" name="id" direction="in"/>
+  </method>
+
+  <!-- Make the item the clipboard, then paste it into the window that
+       focus moves to next (Compass's Paste(as) contract): Ctrl+V, or
+       Ctrl+Shift+V when that window's app id is in shift_app_ids. The
+       compositor sends the keys itself (it owns input), and only to a
+       window that took focus within 2 s. -->
+  <method name="Paste">
+    <arg type="t" name="id" direction="in"/>
+    <arg type="as" name="shift_app_ids" direction="in"/>
+  </method>
+
+  <method name="Delete">
+    <arg type="t" name="id" direction="in"/>
+  </method>
+  <method name="Clear"/>
+
+  <!-- The history changed. It carries no content: anyone on the bus
+       can watch a signal, so clients call List. -->
+  <signal name="Changed">
+    <arg type="t" name="generation"/>
+  </signal>
+</interface>
+```
+
+Errors: `org.tuna.Shell.ClipboardHistory.Error.NotAllowed` (no grant),
+`.Disabled` (the history is off), `.Locked` (the screen is locked),
+`.NotFound` (no such id or type) and `.TooBusy` (over the rate limit).
+
+### Access control
+
+The same idea as extension capabilities ([extensions](../extensions.md)):
+a named grant, given by the user, revocable, and denied by default.
+
+- **Capability `read-clipboard-history`.** It covers List, Get, Select,
+  Paste, Delete and Clear. Reading properties and watching `Changed`
+  need no grant, because they reveal no content.
+- **Caller identity.** The compositor takes the caller's pid from
+  `GetConnectionCredentials` (a pidfd where the bus supports it) and
+  works out an app id as xdg-desktop-portal does:
+  - a Flatpak sandbox gives its `[Application] name` from
+    `/proc/PID/root/.flatpak-info`;
+  - a host app gives it from its systemd scope
+    (`app-<launcher>-<app id>-<random>.scope`, the XDG systemd
+    convention);
+  - a caller with no app id is always refused.
+
+  For sandboxed apps this identity is a real boundary. They also need
+  `--talk-name=org.tuna.Shell.ClipboardHistory` before they can reach
+  the interface at all. For host apps it is not: any process of the
+  same user could start itself under another app's scope. That is the
+  same limit the portals have for host apps, and the doc says so rather
+  than pretending otherwise.
+- **Grants.** These are new keys in `org.tuna.shell.clipboard`:
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `allowed-clients` | `[]` | App ids granted `read-clipboard-history` |
+  | `denied-clients` | `[]` | App ids the user refused. They get `NotAllowed` with no prompt |
+
+  The first call from an app id in neither list fails with `NotAllowed`,
+  and the GTK shell asks once: "Allow “Compass” to see and paste your
+  clipboard history?" with Deny and Allow. The answer is stored in one
+  of the two lists, and the app retries. Revoking means removing the app
+  id from `allowed-clients`, from the extensions window's permissions
+  list or with `gsettings`. A revoked client gets `NotAllowed` on its
+  next call. Ohio may pre-grant Compass (`allowed-clients=['<Compass app
+  id>']`) in its override, if the owner wants Compass to work without a
+  prompt.
+- **What a client never gets.**
+  - Sensitive or concealed items: they are never in the store, so they
+    cannot be listed.
+  - The current clipboard, unless it is a history entry.
+  - Anything while the screen is locked or the history is off.
+  - More than `MaxItemSize` bytes per `Get`.
+  - More than 20 calls a second per client (`TooBusy`).
+- **Tuna extensions.** A Tuna extension manifest may later declare
+  `read-clipboard-history`. It is then granted on enable and revocable
+  through `revoked-capabilities`, like the other capabilities. Extension
+  API v1 does not include it.
+
+### Compass on Tuna
+
+Compass gets a Tuna backend beside its GNOME helper-extension backend.
+It picks the Tuna backend when `org.tuna.Shell.ClipboardHistory` has an
+owner. It then stops ingesting copies itself and drops its own store
+for this session. Its launcher view comes from `List` and `Changed`,
+its paste action calls `Paste(id, shift_app_ids)`, and its search runs
+over the 1 KiB previews, or over `Get` for full text. Compass keeps
+features of its own, such as pinning and keywords, by mapping them onto
+the interface's `a{sv}` extras when Tuna adds them (proposed:
+`Pin(t, b)` in version 1.1, kept across expiry, and persisted only
+with `persist`). Until then they stay in a small Compass-side table
+keyed by Tuna's item id.
+
 ## Mockup element → implementation
 
 | Mockup element | Implementation | Slice |
@@ -409,17 +577,23 @@ lacks, off by default) pointing at these gates.
    remaining gates.
 3. **Slice 3:** `keep-sensitive` with masked rows and reveal; image
    entries with thumbnails.
-4. **Upstream:** if GNOME implements the concept, follow its keys and
+4. **Slice 4 (D-Bus client API):** `org.tuna.Shell.ClipboardHistory1`
+   with the grant prompt, `allowed-clients` and `denied-clients`, and
+   compositor-sent `Paste`; then Compass's Tuna backend. Not small: it
+   needs caller identification, a consent prompt over the control
+   socket, key injection and a D-Bus proof gate. It gets its own issue.
+5. **Upstream:** if GNOME implements the concept, follow its keys and
    protocol and retire ours (the owner's rule: build it in Tuna first,
    upstream what proved itself).
 
 ## Open questions for the owner
 
 1. **Paste on activate.** The mockup's row action is *copy* (make it the
-   clipboard). Windows' Win+V also pastes into the focused window.
-   Tuna could inject Ctrl+V after activation, but terminals paste with
-   Ctrl+Shift+V and injected keys are a new compositor power. Proposed:
-   copy only, as drawn; a `paste-on-select` key later if wanted.
+   clipboard), and slice 1 does that. Compass needs a real paste, so the
+   D-Bus `Paste` sends Ctrl+V (Ctrl+Shift+V for listed terminals) from
+   the compositor. Should the popover's Enter do the same, as Windows'
+   Win+V does? Proposed: yes, behind a `paste-on-select` key, once
+   `Paste` exists.
 2. **Shortcut.** Super+Shift+V (free in GNOME 51) or take Super+V and
    move the notification list to Super+M only, as Windows does? The
    latter changes a GNOME 51 default, so it could only be an Ohio
@@ -434,3 +608,7 @@ lacks, off by default) pointing at these gates.
    not filtered. Should Tuna carry a GDK patch (or push the
    `gdk_content_provider_set_sensitive` idea upstream) before Ohio turns
    history on?
+6. **Compass's grant.** Should Ohio pre-grant Compass in
+   `allowed-clients`, or should Compass ask the first time like any
+   other app? And when the history is off, may Compass offer to turn it
+   on (write `enabled`), or only link to the setting?
