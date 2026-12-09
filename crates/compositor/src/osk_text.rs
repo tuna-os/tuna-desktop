@@ -204,6 +204,9 @@ pub struct DeleteField<'a> {
     pub surrounding: Option<(&'a str, usize, usize)>,
     /// `Main.inputMethod.hasPreedit()`.
     pub preedit: bool,
+    /// The input method's commits so far: one more is its answer to a
+    /// key it composed with.
+    pub im_commits: u64,
     /// `Clutter.InputContentPurpose.TERMINAL`.
     pub terminal: bool,
 }
@@ -246,6 +249,12 @@ pub struct DeleteLoop {
     /// The seat's repeat timing, taken when the fallback engaged;
     /// `None` with key repeat off, when the press stands alone.
     repeat: Option<KeyRepeat>,
+    /// The fallback engaged for a composition: its repeats are for the
+    /// input method and end with the preedit.
+    composing: bool,
+    /// While composing, the input method's commit count when the last
+    /// BackSpace went out: the next waits for its answer.
+    sent_at: Option<u64>,
 }
 
 impl DeleteLoop {
@@ -271,6 +280,8 @@ impl DeleteLoop {
         self.times = 0;
         self.due = None;
         self.repeat = None;
+        self.composing = false;
+        self.sent_at = None;
         if enabled {
             let surrounding = field
                 .filter(|field| !field.preedit && !field.terminal)
@@ -282,6 +293,10 @@ impl DeleteLoop {
                 // the interval (see `fire`).
                 self.repeat = repeat;
                 self.due = repeat.map(|repeat| now + repeat.delay);
+                self.composing = field.is_some_and(|field| field.preedit);
+                self.sent_at = field
+                    .filter(|_| self.composing)
+                    .map(|field| field.im_commits);
                 return Some(DeleteOp::PressBackspace);
             };
             return self.step(text, cursor, anchor);
@@ -322,7 +337,32 @@ impl DeleteLoop {
         }
         self.due = None;
         if self.backspace {
+            // Held through a composition, the repeats clear the preedit
+            // and stop with it: the input method declines a BackSpace
+            // with nothing to compose, and a declined synthetic repeat
+            // would reach the client and delete committed text, which
+            // keeps its own wl_keyboard repeat clock for the held key.
             let repeat = self.repeat?;
+            if self.composing {
+                // One BackSpace at a time: the next goes only after the
+                // input method answered the last with a commit, and none
+                // once that left no preedit. A repeat sent before the
+                // answer of the one emptying the composition would be
+                // declined and edit the committed text.
+                let Some(field) = field else {
+                    self.repeat = None;
+                    return None;
+                };
+                if self.sent_at == Some(field.im_commits) {
+                    self.due = Some(now + repeat.interval);
+                    return None;
+                }
+                if !field.preedit {
+                    self.repeat = None;
+                    return None;
+                }
+                self.sent_at = Some(field.im_commits);
+            }
             self.due = Some(now + repeat.interval);
             return Some(DeleteOp::RepeatBackspace);
         }
@@ -520,6 +560,7 @@ mod tests {
         DeleteField {
             surrounding: Some((text, text.len(), text.len())),
             preedit: false,
+            im_commits: 0,
             terminal: false,
         }
     }
@@ -660,21 +701,29 @@ mod tests {
             ),
             None
         );
-        // The first repeat at the delay, then one per interval.
+        // The first repeat at the delay, then one per interval, each
+        // once the input method answered the last with a commit.
         let mut now = start + SEAT_REPEAT.delay;
+        let mut answered = preedit;
         for _ in 0..8 {
+            answered.im_commits += 1;
             assert_eq!(
-                held.fire(now, Some(preedit)),
+                held.fire(now, Some(answered)),
                 Some(DeleteOp::RepeatBackspace)
             );
             assert_eq!(held.deadline(), Some(now + SEAT_REPEAT.interval));
             now += SEAT_REPEAT.interval;
         }
+        // Unanswered, the next repeat waits, polling on the interval.
+        assert_eq!(held.fire(now, Some(answered)), None);
+        assert_eq!(held.deadline(), Some(now + SEAT_REPEAT.interval));
+        now += SEAT_REPEAT.interval;
         // A preedit update neither deletes nor disturbs the clock.
-        assert_eq!(held.surrounding_changed(now, Some(preedit)), None);
+        answered.im_commits += 1;
+        assert_eq!(held.surrounding_changed(now, Some(answered)), None);
         assert_eq!(held.deadline(), Some(now));
         assert_eq!(
-            held.fire(now, Some(preedit)),
+            held.fire(now, Some(answered)),
             Some(DeleteOp::RepeatBackspace)
         );
         // The release lifts the key and stops the repeats.
@@ -686,6 +735,47 @@ mod tests {
         assert_eq!(
             held.fire(now + Duration::from_secs(10), Some(preedit)),
             None
+        );
+    }
+
+    #[test]
+    fn held_through_a_composition_the_repeats_end_with_the_preedit() {
+        let start = Instant::now();
+        let mut held = DeleteLoop::default();
+        let preedit = DeleteField {
+            preedit: true,
+            ..field("TuNAs")
+        };
+        assert_eq!(
+            held.toggle(true, start, Some(SEAT_REPEAT), Some(preedit)),
+            Some(DeleteOp::PressBackspace)
+        );
+        let mut now = start + SEAT_REPEAT.delay;
+        let answered = DeleteField {
+            im_commits: 1,
+            ..preedit
+        };
+        assert_eq!(
+            held.fire(now, Some(answered)),
+            Some(DeleteOp::RepeatBackspace)
+        );
+        // The answer to that repeat emptied the composition.
+        let committed = DeleteField {
+            im_commits: 2,
+            ..field("TuNAs")
+        };
+        // The preedit is gone: no repeat reaches the committed text, and
+        // nothing is due until the release, which lifts the key.
+        now += SEAT_REPEAT.interval;
+        assert_eq!(held.fire(now, Some(committed)), None);
+        assert_eq!(held.deadline(), None);
+        assert_eq!(
+            held.fire(now + Duration::from_secs(1), Some(committed)),
+            None
+        );
+        assert_eq!(
+            held.toggle(false, now, Some(SEAT_REPEAT), Some(committed)),
+            Some(DeleteOp::ReleaseBackspace)
         );
     }
 
