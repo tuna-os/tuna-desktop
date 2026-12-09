@@ -57,7 +57,10 @@
 //! (`xdg_session_destructor` clears each toplevel's session, and
 //! `on_window_unmanaging` records only while it is set), so neither a
 //! session the client destroys nor a client that disconnects records its
-//! open windows again. `is-minimized` is written but, as in Mutter (whose
+//! open windows again. A window whose toplevel the client destroyed first
+//! is recorded, as Mutter unmanages it in that request; here the window
+//! manager unmanages it on its next pass, so the binding outlives a
+//! session that goes in between (GTK closes its last window and exits). `is-minimized` is written but, as in Mutter (whose
 //! parser tests the wrong variant and never reads it back), a restored
 //! window is never minimized.
 
@@ -569,6 +572,10 @@ pub(crate) struct Binding {
     session: String,
     serial: u64,
     name: String,
+    /// The client destroyed the toplevel: its window is about to be
+    /// unmanaged, and records its state then even if the session goes
+    /// first (#1631).
+    closed: bool,
 }
 
 /// A restore the window manager applies when it maps the toplevel (or
@@ -803,12 +810,27 @@ impl WindowSessions {
     }
 
     /// Drop a live session without recording its toplevels again (it was
-    /// replaced or removed).
-    fn forget_live(&mut self, id: &str) {
+    /// replaced or removed). With `keep_closed`, toplevels the client
+    /// already destroyed stay bound until their window is unmanaged.
+    fn forget_live(&mut self, id: &str, keep_closed: bool) {
         if let Some(live) = self.live.remove(id) {
             for surface in live.toplevels.values() {
-                self.bindings.remove(surface);
+                if !(keep_closed && self.bindings.get(surface).is_some_and(|b| b.closed)) {
+                    self.bindings.remove(surface);
+                }
             }
+        }
+    }
+
+    /// The client destroyed this toplevel (`xdg_toplevel.destroy`). Mutter
+    /// unmanages the window right there, recording its state while the
+    /// session is live; here the window manager unmanages it on its next
+    /// pass, so remember that the close came first: a client that exits
+    /// right after closing its last window (GTK's quit) still has the
+    /// close recorded (#1631).
+    pub(crate) fn toplevel_closed(&mut self, surface: &WlSurface) {
+        if let Some(binding) = self.bindings.get_mut(surface) {
+            binding.closed = true;
         }
     }
 
@@ -912,7 +934,7 @@ impl WindowSessions {
                 }
                 // Another client takes it over.
                 previous.resource.replaced();
-                self.forget_live(existing);
+                self.forget_live(existing, false);
             }
         }
         let name = requested.unwrap_or_else(|| loop {
@@ -1014,6 +1036,7 @@ impl WindowSessions {
                 session: handle.id.clone(),
                 serial: handle.serial,
                 name: name.clone(),
+                closed: false,
             },
         );
         if !restore {
@@ -1062,7 +1085,7 @@ impl WindowSessions {
             self.restores
                 .retain(|pending| !surfaces.contains(&pending.surface));
         }
-        self.forget_live(&handle.id);
+        self.forget_live(&handle.id, false);
         if self.store.delete(&handle.id) {
             self.changed();
         }
@@ -1070,10 +1093,12 @@ impl WindowSessions {
 
     /// The client destroyed its session object (or went away): the state
     /// stays as recorded, and its toplevels become inert without being
-    /// recorded again (Mutter's `xdg_session_destructor`).
+    /// recorded again (Mutter's `xdg_session_destructor`). Toplevels the
+    /// client destroyed before are recorded when their window goes, as
+    /// Mutter recorded them in their destructor.
     fn session_gone(&mut self, handle: &SessionHandle) {
         if self.live_session(handle).is_some() {
-            self.forget_live(&handle.id);
+            self.forget_live(&handle.id, true);
         }
     }
 

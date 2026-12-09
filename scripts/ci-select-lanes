@@ -61,8 +61,8 @@ import sys
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
-    "portal-security", "remote-security", "niri-parity", "blur-parity", "arch-package",
-    "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
+    "arch-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -96,10 +96,11 @@ NEEDS = {
     "remote-security": ["arch-package"],
     "niri-parity": ["arch-package"],
     "blur-parity": ["arch-package"],
+    "session-restore-gtk": ["arch-package"],
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security", "blur-parity"],
+                      "remote-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -159,6 +160,9 @@ CODE_OWNED = [
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
+    # Window sessions: only session-restore-gtk drives them from a real GTK
+    # app (#1631).
+    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
@@ -405,6 +409,10 @@ OWNED = [
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
     ("scripts/lib/tuna-shell-blur.py", ["blur-parity"]),
     ("tests/blur-reference/*", ["blur-parity"]),
+    # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
+    # its harness and the pinned GTK 4.23.2 build.
+    ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
+    ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
