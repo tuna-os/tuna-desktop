@@ -3173,63 +3173,208 @@ fn scroll_up_down_stay_columns_in_scroll() {
     );
 }
 
-/// Drive one wheel tick straight into the manager (no backend): the
-/// axis unit is whatever the backend reported (v120 or pixels).
-fn axis(manager: &mut WindowManager, comp: &mut TestCompositor, horizontal: f64, vertical: f64) {
+/// One scroll straight into the manager (no backend): the axis unit is
+/// whatever the backend reported (value120 for a wheel, else pixels).
+fn scroll(
+    manager: &mut WindowManager,
+    comp: &mut TestCompositor,
+    source: ScrollSource,
+    horizontal: f64,
+    vertical: f64,
+    time: u32,
+) {
     manager.on_input(
         &mut comp.state,
         ManagerInput::Axis {
             horizontal,
             vertical,
-            source: ScrollSource::Wheel,
+            source,
             inverted: false,
             stop: AxisStop::NONE,
-            time: 6000,
+            time,
         },
     );
 }
 
-#[test]
-fn scroll_axis_moves_strip_view_and_reports_offset() {
-    let mut f = three_windows();
-    assert!(f.manager.set_scroll(&mut f.comp.state, true));
-    // Focusing alpha brings the view back to the strip's start.
-    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
-    assert_eq!(screen_xs(&f), (16, 648, 1280));
-    assert_eq!(f.manager.strip_offset(), 0.0);
-
-    // One vertical tick shifts every column left; the getter tracks
-    // the accumulated offset.
-    axis(&mut f.manager, &mut f.comp, 0.0, 120.0);
-    assert_eq!(f.manager.strip_offset(), 120.0);
-    assert_eq!(screen_xs(&f), (-104, 528, 1160));
-    // Horizontal and vertical amounts accumulate into one offset.
-    axis(&mut f.manager, &mut f.comp, 30.0, 0.0);
-    assert_eq!(f.manager.strip_offset(), 150.0);
-    assert_eq!(screen_xs(&f), (-134, 498, 1130));
-    // Scrolling never moves focus.
-    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+/// One mouse-wheel scroll.
+fn axis(manager: &mut WindowManager, comp: &mut TestCompositor, horizontal: f64, vertical: f64) {
+    scroll(
+        manager,
+        comp,
+        ScrollSource::Wheel,
+        horizontal,
+        vertical,
+        6000,
+    );
 }
 
+/// The pointer over the middle of `id`'s column.
+fn point_into(f: &mut ThreeFixture, id: u64, time: u32) {
+    let g = f.manager.geometry(id).unwrap();
+    let pos: Point<f64, Logical> = (
+        f64::from(g.loc.x + g.size.w / 2),
+        f64::from(g.loc.y + g.size.h / 2),
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, pos, time);
+}
+
+/// niri sends plain scrolling to the client under the pointer: in
+/// scroll mode no wheel, touchpad or continuous scroll moves the strip,
+/// and a touchpad scroll reaches the client even with Super held (niri
+/// binds only `Mod+WheelScroll*`).
 #[test]
-fn scroll_axis_clamps_at_overflow_bounds() {
+fn scroll_mode_scrolling_reaches_the_client_and_leaves_the_strip() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
-    // Three 616-wide columns with 16px gaps between and at both ends
-    // total 1912px on a 1280px work area: at most 632px of scroll.
-    axis(&mut f.manager, &mut f.comp, 0.0, 100_000.0);
-    assert_eq!(f.manager.strip_offset(), 632.0);
-    assert_eq!(screen_xs(&f), (-616, 16, 648));
-    // Past the end further ticks are no-ops keeping geometry.
-    axis(&mut f.manager, &mut f.comp, 0.0, 120.0);
-    assert_eq!(f.manager.strip_offset(), 632.0);
-    assert_eq!(screen_xs(&f), (-616, 16, 648));
-    // A huge pull back clamps at the start.
-    axis(&mut f.manager, &mut f.comp, 0.0, -100_000.0);
-    assert_eq!(f.manager.strip_offset(), 0.0);
-    assert_eq!(screen_xs(&f), (16, 648, 1280));
+    let offset = f.manager.strip_offset();
+    let xs = screen_xs(&f);
+    let id = f.id_b;
+    point_into(&mut f, id, 5990);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let before = f.client_b.pointer_axes;
+    let mut time = 6000;
+    for (source, amount) in [
+        (ScrollSource::Wheel, 120.0),
+        (ScrollSource::Finger, 15.0),
+        (ScrollSource::Continuous, 15.0),
+    ] {
+        for (horizontal, vertical) in [(0.0, amount), (amount, 0.0), (0.0, -amount)] {
+            time += 1;
+            scroll(
+                &mut f.manager,
+                &mut f.comp,
+                source,
+                horizontal,
+                vertical,
+                time,
+            );
+        }
+    }
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.pointer_axes >= before + 9
+    });
+    assert_eq!(f.manager.strip_offset(), offset);
+    assert_eq!(f.manager.strip_view(), offset);
+    assert_eq!(screen_xs(&f), xs);
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
+
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    scroll(
+        &mut f.manager,
+        &mut f.comp,
+        ScrollSource::Finger,
+        40.0,
+        0.0,
+        6100,
+    );
+    scroll(
+        &mut f.manager,
+        &mut f.comp,
+        ScrollSource::Finger,
+        0.0,
+        40.0,
+        6101,
+    );
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.pointer_axes >= before + 11
+    });
+    assert_eq!(f.manager.strip_offset(), offset);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+}
+
+/// niri 26.04's default wheel binds: Super+wheel right/left and
+/// Super+Shift+wheel down/up focus the next/previous column, one per
+/// whole detent; none reaches the client.
+#[test]
+fn super_wheel_focuses_columns_like_niri() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let id = f.id_a;
+    point_into(&mut f, id, 5990);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    let before = f.client_a.pointer_axes;
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    // A high-resolution wheel: half a detent does nothing yet.
+    axis(&mut f.manager, &mut f.comp, 60.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    axis(&mut f.manager, &mut f.comp, 60.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    // Past the last column focus stays.
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    axis(&mut f.manager, &mut f.comp, -120.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    axis(&mut f.manager, &mut f.comp, 0.0, -120.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    axis(&mut f.manager, &mut f.comp, 0.0, 240.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    // The view followed focus, as for Super+arrows.
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    assert_eq!(
+        f.client_a.pointer_axes, before,
+        "bound wheel reached the client"
+    );
+    // Without Super the wheel is the client's again.
+    let id = f.id_c;
+    point_into(&mut f, id, 6200);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    let before_c = f.client_c.pointer_axes;
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    pump(&mut f.comp, &mut f.queue_c, &mut f.client_c, |c| {
+        c.pointer_axes > before_c
+    });
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+}
+
+/// Super+wheel down/up focuses the workspace below/above, at most once
+/// per niri's 150 ms cooldown.
+#[test]
+fn super_wheel_switches_workspaces_with_niris_cooldown() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let home = f.manager.model().active_workspace();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    scroll(
+        &mut f.manager,
+        &mut f.comp,
+        ScrollSource::Wheel,
+        0.0,
+        120.0,
+        7000,
+    );
+    let next = f.manager.model().active_workspace();
+    assert_ne!(next, home);
+    // 50 ms later: still cooling down.
+    scroll(
+        &mut f.manager,
+        &mut f.comp,
+        ScrollSource::Wheel,
+        0.0,
+        -120.0,
+        7050,
+    );
+    assert_eq!(f.manager.model().active_workspace(), next);
+    scroll(
+        &mut f.manager,
+        &mut f.comp,
+        ScrollSource::Wheel,
+        0.0,
+        -120.0,
+        7200,
+    );
+    assert_eq!(f.manager.model().active_workspace(), home);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
 }
 
 #[test]
@@ -3296,8 +3441,8 @@ fn strip_view_springs_to_target_while_geometry_jumps() {
     while f.manager.step_strip_view(1.0 / 60.0) {}
     assert_eq!(f.manager.strip_view(), 0.0);
 
-    // Wheel scrolling is direct: the view follows without a spring.
-    axis(&mut f.manager, &mut f.comp, 0.0, 120.0);
+    // Direct view scrolling follows without a spring.
+    f.manager.scroll_strip_view(&mut f.comp.state, 120.0);
     assert_eq!(f.manager.strip_view(), 120.0);
     assert!(!f.manager.step_strip_view(1.0 / 60.0));
 }
@@ -3464,58 +3609,21 @@ fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
 }
 
 #[test]
-fn scroll_axis_ignored_without_overflow() {
-    let mut comp = TestCompositor::new();
-    let mut manager = comp.window_manager();
-    let (conn_a, mut queue_a, mut client_a) = connect(&mut comp);
-    map_toplevel(&mut comp, &conn_a, &mut queue_a, &mut client_a, "solo");
-    comp.state.set_output_size(1280, 800);
-    manager.reconcile(&mut comp.state);
-    sync_client(&mut comp, &conn_a, &mut queue_a, &mut client_a);
-    let id = manager
-        .model()
-        .windows()
-        .find(|w| w.title == "solo")
-        .unwrap()
-        .id;
-    assert!(manager.set_scroll(&mut comp.state, true));
-    let before = manager.geometry(id).unwrap();
-    // A single 616-wide column fits the 1280px work area: nothing to
-    // scroll, so the offset stays put and geometry is untouched.
-    axis(&mut manager, &mut comp, 0.0, 120.0);
-    assert_eq!(manager.strip_offset(), 0.0);
-    assert_eq!(manager.geometry(id).unwrap(), before);
-}
-
-#[test]
-fn scroll_axis_keeps_focused_window() {
-    let mut f = three_windows();
-    assert!(f.manager.set_scroll(&mut f.comp.state, true));
-    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
-    // The view sits at the end (it followed gamma); beta is whole.
-    assert_eq!(f.manager.strip_offset(), 632.0);
-    for _ in 0..5 {
-        axis(&mut f.manager, &mut f.comp, 0.0, -120.0);
-        assert_eq!(f.manager.model().focused(), Some(f.id_b));
-    }
-    assert_eq!(f.manager.strip_offset(), 32.0);
-    for _ in 0..5 {
-        axis(&mut f.manager, &mut f.comp, 0.0, 120.0);
-        assert_eq!(f.manager.model().focused(), Some(f.id_b));
-    }
-    assert_eq!(f.manager.strip_offset(), 632.0);
-}
-
-#[test]
-fn scroll_axis_ignored_in_gnome_mode() {
+fn super_wheel_is_the_clients_in_gnome_mode() {
     let mut f = three_windows();
     assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
     let before_a = f.manager.geometry(f.id_a).unwrap();
     let before_b = f.manager.geometry(f.id_b).unwrap();
     let before_c = f.manager.geometry(f.id_c).unwrap();
+    let focused = f.manager.model().focused();
+    let home = f.manager.model().active_workspace();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     axis(&mut f.manager, &mut f.comp, 0.0, 120.0);
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     assert_eq!(f.manager.strip_offset(), 0.0);
+    assert_eq!(f.manager.model().focused(), focused);
+    assert_eq!(f.manager.model().active_workspace(), home);
     assert_eq!(f.manager.geometry(f.id_a).unwrap(), before_a);
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), before_b);
     assert_eq!(f.manager.geometry(f.id_c).unwrap(), before_c);
@@ -3527,7 +3635,7 @@ fn reentering_scroll_resets_strip_offset() {
     // Entering follows the focused column (gamma, at the end).
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert_eq!(f.manager.strip_offset(), 632.0);
-    axis(&mut f.manager, &mut f.comp, 0.0, -120.0);
+    f.manager.scroll_strip_view(&mut f.comp.state, -120.0);
     assert_eq!(f.manager.strip_offset(), 512.0);
     assert_eq!(screen_xs(&f), (-496, 136, 768));
     // Re-entering forgets the scroll and follows focus afresh.
@@ -4112,7 +4220,7 @@ fn scroll_preset_shrink_reclamps_offset() {
     // Three 616-wide columns with 16px gaps between and at both ends
     // total 1912px on a 1280px work area: the view sits at the 632px
     // max, following gamma.
-    axis(&mut f.manager, &mut f.comp, 0.0, 100_000.0);
+    f.manager.scroll_strip_view(&mut f.comp.state, 100_000.0);
     assert_eq!(f.manager.strip_offset(), 632.0);
     assert_eq!(screen_xs(&f), (-616, 16, 648));
     sync_three(&mut f);
@@ -7289,7 +7397,7 @@ fn start_fractional_strip_drag(f: &mut ThreeFixture, owner: u64) -> Point<f64, L
     f.manager.set_motion_allowed(false);
     f.manager.step_strip_view(0.0);
     assert_eq!(f.manager.strip_offset(), 0.0);
-    axis(&mut f.manager, &mut f.comp, 0.7, 0.0);
+    f.manager.scroll_strip_view(&mut f.comp.state, 0.7);
     f.manager.step_strip_view(0.0);
     assert!((f.manager.strip_offset() - 0.7).abs() < 1e-8);
     let drawn = strip_drawn_geometry(&f.manager, owner).unwrap();

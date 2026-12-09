@@ -672,6 +672,10 @@ pub struct WindowManager {
     /// The running view spring and its elapsed seconds, while the drawn
     /// view has not settled on the target.
     strip_anim: Option<(crate::spring::Spring, f64)>,
+    /// Super+wheel travel short of a whole detent, per axis (value120).
+    strip_wheel: (f64, f64),
+    /// When Super+wheel last switched workspace, for niri's cooldown.
+    strip_wheel_workspace_at: Option<u32>,
     /// Dwell belongs to the active strip move, never an idle global timer.
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
@@ -992,6 +996,8 @@ impl WindowManager {
             animations_enabled: true,
             column_animations: HashMap::new(),
             strip_anim: None,
+            strip_wheel: (0.0, 0.0),
+            strip_wheel_workspace_at: None,
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
@@ -7284,6 +7290,8 @@ impl WindowManager {
     /// Default preset slot: 1/2 of the work area (niri
     /// default-column-width).
     const STRIP_DEFAULT_PRESET: usize = 1;
+    /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
+    const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
 
     /// Work-area fraction for a column's preset slot, or the default.
     fn strip_proportion(width: ColumnWidth) -> f64 {
@@ -8014,24 +8022,73 @@ impl WindowManager {
         true
     }
 
-    /// Scroll the strip by axis amounts (positive moves the view
-    /// right, toward later columns). Only acts in scroll mode; the
-    /// offset clamps to the strip overflow and focus stays on the
-    /// same window. False when not scrolling.
-    fn scroll_strip(&mut self, state: &mut State, horizontal: f64, vertical: f64) -> bool {
+    /// Move the strip view directly by `amount` pixels (positive toward
+    /// later columns), without a spring and keeping focus: the offset
+    /// clamps to the strip overflow. Only in scroll mode; false
+    /// otherwise.
+    pub fn scroll_strip_view(&mut self, state: &mut State, amount: f64) -> bool {
         if self.mode != SessionMode::Scroll {
             return false;
         }
         let max = self.strip_max_offset(state);
-        let next = (self.strip_offset + horizontal + vertical).clamp(0.0, max);
+        let next = (self.strip_offset + amount).clamp(0.0, max);
         if next == self.strip_offset {
             return true;
         }
         self.strip_offset = next;
-        // Wheel and touchpad scrolling is direct manipulation: the view
-        // follows the fingers without a spring (niri's gesture too).
         self.snap_strip_view();
         self.relayout_strip(state);
+        true
+    }
+
+    /// niri 26.04's default wheel binds in scroll mode
+    /// (`resources/default-config.kdl`): Super+wheel down/up focuses the
+    /// workspace below/above (`cooldown-ms=150`), Super+wheel right/left
+    /// and Super+Shift+wheel down/up focus the column to the right/left.
+    /// Only a mouse wheel binds (niri's `WheelScroll*`, in value120 per
+    /// detent; a high-resolution wheel fires once per whole detent), so
+    /// touchpad and continuous scrolling always reach the client. True
+    /// when consumed.
+    fn strip_wheel_bind(
+        &mut self,
+        state: &mut State,
+        horizontal: f64,
+        vertical: f64,
+        source: ScrollSource,
+        time: u32,
+    ) -> bool {
+        if self.mode != SessionMode::Scroll
+            || !self.super_held
+            || source != ScrollSource::Wheel
+            || self.overview_open
+        {
+            self.strip_wheel = (0.0, 0.0);
+            return false;
+        }
+        let detents = |acc: &mut f64, amount: f64| {
+            *acc += amount;
+            let whole = (*acc / 120.0).trunc();
+            *acc -= whole * 120.0;
+            whole as i32
+        };
+        let right = detents(&mut self.strip_wheel.0, horizontal);
+        let down = detents(&mut self.strip_wheel.1, vertical);
+        let mut columns = right;
+        if self.shift_held {
+            columns = columns.saturating_add(down);
+        } else if down != 0 {
+            let cooling = self
+                .strip_wheel_workspace_at
+                .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
+            if !cooling {
+                self.strip_wheel_workspace_at = Some(time);
+                self.switch_relative(state, down.signum());
+            }
+        }
+        if columns != 0 {
+            self.cancel_strip_pointer(state);
+            self.focus_neighbor_in_strip(state, columns);
+        }
         true
     }
 
@@ -10274,10 +10331,12 @@ impl WindowManager {
                 stop,
                 time,
             } => {
-                // Wheel scrolls the strip in scroll mode (focus stays
-                // on the same window); everywhere else it scrolls the
-                // client under the pointer, as in GNOME.
-                if !self.scroll_strip(state, horizontal, vertical) {
+                // Scrolling reaches the client under the pointer in
+                // every mode, as in GNOME and niri. Only Super+wheel in
+                // scroll mode is the compositor's (niri's default wheel
+                // binds); the strip view itself moves with Super+arrows
+                // and focus.
+                if !self.strip_wheel_bind(state, horizontal, vertical, source, time) {
                     self.pointer_axis(
                         state,
                         Scroll {
