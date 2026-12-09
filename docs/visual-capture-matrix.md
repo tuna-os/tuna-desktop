@@ -168,6 +168,8 @@ state records its state observation next to its stills and clips.
 | P-ST-13 | Camera-in-use indicator in the top bar | `unproven` | No adequate capture | the camera-stream detection is cargo-tested; no capture state has a running camera stream yet |
 | P-IN-08 | Scrolling: touchpad, wheel and high-resolution wheel events | `nonvisual` | No adequate capture | what a client is sent per scroll has no pixels of its own; G-SCROLL-PARITY proves the events in the nested session |
 | P-NT-06 | org.gtk.Notifications: GApplication and portal notifications | stage:notifications `nested` | No adequate capture | the banners and list entries are the P-NT-01/P-NT-02 stills; the org.gtk intake, action routing and buttons are proven by the nested G-GTK-NOTIFY proofs and have no capture state of their own |
+| P-EX-01 | Dash to Dock (opt-in extension parity) | `unproven` | No adequate capture | the dock's position, size, intellihide and strut are proof-gated (G-DOCK-*, D-DOCK-*) and the nested proof writes `gtk-shell-artifacts/dock/dock-*.png`; no capture stage collects those frames yet |
+| P-EX-02 | Blur my Shell (opt-in extension parity) | `unproven` | No adequate capture | blur behind the bar, dash and per-app windows is proof-gated (G-BLUR-*) and cargo-tested; no capture stage films the blurred result yet |
 
 ## Walkthrough states
 
