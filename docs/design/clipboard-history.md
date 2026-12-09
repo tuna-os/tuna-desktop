@@ -1,9 +1,10 @@
 # Clipboard feedback and history
 
-Status: **proposed**, 2026-12-09, for
-[#1556](https://github.com/tuna-os/tuna-desktop/issues/1556). Nothing
-here is implemented yet; the first slice is described under
-[Delivery](#delivery).
+Status: **accepted**, 2026-12-09, for
+[#1556](https://github.com/tuna-os/tuna-desktop/issues/1556). The
+owner's answers to the open questions are recorded in
+[Decisions](#decisions). The first slice is
+[#1665](https://github.com/tuna-os/tuna-desktop/pull/1665).
 
 Tobias Bernard added a "Clipboard Feedback & History" concept to GNOME's
 OS mockups on 2026-12-03
@@ -25,15 +26,16 @@ sets the settings, privacy rules, limits, accessibility and tests.
   indicator (see [Upstream status](#upstream-status)), so the new
   `org.tuna.shell.clipboard` schema defaults `enabled` to `false`, as
   `org.tuna.shell.tray` does. Ohio turns it on with a schema override.
-- **Sensitive content is never kept by default.** A selection that
-  offers a password-manager hint type is not added to the history and
-  is never shown in clear text. Following the mockup (masked rows that
-  expire after 5 minutes) is an opt-in.
+- **Sensitive content follows the mockup.** A selection that offers a
+  password-manager hint type is kept masked, with a reveal button. It
+  expires after 5 minutes, is dropped when the screen locks, is never
+  recorded while locked, and is never exposed to other clients.
 - **Memory only.** History never touches disk. Persistence is a later,
   opt-in key, if ever.
 - **Shortcut.** The mockup gives none. GNOME 51 binds Super+V to the
-  notification list, so the history gets **Super+Shift+V**
+  notification list, so Tuna's default is **Super+Shift+V**
   (`toggle-clipboard-history`), grabbed only while the feature is on.
+  Ohio binds **Super+V**, and the notification list keeps Super+M.
 
 ## What the mockup shows
 
@@ -169,8 +171,8 @@ client copies ──▶ compositor: ClipboardManager reads best type (existing, 
      compositor's own (retained or history) selection → nothing;
   3. the lock screen is up → nothing;
   4. the source offers a [sensitive hint](#privacy-rules) → recorded
-     only when `keep-sensitive` is true, as a masked entry; else
-     nothing, and the current-clipboard row is masked;
+     as a masked entry that expires after `sensitive-max-age`, and the
+     current-clipboard row is masked;
   5. text that is empty or only whitespace → nothing;
   6. data over the per-item limit → nothing (a truncated copy must never
      be pasted back as if it were whole);
@@ -197,7 +199,7 @@ Append-only within the current major, as the schema requires.
 // shell → compositor
 CommandKind::SetClipboardHistory(ClipboardHistorySettings {
     enabled: bool, max_items: u16, max_age_secs: u32,
-    keep_sensitive: bool, sensitive_max_age_secs: u32,
+    sensitive_max_age_secs: u32,
 })
 CommandKind::ClipboardHistory(ClipboardHistoryAction)
 enum ClipboardHistoryAction {
@@ -433,12 +435,12 @@ may pick on Tuna; Compass never requires it.
 | Current row: clear | `ClearCurrent`: compositor clears the data-device selection (`clear_data_device_selection`) and the retained copy | 1 |
 | History header + Clear All | `Clear`; does not touch the current clipboard | 1 |
 | Row copy button / activating a row | `Activate`: the entry becomes the clipboard; the popover closes | 1 |
-| Password row: dots, key icon, eye | Only with `keep-sensitive`; eye sends `Reveal`, the text shows until the popover closes | 3 |
+| Password row: dots, key icon, eye | `Sensitive` kind with no preview; the eye (`Show password`) sends `Reveal`, the compositor answers `ClipboardRevealed` once, and the text shows until the popover closes | 1 |
 | URL row: globe, dimmed scheme | `Url` kind; scheme in a `dim-label` span | 1 |
 | Picture row: thumbnail | `Image` kind, ≤ 96 px thumbnail made in the compositor with pure-Rust decoders (as `tuna-wallpaper` uses; subject to the crate-boundary check), images ≤ 16 MiB | 3 |
 | Two-line text preview | Preview limited to two lines and ellipsized | 1 |
 | Expiry "after a few hours" | `max-age` default 180 minutes | 1 |
-| Sensitive expiry "e.g. 5 min" | `sensitive-max-age` default 5 minutes | 3 |
+| Sensitive expiry "e.g. 5 min" | `sensitive-max-age` default 5 minutes, never longer than `max-age` | 1 |
 | Edit sub-view, auto-save | `gtk::TextView`, debounced `Edit`; the compositor replaces the entry's bytes and, for the current item, re-sets the selection | 2 |
 | Phone layout (notification card) | Not now: Tuna has no phone shell. Recorded for when one exists | — |
 
@@ -451,16 +453,24 @@ New schema in `share/glib-2.0/schemas/org.tuna.shell.gschema.xml`:
 | `enabled` | `b` | `false` | | Keep a clipboard history and show the indicator. Off: GNOME Shell 51 has neither. Turning it off clears the history at once |
 | `max-items` | `u` | `25` | 1–100 | History entries kept (Windows keeps 25) |
 | `max-age` | `u` | `180` | 0–1440 | Minutes an entry is kept; 0 keeps it until it is pushed out |
-| `keep-sensitive` | `b` | `false` | | Keep content apps mark as sensitive, masked. Off: it is never recorded |
-| `sensitive-max-age` | `u` | `5` | 1–60 | Minutes a sensitive entry is kept when `keep-sensitive` is on |
-| `toggle-clipboard-history` | `as` | `['<Super><Shift>v']` | | Open the history popover. Grabbed only while `enabled` |
+| `sensitive-max-age` | `u` | `5` | 1–60 | Minutes a sensitive entry is kept, masked; never longer than `max-age` |
+| `toggle-clipboard-history` | `as` | `['<Super><Shift>v']` | | Open the history popover. Grabbed only while `enabled`. A chord set here wins over the same chord in GNOME's or the window manager's bindings |
 
-Ohio's override (in the Ohio image, not this repo):
+Ohio's defaults (a dconf file in the Ohio image, not this repo):
 
 ```ini
-[org.tuna.shell.clipboard]
+[org/tuna/shell/clipboard]
 enabled=true
+toggle-clipboard-history=['<Super>v']
+
+[org/gnome/shell/keybindings]
+toggle-message-tray=['<Super>m']
 ```
+
+The clipboard shortcut takes its chord away from any other binding, so
+Super+V works in Ohio even where GNOME's `org.gnome.shell` schema is not
+installed. There, Tuna falls back to GNOME 51's built-in
+`toggle-message-tray` default of `['<Super>v', '<Super>m']`.
 
 Not proposed now: `persist` (keep history across logins; it would need
 an encrypted store unlocked with the keyring, and the mockup's expiry
@@ -483,13 +493,19 @@ makes it nearly pointless), `ignored-apps`, image history size.
    treats the type being offered as enough: reading the value is a
    second transfer from a password manager, and no known app offers the
    type for content it does not want hidden. GTK 4 apps cannot offer
-   these types today (see [Upstream status](#upstream-status)); a GDK
-   "sensitive content" API is the upstream fix, and until then GTK
-   password managers are not detected.
-   Sensitive content is never recorded unless `keep-sensitive` is on, is
-   never sent to the shell in clear text except for one `Reveal`, and is
-   still retained for pasting after the app quits exactly as GNOME 51
-   does (that is P-SY-11, not history).
+   these types today (see [Upstream status](#upstream-status)); Ohio
+   carries a GDK patch that adds `gdk_content_provider_set_sensitive()`
+   and makes a sensitive clipboard offer `x-kde-passwordManagerHint` =
+   `secret` on Wayland (see [Decisions](#decisions)). Upstream GTK has
+   no such API yet.
+   Sensitive content is recorded masked (no preview reaches the shell),
+   reaches the shell in clear text only for one `Reveal` (the eye button;
+   the shell forgets it when the popover closes), expires after
+   `sensitive-max-age`, is never exposed through the D-Bus client API
+   (#1651), and when it becomes the clipboard again the compositor's
+   selection offers the same hint, so other clipboard managers keep
+   treating it as a secret. It is still retained for pasting after the
+   app quits exactly as GNOME 51 does (that is P-SY-11, not history).
 2. **Lock screen.** Nothing is recorded while the lock screen is up. The
    popover and the shortcut are unavailable (the binding is
    `MODE_NORMAL | MODE_OVERVIEW` only). On lock, sensitive entries are
@@ -539,7 +555,7 @@ Unit (cargo):
 - `clipboard_history`: recording order and dedupe; `max-items` and
   memory eviction; `max-age` and `sensitive-max-age` expiry with an
   injected clock; each sensitive hint type is not recorded and makes
-  `current` masked; `keep-sensitive` records a masked entry; nothing
+  `current` masked; a sensitive copy is a masked entry; nothing
   while locked; nothing from a RemoteDesktop or compositor selection;
   oversize text not recorded; disabling clears; `Clear` keeps the
   current clipboard; `ClearCurrent` clears it.
@@ -586,12 +602,13 @@ lacks, off by default) pointing at these gates.
 1. **Slice 1 (this issue's first PR):** compositor history of text,
    wire messages, the settings schema (off by default), the indicator
    and popover with search, Current Clipboard with clear, History with
-   Clear All and copy, the shortcut, sensitive-hint filtering, unit and
-   socketpair tests, G-CLIPBOARD-OFF and G-CLIPBOARD-HISTORY.
+   Clear All and copy, the shortcut (winning over a conflicting GNOME
+   binding), masked sensitive entries with reveal and their 5-minute
+   expiry, unit and socketpair tests, G-CLIPBOARD-OFF,
+   G-CLIPBOARD-HISTORY and G-CLIPBOARD-SENSITIVE (#1665).
 2. **Slice 2:** the Edit sub-view, the indicator flash, the
    remaining gates.
-3. **Slice 3:** `keep-sensitive` with masked rows and reveal; image
-   entries with thumbnails.
+3. **Slice 3:** image entries with thumbnails.
 4. **Slice 4 (D-Bus client API):** `org.tuna.Shell.ClipboardHistory1`
    with the grant prompt, `allowed-clients` and `denied-clients`, and
    compositor-sent `Paste`; then Compass's Tuna backend. Not small: it
@@ -601,7 +618,39 @@ lacks, off by default) pointing at these gates.
    protocol and retire ours (the owner's rule: build it in Tuna first,
    upstream what proved itself).
 
-## Open questions for the owner
+## Decisions
+
+The owner answered the open questions below on 2026-12-09:
+
+1. **Paste on activate: no.** Enter or a click in the popover only makes
+   the item the clipboard, as drawn. Pasting stays with the D-Bus
+   `Paste` call clients make (#1651).
+2. **Shortcut.** Tuna keeps Super+Shift+V. Ohio binds Super+V to the
+   history, and GNOME's notification list keeps Super+M. Both, and
+   `enabled=true`, are Ohio dconf defaults. The clipboard shortcut wins
+   over a conflicting GNOME binding (see [Settings](#settings)).
+3. **Sensitive entries follow the mockup.** They are recorded masked
+   with a reveal button and expire after about 5 minutes. They are never
+   recorded while locked, are dropped on lock, and are never exposed
+   over the D-Bus API. There is no `keep-sensitive` key.
+4. **Indicator:** in the top bar, as drawn.
+5. **GTK password managers.** Ohio patches GDK. The patch adds
+   `GdkContentProvider:sensitive` with
+   `gdk_content_provider_set_sensitive()` and
+   `gdk_content_provider_get_sensitive()`. A sensitive clipboard on
+   Wayland also offers `x-kde-passwordManagerHint` = `secret`, so
+   Klipper, KeePassXC's convention and Tuna all agree.
+   - The patch only helps apps that use the host GTK and call the new
+     API.
+   - Flatpak apps use the GNOME runtime's GTK, which needs the same
+     change upstream.
+   - An upstream GTK proposal is drafted for the owner to file.
+6. **Compass is pre-granted in Ohio.** Once #1651 defines
+   `allowed-clients`, Ohio sets it to Compass's app id
+   (`org.tunaos.compass`). Compass still treats Tuna's history as an
+   optional backend.
+
+## Open questions for the owner (answered above)
 
 1. **Paste on activate.** The mockup's row action is *copy* (make it the
    clipboard), and slice 1 does that. Compass needs a real paste, so the
