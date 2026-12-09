@@ -311,9 +311,12 @@ impl ProtocolVersion {
     /// `0.73` appends `SetDockPressure` and compositor-to-shell
     /// `DockPressure` (Dash to Dock's pressure reveal). Positional
     /// postcard peers must ship together.
+    /// `0.74` appends `shake_to_find` to InputSettings: Tuna's shake to
+    /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 73,
+        minor: 74,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1812,6 +1815,11 @@ pub struct InputSettings {
     /// default.
     #[serde(default)]
     pub xkb_model: String,
+    /// Since 0.74: Tuna's shake to find the pointer (`org.tuna.shell.pointer
+    /// shake-to-find`, #1647): a quick back-and-forth shake briefly enlarges
+    /// the cursor. GNOME 51 has none; off (the default) reproduces it.
+    #[serde(default)]
+    pub shake_to_find: bool,
 }
 
 /// GNOME's `GDesktopPointerAccelProfile`, shared by the mouse, touchpad,
@@ -2186,6 +2194,7 @@ impl Default for InputSettings {
             xkb_variant: String::new(),
             xkb_options: String::new(),
             xkb_model: String::new(),
+            shake_to_find: false,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -3234,11 +3243,24 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_73() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 73));
-        // A 0.72 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 72).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 74).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_74() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 74));
+        // A 0.73 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 73).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 75).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn shake_to_find_defaults_off_and_round_trips() {
+        assert!(!InputSettings::default().shake_to_find);
+        let settings = InputSettings {
+            shake_to_find: true,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {

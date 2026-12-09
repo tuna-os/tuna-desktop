@@ -144,6 +144,9 @@ before decoding.
 - Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
   a hidden dock's edge strip a pointer barrier; the compositor answers a
   push past it with `Message::DockPressure { output }` (peers >=73).
+- Shake to find the pointer (0.74): `InputSettings.shake_to_find` carries
+  `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
+  the shake and enlarges the cursor it draws.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

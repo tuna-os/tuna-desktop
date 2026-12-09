@@ -2904,6 +2904,24 @@ impl Runtime {
             self.cursor
                 .locate
                 .feed_matched(&input, matches_key, self.manager.pointer_pos(), now);
+            // Shake to find the pointer (#1647), off the frame path: not
+            // while a button is held (smithay's implicit grab) or another
+            // grab owns the pointer, nor while a client locks or confines
+            // it, nor while input is captured to another machine.
+            if let ManagerInput::Motion { pos, .. } = &input {
+                if self.cursor.shake.enabled() {
+                    let suppressed = self
+                        .state
+                        .seat
+                        .get_pointer()
+                        .is_some_and(|pointer| pointer.is_grabbed())
+                        || self.manager.pointer_constraint_owns_motion(&self.state)
+                        || self.input_capture.is_capturing();
+                    self.cursor
+                        .shake
+                        .motion(*pos, now, suppressed, self.input_settings.motion);
+                }
+            }
         }
         // Trusted AT already received the genuine event above. Session
         // shortcuts, grabs and clients must not see a lock-origin hold.
@@ -6012,6 +6030,7 @@ impl Runtime {
         self.cursor
             .set_theme(&settings.cursor_theme, settings.cursor_size);
         self.cursor.set_locate_pointer(settings.locate_pointer);
+        self.cursor.shake.set_enabled(settings.shake_to_find);
         self.cursor.locate.set_key(&settings.locate_pointer_key);
         // Introspect's AnimationsEnabled is GNOME's enable-animations
         // (St): reduced motion keeps it true, as in GNOME 51.
@@ -7882,6 +7901,10 @@ impl Runtime {
             locked,
         );
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
+        // Shake to find (#1647): the enlarged pointer shrinks after its hold.
+        self.cursor
+            .shake
+            .tick(self.animation_clock.now(), self.input_settings.motion);
         // Hardware outputs take Night Light and the assigned profile's
         // calibration as the CRTC white point (P-DS-03); the renderer
         // tints only outputs without one.

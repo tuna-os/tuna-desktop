@@ -129,6 +129,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [dock-and-blur.md](dock-and-blur.md) — the built-in Dash to Dock and
   Blur my Shell: how to turn them on, which of the extensions' keys are
   honoured, and how they work.
+- [shake-to-find.md](shake-to-find.md) — shake to find the pointer
+  (#1647), a Tuna extension beyond GNOME 51: the key, KWin's detector
+  and how the compositor enlarges the cursor.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.

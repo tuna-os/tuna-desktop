@@ -613,6 +613,9 @@ struct Shown {
     image: Option<(u32, u32)>,
     /// Drawn size in logical pixels.
     logical: Option<(f64, f64)>,
+    /// Drawn size in physical pixels, shake to find's magnification
+    /// included (#1647).
+    drawn: Option<(u32, u32)>,
     scale: f64,
     animation_frame: usize,
     animation_frames: usize,
@@ -699,6 +702,8 @@ pub struct Cursor {
     builtin: HashMap<u32, Loaded>,
     shown: Option<Shown>,
     pub locate: LocatePointer,
+    /// Shake to find the pointer (#1647): the drawn cursor's magnification.
+    pub shake: crate::shake::ShakeToFind,
     animation_icon: Option<CursorIcon>,
     animation_started: Duration,
 }
@@ -721,6 +726,7 @@ impl Cursor {
             builtin: HashMap::new(),
             shown: None,
             locate: LocatePointer::default(),
+            shake: crate::shake::ShakeToFind::default(),
             animation_icon: None,
             animation_started: Duration::ZERO,
         };
@@ -950,6 +956,7 @@ impl Cursor {
             rasterizer: None,
             image: None,
             logical: None,
+            drawn: None,
             scale,
             animation_frame: 0,
             animation_frames: 0,
@@ -957,6 +964,10 @@ impl Cursor {
         if !matches!(what, Pointer::Named(..)) {
             self.animation_icon = None;
         }
+        // Shake to find (#1647): the whole sprite grows about its hotspot.
+        // Theme images rasterize at the next whole magnification, so the
+        // enlarged cursor stays sharp and the cache sees few sizes.
+        let magnification = self.shake.magnification(now);
         match what {
             Pointer::Hidden => {}
             Pointer::Named(icon, source) => {
@@ -966,15 +977,21 @@ impl Cursor {
                     self.animation_started = now;
                 }
                 let elapsed = now.saturating_sub(self.animation_started);
-                let loaded = self.loaded(*icon, scale);
+                let raster_scale = if magnification > 1.0 {
+                    scale * magnification.ceil()
+                } else {
+                    scale
+                };
+                let loaded = self.loaded(*icon, raster_scale);
                 let index = animation_frame(&loaded.delays, elapsed);
                 let frame = &loaded.frames[index];
                 let ((w, h), (hx, hy)) = frame.image.logical(size);
+                let drawn = scale * magnification;
                 let at: Point<f64, Physical> =
-                    (hotspot.x - hx * scale, hotspot.y - hy * scale).into();
+                    (hotspot.x - hx * drawn, hotspot.y - hy * drawn).into();
                 let physical = (
-                    (w * scale).round().max(1.0) as i32,
-                    (h * scale).round().max(1.0) as i32,
+                    (w * drawn).round().max(1.0) as i32,
+                    (h * drawn).round().max(1.0) as i32,
                 );
                 let src = Rectangle::from_size(
                     (f64::from(frame.image.width), f64::from(frame.image.height)).into(),
@@ -999,6 +1016,7 @@ impl Cursor {
                     rasterizer: Some(loaded.rasterizer),
                     image: Some((frame.image.width, frame.image.height)),
                     logical: Some((w, h)),
+                    drawn: Some((physical.0 as u32, physical.1 as u32)),
                     scale,
                     animation_frame: index,
                     animation_frames: loaded.frames.len(),
@@ -1012,16 +1030,17 @@ impl Cursor {
                         .and_then(|d| d.lock().ok().map(|a| a.hotspot))
                 })
                 .unwrap_or_default();
+                let drawn = scale * magnification;
                 let at: Point<f64, Physical> = (
-                    hotspot.x - f64::from(offset.x) * scale,
-                    hotspot.y - f64::from(offset.y) * scale,
+                    hotspot.x - f64::from(offset.x) * drawn,
+                    hotspot.y - f64::from(offset.y) * drawn,
                 )
                     .into();
                 out.surface = render_elements_from_surface_tree(
                     renderer,
                     surface,
                     at.to_i32_round(),
-                    scale,
+                    drawn,
                     1.0,
                     Kind::Cursor,
                 );
@@ -1035,6 +1054,9 @@ impl Cursor {
                     rasterizer: None,
                     image: size.map(|(_, buffer)| buffer),
                     logical: size.map(|(logical, _)| logical),
+                    drawn: size.map(|((w, h), _)| {
+                        ((w * drawn).round() as u32, (h * drawn).round() as u32)
+                    }),
                     scale,
                     animation_frame: 0,
                     animation_frames: 0,
@@ -1078,6 +1100,7 @@ impl Cursor {
     /// frame must be repainted even without input.
     pub fn animating(&self, now: Duration) -> bool {
         self.locate.active(now)
+            || self.shake.animating(now)
             // Repaint until a pending librsvg rasterization is swapped in.
             || self
                 .librsvg
@@ -1093,6 +1116,7 @@ impl Cursor {
     /// Keep preference/theme caches, but discard activity and rendered history.
     pub fn on_lock(&mut self) {
         self.locate.on_lock();
+        self.shake.settle();
         self.shown = None;
         self.animation_icon = None;
     }
@@ -1121,10 +1145,12 @@ impl Cursor {
             "rasterizer": shown.and_then(|s| s.rasterizer),
             "image": shown.and_then(|s| s.image).map(|(w, h)| [w, h]),
             "logical": shown.and_then(|s| s.logical).map(|(w, h)| [w, h]),
+            "drawn": shown.and_then(|s| s.drawn).map(|(w, h)| [w, h]),
             "scale": shown.map(|s| s.scale),
             "animation_frame": shown.map(|s| s.animation_frame),
             "animation_frames": shown.map(|s| s.animation_frames),
             "locate_pointer": self.locate.snapshot(now),
+            "shake": self.shake.snapshot(now),
         })
     }
 }
