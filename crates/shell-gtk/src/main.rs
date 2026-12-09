@@ -557,6 +557,9 @@ struct Shell {
 /// The blur style last sent: connection generation, sigma, brightness.
 type SentBlurStyle = (u64, (u32, u32));
 
+/// The Activities span last sent: connection generation, start, width.
+type SentActivitiesBounds = (u64, (u32, u32));
+
 /// Overview actions routed through the control socket.
 struct ShellActions(Rc<RefCell<Shell>>);
 
@@ -983,7 +986,7 @@ fn activities_span(activities: &gtk::Button) -> Option<(u32, u32)> {
 fn send_activities_bounds(
     control: &mut ControlClient,
     activities: &gtk::Button,
-    sent: &Cell<Option<(u64, (u32, u32))>>,
+    sent: &Cell<Option<SentActivitiesBounds>>,
 ) {
     let Some(span) = activities_span(activities) else {
         return;
@@ -4528,7 +4531,7 @@ fn build(app: &adw::Application) {
         // Where Activities is, for the compositor's Activities press:
         // after each panel frame (an extension menu placed ahead of it
         // moves it) and on each connection.
-        let activities_sent: Rc<Cell<Option<(u64, (u32, u32))>>> = Rc::default();
+        let activities_sent: Rc<Cell<Option<SentActivitiesBounds>>> = Rc::default();
         {
             let (shell, activities, sent) =
                 (shell.clone(), activities.clone(), activities_sent.clone());
