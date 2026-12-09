@@ -6,3 +6,7 @@ docs/reviews/vX.Y.Z.md | release-runbook placeholder for the next release's visu
 docs/reviews/vX.Y.Z-beta.N.md | release-runbook placeholder for the next beta's visual review
 scripts/install.sh | Corral's installer in the Corral repository, not this one
 docs/shots | named as the destination that no longer exists (docs/visual-capture-refresh.md)
+clipboard-history.md | sibling design doc in #1629 (unmerged); resolves once it lands
+clipboard-history.md#built-in-not-an-extension | sibling design doc in #1629 (unmerged); resolves once it lands
+clipboard-history.md#the-store-and-its-client-api | sibling design doc in #1629 (unmerged); resolves once it lands
+ahead-of-gnome.md#policy-notes | sibling design doc in #1641 (unmerged); resolves once it lands
