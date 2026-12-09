@@ -8,7 +8,8 @@ request, so a test changes the daemon's state by rewriting those files.
 GET /localapi/v0/suggest-exit-node is 404 (none, as tailscaled before
 1.66). PATCH /localapi/v0/prefs merges the body's preferences (without
 their `…Set` keys) into DIR/prefs.json, as tailscaled does, and appends
-the body to DIR/patches.log.
+the body to DIR/patches.log. Every request line is logged to
+DIR/requests.log.
 
 Usage: tuna-tailscale-mock.py SOCKET DIR
 """
@@ -17,6 +18,7 @@ import json
 import os
 import socketserver
 import sys
+import time
 
 SOCKET, DIR = sys.argv[1], sys.argv[2]
 
@@ -42,6 +44,8 @@ class Handler(socketserver.StreamRequestHandler):
             if name.strip().lower() == "content-length":
                 length = int(value.strip() or 0)
         body = self.rfile.read(length) if length else b""
+        with open(os.path.join(DIR, "requests.log"), "a", encoding="utf-8") as f:
+            f.write(f"{time.monotonic():.1f} {method} {path}\n")
         status, reply = 404, ""
         if method == "GET" and path == "/localapi/v0/status":
             status, reply = 200, read("status.json")

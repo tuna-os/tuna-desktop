@@ -161,34 +161,38 @@ impl Extension {
         }
     }
 
-    /// One event, answering pings on the way. `Ok(None)` on timeout.
+    /// One event, or `Ok(None)` on timeout or after answering a ping, so
+    /// [`Extension::next_event_timeout`] re-arms its read timeout: pings
+    /// come every 5 s, and reading on with the old timeout after each one
+    /// would postpone the deadline for as long as they keep coming.
     fn read_event(&mut self) -> io::Result<Option<Event>> {
-        loop {
-            let frame = match self.frames.read_frame(&mut self.reader) {
-                Ok(Some(frame)) => frame,
-                Ok(None) => return Ok(None),
-                Err(FrameError::Closed) => return Ok(Some(Event::Shutdown)),
-                Err(FrameError::TooLarge(n)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("frame of {n} bytes"),
-                    ))
-                }
-                Err(FrameError::Io(e)) => return Err(e),
-            };
-            let event = decode_event(&frame)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
-            match event {
-                Event::Ping { serial } => self.send(&Request::Pong { serial })?,
-                Event::Denied {
-                    ref request,
-                    ref reason,
-                } => {
-                    let _ = writeln!(io::stderr(), "tuna-extension: {request} refused: {reason}");
-                    return Ok(Some(event));
-                }
-                other => return Ok(Some(other)),
+        let frame = match self.frames.read_frame(&mut self.reader) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(None),
+            Err(FrameError::Closed) => return Ok(Some(Event::Shutdown)),
+            Err(FrameError::TooLarge(n)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("frame of {n} bytes"),
+                ))
             }
+            Err(FrameError::Io(e)) => return Err(e),
+        };
+        let event = decode_event(&frame)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
+        match event {
+            Event::Ping { serial } => {
+                self.send(&Request::Pong { serial })?;
+                Ok(None)
+            }
+            Event::Denied {
+                ref request,
+                ref reason,
+            } => {
+                let _ = writeln!(io::stderr(), "tuna-extension: {request} refused: {reason}");
+                Ok(Some(event))
+            }
+            other => Ok(Some(other)),
         }
     }
 }
@@ -253,6 +257,45 @@ mod tests {
         );
         assert_eq!(ext.next_event().unwrap(), None, "shutdown");
         shell_thread.join().unwrap();
+    }
+
+    /// Pings more often than the timeout do not postpone it: the shell
+    /// pings every 5 s and the Tailscale port polls every 5 s, and its
+    /// polls stopped while pings kept resetting the read.
+    #[test]
+    fn pings_do_not_postpone_the_timeout() {
+        let (shell, ext) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut frames = FrameReader::new();
+            frames.read_frame(&mut &shell).unwrap();
+            write_frame(
+                &mut &shell,
+                &Event::Welcome {
+                    api: API_VERSION,
+                    granted: vec![],
+                },
+            )
+            .unwrap();
+            for serial in 0..40 {
+                std::thread::sleep(Duration::from_millis(25));
+                if write_frame(&mut &shell, &Event::Ping { serial }).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut ext = Extension::over(ext, "org.example.T").unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            ext.next_event_timeout(Duration::from_millis(150)).unwrap(),
+            Some(None)
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "returned after {:?}",
+            start.elapsed()
+        );
+        drop(ext);
+        t.join().unwrap();
     }
 
     #[test]

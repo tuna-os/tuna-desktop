@@ -152,7 +152,8 @@ while let Some(event) = ext.next_event()? {
 ```
 
 `next_event_timeout` suits extensions that poll a service between
-events. `Extension::sender` returns a handle that other threads can send
+events. The shell's pings don't postpone its timeout: after answering one
+it re-arms the read with the time left. `Extension::sender` returns a handle that other threads can send
 from. An extension that stops reading its events misses the heartbeat
 and is restarted. The sample, `crates/extension/src/bin/hello.rs`
 (`tuna-extension-hello`), shows an indicator, a toggle with a menu and a

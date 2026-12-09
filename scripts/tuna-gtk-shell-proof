@@ -3492,6 +3492,8 @@ tailscale_gate() {
     "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
     TS_PID=$!
     ts_fail() {
+        # The top bar as it failed, before the extension goes.
+        scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
         fail G-TAILSCALE-INDICATOR "$1"
