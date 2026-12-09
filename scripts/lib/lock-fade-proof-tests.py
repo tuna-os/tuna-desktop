@@ -41,6 +41,11 @@ class ManualFadeTests(unittest.TestCase):
             proof.main(["shade", "160 165 40", "160 165 40", "0.75"])
         with self.assertRaises(SystemExit):
             proof.main(["shade", "3 3 3", "4 4 4", "0.75"])
+        # Lit off (opacity 0) is the landed screen however dark it is.
+        self.assertEqual(proof.main(["shade", "0 165 0", "0 165 0", "0"]), 0)
+        self.assertEqual(proof.main(["shade", "3 3 3", "4 4 4", "0"]), 0)
+        with self.assertRaises(SystemExit):
+            proof.main(["shade", "40 41 10", "160 165 40", "0"])
 
 
 if __name__ == "__main__":

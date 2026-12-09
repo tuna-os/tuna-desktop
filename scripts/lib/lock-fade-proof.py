@@ -68,7 +68,9 @@ def main(argv=None):
         print(f"{alpha(float(a.args[0]), fade):.4f}")
         return 0
     pixel, landed, opacity = rgb(a.args[0]), rgb(a.args[1]), float(a.args[2])
-    if opacity < 1 and max(landed) - round(max(landed) * (1 - opacity)) <= 2 * TOLERANCE:
+    # Opacity 0 darkens nothing, so there is no black to tell apart: the
+    # lit-off lock screen is the landed one even when that is dark.
+    if 0 < opacity < 1 and max(landed) - round(max(landed) * (1 - opacity)) <= 2 * TOLERANCE:
         raise SystemExit(f"the landed lock screen {landed} is too dark to measure "
                          f"black at {opacity}")
     ok, want = shade(pixel, landed, opacity)
