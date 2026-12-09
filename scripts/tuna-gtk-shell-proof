@@ -2468,7 +2468,7 @@ wayland_info_gate() {
 protocol_probe() {
     WAYLAND_DISPLAY="$SOCKET_NAME" timeout 60 "$COMPANIONS/protocol-probe" "$2" --state "$CSTATE" \
         >"$ARTIFACTS/protocol-$2.log" 2>&1 || {
-        probe_why="$(grep -m1 '^FAIL' "$ARTIFACTS/protocol-$2.log")"
+        probe_why="$(grep -m1 '^FAIL' "$ARTIFACTS/protocol-$2.log" || true)"
         fail "$1" "${probe_why:-protocol-probe $2 exited without a verdict}"
     }
 }
@@ -2481,7 +2481,7 @@ background_blur_gate() {
     until grep -qx ready "$blur_log"; do
         if ! kill -0 "$BLUR_PID" 2>/dev/null || [ "$(date +%s)" -gt "$blur_end" ]; then
             kill "$BLUR_PID" 2>/dev/null || true
-            blur_why="$(grep -m1 '^FAIL' "$blur_log")"
+            blur_why="$(grep -m1 '^FAIL' "$blur_log" || true)"
             fail G-BACKGROUND-BLUR "${blur_why:-the probe never mapped its windows}"
         fi
         sleep 0.3
@@ -2662,7 +2662,7 @@ probe_line() {
     until grep -qx "$2" "$1"; do
         if ! kill -0 "$3" 2>/dev/null || [ "$(date +%s)" -gt "$line_end" ]; then
             kill "$3" 2>/dev/null || true
-            line_why="$(grep -m1 '^FAIL' "$1")"
+            line_why="$(grep -m1 '^FAIL' "$1" || true)"
             fail "$4" "${line_why:-the probe never printed $2}"
         fi
         sleep 0.2
