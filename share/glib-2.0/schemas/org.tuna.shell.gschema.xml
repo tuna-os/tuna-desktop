@@ -422,9 +422,21 @@
       <summary>Open Flatpak apps' store pages</summary>
       <description>
         For a Flatpak app, App Details in the app menu opens the app's page
-        in the appstream: handler (Bazaar), and an Uninstall… row opens the
-        same page, as the Bazaar Companion extension does. Off by default:
-        GNOME Shell 51's App Details asks GNOME Software.
+        in the store (store-app-id, else the appstream: handler: Bazaar),
+        and an Uninstall… row asks Keep Data or Delete Data and removes the
+        app with flatpak uninstall, as the Bazaar Companion extension does.
+        Off by default: GNOME Shell 51's App Details asks GNOME Software.
+      </description>
+    </key>
+    <key name="store-app-id" type="s">
+      <default>''</default>
+      <summary>The store Flatpak apps' App Details and Uninstall use</summary>
+      <description>
+        The desktop id of the app store (for example
+        'io.github.kolunmi.Bazaar') that App Details opens with an
+        appstream: URI and whose name the Uninstall… dialog and
+        notifications carry. Empty: whatever handles appstream: URIs.
+        Without that store installed, Flatpak apps get neither row.
       </description>
     </key>
   </schema>
