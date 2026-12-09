@@ -138,6 +138,8 @@ state records its state observation next to its stills and clips.
 | P-ST-09 | Apps panel: permissions, defaults, media | `unsupported-in-nested` | No adequate capture | Apps-panel journeys need installed-image Corral |
 | P-ST-10 | Service-backed Settings panels on image | `unsupported-in-nested` | No adequate capture | network/BT/accounts/printers/sharing/users/region/updates need installed-image Corral item-by-item |
 | P-ST-11 | Legacy/app-owned settings classified | `nonvisual` | No adequate capture | inventory disposition, checked by scripts/tuna-settings-inventory-check |
+| P-EX-01 | Dash to Dock | `unsupported-in-nested` | No adequate capture | dock frames (`gtk-shell-artifacts/dock/dock-*.png`) come from the GTK shell proof lane, not a visual-capture stage; multi-monitor and pressure-barrier visuals need vkms or a laptop with an external monitor |
+| P-EX-02 | Blur my Shell | `unsupported-in-nested` | No adequate capture | blur is pixel-checked in the blur-parity lane (G-SHELL-BLUR-*, GTK 4.24), not captured by a visual-capture stage; overview and app-folder blur are not yet built |
 | P-LK-02 | Fingerprint, smartcard, multi-step login | `missing-product` | No adequate capture | one password entry only; distinct challenges need product work plus Corral hardware |
 | P-LK-03 | Tuna Desktop's own greeter on GDM's daemon | `missing-product` | No adequate capture | the greeter is not shipped yet ([#1164](https://github.com/tuna-os/tuna-desktop/issues/1164)); its screens need product work plus a Corral boot to GDM |
 | P-AN-01 | Motion preferences | stage:transitions `partial` | Transition clip required | full-speed clips captured; animations-off/reduced-motion/slowdown variants unproven |
