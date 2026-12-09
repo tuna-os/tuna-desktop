@@ -113,7 +113,12 @@ def _eds(kind, nonce, source_uid=None):
                 ok, contacts = client.get_contacts_sync('(contains "x-evolution-any-field" "")', None)
                 require(ok, "real EBook read failed")
                 for contact in contacts:
-                    raw = contact.to_string(EBookContacts.VCardFormat.VCARD_30)
+                    # EDS 3.60 replaced EVCardFormat and the format argument
+                    # of e_vcard_to_string with EVCardVersion and
+                    # e_vcard_convert_to_string; the guest image's 3.62
+                    # bindings have no VCardFormat at all, and the old
+                    # reference died on its first contact (run 48211350771).
+                    raw = contact.convert_to_string(EBookContacts.VCardVersion._30)
                     records.append({"source_uid": row["uid"], "uid": contact.get_const(EBookContacts.ContactField.UID),
                                     "full_name": contact.get_const(EBookContacts.ContactField.FULL_NAME),
                                     "payload": raw, "sha256": digest(raw.encode())})

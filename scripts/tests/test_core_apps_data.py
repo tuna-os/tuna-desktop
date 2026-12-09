@@ -3,9 +3,12 @@ button inside it share one name and resolve to the inner toggle, the one with
 an accessible action; genuinely distinct duplicates still fail.
 Helper-validator controls only.
 """
+import importlib.util
 import sys
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
@@ -228,6 +231,88 @@ class CalendarMonitorAbort(unittest.TestCase):
                 return {'original_process_departed': False}
         with self.assertRaises(TimeoutError):
             core_apps_data._calendar_after_monitor_abort(Alive(), {'pid': 1}, 'calendar-local')
+
+
+class GuestEdsContactsExport(unittest.TestCase):
+    """The guest's EDS contacts read against the bindings the image carries.
+
+    The guest image ships evolution-data-server 3.62, whose EBookContacts
+    has no VCardFormat: EDS 3.60 replaced it and the format argument of
+    e_vcard_to_string with VCardVersion and e_vcard_convert_to_string.
+    Run 48211350771 died on the old reference with AttributeError on its
+    first contact. The guest module cannot import the real GI stack in
+    this sandbox, so the read is driven against a stub whose surface is
+    the 3.62 one: VCardVersion present, VCardFormat absent, and
+    e_vcard_to_string taking no format argument.
+    """
+
+    NONCE = 'cafef00d'
+
+    @staticmethod
+    def guest_module():
+        spec = importlib.util.spec_from_file_location(
+            'core_data_guest', ROOT / 'packaging/marlin/vm-lane/core-apps/data.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def run_eds(self):
+        guest = self.guest_module()
+        nonce = self.NONCE
+        converted = []
+
+        class VCardVersion:
+            _21, _30, _40 = 21, 30, 40
+
+        class Contact:
+            def get_const(self, field):
+                return {1: 'uid-1', 4: 'Test Person'}[field]
+
+            def to_string(self):
+                raise AssertionError('the 3.62 export takes a version, not a format')
+
+            def convert_to_string(self, version):
+                converted.append(version)
+                return 'BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:' + nonce + '\r\nEND:VCARD\r\n'
+
+        class ContactField:
+            UID, FULL_NAME = 1, 4
+
+        ebook_contacts = types.SimpleNamespace(VCardVersion=VCardVersion, ContactField=ContactField)
+
+        class BookClient:
+            @staticmethod
+            def connect_sync(source, timeout, cancellable):
+                return BookClient()
+
+            def get_contacts_sync(self, query, cancellable):
+                return True, [Contact()]
+
+        ebook = types.SimpleNamespace(BookClient=BookClient)
+
+        class Error(Exception):
+            pass
+
+        glib = types.SimpleNamespace(Error=Error)
+        gio = types.SimpleNamespace(BusType=types.SimpleNamespace(SESSION=1),
+                                    bus_get_sync=lambda *args: object())
+        repository = types.SimpleNamespace(Gio=gio, GLib=glib, EBook=ebook,
+                                           EBookContacts=ebook_contacts)
+        gi = types.SimpleNamespace(require_version=lambda *args: None, repository=repository)
+        row = {'uid': 'system-address-book', 'enabled': True, 'backend': 'local'}
+        guest._sources = lambda kind: [(object(), row)]
+        guest._owner = lambda bus, name: {'name': name, 'available': True}
+        with mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': repository}):
+            result = guest._eds('contacts', self.NONCE, 'system-address-book')
+        return result, converted
+
+    def test_the_contacts_read_exports_each_contact_as_vcard_30(self):
+        result, converted = self.run_eds()
+        self.assertTrue(result['available'])
+        self.assertEqual(converted, [30])
+        self.assertEqual(len(result['records']), 1)
+        self.assertEqual(result['records'][0]['uid'], 'uid-1')
+        self.assertIn(self.NONCE, result['records'][0]['payload'])
 
 
 if __name__ == '__main__':
