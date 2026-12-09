@@ -34,6 +34,9 @@ pub enum Action {
     ToggleApplicationView,
     ToggleMessageTray,
     ToggleQuickSettings,
+    /// Tuna's clipboard history popover (`org.tuna.shell.clipboard
+    /// toggle-clipboard-history`, #1556); bound only while it is on.
+    ToggleClipboardHistory,
     /// Focus the nth dash app (1-based), launching it when not running.
     SwitchToApplication(u8),
     /// Open a new window of the nth dash app.
@@ -721,7 +724,14 @@ pub fn bindings(
     mutter: Option<&gio::Settings>,
     media: Option<&gio::Settings>,
     gsd_media_keys: bool,
+    clipboard: &[String],
 ) -> Vec<Binding> {
+    let clipboard = clipboard.iter().map(|accelerator| Binding {
+        action: Action::ToggleClipboardHistory,
+        accelerator: accelerator.clone(),
+        modes: NORMAL_OVERVIEW,
+        flags: Action::ToggleClipboardHistory.grab_flags(),
+    });
     specs()
         .into_iter()
         .filter(|spec| !(gsd_media_keys && spec.schema == Schema::Media))
@@ -749,6 +759,7 @@ pub fn bindings(
                     flags: spec.action.grab_flags(),
                 })
         })
+        .chain(clipboard)
         .collect()
 }
 
@@ -1017,7 +1028,7 @@ mod tests {
 
     #[test]
     fn gnome_51_defaults_without_the_schema() {
-        let all = bindings(None, None, None, None, false);
+        let all = bindings(None, None, None, None, false, &[]);
         let find = |action| {
             all.iter()
                 .filter(|b| b.action == action)
@@ -1142,8 +1153,8 @@ mod tests {
 
     #[test]
     fn gsd_media_keys_owns_every_media_schema_key_and_nothing_else() {
-        let native = bindings(None, None, None, None, false);
-        let standing_down = bindings(None, None, None, None, true);
+        let native = bindings(None, None, None, None, false, &[]);
+        let standing_down = bindings(None, None, None, None, true, &[]);
         let media = [
             Action::LockScreen,
             Action::VolumeUp { precise: false },
@@ -1285,5 +1296,32 @@ mod tests {
             }
         }
         assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn the_clipboard_history_key_is_bound_only_when_given() {
+        let none = bindings(None, None, None, None, false, &[]);
+        assert!(!none
+            .iter()
+            .any(|b| b.action == Action::ToggleClipboardHistory));
+        let on = bindings(
+            None,
+            None,
+            None,
+            None,
+            false,
+            &["<Super><Shift>v".to_owned()],
+        );
+        let found: Vec<_> = on
+            .iter()
+            .filter(|b| b.action == Action::ToggleClipboardHistory)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].accelerator, "<Super><Shift>v");
+        assert_eq!(found[0].modes, MODE_NORMAL | MODE_OVERVIEW);
+        // GNOME 51 binds no Super+Shift+V of its own.
+        assert!(!none
+            .iter()
+            .any(|b| b.accelerator.eq_ignore_ascii_case("<Super><Shift>v")));
     }
 }

@@ -92,6 +92,7 @@ mod bell;
 pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
+pub mod clipboard_history;
 pub mod clipboard_manager;
 pub mod color_management;
 pub mod color_manager;
@@ -313,6 +314,8 @@ pub struct State {
     /// The saved copy of the clipboard, served once its owner is gone
     /// (mutter's MetaClipboardManager).
     pub(crate) clipboard_manager: clipboard_manager::ClipboardManager,
+    /// The clipboard history (#1556); off until the shell turns it on.
+    pub(crate) clipboard_history: clipboard_history::ClipboardHistory,
     pub(crate) panel_surfaces: Vec<layer::PanelSurface>,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
@@ -965,7 +968,15 @@ impl SelectionHandler for State {
                 self.remote_clipboard
                     .client_selection(Some(source.mime_types()));
             }
+            let offered = source.as_ref().map(|source| source.mime_types());
             self.clipboard_manager.client_selection(source);
+            // A cleared clipboard reaches the history from
+            // `retain_clipboard` too: the retained copy may take over.
+            if let Some(offered) = offered {
+                let generation = self.clipboard_manager.generation();
+                self.clipboard_history
+                    .client_selection(generation, Some(&offered));
+            }
         }
     }
 
@@ -989,6 +1000,9 @@ impl SelectionHandler for State {
             }
             clipboard_manager::CompositorSelection::Retained(generation) => {
                 self.clipboard_manager.serve(generation, &mime_type, fd);
+            }
+            clipboard_manager::CompositorSelection::History(id) => {
+                self.serve_clipboard_history(id, &mime_type, fd);
             }
         }
     }
@@ -1419,6 +1433,7 @@ impl State {
             primary_selection_state: PrimarySelectionState::new::<State>(dh),
             remote_clipboard: Default::default(),
             clipboard_manager: Default::default(),
+            clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
@@ -1947,6 +1962,34 @@ impl TestCompositor {
     /// for the copy thread instead of racing it).
     pub fn clipboard_copy_saved(&self) -> bool {
         self.state.clipboard_manager.finished().is_some()
+    }
+
+    /// Turn the clipboard history on or off, as the shell's
+    /// `SetClipboardHistory` does (#1556).
+    pub fn set_clipboard_history(&mut self, enabled: bool, max_items: u32, max_age_secs: u32) {
+        self.state.clipboard_history.set_settings(
+            clipboard_history::Settings::from_wire(enabled, max_items, max_age_secs),
+            std::time::Instant::now(),
+        );
+    }
+
+    /// Act on the clipboard history, as the shell's `ClipboardHistory`
+    /// command does.
+    pub fn clipboard_history_action(&mut self, action: tuna_shell_control::ClipboardHistoryAction) {
+        self.state.clipboard_history_action(action);
+    }
+
+    /// The clipboard and its history, as the shell is sent them.
+    pub fn clipboard_history(
+        &self,
+    ) -> (
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    ) {
+        (
+            self.state.clipboard_history.current_item(),
+            self.state.clipboard_history.items(),
+        )
     }
 
     /// The security context each client accepted on a

@@ -144,6 +144,11 @@ before decoding.
 - Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
   a hidden dock's edge strip a pointer barrier; the compositor answers a
   push past it with `Message::DockPressure { output }` (peers >=73).
+- Clipboard history (0.74): `CommandKind::SetClipboardHistory { enabled,
+  max_items, max_age_secs }` and `CommandKind::ClipboardHistory { action }`
+  (activate, remove, clear, clear the clipboard); the compositor sends
+  `Message::ClipboardHistory { current, items }`, redacted `ClipItem`
+  previews of at most 1 KiB, never a sensitive item's text (peers >=74).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

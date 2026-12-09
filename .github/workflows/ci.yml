@@ -1515,6 +1515,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
+      # Clipboard history (#1556): off by default as GNOME 51 has none; on,
+      # GTK copies are listed, searched and picked, and a concealed copy
+      # is never shown.
+      - name: Clipboard history
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --clipboard-only --artifacts gtk-shell-artifacts/clipboard
       # GNOME 51's GtkNotificationDaemon (#1531): org.gtk.Notifications from
       # a host GApplication, a sandboxed app through the installed
       # Notification portal, and what xdg-desktop-portal-gnome 51 forwards.
@@ -2981,6 +2990,7 @@ jobs:
           --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
+          --assertions ledger-in/gtk-shell/clipboard/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt
           --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt
           --assertions ledger-in/gtk-shell/preview-close/assertions.txt

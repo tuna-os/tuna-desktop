@@ -1918,6 +1918,82 @@ fn clipboard_survives_owner_disconnect() {
     assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_A);
 }
 
+/// Clipboard history (#1556): copies are kept newest first, and picking
+/// an older one makes it the clipboard again, still pasteable after the
+/// client that copied it quits.
+#[test]
+fn clipboard_history_keeps_copies_and_activates_them() {
+    use tuna_shell_control::{ClipKind, ClipboardHistoryAction};
+    let mut t = Retention::new();
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_B);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let (current, items) = t.comp.clipboard_history();
+    let previews: Vec<_> = items.iter().map(|i| i.preview.as_bytes()).collect();
+    assert_eq!(previews, [COPY_B, COPY_A]);
+    assert_eq!(current.as_ref().map(|c| c.id), Some(items[0].id));
+    assert!(items.iter().all(|i| i.kind == ClipKind::Text));
+
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::Activate { id: items[1].id });
+    t.a = None;
+    t.focus(false);
+    t.wait_offer(1);
+    assert!(t
+        .b
+        .2
+        .offered_mimes
+        .contains(&"text/plain;charset=utf-8".to_owned()));
+    assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_A);
+    assert_eq!(t.paste("text/plain"), COPY_A);
+    let (current, items) = t.comp.clipboard_history();
+    assert_eq!(
+        items[0].preview.as_bytes(),
+        COPY_A,
+        "the pick moves to the top"
+    );
+    assert_eq!(current.map(|c| c.id), Some(items[0].id));
+
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::ClearCurrent);
+    t.pump(|_, b| b.selection.is_none());
+    assert!(t.comp.clipboard_history().0.is_none());
+    assert_eq!(t.comp.clipboard_history().1.len(), 2, "the history stays");
+}
+
+/// A password manager's hint keeps the copy out of the history, and the
+/// shell is never sent its text; with the history off nothing is kept.
+#[test]
+fn clipboard_history_skips_sensitive_copies_and_is_off_by_default() {
+    use tuna_shell_control::ClipKind;
+    let mut t = Retention::new();
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    assert!(t.comp.clipboard_history().1.is_empty(), "off by default");
+
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(
+        true,
+        &["text/plain;charset=utf-8", "x-kde-passwordManagerHint"],
+        COPY_B,
+    );
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let (current, items) = t.comp.clipboard_history();
+    assert!(items.is_empty());
+    let current = current.unwrap();
+    assert_eq!(current.kind, ClipKind::Sensitive);
+    assert!(current.preview.is_empty());
+    // It is still retained for pasting, as GNOME 51 retains it.
+    t.focus(false);
+    t.wait_offer(1);
+    assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_B);
+}
+
 /// The copying client clears the clipboard: the saved copy takes over.
 #[test]
 fn clipboard_survives_owner_null_selection() {
