@@ -2093,6 +2093,56 @@ jobs:
           path: blur-parity-artifacts/
           retention-days: 90
 
+  # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
+  # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
+  # public API until GTK 4.26), so the gate builds GTK 4.23.2, pinned by
+  # tag commit and tarball SHA-256 (tests/session-restore-gtk/build-gtk.sh),
+  # in a Fedora 45 container, about 3 to 8 minutes cold. The build is
+  # cached under the hash of its script and image recipe; only main saves
+  # the cache, as the ci-tool action does, so a pull request never seeds
+  # it. The candidate package's compositor then restores a GTK 4.23.2
+  # app's windows after a SIGTERM and after the app quits, and places the
+  # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
+  # (G-SESSION-RESTORE-GTK*).
+  session-restore-gtk:
+    runs-on: *runner-26
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: session-restore-package
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      - run: shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - run: |
+          mkdir -p session-restore-candidate
+          tar --zstd -xf session-restore-package/tuna-desktop-*.pkg.tar.zst -C session-restore-candidate
+          scripts/tuna-session-restore-gtk-proof --candidate session-restore-candidate \
+            --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
+          printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
+      - uses: actions/cache/save@v6.1.0
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - if: always()
+        run: scripts/ci-prepare-artifacts session-restore-gtk-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: session-restore-gtk
+          path: session-restore-gtk-artifacts/
+          retention-days: 90
+
   arch-package:
     # TunaOS Marlin is Arch-based: build, check, and install the Arch
     # package in a clean archlinux container (#69).
@@ -2900,7 +2950,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; hosted so it never waits for a self-hosted slot.
     runs-on: ubuntu-24.04
-    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity]
+    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity, session-restore-gtk]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
     steps:
       - uses: actions/checkout@v7.0.1
@@ -2958,6 +3008,10 @@ jobs:
         with:
           name: blur-parity
           path: ledger-in/blur-parity
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: session-restore-gtk
+          path: ledger-in/session-restore-gtk
       - run: >-
           scripts/tuna-ledger check --tests ledger-in/test-list.txt
           --assertions ledger-in/journey/assertions.txt
@@ -3005,6 +3059,7 @@ jobs:
           --assertions ledger-in/marlin-vm-autotz/assertions.txt
           --assertions ledger-in/remote-security/assertions.txt
           --assertions ledger-in/blur-parity/assertions.txt
+          --assertions ledger-in/session-restore-gtk/assertions.txt
 
   docs-shots:
     timeout-minutes: 20
@@ -3050,7 +3105,7 @@ jobs:
     # on the self-hosted pool this seconds-long job waited 80 min on average
     # for a slot, which held the required check (and the merge queue) open.
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
     runs-on: ubuntu-24.04
     steps:
       - env:
