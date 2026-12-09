@@ -288,6 +288,9 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/ahead-of-gnome.md](design/ahead-of-gnome.md) — GNOME's
+  experimental and backlog shell ideas Tuna could ship first, off by
+  default, ranked by value per effort. Proposed.
 
 ## Releases
 
