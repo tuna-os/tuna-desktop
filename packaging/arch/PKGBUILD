@@ -163,6 +163,8 @@ package() {
     # tuna-rename: keep-end
     install -Dm0644 "$root/share/systemd/user/tuna-session.target" \
         "$pkgdir/usr/lib/systemd/user/tuna-session.target"
+    install -Dm0644 "$root/share/systemd/user/tuna-session-services.target" \
+        "$pkgdir/usr/lib/systemd/user/tuna-session-services.target"
     # The login screen (#1164): its user unit, and GDM's gnome-login drop-in
     # that selects it, installed inactive. GDM owns the active drop-in's
     # /usr/lib path; an image opts in by copying this file over it in /etc
