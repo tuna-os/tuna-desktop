@@ -22,6 +22,15 @@ NAMES = {"dakota": "Dakota GNOME (default extensions)", "dakota-noext": "Dakota 
          "ohio": "Ohio Tuna"}
 
 
+
+def gpu(meta):
+    """The compositor's GPU driver, or "software". Runs recorded before
+    compositor_gpu only have the libLLVM flag, which is not evidence of
+    llvmpipe (Mesa's gallium megadriver links LLVM for iris too)."""
+    if "compositor_gpu" in meta:
+        return meta["compositor_gpu"]
+    return "n/a (old run)" if "compositor_maps_llvm" in meta else "n/a"
+
 def _workload():
     spec = importlib.util.spec_from_file_location("bench_workload", Path(__file__).with_name("bench_workload.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -220,9 +229,9 @@ def main():
                          f"{(w.get('workload') or {}).get('mapped', 'n/a')}/{(w.get('workload') or {}).get('windows', 'n/a')}",
                          f"{(t.get('workload') or {}).get('received', 'n/a')}/{(t.get('workload') or {}).get('typed', 'n/a')}",
                          str((s.get('settle') or {}).get('seconds', 'n/a')),
-                         str((s.get("meta") or {}).get("compositor_maps_llvm", "n/a")),
+                         gpu(s.get("meta") or {}),
                          str((s.get("meta") or {}).get("kernel", "n/a"))])
-    out.append(table(["Desktop", "Run", "Windows mapped", "Chars received/typed", "Settle s", "llvmpipe", "Kernel"],
+    out.append(table(["Desktop", "Run", "Windows mapped", "Chars received/typed", "Settle s", "GPU", "Kernel"],
                      rows))
     rows = []
     for v in variants:

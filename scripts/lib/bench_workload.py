@@ -1127,13 +1127,17 @@ def main():
             "cpus": os.cpu_count(), "mem_total_mib": mib(meminfo()["MemTotal"]),
             "boot_to_ready_s": round(entered / 1e6, 3),
         }
-        # Software rendering shows as llvmpipe (libLLVM / libgallium) mapped
-        # into the compositor.
+        # libLLVM is mapped whenever Mesa's gallium megadriver loads, iris
+        # included, so it does not mean llvmpipe. A hardware GPU shows as its
+        # driver's GEM objects (anon_inode:i915.gem, xe, amdgpu...) mapped
+        # into the compositor; software rendering maps none.
         for pid in user_processes(uid):
             name = exe_name(pid)
             if name in ("gnome-shell", "tuna-compositor"):
                 maps = read(f"/proc/{pid}/maps")
                 summary["meta"]["compositor_maps_llvm"] = "libLLVM" in maps
+                gem = sorted(set(re.findall(r"anon_inode:(?:\[)?(\w+)\.gem", maps)))
+                summary["meta"]["compositor_gpu"] = ",".join(gem) if gem else "software"
                 summary["meta"]["compositor_dri"] = sorted(set(re.findall(r"/([\w.-]*(?:dri|gallium)[\w.-]*\.so[\w.]*)", maps)))[:8]
 
         summary["meta"]["wakeups_source"] = ("voluntary context switches summed over threads (/proc/PID/task); "
