@@ -700,6 +700,12 @@ class DisksControls(unittest.TestCase):
                  "editable": True, "showing": True}]}
 
         def await_state(label, read, predicate, timeout=10):
+            # Mirror the real NativeDesktop.await_state contract: a
+            # readiness budget is one of the designed values, anything
+            # else is a ValueError before any polling (run 48158274227:
+            # _click_entry's ad-hoc 5 aborted the system leg at once).
+            if timeout not in (10, 30, 180):
+                raise ValueError("readiness budget must be explicitly designed")
             for _ in range(5):
                 observed = read()
                 if predicate(observed):

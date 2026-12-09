@@ -111,18 +111,21 @@ def _click_entry(desktop, actor, node):
     # arrive (run 47981407963). Poll for the click's own effect and
     # click once more if it did not land, the discipline the web
     # leg's location switch already uses; the exact-text read in
-    # _write_entry remains the judge either way.
+    # _write_entry remains the judge either way. Each poll waits the
+    # smallest designed readiness budget: await_state refuses any
+    # other value, and an ad-hoc 5 here aborted the system leg on its
+    # first app before any click landed (run 48158274227).
     def focused(tree):
         return any(n.get("path") == node["path"] and n.get("focused") and n.get("editable")
                    for n in _visible(tree))
 
     desktop.click_path(actor, node["path"])
     try:
-        desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=5)
+        desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=10)
     except TimeoutError:
         desktop.click_path(actor, node["path"])
         try:
-            desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=5)
+            desktop.await_state("write-entry-focused", lambda: desktop.tree(actor), focused, timeout=10)
         except TimeoutError:
             pass
 
