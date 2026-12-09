@@ -22,11 +22,10 @@
 //!   of the object without `signatures` and `unsigned`, so it covers the
 //!   back-signature and every field another implementation adds.
 //!
-//! A peer trusts the binding only when the device key is itself cross-signed
-//! under a master key the peer verified (SAS or QR). Checking that chain,
-//! and making the device signature with the device's Olm key, need the
-//! device's crypto store (matrix-sdk-crypto) and are follow-ups on #1547;
-//! [`DeviceSigner`] is the seam they plug into.
+//! The service signs as the identity device through [`DeviceSigner`], with
+//! the device's Olm account (`crate::device`). A peer trusts the binding
+//! only when the device key is itself cross-signed under a master key the
+//! peer verified (SAS or QR); checking that chain is a follow-up on #1547.
 
 use std::fmt;
 
