@@ -46,6 +46,11 @@
     <value value="8" nick="BINARY"/>
     <value value="9" nick="DOT"/>
   </enum>
+  <enum id="org.tuna.shell.brightness.Floor">
+    <value nick="gnome" value="0"/>
+    <value nick="minimum" value="1"/>
+    <value nick="off" value="2"/>
+  </enum>
   <enum id="org.tuna.shell.FocusIndicator">
     <value nick="paperwm" value="0"/>
     <value nick="ring" value="1"/>
@@ -595,6 +600,32 @@
       <description>
         Set once the shell has copied the Caffeine GNOME Shell extension's
         settings into this schema, so it happens only once.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.brightness" path="/org/tuna/shell/brightness/">
+    <key name="floor" enum="org.tuna.shell.brightness.Floor">
+      <default>"gnome"</default>
+      <summary>Lowest screen brightness</summary>
+      <description>
+        How low the brightness slider, the brightness keys and Cycle go.
+        "gnome" is GNOME 51's floor: max(1, max_brightness / 100), or 0
+        on "raw" backlights with fewer than 99 steps. "minimum" goes down
+        to the panel's lowest lit value, 1 (raw 1 of 400 on a typical
+        Intel laptop panel). "off" also allows 0, which can turn the
+        backlight off: the screen goes black but stays on, and a
+        brightness-up key or the slider brings it back.
+
+        Risk: GNOME keeps 1% because on "raw" backlights with 99 or more
+        steps it assumes 0 turns the backlight off completely; some
+        panels also flicker or go dark at 1. On "firmware" (ACPI) and
+        "platform" backlights 0 is vendor-defined: often the lowest
+        visible level, sometimes off. The kernel and logind accept any
+        value from 0 to max_brightness on every type. Only the user's own
+        choice reaches 0: idle dimming and automatic brightness never go
+        below "minimum". Locking the session, and a clean session end,
+        lift the backlight to GNOME's floor, so the lock screen and the
+        login screen are never left black. Applies at once.
       </description>
     </key>
   </schema>

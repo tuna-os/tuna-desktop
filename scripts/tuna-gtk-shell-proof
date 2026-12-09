@@ -507,6 +507,7 @@
 #   G-WINDOW-MENU-KEYS Up/Down walk the window menu's rows
 #   G-SCREENSHOT-CTRL-C Ctrl+C captures in the screenshot UI (screenshot.js)
 #   G-KEY-BRIGHTNESS the brightness key steps the backlight through logind
+#   G-BRIGHTNESS-FLOOR org.tuna.shell.brightness floor minimum/off reach raw 1/0, dimming stops at 1
 #   G-SCREENSHOT-UI  Print opens the screenshot UI; Screen + Capture saves
 #   G-SCREENSHOT-UI-WINDOW Window shows GNOME's window selector, the
 #                  focused window chosen; picking another and Capture

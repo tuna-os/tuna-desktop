@@ -695,6 +695,7 @@ pub enum BrightnessStep {
 pub fn step_brightness_for(
     step: BrightnessStep,
     output: Option<&str>,
+    floor: crate::brightness::Floor,
     done: Box<dyn FnOnce(Result<f64, String>)>,
 ) {
     use std::os::unix::fs::MetadataExt;
@@ -723,6 +724,13 @@ pub fn step_brightness_for(
         done(Err("backlight disappeared".into()));
         return;
     };
+    let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
+        Ok(kind) => kind,
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
     let current = logic::brightness_percent(now, max);
     let percent = match step {
         BrightnessStep::Up => logic::brightness_step(current, true),
@@ -735,18 +743,13 @@ pub fn step_brightness_for(
             }
         }
     };
-    let value = logic::brightness_value(percent, max);
+    let value =
+        logic::brightness_value(percent, max, tuna_backlight::floor_value(kind, max, floor));
     let device = crate::brightness::Device {
         name,
         output: output.unwrap_or("").into(),
         owner: None,
-        kind: match crate::brightness::BacklightKind::read(&dir.join("type")) {
-            Ok(kind) => kind,
-            Err(error) => {
-                done(Err(error));
-                return;
-            }
-        },
+        kind,
         path: dir,
         max,
         current: now,
@@ -776,6 +779,48 @@ pub fn step_brightness_for(
                     }
                     Ok(logic::brightness_percent(actual, device.max) / 100.0)
                 }));
+            },
+        );
+    });
+}
+
+/// Lift the unassociated (legacy) backlight to `floor` if it is below it:
+/// locking with `org.tuna.shell.brightness` `floor` below GNOME's.
+pub fn raise_legacy_backlight(floor: crate::brightness::Floor) {
+    let Some((name, dir)) = backlight() else {
+        return;
+    };
+    let (Some(max), Some(now)) = (
+        read_u32(&dir.join("max_brightness")),
+        read_u32(&dir.join("brightness")),
+    ) else {
+        return;
+    };
+    let Ok(kind) = crate::brightness::BacklightKind::read(&dir.join("type")) else {
+        return;
+    };
+    let min = tuna_backlight::floor_value(kind, max, floor);
+    if now >= min {
+        return;
+    }
+    gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
+        let Ok(conn) = conn else {
+            return;
+        };
+        conn.call(
+            Some(LOGIND_NAME),
+            LOGIND_SESSION_PATH,
+            LOGIND_SESSION_IFACE,
+            "SetBrightness",
+            Some(&("backlight", name.as_str(), min).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+            |reply| {
+                if let Err(e) = reply {
+                    eprintln!("tuna-shell-gtk: legacy brightness floor: {e}");
+                }
             },
         );
     });
@@ -858,7 +903,15 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 }),
             );
         } else if let Some((name, dir, max)) = legacy.as_ref() {
-            let value = logic::brightness_value(s.value(), *max);
+            let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    eprintln!("tuna-shell-gtk: legacy brightness type: {error}");
+                    return;
+                }
+            };
+            let minimum = tuna_backlight::floor_value(kind, *max, controller.floor());
+            let value = logic::brightness_value(s.value(), *max, minimum);
             let Ok(identity) = std::fs::metadata(dir) else {
                 eprintln!("tuna-shell-gtk: legacy brightness device disappeared");
                 return;
@@ -867,13 +920,7 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 name: name.clone(),
                 output: String::new(),
                 owner: None,
-                kind: match crate::brightness::BacklightKind::read(&dir.join("type")) {
-                    Ok(kind) => kind,
-                    Err(error) => {
-                        eprintln!("tuna-shell-gtk: legacy brightness type: {error}");
-                        return;
-                    }
-                },
+                kind,
                 path: dir.clone(),
                 max: *max,
                 current: 0,
