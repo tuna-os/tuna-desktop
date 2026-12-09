@@ -7,8 +7,9 @@ behind it; phase 1 is under way.
 Single sign-on across mail, Matrix and Nextcloud (one sign-in, one
 "Add account" from an address) extends this plan in
 [accounts-sso.md](accounts-sso.md), as phase 1b. Signing in to the
-computer with Google or a server account is in
-[accounts-cloud-login.md](accounts-cloud-login.md), as phase 6.
+computer with Google or a server account is researched in
+[accounts-cloud-login.md](accounts-cloud-login.md). Both are open: the
+owner has not decided them.
 
 The owner asked how to bring
 [tuna-os/gtk-office-suite](https://github.com/tuna-os/gtk-office-suite)
