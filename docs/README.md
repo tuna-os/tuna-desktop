@@ -295,6 +295,9 @@ Design proposals, not yet decisions:
 - [design/accounts-cloud-login.md](design/accounts-cloud-login.md) —
   signing in to the computer with Google or a server account; compares
   authd, SSSD and a Tuna-built module. Research.
+- [design/auth-primitives.md](design/auth-primitives.md) — every
+  authentication and authorization primitive a Tuna-built login stack
+  would need, the components to reuse, and the gaps. Research.
 
 ## Releases
 

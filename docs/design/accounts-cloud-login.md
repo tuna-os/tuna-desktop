@@ -251,7 +251,8 @@ in place of gnome-shell's login dialog.
 ### Our own
 
 A Tuna module, built the way the two above are, but only for what we
-need:
+need. Every primitive it would need, with the components to reuse, is in
+[auth-primitives.md](auth-primitives.md).
 
 - **Pieces.**
   - **A Rust PAM module**: a thin shim that only relays the conversation
@@ -301,7 +302,7 @@ need:
 
 ### Shared criteria
 
-| | authd | SSSD `idp` | Our own |
+| | authd | SSSD `idp` | Our own ([primitives](auth-primitives.md)) |
 |---|---|---|---|
 | Google, personal | yes | no | yes (device grant, `openid email profile`) |
 | Google Workspace | yes | no | yes |
