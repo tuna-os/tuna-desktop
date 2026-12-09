@@ -18,6 +18,11 @@ Usage:
       AFTER shows a menu that BEFORE lacks, whole on the output: under
       the panel, GAP pixels clear of every screen edge. Prints its
       left, top, right and bottom edges.
+  tuna-datemenu-layout.py covers MENU.png OVER.png LEFT TOP RIGHT BOTTOM INSET
+      The menu at LEFT TOP RIGHT BOTTOM (as fits prints it), INSET pixels
+      in from its rounded edges, reads in OVER as it does in MENU: what
+      is under the menu in OVER (the overview's app grid) is not drawn
+      over it. Prints the share of matching pixels.
   tuna-datemenu-layout.py overflows DUMP.json CARD
       The displays section is a scroll pane inside the menu and the card
       named CARD continues below it: the section has to scroll.
@@ -223,6 +228,27 @@ def fits(before, after, width, height, panel, gap):
         fail("the menu has no bottom edge on the output")
 
 
+def covers(menu, over, left, top, right_edge, bottom, inset):
+    from PIL import Image, ImageChops
+    left, top, right_edge, bottom, inset = (
+        int(v) for v in (left, top, right_edge, bottom, inset))
+    box = (left + inset, top + inset, right_edge - inset, bottom - inset)
+    if box[2] <= box[0] or box[3] <= box[1]:
+        fail(f"no menu left inside {box}")
+    frames = [Image.open(path).convert("RGB").crop(box) for path in (menu, over)]
+    red, green, blue = ImageChops.difference(*frames).split()
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    total = (box[2] - box[0]) * (box[3] - box[1])
+    differ = sum(changed.point(lambda v: 1 if v > 12 else 0).histogram()[1:])
+    same = 1 - differ / total
+    print(f"tuna-datemenu-layout: {same:.4f} of the menu in {box} reads as drawn alone")
+    # A clock label or a caret may move between the frames; another
+    # surface drawn over the menu (an app grid page of icons) changes far
+    # more than 2% of it.
+    if same < 0.98:
+        fail(f"only {same:.2%} of the menu reads as drawn alone: something covers it")
+
+
 def overflows(path, name):
     nodes = load(path)
     (_, bottom), pane = scroll_pane(nodes, name)
@@ -247,7 +273,7 @@ def reached(path, name, margin):
 
 
 COMMANDS = {"clocks": clocks, "forecast": forecast, "fits": fits,
-            "overflows": overflows, "reached": reached}
+            "covers": covers, "overflows": overflows, "reached": reached}
 
 
 def main():

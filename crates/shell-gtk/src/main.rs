@@ -1235,32 +1235,56 @@ impl QsMenu {
     }
 }
 
+/// The class every part of the quick-settings panel that dims under an
+/// open toggle menu carries (style.css `.qs-dimmed .qs-dimmable`).
+const QS_DIMMABLE: &str = "qs-dimmable";
+/// The panel's class while a toggle menu is open in it.
+const QS_DIMMED: &str = "qs-dimmed";
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 176px
 /// columns, 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
+///
+/// The grid also owns GNOME's dimming (quickSettings.js `_setDimmed`):
+/// while any of its menus is open the whole grid dims but the menu, so
+/// every toggle added here dims, the built-in ones and extensions'
+/// alike, and every menu added here dims the panel and closes with it.
 struct QsGrid {
     grid: gtk::Grid,
     /// Each toggle (whose visibility decides placement), the wrapper
     /// the grid holds, and its menu.
     items: RefCell<Vec<(gtk::Widget, gtk::Box, Option<gtk::Box>)>>,
+    /// The quick-settings panel the grid sits in, dimmed while a menu
+    /// is open.
+    panel: glib::WeakRef<gtk::Popover>,
 }
 
 impl QsGrid {
-    fn new() -> Rc<Self> {
+    fn new(panel: &gtk::Popover) -> Rc<Self> {
         let grid = gtk::Grid::builder()
             .row_spacing(12)
             .column_spacing(12)
             .column_homogeneous(true)
             .build();
         grid.add_css_class("qs-grid");
-        Rc::new(Self {
+        let this = Rc::new(Self {
             grid,
             items: RefCell::new(Vec::new()),
-        })
+            panel: panel.downgrade(),
+        });
+        // Closing the panel closes whichever menu was open in it.
+        let weak = Rc::downgrade(&this);
+        panel.connect_closed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.close_menus();
+            }
+        });
+        this
     }
 
     fn add(self: &Rc<Self>, tile: &services::Tile, menu: Option<&QsMenu>) {
         let menu = menu.map(|m| m.revealer.clone());
+        tile.outer.add_css_class(QS_DIMMABLE);
         // GtkGrid lines toggles up by baseline, and a toggle with a
         // subtitle has a different one: the row grows 2px past GNOME's
         // 48. A vertical box reports no baseline.
@@ -1272,11 +1296,13 @@ impl QsGrid {
         // A strong reference: the grid lives as long as its tiles do
         // (the quick-settings popover, for the whole session).
         let this = self.clone();
-        let relayout = move || this.relayout();
-        let r = relayout.clone();
-        tile.outer.connect_visible_notify(move |_| r());
+        tile.outer.connect_visible_notify(move |_| this.relayout());
         if let Some(menu) = menu {
-            menu.connect_visible_notify(move |_| relayout());
+            let this = self.clone();
+            menu.connect_visible_notify(move |_| {
+                this.relayout();
+                this.sync_dimmed();
+            });
         }
         self.relayout();
     }
@@ -1286,6 +1312,40 @@ impl QsGrid {
     fn remove(&self, outer: &gtk::Widget) {
         self.items.borrow_mut().retain(|(w, _, _)| w != outer);
         self.relayout();
+        self.sync_dimmed();
+    }
+
+    /// Whether one of the grid's menus is open.
+    fn menu_open(&self) -> bool {
+        self.items
+            .borrow()
+            .iter()
+            .any(|(_, _, menu)| menu.as_ref().is_some_and(|menu| menu.is_visible()))
+    }
+
+    /// Dim the panel while one of the grid's menus is open.
+    fn sync_dimmed(&self) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if self.menu_open() {
+            panel.add_css_class(QS_DIMMED);
+        } else {
+            panel.remove_css_class(QS_DIMMED);
+        }
+    }
+
+    fn close_menus(&self) {
+        // Collected first, so no borrow is held while handlers run.
+        let menus: Vec<gtk::Box> = self
+            .items
+            .borrow()
+            .iter()
+            .filter_map(|(_, _, menu)| menu.clone())
+            .collect();
+        for menu in menus {
+            menu.set_visible(false);
+        }
     }
 
     fn relayout(&self) {
@@ -1492,9 +1552,9 @@ fn quick_settings_popover(
         let popover = popover.clone();
         power_menu.connect_visible_notify(move |menu| {
             if menu.is_visible() {
-                popover.add_css_class("qs-dimmed");
+                popover.add_css_class(QS_DIMMED);
             } else {
-                popover.remove_css_class("qs-dimmed");
+                popover.remove_css_class(QS_DIMMED);
             }
         });
     }
@@ -1639,7 +1699,7 @@ fn quick_settings_popover(
     // Toggle grid, two columns, GNOME 51 order (panel.js
     // `_setupIndicators`). Tiles whose service is absent hide, and the
     // grid closes the gap.
-    let grid = QsGrid::new();
+    let grid = QsGrid::new(&popover);
     // GNOME's Wi-Fi menu: the networks, then All Networks (Settings).
     let wifi_menu_ui = QsMenu::new("network-wireless-symbolic", "Wi\u{2013}Fi");
     let wifi_menu = wifi::WifiMenu::new(wifi_menu_ui.list());
@@ -1846,38 +1906,10 @@ fn quick_settings_popover(
             remove: Rc::new(move |outer| remove.remove(outer)),
         });
     }
-    let (
-        wifi_outer,
-        wired_outer,
-        bluetooth_outer,
-        power_outer,
-        night_outer,
-        dark_outer,
-        dnd_outer,
-        wwan_outer,
-    ) = (
-        wifi.outer.clone(),
-        wired.outer.clone(),
-        bluetooth.outer.clone(),
-        power_mode.outer.clone(),
-        night.outer.clone(),
-        dark.outer.clone(),
-        dnd_tile.outer.clone(),
-        wwan.outer.clone(),
-    );
     // While a toggle menu is open GNOME dims everything else in the
-    // panel (brightness -0.4); selecting an item closes the panel, as
-    // PopupMenu activation does.
-    {
-        let popover = popover.clone();
-        power_menu_ui.revealer.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
-                popover.add_css_class("qs-dimmed");
-            } else {
-                popover.remove_css_class("qs-dimmed");
-            }
-        });
-    }
+    // panel (brightness -0.4): the grid dims for its own menus and
+    // closes them with the panel (`QsGrid`). Selecting an item closes
+    // the panel, as PopupMenu activation does.
     for (_, button, _) in &power_items {
         let popover = popover.clone();
         button.connect_clicked(move |_| popover.popdown());
@@ -1886,32 +1918,20 @@ fn quick_settings_popover(
         let popover = popover.clone();
         power_settings.connect_clicked(move |_| popover.popdown());
     }
+    // The sound output menu hangs off the volume slider, not the grid,
+    // and dims the panel and resets on close the same way.
     {
-        let menu = power_menu_ui.revealer.clone();
-        popover.connect_closed(move |_| menu.set_visible(false));
+        let popover = popover.clone();
+        sound_menu_ui.revealer.connect_visible_notify(move |menu| {
+            if menu.is_visible() {
+                popover.add_css_class(QS_DIMMED);
+            } else {
+                popover.remove_css_class(QS_DIMMED);
+            }
+        });
     }
-    // The Wi-Fi and Bluetooth menus dim the panel and reset on close the
-    // same way; their rows close the panel themselves.
-    for menu in [
-        &wifi_menu_ui.revealer,
-        &wired_menu_ui.revealer,
-        &bt_menu_ui.revealer,
-        &wwan_menu_ui.revealer,
-        &kbd_menu_ui.revealer,
-        &sound_menu_ui.revealer,
-        &caffeine_menu_ui.revealer,
-    ] {
-        {
-            let popover = popover.clone();
-            menu.connect_visible_notify(move |menu| {
-                if menu.is_visible() {
-                    popover.add_css_class("qs-dimmed");
-                } else {
-                    popover.remove_css_class("qs-dimmed");
-                }
-            });
-        }
-        let menu = menu.clone();
+    {
+        let menu = sound_menu_ui.revealer.clone();
         popover.connect_closed(move |_| menu.set_visible(false));
     }
     for settings in [
@@ -1923,24 +1943,6 @@ fn quick_settings_popover(
     ] {
         let popover = popover.clone();
         settings.connect_clicked(move |_| popover.popdown());
-    }
-    // The printers menu dims and resets like the other toggle menus;
-    // kept as its own block so the printers wiring stays additive.
-    {
-        let popover = popover.clone();
-        printers_menu_ui
-            .revealer
-            .connect_visible_notify(move |menu| {
-                if menu.is_visible() {
-                    popover.add_css_class("qs-dimmed");
-                } else {
-                    popover.remove_css_class("qs-dimmed");
-                }
-            });
-    }
-    {
-        let menu = printers_menu_ui.revealer.clone();
-        popover.connect_closed(move |_| menu.set_visible(false));
     }
     let dnd = dnd_tile.button.clone();
 
@@ -2162,29 +2164,14 @@ fn quick_settings_popover(
     col.append(&brightness_row);
     col.append(&grid.grid);
     // Everything but an open toggle menu dims with the panel.
+    // The toggles dim with the grid that holds them (`QsGrid::add`).
     for widget in [
         top.upcast_ref::<gtk::Widget>(),
         volume_row.upcast_ref(),
         mic_row.upcast_ref(),
         brightness_row.upcast_ref(),
     ] {
-        widget.add_css_class("qs-dimmable");
-    }
-    for tile in [
-        &wifi_outer,
-        &wired_outer,
-        &bluetooth_outer,
-        &wwan_outer,
-        &power_outer,
-        &night_outer,
-        &dark_outer,
-        &dnd_outer,
-        &kbd_tile.outer,
-        &airplane_tile.outer,
-        &scrolling.outer,
-        &caffeine_tile.outer,
-    ] {
-        tile.add_css_class("qs-dimmable");
+        widget.add_css_class(QS_DIMMABLE);
     }
     // Service-backed tiles may add rows while an inline submenu is open.
     // Keep the popup on its monitor instead of letting GTK dismiss an
@@ -5083,6 +5070,74 @@ fn main() -> glib::ExitCode {
     app.connect_startup(privacy_portal::start);
     app.connect_activate(build);
     app.run_with_args::<&str>(&[])
+}
+
+#[cfg(test)]
+mod qs_grid_tests {
+    use super::*;
+
+    /// The gtk-shell job runs this under private Xvfb/D-Bus with
+    /// `TUNA_REQUIRE_QS_DIM=1` and requires its pass marker; anywhere
+    /// else it skips.
+    #[test]
+    fn actual_gtk_every_grid_toggle_dims_under_any_open_menu() {
+        if std::env::var("TUNA_REQUIRE_QS_DIM").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_every_grid_toggle_dims_under_any_open_menu: needs TUNA_REQUIRE_QS_DIM=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::default());
+        let panel = gtk::Popover::new();
+        let grid = QsGrid::new(&panel);
+        let wifi_menu = QsMenu::new("network-wireless-symbolic", "Wi-Fi");
+        let printers_menu = QsMenu::new("printer-symbolic", "Printers");
+        let wifi = qs_menu_tile("network-wireless-symbolic", "Wi-Fi", None, &wifi_menu);
+        let printers = qs_menu_tile("printer-symbolic", "Printers", None, &printers_menu);
+        let night = qs_tile("night-light-symbolic", "Night Light", None);
+        // Hidden until Mutter manages the orientation; it dims all the same.
+        let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
+        auto_rotate.present(false);
+        grid.add(&wifi, Some(&wifi_menu));
+        grid.add(&printers, Some(&printers_menu));
+        grid.add(&night, None);
+        grid.add(&auto_rotate, None);
+        // An extension's toggle and menu, added once the panel exists.
+        let ext_menu = QsMenu::new("application-x-addon-symbolic", "Extension");
+        let ext = qs_menu_tile("application-x-addon-symbolic", "Extension", None, &ext_menu);
+        grid.add(&ext, Some(&ext_menu));
+        let tiles = [&wifi, &printers, &night, &auto_rotate, &ext];
+        for tile in tiles {
+            assert!(
+                tile.outer.has_css_class(QS_DIMMABLE),
+                "a toggle the grid holds is left out of the dimming"
+            );
+        }
+        assert!(!panel.has_css_class(QS_DIMMED));
+        for menu in [&wifi_menu, &printers_menu, &ext_menu] {
+            menu.revealer.set_visible(true);
+            assert!(
+                panel.has_css_class(QS_DIMMED),
+                "an open menu leaves the panel bright"
+            );
+            menu.revealer.set_visible(false);
+            assert!(
+                !panel.has_css_class(QS_DIMMED),
+                "a closed menu leaves the panel dimmed"
+            );
+        }
+        // Closing the panel closes its open menu and undims it.
+        printers_menu.revealer.set_visible(true);
+        panel.emit_by_name::<()>("closed", &[]);
+        assert!(!printers_menu.revealer.is_visible());
+        assert!(!panel.has_css_class(QS_DIMMED));
+        // An extension's toggle going away with its menu open undims.
+        ext_menu.revealer.set_visible(true);
+        assert!(panel.has_css_class(QS_DIMMED));
+        grid.remove(&ext.outer);
+        assert!(!panel.has_css_class(QS_DIMMED));
+        println!("QS-DIM pass every quick-settings toggle the grid holds (Printers, Auto Rotate and extensions' included) carries the dim class, and any of its menus dims the panel until it closes or the panel does");
+    }
 }
 
 #[cfg(test)]

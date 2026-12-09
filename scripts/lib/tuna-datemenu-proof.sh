@@ -417,3 +417,60 @@ PYSAME
         fail G-DATEMENU-WEATHER "with both apps gone the date menu is not drawn as it was before they came"
     pass G-DATEMENU-WEATHER "installing Weather shows its card live: location prompt, GNOME's loading, offline and unavailable lines, and five hourly forecasts from now in even columns; all three cards keep the menu on the output with the displays section scrolling; the card activates Weather by its accessible action and by Shift+Tab and Enter, and closes the menu; both cards hide when their apps go and the menu is drawn as before"
 }
+
+# G-DATEMENU-OVER-OVERVIEW: the top bar's menus stay above the overview,
+# as GNOME's do (layout.js keeps the panel box in the chrome over the
+# overview group). Opened over the app grid, the date menu is drawn as it
+# is over the desktop, and the bar stacks above every overview surface.
+# Before, the overview's Top-layer surfaces, mapped after the bar, drew
+# the app grid over the menu. Runs and leaves the menu and overview closed.
+datemenu_over_overview_proof() {
+    over_layout() {
+        "$PY" "$ROOT/scripts/lib/tuna-datemenu-layout.py" "$@"
+    }
+    over_open() {
+        xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+        sleep 2
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-datemenu-$1.json" 20 ||
+            fail G-DATEMENU-OVER-OVERVIEW "accessibility dump failed ($1)"
+        showing "$ARTIFACTS/a11y-datemenu-$1.json" "No Notifications" ||
+            fail G-DATEMENU-OVER-OVERVIEW "the clock did not open the date menu ($1)"
+    }
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
+    sleep 1
+    scrot "$ARTIFACTS/02f-datemenu-closed.png" >/dev/null
+    over_open desktop
+    scrot "$ARTIFACTS/02g-datemenu-desktop.png" >/dev/null
+    over_box="$(over_layout fits "$ARTIFACTS/02f-datemenu-closed.png" "$ARTIFACTS/02g-datemenu-desktop.png" \
+        "$WIDTH" "$HEIGHT" 32 6)" ||
+        fail G-DATEMENU-OVER-OVERVIEW "no date menu measured on the desktop: $over_box"
+    xdotool key Escape
+    sleep 1
+    xdotool key super+a
+    cstate '.overview_open and .overview_app_grid and .overview_state == 2
+        and (.layers | any(.namespace == "tuna-shell-appgrid"))' "app grid settled" ||
+        fail G-DATEMENU-OVER-OVERVIEW "Super+A did not settle on the app grid"
+    sleep 1
+    scrot "$ARTIFACTS/02h-app-grid.png" >/dev/null
+    over_open app-grid
+    scrot "$ARTIFACTS/02i-datemenu-over-app-grid.png" >/dev/null
+    snapshot_state "$CSTATE" "$ARTIFACTS/datemenu-over-overview-state.json"
+    # .layers lists the layer surfaces bottom to top, each drawn with
+    # its popups.
+    jq -e '[.layers[].namespace] as $stack | ($stack | index("tuna-panel")) as $bar
+        | $bar != null and all("tuna-shell-overview", "tuna-shell-dash", "tuna-shell-appgrid";
+            . as $ns | ($stack | index($ns)) as $at | $at == null or $at < $bar)' \
+        "$ARTIFACTS/datemenu-over-overview-state.json" >/dev/null ||
+        fail G-DATEMENU-OVER-OVERVIEW "the overview's surfaces stack over the top bar: $(jq -c '[.layers[].namespace]' "$ARTIFACTS/datemenu-over-overview-state.json")"
+    # shellcheck disable=SC2086 # left top right bottom
+    over_layout covers "$ARTIFACTS/02g-datemenu-desktop.png" "$ARTIFACTS/02i-datemenu-over-app-grid.png" \
+        $over_box 32 ||
+        fail G-DATEMENU-OVER-OVERVIEW "the app grid is drawn over the open date menu"
+    xdotool key Escape
+    sleep 1
+    xdotool key Escape
+    cstate '.overview_open | not' "overview closed" ||
+        fail G-DATEMENU-OVER-OVERVIEW "Escape did not close the overview"
+    sleep 1
+    pass G-DATEMENU-OVER-OVERVIEW "the date menu opened over the app grid is drawn as over the desktop; the top bar stacks above every overview surface"
+}
