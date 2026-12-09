@@ -288,6 +288,13 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/accounts-sso.md](design/accounts-sso.md) — single sign-on:
+  one sign-in at an identity provider, one "Add account" from an address
+  that creates a linked group of GOA accounts, and the self-hosted
+  reference stack. Proposed.
+- [design/accounts-cloud-login.md](design/accounts-cloud-login.md) —
+  signing in to the computer with Google or a server account through
+  authd and the greeter. Proposed.
 
 ## Releases
 
