@@ -288,6 +288,9 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/clipboard-history.md](design/clipboard-history.md) — GNOME's
+  clipboard feedback and history mockup in Tuna: compositor-owned
+  history, a top-bar indicator and popover, off by default. Proposed.
 
 ## Releases
 
