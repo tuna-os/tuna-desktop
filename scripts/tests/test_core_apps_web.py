@@ -515,5 +515,58 @@ class WeatherPlaces(unittest.TestCase):
             self.places(node('Berlin, Germany Clear Entry', 'toggle button', [0, 1]))
 
 
+class WeatherSearchEntry(unittest.TestCase):
+    """Reaching the places entry is state-checked, never a blind toggle click.
+
+    Run 48244928597: Esc left the places popover open (its closing
+    observation shows the entry mapped, focused, holding the rejected
+    query), the flow clicked the places toggle to "reopen" it, and the
+    click closed the popover instead — the positive search's first
+    read found no editable at all and the leg died.
+    """
+
+    def desktop(self, start_open):
+        class Desktop:
+            def __init__(self):
+                self.open = start_open
+                self.clicks = []
+
+            def tree(self, actor):
+                name = 'Paris, France Clear Entry' if self.open else 'Paris, France'
+                controls = [node(name, 'button', [0, 1]), node(name, 'toggle button', [0, 1, 0]),
+                            node('Paris, France', 'label', [0, 1, 0, 0])]
+                if self.open:
+                    entry = node('', 'entry', [0, 1, 1, 0])
+                    entry.update(editable=True, text='tuna-no-real-city-nonce')
+                    controls.append(entry)
+                return {'nodes': [DIALOG] + controls}
+
+            def click_path(self, actor, path):
+                self.clicks.append(list(path))
+                self.open = not self.open
+
+            def await_state(self, label, read, predicate, timeout=10):
+                row = read()
+                if not predicate(row):
+                    raise TimeoutError(label)
+                return row
+
+        return Desktop()
+
+    def test_an_open_popovers_entry_is_used_without_a_click(self):
+        from core_apps_web import _weather_search_entry
+        desktop = self.desktop(start_open=True)
+        found = _weather_search_entry(desktop, {'id': 'org.gnome.Weather'})
+        self.assertEqual(found['path'], [0, 1, 1, 0])
+        self.assertEqual(desktop.clicks, [])
+
+    def test_a_shut_popover_is_opened_with_one_click(self):
+        from core_apps_web import _weather_search_entry
+        desktop = self.desktop(start_open=False)
+        found = _weather_search_entry(desktop, {'id': 'org.gnome.Weather'})
+        self.assertEqual(found['path'], [0, 1, 1, 0])
+        self.assertEqual(desktop.clicks, [[0, 1, 0]])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -768,6 +768,35 @@ def _weather_places(desktop, actor):
                   "/".join(("Search for a city or country",) + shown))
 
 
+def _weather_search_entry(desktop, actor):
+    """The places popover's search entry, opening the popover only if shut.
+
+    The places control is a toggle, so a click opens a shut popover and
+    closes an open one; which state the popover is in must be read, not
+    assumed. Esc does not dismiss this popover: run 48244928597's
+    closing negative-phase observation shows the entry still mapped,
+    focused and holding the rejected query, and the flow's unconditional
+    re-click then closed the popover (the next tree: the entry gone,
+    the button back to its closed name), leaving the positive search's
+    first read with no editable at all. An open popover's entry is used
+    as it stands, the discipline the system leg's search follows.
+    """
+    def present(row):
+        return [n for n in nodes(row) if n.get("role") in EDITABLE_ROLES and n.get("editable")
+                and n.get("text") is not None and n.get("sensitive")]
+
+    matches = present(desktop.tree(actor))
+    if len(matches) > 1:
+        return field(desktop, actor)
+    if matches:
+        return matches[0]
+    city_button = _weather_places(desktop, actor)
+    desktop.click_path(actor, city_button["path"])
+    opened = desktop.await_state("weather-places-search-entry", lambda: desktop.tree(actor),
+                                 lambda row: len(present(row)) == 1)
+    return present(opened)[0]
+
+
 def _weather_values(observation):
     text = words(observation)
     return [float(value.replace("−", "-")) for value in re.findall(r"([−-]?\d+(?:\.\d+)?)\s*°", text)]
@@ -816,9 +845,7 @@ def _weather(desktop, settings):
     desktop.select(actor)
     # Current-location startup may already select New York; the actual city
     # popover remains the application-supported search and IME surface.
-    city_button = _weather_places(desktop, actor)
-    desktop.click_path(actor, city_button["path"])
-    search = field(desktop, actor)
+    search = _weather_search_entry(desktop, actor)
     evidence["ime"] = desktop.ime(actor, search["name"], field_path=search["path"])
     replace_field(desktop, actor, "tuna-no-real-city-" + desktop.nonce)
     negative_state = desktop.guest("web", "state", app=actor["id"])
@@ -829,8 +856,9 @@ def _weather(desktop, settings):
     desktop.keys("esc")
     require(desktop.guest("web", "state", app=actor["id"])["settings"]["locations"] == negative_state["settings"]["locations"], "unmatched Weather city search changed actual saved cities")
     evidence["negative_search"] = desktop.observe("weather-no-fabricated-city", actor)
-    city_button = _weather_places(desktop, actor)
-    desktop.click_path(actor, city_button["path"])
+    # The popover may still be open after Esc; reopening is state-checked
+    # (_weather_search_entry), never a blind click on the toggle.
+    _weather_search_entry(desktop, actor)
     replace_field(desktop, actor, "New York")
     desktop.keys("ctrl", "a")
     desktop.keys("ctrl", "c")
