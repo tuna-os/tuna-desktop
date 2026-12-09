@@ -519,11 +519,11 @@ the compositor writes at reboot.
 
 | # | Slice | Depends on | Effort | Issue |
 |---|---|---|---|---|
-| 1 | Nested proof with a real GTK app (GTK 4.23.2 `gtk4-demo`), plus GNOME 51 negative control | none | 2 to 3 days (mostly the cached GTK build) | #1625 |
-| 2 | Installed logout and reboot journey on Marlin; fix write ordering if the journey shows app scopes stop first | none | 3 to 4 days | #1626 |
-| 3 | Hardening: sandbox-owner binding of sessions, truncated-store recovery test, matching-rule tests | none | 1 to 2 days | #1627 |
-| 4 | App relaunch: `RegisterRestore` family, sealed store, relaunch at login, `save-restore`, the off-by-default switch | 3 | 6 to 8 days | #1628 |
-| 5 | SaveRestore portal backend | 4; xdg-desktop-portal#1818 merged | 3 to 5 days | #1629 |
+| 1 | Nested proof with a real GTK app (GTK 4.23.2 `gtk4-demo`), plus GNOME 51 negative control | none | 2 to 3 days (mostly the cached GTK build) | #1631 |
+| 2 | Installed logout and reboot journey on Marlin; fix write ordering if the journey shows app scopes stop first | none | 3 to 4 days | #1632 |
+| 3 | Hardening: sandbox-owner binding of sessions, truncated-store recovery test, matching-rule tests | none | 1 to 2 days | #1633 |
+| 4 | App relaunch: `RegisterRestore` family, sealed store, relaunch at login, `save-restore`, the off-by-default switch | 3 | 6 to 8 days | #1634 |
+| 5 | SaveRestore portal backend | 4; xdg-desktop-portal#1818 merged | 3 to 5 days | #1635 |
 
 Tracking: #338 (P-SY-08). Slices 1 to 3 move P-SY-08 from partial to pass
 for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
