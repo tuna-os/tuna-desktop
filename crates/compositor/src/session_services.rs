@@ -528,8 +528,10 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
     publish_with(
         socket,
         greeter,
-        &desktop,
-        &identity,
+        SessionEnv {
+            desktop: &desktop,
+            identity: &identity,
+        },
         std::env::var_os("XDG_RUNTIME_DIR"),
         run,
         &HARDWARE_SESSION,
@@ -539,16 +541,22 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
     )
 }
 
+/// What [`publish_with`] imports besides the display: the desktop name and
+/// the [`session_identity`].
+#[derive(Clone, Copy)]
+struct SessionEnv<'a> {
+    desktop: &'a str,
+    identity: &'a [(&'static str, String)],
+}
+
 /// [`publish`] with its environment, utilities, hardware-session flag and
 /// session worker (`start_worker` runs [`bring_up`]) explicit. `identity`
 /// is [`session_identity`]; only a user session imports it (gnome-session
 /// has already uploaded the login screen's own).
-#[allow(clippy::too_many_arguments)]
 fn publish_with(
     socket: &str,
     greeter: bool,
-    desktop: &str,
-    identity: &[(&'static str, String)],
+    env: SessionEnv<'_>,
     runtime_dir: Option<std::ffi::OsString>,
     run: Utility,
     hardware: &'static AtomicBool,
@@ -562,9 +570,13 @@ fn publish_with(
         run,
         hardware,
     };
-    let mut vars = activation_vars(socket, desktop).to_vec();
+    let mut vars = activation_vars(socket, env.desktop).to_vec();
     if !greeter {
-        vars.extend(identity.iter().map(|(name, value)| (*name, value.as_str())));
+        vars.extend(
+            env.identity
+                .iter()
+                .map(|(name, value)| (*name, value.as_str())),
+        );
     }
     let systemd = run("systemctl", &systemd_import_args(&vars));
     let bus = run("gdbus", &bus_import_args(&vars));
@@ -990,8 +1002,10 @@ mod tests {
         let guard = publish_with(
             "wayland-tuna",
             true,
-            "Tuna:GNOME",
-            &identity,
+            SessionEnv {
+                desktop: "Tuna:GNOME",
+                identity: &identity,
+            },
             Some(dir.path().as_os_str().to_owned()),
             greeter_utility,
             &GREETER_HARDWARE,
@@ -1051,8 +1065,10 @@ mod tests {
         let guard = publish_with(
             "wayland-tuna",
             false,
-            "Tuna:GNOME",
-            &identity,
+            SessionEnv {
+                desktop: "Tuna:GNOME",
+                identity: &identity,
+            },
             Some(dir.path().as_os_str().to_owned()),
             user_utility,
             &USER_HARDWARE,
