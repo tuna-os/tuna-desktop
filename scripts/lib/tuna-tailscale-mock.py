@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""A stand-in for tailscaled's LocalAPI on a Unix socket.
+
+Serves what Tuna's Tailscale extension reads (docs/extension-ports.md,
+"Tailscale"): GET /localapi/v0/status and /localapi/v0/prefs answer the
+current contents of DIR/status.json and DIR/prefs.json, read on every
+request, so a test changes the daemon's state by rewriting those files.
+GET /localapi/v0/suggest-exit-node is 404 (none, as tailscaled before
+1.66). PATCH /localapi/v0/prefs merges the body's preferences (without
+their `…Set` keys) into DIR/prefs.json, as tailscaled does, and appends
+the body to DIR/patches.log.
+
+Usage: tuna-tailscale-mock.py SOCKET DIR
+"""
+
+import json
+import os
+import socketserver
+import sys
+
+SOCKET, DIR = sys.argv[1], sys.argv[2]
+
+
+def read(name):
+    with open(os.path.join(DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        line = self.rfile.readline().decode("latin-1")
+        parts = line.split()
+        if len(parts) < 2:
+            return
+        method, path = parts[0], parts[1]
+        length = 0
+        while True:
+            header = self.rfile.readline().decode("latin-1").strip()
+            if not header:
+                break
+            name, _, value = header.partition(":")
+            if name.strip().lower() == "content-length":
+                length = int(value.strip() or 0)
+        body = self.rfile.read(length) if length else b""
+        status, reply = 404, ""
+        if method == "GET" and path == "/localapi/v0/status":
+            status, reply = 200, read("status.json")
+        elif method == "GET" and path == "/localapi/v0/prefs":
+            status, reply = 200, read("prefs.json")
+        elif method == "PATCH" and path == "/localapi/v0/prefs":
+            patch = json.loads(body or b"{}")
+            prefs = json.loads(read("prefs.json"))
+            for key, value in patch.items():
+                if not key.endswith("Set"):
+                    prefs[key] = value
+            with open(os.path.join(DIR, "prefs.json"), "w", encoding="utf-8") as f:
+                json.dump(prefs, f)
+            with open(os.path.join(DIR, "patches.log"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(patch, sort_keys=True) + "\n")
+            status, reply = 200, json.dumps(prefs)
+        data = reply.encode("utf-8")
+        reason = "OK" if status == 200 else "Not Found"
+        self.wfile.write(
+            f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode("latin-1") + data
+        )
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+if os.path.exists(SOCKET):
+    os.unlink(SOCKET)
+with Server(SOCKET, Handler) as server:
+    print("listening", flush=True)
+    server.serve_forever()

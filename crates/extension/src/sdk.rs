@@ -10,6 +10,7 @@
 //!     icon: "face-smile-symbolic".into(),
 //!     label: "Hi".into(),
 //!     tooltip: String::new(),
+//!     area: Default::default(),
 //! })?;
 //! while let Some(event) = ext.next_event()? {
 //!     if let Event::Activate { key, .. } = event {
@@ -240,6 +241,7 @@ mod tests {
             icon: "face-smile-symbolic".into(),
             label: String::new(),
             tooltip: String::new(),
+            area: Default::default(),
         })
         .unwrap();
         assert_eq!(

@@ -61,7 +61,7 @@ capture.
 
 | Capability | What it allows |
 |---|---|
-| `add-indicator` | An icon, with an optional label and tooltip, in the top bar that reports presses |
+| `add-indicator` | An icon in the top bar: its own button, with an optional label and tooltip, that reports presses, or a status icon among the system indicators |
 | `add-panel-menu` | A top-bar button that opens a menu of declarative rows |
 | `add-quick-settings-toggle` | A Quick Settings toggle, optionally with a menu of rows |
 | `send-notification` | Shell notifications, rate-limited |
@@ -81,7 +81,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | Extension to shell | Needs |
 |---|---|
 | `hello {api, id}` | first and only once |
-| `set-indicator {key, icon, label, tooltip}` | `add-indicator` |
+| `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
 | `set-panel-menu {key, icon, label, tooltip, items}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `remove {key}` | none |
@@ -103,6 +103,28 @@ Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters.
 
+An indicator's optional `area` says where it sits. `panel`, the default,
+is its own button left of the tray that reports presses, like GNOME's
+`Main.panel.addToStatusArea`. `quick-settings` is a status icon inside
+the Quick Settings button, like a `QuickSettings.SystemIndicator` that
+GNOME's `addExternalIndicator` adds. It sits after the privacy indicators
+(remote access, microphone, camera, location) and before the rest of the
+system indicators. One extension's icons stay together, in key order.
+Pressing it opens Quick Settings and reports nothing. It shows no
+tooltip, as in GNOME: its label, or else its tooltip, is its accessible
+name. An area the shell doesn't know becomes `panel`, and so does every
+area on a shell that predates `area`.
+
+### Icons
+
+Icon names resolve in the user's icon theme first. An extension can
+ship its own icons in a hicolor tree under `tuna/extensions/icons/` in
+any data dir (for example
+`/usr/share/tuna/extensions/icons/hicolor/scalable/status/tailscale-symbolic.svg`).
+The shell adds those directories to its icon search path after the
+theme's own, so such icons add names and never replace a theme's icon.
+Name `-symbolic` SVGs that way so they follow the panel's colour.
+
 ### Writing one in Rust
 
 The `tuna-extension` crate is the SDK as well as the shell's broker.
@@ -120,6 +142,7 @@ ext.send(&Request::SetIndicator {
     icon: "face-smile-symbolic".into(),
     label: "Hi".into(),
     tooltip: String::new(),
+    area: Default::default(),
 })?;
 while let Some(event) = ext.next_event()? {
     if let Event::Activate { key, .. } = event {
