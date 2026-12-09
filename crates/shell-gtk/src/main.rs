@@ -4190,8 +4190,14 @@ fn build(app: &adw::Application) {
     // hot corner, sent now and on every change.
     {
         let all = Rc::new(tuna_shell_control::gsettings::input_schemas());
+        // Tuna's colour-vision filter (#1643) rides along; the greeter
+        // does not read it.
+        let color_filter = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
+            let color_filter = color_filter.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4201,6 +4207,8 @@ fn build(app: &adw::Application) {
                 if let Some(mutter) = all[8].as_ref() {
                     read_auto_maximize_and_overlay_key(mutter, &mut out);
                 }
+                out.color_filter =
+                    tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4215,11 +4223,12 @@ fn build(app: &adw::Application) {
             })
         };
         send();
-        for settings in all.iter().flatten() {
+        for settings in all.iter().chain(std::iter::once(&*color_filter)).flatten() {
             let send = send.clone();
             settings.connect_changed(None, move |_, _| send());
         }
         std::mem::forget(all);
+        std::mem::forget(color_filter);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock

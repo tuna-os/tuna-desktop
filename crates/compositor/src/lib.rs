@@ -93,6 +93,7 @@ pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
 pub mod clipboard_manager;
+pub mod color_filter;
 pub mod color_management;
 pub mod color_manager;
 #[cfg(feature = "drm")]

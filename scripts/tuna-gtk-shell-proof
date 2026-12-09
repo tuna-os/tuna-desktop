@@ -98,6 +98,10 @@
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
 #   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
+#   --color-filter-only runs panel readiness, Tuna's colour-vision filter
+#   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
+#   G-COLOR-FILTER-CAPTURE, G-COLOR-FILTER-RESET;
+#   scripts/lib/tuna-color-filter-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 # end of --help
 #
@@ -757,6 +761,7 @@ APP_MENU_ONLY=0
 PANEL_DASH_ONLY=0
 DOCK_ONLY=0
 BLUR_APPS_ONLY=0
+COLOR_FILTER_ONLY=0
 EXTENSIONS_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
@@ -816,6 +821,7 @@ while [ $# -gt 0 ]; do
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --folder-dnd-only) FOLDER_DND_ONLY=1; only_mode "$1" no-examples; shift ;;
         --blur-apps-only) BLUR_APPS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1345,6 +1351,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-dock-proof.sh"
 . "$ROOT/scripts/lib/tuna-blur-apps-proof.sh"
+. "$ROOT/scripts/lib/tuna-color-filter-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
@@ -1980,6 +1987,9 @@ if [ "$DOCK_ONLY" = 1 ]; then
 fi
 if [ "$BLUR_APPS_ONLY" = 1 ]; then
     blur_apps_setup
+fi
+if [ "$COLOR_FILTER_ONLY" = 1 ]; then
+    color_filter_setup
 fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
@@ -3252,6 +3262,15 @@ if [ "$BLUR_APPS_ONLY" = 1 ]; then
         fail G-BLUR-APPS-OFF "desktop never became ready"
     sleep 3
     blur_apps_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$COLOR_FILTER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "colour filter desktop ready" ||
+        fail G-COLOR-FILTER-OFF "desktop never became ready"
+    sleep 3
+    color_filter_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

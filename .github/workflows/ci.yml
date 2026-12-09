@@ -1629,6 +1629,16 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
+      # Tuna's colour-vision filters (#1643, docs/color-filters.md): the
+      # Accessibility menu turns the filter on, every filter's matrix draws
+      # the probe window's bands as the reference predicts, a screenshot
+      # carries it, and off restores GNOME 51's picture.
+      - name: Colour-vision filters
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --color-filter-only --artifacts gtk-shell-artifacts/color-filter
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -2979,6 +2989,7 @@ jobs:
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
           --assertions ledger-in/gtk-shell/dock/assertions.txt
           --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
+          --assertions ledger-in/gtk-shell/color-filter/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt

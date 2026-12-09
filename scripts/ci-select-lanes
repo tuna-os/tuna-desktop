@@ -299,6 +299,11 @@ OWNED = [
     # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
     ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-blur-app-window.py", ["gtk-shell"]),
+    # Sourced by it: the --color-filter-only slice (G-COLOR-FILTER-*), its
+    # window and its independent reference.
+    ("scripts/lib/tuna-color-filter-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-color-filter-window.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),

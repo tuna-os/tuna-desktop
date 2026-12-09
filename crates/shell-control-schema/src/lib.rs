@@ -311,9 +311,12 @@ impl ProtocolVersion {
     /// `0.73` appends `SetDockPressure` and compositor-to-shell
     /// `DockPressure` (Dash to Dock's pressure reveal). Positional
     /// postcard peers must ship together.
+    /// `0.74` appends `color_filter` to InputSettings: Tuna's colour-vision
+    /// filter (`org.tuna.shell.color-filter`, #1643). Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 73,
+        minor: 74,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1812,6 +1815,77 @@ pub struct InputSettings {
     /// default.
     #[serde(default)]
     pub xkb_model: String,
+    /// Since 0.74: Tuna's colour-vision filter (`org.tuna.shell.color-filter`,
+    /// #1643), a screen-wide colour transform the compositor applies. GNOME
+    /// 51 has none; `None` (the default) reproduces it.
+    #[serde(default)]
+    pub color_filter: ColorFilter,
+}
+
+/// Tuna's colour-vision filters (#1643): `org.tuna.shell.color-filter`'s
+/// `filter` nicks while its `enabled` key is on, else [`ColorFilter::None`].
+/// A Tuna extension beyond GNOME 51, which has no such filter
+/// (gnome-shell#6569 and gnome-control-center#2416 are requests only).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColorFilter {
+    /// No filter: GNOME 51's picture.
+    #[default]
+    None,
+    /// Daltonize for protanopia (missing L cones).
+    ProtanopiaCorrection,
+    /// Daltonize for deuteranopia (missing M cones).
+    DeuteranopiaCorrection,
+    /// Daltonize for tritanopia (missing S cones).
+    TritanopiaCorrection,
+    /// Show what someone with protanopia sees.
+    ProtanopiaSimulation,
+    /// Show what someone with deuteranopia sees.
+    DeuteranopiaSimulation,
+    /// Show what someone with tritanopia sees.
+    TritanopiaSimulation,
+    /// Luminance only.
+    Grayscale,
+}
+
+impl ColorFilter {
+    /// Every filter, in the schema's enum order (`None` first).
+    pub const ALL: [ColorFilter; 8] = [
+        ColorFilter::None,
+        ColorFilter::ProtanopiaCorrection,
+        ColorFilter::DeuteranopiaCorrection,
+        ColorFilter::TritanopiaCorrection,
+        ColorFilter::ProtanopiaSimulation,
+        ColorFilter::DeuteranopiaSimulation,
+        ColorFilter::TritanopiaSimulation,
+        ColorFilter::Grayscale,
+    ];
+
+    /// The `org.tuna.shell.ColorFilter` nick (`None` has none: it is
+    /// the `enabled` key turned off).
+    pub fn nick(self) -> &'static str {
+        match self {
+            ColorFilter::None => "none",
+            ColorFilter::ProtanopiaCorrection => "protanopia-correction",
+            ColorFilter::DeuteranopiaCorrection => "deuteranopia-correction",
+            ColorFilter::TritanopiaCorrection => "tritanopia-correction",
+            ColorFilter::ProtanopiaSimulation => "protanopia-simulation",
+            ColorFilter::DeuteranopiaSimulation => "deuteranopia-simulation",
+            ColorFilter::TritanopiaSimulation => "tritanopia-simulation",
+            ColorFilter::Grayscale => "grayscale",
+        }
+    }
+
+    /// `enabled` and `filter` as read from `org.tuna.shell.color-filter`.
+    /// Off, or an unknown nick, is no filter.
+    pub fn from_gsettings(enabled: bool, filter: &str) -> Self {
+        if !enabled {
+            return ColorFilter::None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|f| *f != ColorFilter::None && f.nick() == filter)
+            .unwrap_or(ColorFilter::None)
+    }
 }
 
 /// GNOME's `GDesktopPointerAccelProfile`, shared by the mouse, touchpad,
@@ -2186,6 +2260,7 @@ impl Default for InputSettings {
             xkb_variant: String::new(),
             xkb_options: String::new(),
             xkb_model: String::new(),
+            color_filter: ColorFilter::None,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -3234,11 +3309,35 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_73() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 73));
-        // A 0.72 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 72).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 74).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_74() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 74));
+        // A 0.73 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 73).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 75).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn color_filter_reads_tuna_keys_and_defaults_off() {
+        assert_eq!(InputSettings::default().color_filter, ColorFilter::None);
+        for filter in ColorFilter::ALL {
+            assert_eq!(
+                ColorFilter::from_gsettings(false, filter.nick()),
+                ColorFilter::None
+            );
+            assert_eq!(ColorFilter::from_gsettings(true, filter.nick()), filter);
+        }
+        assert_eq!(
+            ColorFilter::from_gsettings(true, "bogus"),
+            ColorFilter::None
+        );
+        let settings = InputSettings {
+            color_filter: ColorFilter::TritanopiaSimulation,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
