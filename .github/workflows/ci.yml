@@ -1177,19 +1177,16 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      # On GitHub's 16 GB runners `shellcheck -x scripts/tuna-gtk-shell-proof`
-      # (14,800 lines, with what it sources) starved the runner until it shut
-      # down or lost communication, three runs in a row. There, that script
-      # gets the check desktop-proofs already gives it on every run
-      # (`-S warning`, without following sources, which passes in under a
-      # minute); the karnataka pool (opt-in) keeps the full `-x` check.
+      # `shellcheck -x scripts/tuna-gtk-shell-proof` (14,800 lines with the
+      # parts it sources) starved GitHub's 16 GB runners until they lost
+      # communication, and on the karnataka scale set it grew past 24 GB and
+      # was OOM-killed at the pod's 24 GiB limit, taking the runner with it
+      # (Dec 2026). Every pool gives that script the check desktop-proofs
+      # already gives it (`-S warning`, without following sources, which
+      # passes in under a minute).
       - name: Shellcheck the gtk-shell proof scripts
         run: |
-          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
-            shellcheck -S warning scripts/tuna-gtk-shell-proof
-          else
-            shellcheck -x scripts/tuna-gtk-shell-proof
-          fi
+          shellcheck -S warning scripts/tuna-gtk-shell-proof
           shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/lib/tuna-fade-match
       # docs/walkthrough.md must match its manifest (docs/walkthrough.tsv).
       - run: scripts/tuna-walkthrough check
