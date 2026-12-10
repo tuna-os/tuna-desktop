@@ -1,7 +1,9 @@
 # Session restore: windows and apps back after logout and reboot
 
-Status: **proposed**, 2026-12-09. Nothing here is decided until the owner
-answers the [open questions](#open-questions).
+Status: **accepted**, 2026-12-10. The owner signed off on the design and
+delegated the open questions ("Do all that you can without real
+hardware"); the [decisions](#decisions) below settle them. Slice 1 is
+#1681, slice 3 #1684, slice 4 builds on both.
 
 The owner asked where GNOME's "restore session" work stands upstream and
 how Tuna Desktop should implement it. The short answer: GNOME 51 shipped
@@ -400,7 +402,7 @@ calls it, works without changes:
   twice in a row on restore is dropped.
   - gnome-session skips the normal autostart apps when it relaunched
     anything. Tuna should **not** copy that: autostart is how the tray,
-    Valent and the agents start. See [open questions](#open-questions).
+    Valent and the agents start. See [decision 3](#decisions).
 - Store: `$XDG_STATE_HOME/tuna/app-sessions.json`, `0600`, written
   atomically, bounded (64 apps, 16 instances each).
 - `RestoreSupported` becomes true only when the owner's switch is on.
@@ -415,9 +417,9 @@ calls it, works without changes:
   `org.gnome.SessionManager.EndSessionDialog`) needs no change. GNOME
   51's dialog has no restore checkbox.
 - The Tuna switch is a key, not an environment variable, so it can be set
-  per user and flipped in a VM journey. Proposed:
-  `org.tuna.desktop.session app-restore`, default false. This needs the
-  owner's decision on naming and schema.
+  per user and flipped in a VM journey:
+  `org.tuna.desktop.session app-restore`, default false
+  ([decision 2](#decisions)).
 
 ### Layer 3: the SaveRestore portal backend (after upstream)
 
@@ -564,25 +566,65 @@ item (#1072), not a slice.
   differ from GNOME 51 in a user-visible way. The switch stays off by
   default unless the owner decides otherwise.
 
-## Open questions
+## Decisions
 
-1. **Lead or follow?** Keep app relaunch off by default until GNOME turns
-   on `RestoreSupported` (recommended, for parity), or turn it on in Tuna
-   first and upstream what we learn? The owner's general rule ("build it
-   completely in Tuna first") argues for building it. Parity argues for
-   shipping it off.
-2. **Switch name and home.** `org.tuna.desktop.session app-restore` in
-   Tuna's schema, or reuse `save-restore` alone (whose default is
-   `true`, so it would turn relaunch on for everyone)?
-3. **Autostart when restoring.** gnome-session skips XDG autostart when it
-   relaunched anything. Tuna proposes to run both. Agree?
-4. **Sandbox-owner rule.** Accept the deliberate difference from Mutter
-   (slice 3), or keep Mutter's "any client with the id" behaviour?
-5. **GTK for the proof.** Is a pinned GTK 4.23.2 build in the proof image
-   acceptable (about 10 minutes, cached) until GTK 4.26? The other
-   option is to wait for 4.26 before there is any real-GTK proof.
-6. **Upstreaming.** Should Tuna comment on xdg-desktop-portal#1818 (for
-   example, asking that `SaveHint` be sent at suspend), or wait?
+Settled 2026-12-10 under the owner's delegation. Each records what was
+asked, the choice and why.
+
+1. **Lead or follow: build it, ship it off.** App relaunch (Layer 2) is
+   built completely in Tuna now, behind a switch that is **off by
+   default**. With it off, Tuna answers exactly as GNOME 51 does:
+   `RestoreSupported` is false and the `RegisterRestore` family answers
+   `UnknownMethod`, so GTK carries on without a session manager. Why: the
+   owner's rule is to build features completely in Tuna first, and the
+   parity rule is that the default matches GNOME 51. A user, or Ohio's
+   dconf, can turn it on. Revisit the default when gnome-session turns
+   `RestoreSupported` on.
+2. **The switch is `org.tuna.desktop.session app-restore`, a boolean,
+   default false**, in Tuna's own schema file
+   (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`, which already
+   holds every Tuna-only key and is packaged everywhere). Reusing GNOME's
+   `org.gnome.desktop.session save-restore` alone was rejected: its
+   default is true, so it would turn relaunch on for everyone. With the
+   switch on, `save-restore` keeps GNOME's meaning: GNOME Settings 51 shows
+   "Reopen Windows After Login", bound to it, and a confirmed logout with
+   it false discards the saved apps. The switch is read when the session
+   manager starts, so changing it takes effect at the next login.
+3. **Autostart runs as usual when apps are relaunched.** gnome-session
+   skips XDG autostart when its store relaunched anything; Tuna does not.
+   Autostart is how the tray, Valent and the agents start, and skipping it
+   would leave a restored session without them. An autostarted app that
+   also saved an instance can then run twice; the relaunch is the one
+   that registers with reason `restore`. This is a deliberate difference
+   from gnome-session, recorded in P-SY-08.
+4. **Sandbox-owner rule: accepted** (owner decision, slice 3, #1684), as a
+   deliberate difference from Mutter recorded in P-SY-08 and
+   `docs/protocols.md`.
+5. **GTK for the proof: a pinned GTK 4.23.2 build** (owner decision, slice
+   1, #1681), cached in CI, until GTK 4.26 ships the API again.
+6. **Upstream comment on xdg-desktop-portal#1818: not now.** Tuna comments
+   once Layer 2 has run on real sessions and there is a concrete
+   finding, for example asking that `SaveHint` also be sent at suspend.
+   That follows the rule of finishing a feature in Tuna before
+   upstreaming. The PR is a draft with no activity since 2026-03; slice 5
+   stays blocked on it.
+
+Implementation notes for slice 4, where it narrows the design above:
+
+- Relaunch runs in the compositor's session manager, through GLib's own
+  launcher (`gio launch <app-id>.desktop`, `GDesktopAppInfo`), as
+  gnome-session relaunches through `g_desktop_app_info_launch_uris_as_manager`.
+  It does not go through the shell: Tuna's shell launches apps as plain
+  children, without a systemd scope or an activation token, so it would
+  add nothing, and the session manager must not depend on the shell being
+  up. Relaunch starts 2 s after the manager owns its name, one app every
+  0.5 s.
+- An app that crashes after it was relaunched is marked crashed and not
+  relaunched again; a relaunch that never registers again is dropped at
+  the next login. This replaces "dropped after crashing twice".
+- The store is sealed when an end of the session is asked for (before
+  the dialog), for logout, power off and restart alike, and unsealed on
+  cancel.
 
 ## Sources
 
