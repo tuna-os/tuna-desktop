@@ -20,7 +20,10 @@ WORKFLOW = ROOT / '.github/workflows/ci.yml'
 HOOK = ROOT / '.github/runners/image/job-started.sh'
 REPO = 'tuna-os/tuna-desktop'
 FORK = 'someone/tuna-desktop'
-SELF_HOSTED = ('tuna-ci-24.04', 'tuna-ci-26.04')
+SELF_HOSTED = ('tuna-ci-24.04', 'tuna-ci-26.04', 'tuna-iso-gpu')
+# Per anchor: (hosted label, self-hosted label).
+LABELS = {'runner-24': ('ubuntu-24.04', 'tuna-ci-24.04'), 'runner-26': ('ubuntu-26.04', 'tuna-ci-26.04'),
+          'runner-kvm': ('ubuntu-24.04', 'tuna-iso-gpu')}
 CONTEXT = {
     'vars.CI_RUNNERS': 'ci_runners',
     'github.event_name': 'event_name',
@@ -73,7 +76,7 @@ def runs_on_lines():
 def expressions():
     found = {}
     for value in runs_on_lines():
-        anchor = re.match(r'&(runner-\d+) (.*)', value)
+        anchor = re.match(r'&(runner-\w+) (.*)', value)
         if anchor:
             found[anchor.group(1)] = anchor.group(2)
     return found
@@ -82,7 +85,7 @@ def expressions():
 class RunsOnExpression(unittest.TestCase):
     def test_every_runs_on_is_guarded_alias_or_hosted_label(self):
         anchors = expressions()
-        self.assertEqual(set(anchors), {'runner-24', 'runner-26'})
+        self.assertEqual(set(anchors), set(LABELS))
         for value in runs_on_lines():
             with self.subTest(runs_on=value):
                 if value.startswith('*'):
@@ -95,11 +98,10 @@ class RunsOnExpression(unittest.TestCase):
         for name, expression in expressions().items():
             # runner-24's hosted label is ubuntu-24.04, the pool's own OS,
             # never ubuntu-latest (26.04 since late 2026).
-            hosted = 'ubuntu-24.04' if name == 'runner-24' else 'ubuntu-26.04'
-            own = 'tuna-ci-24.04' if name == 'runner-24' else 'tuna-ci-26.04'
+            hosted, own = LABELS[name]
             # A merge group's runner-24 jobs (check, gtk-shell-smoke) never
             # wait for a self-hosted slot; runner-26 jobs do not run in one.
-            group = hosted if name == 'runner-24' else own
+            group = own if name == 'runner-26' else hosted
             group_hosted = hosted
             cases = [
                 # (CI_RUNNERS, event, head repository) -> label
@@ -133,8 +135,7 @@ class RunsOnExpression(unittest.TestCase):
 
     def test_drafts_and_bots_stay_hosted_unless_labelled(self):
         for name, expression in expressions().items():
-            hosted = 'ubuntu-24.04' if name == 'runner-24' else 'ubuntu-26.04'
-            own = 'tuna-ci-24.04' if name == 'runner-24' else 'tuna-ci-26.04'
+            hosted, own = LABELS[name]
             cases = [
                 # (head repository, draft, labels, author) -> label with
                 # CI_RUNNERS unset, then with CI_RUNNERS=karnataka
