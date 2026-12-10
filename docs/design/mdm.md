@@ -1,7 +1,7 @@
 # Device management (MDM): a future design
 
 Status: **research**, 2026-12-10. Design only. Nothing here is approved
-for implementation, and nothing is built. The owner asked for it as a
+for implementation, and nothing is built. Tracking: #1752. The owner asked for it as a
 future direction:
 
 > Tuna-desktop should support open standards and protocols for SSO and

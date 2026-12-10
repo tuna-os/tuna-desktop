@@ -613,7 +613,7 @@ auth  required    pam_deny.so
 - realmd installs missing packages through PackageKit. On a bootc image
   it cannot, so the image must already ship `sssd`, `realmd`, `adcli`,
   the Kerberos client tools and `freeipa-client`. Ohio ships none of them
-  today (packaging issues filed in tuna-os/ohio).
+  today (tuna-os/ohio#116).
 
 ### Kerberos single sign-on into the session
 
@@ -642,10 +642,10 @@ same `authSelection` JSON our broker sends, with these mechanisms:
   Keycloak): a URI, a code and a QR.
 
 Our greeter (#1164) must render all four, from SSSD as well as from our
-broker. Its implementation follows gnome-shell's
+broker (#1751). Its implementation follows gnome-shell's
 `authServicesSSSDSwitchable.js`, but it has not been tested against real
-SSSD output; that test is part of the FreeIPA test plan in
-tuna-os/tuna-auth (`docs/test-plan-sssd.md`).
+SSSD output; that test is part of the FreeIPA and AD test plan in
+tuna-os/tuna-auth (`docs/test-plan-sssd.md`, tuna-os/tuna-auth#2).
 
 ## Summary table
 
