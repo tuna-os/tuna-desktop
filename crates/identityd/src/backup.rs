@@ -29,7 +29,9 @@ use matrix_sdk_crypto::secret_storage::{AesHmacSha2EncryptedData, SecretStorageK
 use p2panda_core::identity::SIGNING_KEY_LEN;
 use p2panda_core::SigningKey;
 use ruma::events::secret::request::SecretName;
-use ruma::events::secret_storage::key::SecretStorageKeyEventContent;
+use ruma::events::secret_storage::key::{
+    SecretStorageEncryptionAlgorithm, SecretStorageKeyEventContent,
+};
 use ruma::events::EventContentFromType;
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
@@ -148,6 +150,20 @@ pub(crate) async fn unlock(
         .map_err(|error| BackupError::Corrupt(error.to_string()))?;
     let description = SecretStorageKeyEventContent::from_parts(&event_type, &raw)
         .map_err(|error| BackupError::Corrupt(format!("{event_type}: {error}")))?;
+    // Without a key check matrix-sdk-crypto takes any input as the key (the
+    // spec's "assume it is valid"), and this service writes the seed under
+    // the key it opens: a key description anyone with the account's
+    // access can write must prove the recovery key before it is used.
+    let checked = matches!(
+        &description.algorithm,
+        SecretStorageEncryptionAlgorithm::V1AesHmacSha2(properties)
+            if properties.iv.is_some() && properties.mac.is_some()
+    );
+    if !checked {
+        return Err(BackupError::Corrupt(format!(
+            "{event_type} has no key check (iv and mac)"
+        )));
+    }
     // A passphrase is stretched with PBKDF2 (500 000 rounds by default):
     // off the D-Bus executor.
     let recovery_key = Zeroizing::new(recovery_key.to_owned());
@@ -359,6 +375,51 @@ mod tests {
             block_on(unlock(&server, &a, "not a key")).err(),
             Some(BackupError::BadRecoveryKey)
         );
+    }
+
+    /// Anyone who can write the account's data (the homeserver, any other
+    /// device of the person) can make a default key with no key check
+    /// (`iv`/`mac`) and weak passphrase parameters. Without the check any
+    /// input "opens" it, and `back_up` would then encrypt the seed under a
+    /// key derived from the person's passphrase with one PBKDF2 round.
+    #[test]
+    fn a_key_without_a_key_check_opens_nothing() {
+        let server = MemoryHomeserver::default();
+        let a = session("TUNAA");
+        let recovery = block_on(set_up_secret_storage(&server, &a)).unwrap();
+        let weak = "attackerkey";
+        {
+            let mut state = server.state.lock().unwrap();
+            state.account_data.insert(
+                (
+                    "@alice:example.org".to_owned(),
+                    format!("m.secret_storage.key.{weak}"),
+                ),
+                json!({
+                    "algorithm": "m.secret_storage.v1.aes-hmac-sha2",
+                    "passphrase": {"algorithm": "m.pbkdf2", "salt": "x", "iterations": 1},
+                }),
+            );
+            state.account_data.insert(
+                ("@alice:example.org".to_owned(), DEFAULT_KEY.to_owned()),
+                json!({ "key": weak }),
+            );
+        }
+        for input in ["my passphrase", "a typo", recovery.as_str()] {
+            assert!(
+                matches!(
+                    block_on(unlock(&server, &a, input)),
+                    Err(BackupError::Corrupt(_))
+                ),
+                "{input:?}"
+            );
+        }
+        assert!(!server
+            .state
+            .lock()
+            .unwrap()
+            .account_data
+            .contains_key(&("@alice:example.org".to_owned(), SECRET_NAME.to_owned())));
     }
 
     #[test]
