@@ -8,6 +8,17 @@ import tempfile
 import unittest
 
 path=Path(__file__).resolve().parents[1]/'tuna-media-completion-proof'
+
+def proof_text(path):
+    # tuna-gtk-shell-proof is split into parts it sources in place;
+    # read the whole logical script.
+    scripts = path.parent
+    return ''.join(p.read_text() for p in (
+        scripts / 'tuna-gtk-shell-proof',
+        scripts / 'lib/tuna-gtk-shell-proof-part-1.sh',
+        scripts / 'lib/tuna-gtk-shell-proof-part-2.sh',
+        scripts / 'lib/tuna-gtk-shell-proof-part-3.sh',
+        scripts / 'lib/tuna-gtk-shell-proof-part-4.sh'))
 loader=importlib.machinery.SourceFileLoader('media_wrapper',str(path))
 spec=importlib.util.spec_from_loader(loader.name,loader)
 wrapper=importlib.util.module_from_spec(spec);loader.exec_module(wrapper)
@@ -26,7 +37,7 @@ class Verdict(unittest.TestCase):
     def test_wrong_fixture_values(self):self.assertFalse(wrapper.verdict(0,True,OK.replace('old=0.4800','old=0.4200')))
     def test_wrong_filter_is_not_public_filter(self):self.assertEqual(wrapper.FILTER,'media_keys::completion_tests::actual_media_keys_clamp_key_completion_barrier')
     def test_actual_posix_shell_owner_selection_requires_one_pid(self):
-        proof=(path.parent/'tuna-gtk-shell-proof').read_text()
+        proof=proof_text(path)
         start=proof.index('MEDIA_SHELL_PID="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)"')
         end=proof.index('"$PY" - "$MEDIA_SHELL_PID"',start)
         actual=proof[start:end]
