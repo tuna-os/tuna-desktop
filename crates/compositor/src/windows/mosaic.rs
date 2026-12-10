@@ -9,11 +9,20 @@
 //!   client commits later (its own resize, a user's resize) re-lays out.
 //! - Maximized, tiled and fullscreen windows, minimized windows and
 //!   transient windows (dialogs with a parent) stay out of the
-//!   arrangement; transients keep floating over their parent.
+//!   arrangement; transients keep floating over their parent, moving
+//!   with it when Mosaic moves it.
 //! - A window that does not fit (the newest first) floats centred over
-//!   the work area, the 2026-12 mockup's "transient" state.
+//!   the work area, the 2026-12 mockup's "transient" state. It is centred
+//!   once, when it starts overflowing; after that it stays where it is
+//!   (or where the user drags it) until it fits again.
+//! - While the user moves or resizes a window Mosaic waits; when the
+//!   grab ends it arranges again, so a dragged window drops back into
+//!   its place (drag to rearrange is a later slice).
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - One work area, the primary output's, as scroll mode's one strip.
+//!   Windows on the other outputs are left alone.
+
+use std::collections::HashMap;
 
 use smithay::utils::{IsAlive, Logical, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
@@ -33,6 +42,9 @@ pub(super) struct Mosaic {
     applied: Option<Inputs>,
     /// What that arrangement was, for the state snapshot.
     last: Option<Applied>,
+    /// An interactive move or resize held a refresh back: arrange again
+    /// once it ends.
+    held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,16 +99,27 @@ impl WindowManager {
         })
     }
 
-    /// Whether `id` takes part in the arrangement of `workspace`.
-    fn mosaic_member(&self, id: u64, workspace: u32) -> bool {
+    /// Whether `id` takes part in the arrangement of `workspace` on the
+    /// output named `primary` (the window lies mostly on it).
+    fn mosaic_member(
+        &self,
+        id: u64,
+        workspace: u32,
+        primary: Option<&str>,
+        outputs: &[(String, Rectangle<i32, Logical>)],
+    ) -> bool {
         let Some(window) = self.windows.get(&id) else {
             return false;
         };
+        let on_primary = primary.is_none()
+            || Self::output_of(window.geometry, outputs)
+                .is_some_and(|(name, _)| Some(name.as_str()) == primary);
         let on_workspace = self
             .model
             .window(id)
             .is_some_and(|entry| entry.workspace == workspace || entry.on_all_workspaces);
         on_workspace
+            && on_primary
             && window.layout == WindowLayout::Floating
             && !window.unplaced
             && !window.minimized
@@ -133,9 +156,28 @@ impl WindowManager {
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
         if !self.mosaic_active() {
             self.mosaic.applied = None;
+            self.mosaic.held = false;
             return;
         }
+        // Never move windows under the user's pointer grab: a resize
+        // re-commits sizes and would re-arrange on every step.
+        if self.grab_active() {
+            self.mosaic.held = true;
+            return;
+        }
+        if std::mem::take(&mut self.mosaic.held) {
+            self.mosaic.applied = None;
+        }
         let workspace = self.model.active_workspace();
+        let outputs = state.output_slices();
+        let primary = state
+            .outputs
+            .iter()
+            .find(|entry| entry.primary)
+            .map(|entry| entry.name.clone());
+        let member = |manager: &Self, id: u64| {
+            manager.mosaic_member(id, workspace, primary.as_deref(), &outputs)
+        };
         let live: Vec<u64> = {
             let mut ids: Vec<u64> = self.windows.keys().copied().collect();
             ids.sort_unstable();
@@ -145,7 +187,7 @@ impl WindowManager {
             .order
             .retain(|id| live.binary_search(id).is_ok());
         for id in &live {
-            if !self.mosaic.order.contains(id) && self.mosaic_member(*id, workspace) {
+            if !self.mosaic.order.contains(id) && member(self, *id) {
                 self.mosaic.order.push(*id);
             }
         }
@@ -153,7 +195,7 @@ impl WindowManager {
             .mosaic
             .order
             .iter()
-            .filter(|id| self.mosaic_member(**id, workspace))
+            .filter(|id| member(self, **id))
             .filter_map(|id| {
                 let size = self.mosaic_size(*id)?;
                 Some(Tile {
@@ -173,23 +215,41 @@ impl WindowManager {
         }
         let arranged = mosaic_layout::layout(inputs.work, &inputs.tiles);
         let work = inputs.work;
-        for (id, rect) in &arranged.placed {
-            if let Some(window) = self.windows.get_mut(id) {
-                window.geometry.loc = (rect.x, rect.y).into();
-            }
-        }
-        // Overflow floats centred over the work area, inside it where it
-        // fits, as the newest window would open in GNOME.
+        let mut targets: Vec<(u64, (i32, i32))> = arranged
+            .placed
+            .iter()
+            .map(|(id, rect)| (*id, (rect.x, rect.y)))
+            .collect();
+        // A window starting to overflow floats centred over the work
+        // area, inside it where it fits, as the newest window would open
+        // in GNOME. One already overflowing stays where it is.
+        let overflowing: &[u64] = self
+            .mosaic
+            .last
+            .as_ref()
+            .map_or(&[], |last| last.overflow.as_slice());
         for id in &arranged.overflow {
+            if overflowing.contains(id) {
+                continue;
+            }
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
-            if let Some(window) = self.windows.get_mut(id) {
-                let x = work.x + (work.w - tile.w).max(0) / 2;
-                let y = work.y + (work.h - tile.h).max(0) / 2;
-                window.geometry.loc = (x, y).into();
+            let x = work.x + (work.w - tile.w).max(0) / 2;
+            let y = work.y + (work.h - tile.h).max(0) / 2;
+            targets.push((*id, (x, y)));
+        }
+        let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();
+        for (id, (x, y)) in targets {
+            if let Some(window) = self.windows.get_mut(&id) {
+                let old = window.geometry.loc;
+                if (old.x, old.y) != (x, y) {
+                    moved.insert(id, (x - old.x, y - old.y));
+                    window.geometry.loc = (x, y).into();
+                }
             }
         }
+        self.mosaic_carry_transients(&moved);
         self.pointer_scene_dirty.set(true);
         eprintln!(
             "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?}",
@@ -204,5 +264,37 @@ impl WindowManager {
             overflow: arranged.overflow,
         });
         self.mosaic.applied = Some(inputs);
+    }
+
+    /// Move every transient window (dialogs) by the delta Mosaic moved
+    /// its nearest moved ancestor, so it stays over its parent.
+    fn mosaic_carry_transients(&mut self, moved: &HashMap<u64, (i32, i32)>) {
+        if moved.is_empty() {
+            return;
+        }
+        let mut shifts = Vec::new();
+        for &child in self.windows.keys() {
+            if moved.contains_key(&child) {
+                continue;
+            }
+            let mut current = child;
+            // Bounded: a parent cycle a client builds cannot spin here.
+            for _ in 0..8 {
+                let Some(parent) = self.transient_parent(current) else {
+                    break;
+                };
+                if let Some(delta) = moved.get(&parent) {
+                    shifts.push((child, *delta));
+                    break;
+                }
+                current = parent;
+            }
+        }
+        for (child, (dx, dy)) in shifts {
+            if let Some(window) = self.windows.get_mut(&child) {
+                let loc = window.geometry.loc;
+                window.geometry.loc = (loc.x + dx, loc.y + dy).into();
+            }
+        }
     }
 }

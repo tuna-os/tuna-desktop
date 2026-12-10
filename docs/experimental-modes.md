@@ -84,10 +84,12 @@ depends on those inputs alone.
    axis measured as a fraction of the work area. This is MosaicWM's
    density score. On a tie, the first candidate found wins: rows come
    before columns, and fewer shelves before more.
-6. **Overflow.** If nothing fits, the last window in the order (the
-   newest) overflows, and the rest are laid out again until they fit.
+6. **Overflow.** Windows join in order, oldest first. A window that does
+   not fit with the windows already in overflows, and the next one is
+   tried. So the newest window overflows first, and one large window never
+   pushes out a newer, smaller one that fits.
    - The windows that stay land exactly where they would be without the
-     overflowing window.
+     overflowing windows.
    - A single window larger than the work area also overflows.
 
 Why this design:
@@ -97,8 +99,8 @@ Why this design:
   differently.
 - **Testability.** The unit tests compare exact rectangles. One test
   checks 400 seeded random inputs against `mosaic_layout::validate`: no
-  overlap, inside the work area, sizes kept, and overflow always the
-  newest windows.
+  overlap, inside the work area, sizes kept. It also checks that no
+  overflowing window fits with the kept windows before it.
 - **Stability without history.** Two things keep windows from jumping
   around. The order is fixed, and an overflowing window never moves the
   others.
@@ -120,8 +122,11 @@ Mosaic arranges the active workspace's windows that are:
 - not transient for a parent.
 
 Maximized, tiled and fullscreen windows are left alone, and so are
-dialogs, which keep floating over their parent. Each window's size is the
-size it last committed. The work area is the primary output's.
+dialogs. A dialog keeps floating over its parent: when Mosaic moves the
+parent, its dialogs move with it. Each window's size is the size it last
+committed. The work area is the primary output's, and only windows lying
+mostly on the primary output take part. Windows on other outputs are left
+where they are.
 
 The layout reruns when any of these changes:
 
@@ -130,7 +135,14 @@ The layout reruns when any of these changes:
 - the active workspace;
 - the work area.
 
-An overflowing window floats centred over the work area. The compositor
+A window floats centred over the work area when it starts to overflow.
+After that it stays where it is, or where the user drags it, until it
+fits again.
+
+While the user moves or resizes a window with the pointer, Mosaic waits.
+When the grab ends it arranges again: a tiled window dragged by hand drops
+back into its place, and a resized one is laid out at its new size. The
+compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
 `enabled`, `active`, `work_area`, `tiled` and `overflow`.
@@ -138,16 +150,18 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 16 tests,
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: 17 tests,
     covering the algorithm, overflow, re-layout and determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
-    overflow window, and does nothing in scroll mode.
+    overflow window, and does nothing in scroll mode. Dialogs move with
+    their parent, and a window on a second output stays there.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth that is
-  too large, then closes two. It records `G-MOSAIC-SETTING`,
-  `G-MOSAIC-ARRANGE`, `G-MOSAIC-OVERFLOW` and `G-MOSAIC-RELAYOUT` in
+  too large. It drags a tiled window and the overflowing one, then closes
+  two. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG` and `G-MOSAIC-RELAYOUT` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
 
@@ -156,12 +170,13 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 - There is no drag to rearrange.
 - The keyboard cannot move windows within the mosaic.
 - Windows snap to their new positions with no animation.
-- A window the user drags by hand stays where it is dropped. It does not
-  snap back until the layout's inputs change.
-- An interactive resize re-lays out on every committed size.
+- A tiled window the user drags by hand drops back into its place.
 - Only the primary output is arranged.
 - No transient stash at the screen edge, and no rule that only one
-  transient window can be in the foreground.
+  transient window can be in the foreground. Several overflowing windows
+  open centred on top of one another.
+- The order is the open order. No other order is tried, so the same
+  windows can tile or overflow depending on which opened first.
 - Windows are never shrunk toward their minimum size to make them fit.
 
 ### Next slices

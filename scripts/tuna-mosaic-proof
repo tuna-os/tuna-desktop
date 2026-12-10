@@ -17,6 +17,9 @@ Gates (assertions.txt):
                      own size, none overlapping, all inside the work area
   G-MOSAIC-OVERFLOW  a fifth window too big to fit floats (overflow) and the
                      four tiled windows do not move
+  G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
+                     its place on release; the overflowing window dragged
+                     aside stays where it is dropped
   G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
                      re-arranges the rest, still valid
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
@@ -160,6 +163,22 @@ def valid_arrangement(data, label):
     return work, tiled
 
 
+def drag(wid, rect, dx, dy):
+    """Drag window `wid` by its header bar, as a user would; its rect
+    just before the button is released."""
+    x, y = rect[0] + rect[2] // 2, rect[1] + 20
+    subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], env=env, check=True)
+    time.sleep(.2)
+    for step in range(1, 11):
+        subprocess.run(["xdotool", "mousemove", str(x + dx * step // 10), str(y + dy * step // 10)],
+                       env=env, check=True)
+        time.sleep(.05)
+    held = wait(lambda d: d["interactive_move_window"] == wid and rects(d)[wid][:2] != rect[:2],
+                f"dragging-{wid}", timeout=5)
+    subprocess.run(["xdotool", "mouseup", "1"], env=env, check=True)
+    return rects(held)[wid]
+
+
 def settled(count):
     """`count` windows mapped and the last layout covers all of them."""
     def check(d):
@@ -230,6 +249,11 @@ try:
     results.append(f"G-MOSAIC-ARRANGE pass 4 windows {got} disjoint inside work area {work}")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
+    # Drag a tiled window away: Mosaic waits out the grab, then puts it back.
+    alpha = next(w["id"] for w in four["windows"] if w["app_id"] == "tuna-test-alpha")
+    drag(alpha, before[alpha], 150, 120)
+    wait(lambda d: d["interactive_move_window"] is None and rects(d)[alpha] == before[alpha],
+         "drag-tiled-back", timeout=10)
     clients["Echo"] = open_window("Echo", (1100, 700), "#c01c28")
     five = wait(lambda d: settled(5)(d) and len(d["mosaic"]["overflow"]) == 1, "five-overflow")
     time.sleep(.5)
@@ -241,6 +265,20 @@ try:
     after = {i: rects(five)[i] for i in five["mosaic"]["tiled"]}
     assert after == before, f"tiled windows moved when one overflowed: {before} -> {after}"
     results.append(f"G-MOSAIC-OVERFLOW pass window {echo} overflows; 4 tiled windows unmoved")
+
+    # Drag the overflowing window aside: it stays where it is dropped.
+    echo_rect = rects(five)[echo]
+    drag(echo, echo_rect, -60, 50)
+    time.sleep(1)
+    moved = wait(lambda d: d["interactive_move_window"] is None and rects(d)[echo][:2] != echo_rect[:2],
+                 "drag-overflow-aside", timeout=10)
+    time.sleep(.5)
+    moved = wait(lambda d: rects(d)[echo] == rects(moved)[echo], "drag-overflow-stays", timeout=5)
+    screenshot("02b-dragged")
+    valid_arrangement(moved, "dragged")
+    assert {i: rects(moved)[i] for i in moved["mosaic"]["tiled"]} == before, "tiled windows moved after drags"
+    results.append(f"G-MOSAIC-DRAG pass tiled window {alpha} dropped back to {before[alpha]}; "
+                   f"overflow window {echo} stays at {rects(moved)[echo][:2]}")
 
     stop(clients.pop("Echo"))
     stop(clients.pop("Bravo"))
