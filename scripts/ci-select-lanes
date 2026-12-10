@@ -257,6 +257,8 @@ OWNED = [
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),
     ("scripts/tuna-window-lifecycle-proof", ["gtk-shell"]),
     ("scripts/tuna-x11-icon-geometry-proof", ["gtk-shell"]),
+    # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
+    ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),

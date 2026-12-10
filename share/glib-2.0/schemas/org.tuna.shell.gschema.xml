@@ -581,4 +581,19 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.magnifier" path="/org/tuna/shell/magnifier/">
+    <key name="scroll-zoom" type="b">
+      <default>false</default>
+      <summary>Zoom the magnifier by scrolling</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!4353, unmerged). When true and the
+        screen magnifier is on, scrolling with Super and Shift held
+        changes the zoom factor around the pointer (x1.125 per wheel
+        detent, x1.025 per touchpad scroll unit, never below 1) and is
+        not passed to the application under the pointer; the new factor
+        is stored in org.gnome.desktop.a11y.magnifier mag-factor. False
+        is GNOME 51: the scroll reaches the application.
+      </description>
+    </key>
+  </schema>
 </schemalist>

@@ -2347,6 +2347,8 @@ fn read_auto_maximize_and_overlay_key(
 fn build(app: &adw::Application) {
     accessibility::start_focus_policy();
     magnifier_sync::start_sync();
+    // Ahead of GNOME (#1727): store the factor scroll zoom asks for.
+    magnifier_sync::start_zoom_requests();
     let provider = gtk::CssProvider::new();
     // Shell CSS starts from the user's interface font, as St's theme
     // context does, and sizes text in GNOME 51's em of it (fonts.rs).

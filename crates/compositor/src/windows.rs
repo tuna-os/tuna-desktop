@@ -9039,6 +9039,11 @@ impl WindowManager {
 
     /// Keep physical modifier holds current even when a lock, blanking shield
     /// or recovery overlay consumes the event. This never delivers client input.
+    /// The modifiers held now, as `MOD_*` bits.
+    pub fn modifier_bits(&self) -> u32 {
+        self.held_mods()
+    }
+
     pub fn note_modifiers(&mut self, input: &ManagerInput) {
         if let ManagerInput::Key {
             keycode, pressed, ..
