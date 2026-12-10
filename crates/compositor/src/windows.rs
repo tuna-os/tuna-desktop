@@ -607,6 +607,11 @@ pub struct WindowManager {
     accel_fired: Vec<(u32, u32, u32)>,
     /// Input is going to the session-lock surface.
     lock_input_active: bool,
+    /// The session is locked: from `engage_lock` (or the first
+    /// [`Self::hold_lock_focus`]) until [`Self::unlock_input`]. While set,
+    /// focus changes update the model only; the seat stays with the lock
+    /// and `unlock_input` applies the model focus.
+    session_locked: bool,
     /// Physical holds quarantined at unlock, until their genuine keyup.
     unlock_quarantined: HashSet<Keycode>,
     /// Unlock found no popup grab to return the keyboard to: the next
@@ -965,6 +970,7 @@ impl WindowManager {
             accel_released: Vec::new(),
             accel_fired: Vec::new(),
             lock_input_active: false,
+            session_locked: false,
             unlock_quarantined: HashSet::new(),
             unlock_pointer_refocus: false,
             lock_swipe: false,
@@ -3695,10 +3701,16 @@ impl WindowManager {
                 self.deactivate(old);
             }
         }
+        // The lock owns the seat: keep the choice in the model and let
+        // `unlock_input` hand the keyboard over.
+        let locked = self.session_locked;
         if let Some(id) = id {
             self.configure(id, true);
             self.activated = Some(id);
-            if let (Some(keyboard), Some(window)) = (self.keyboard.clone(), self.windows.get(&id)) {
+            if let (Some(keyboard), Some(window)) = (
+                self.keyboard.clone().filter(|_| !locked),
+                self.windows.get(&id),
+            ) {
                 // Unassociated X11 windows contribute no surface yet;
                 // the model focus stands and the seat follows on
                 // association via the reconcile re-sync.
@@ -3709,8 +3721,11 @@ impl WindowManager {
                 self.focus_awaits_surface = focus.is_none().then_some(id);
                 keyboard.set_focus(state, focus, serial);
             }
-        } else if let Some(keyboard) = self.keyboard.clone() {
+        } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !locked) {
             keyboard.set_focus(state, None, serial);
+        }
+        if locked {
+            return;
         }
         self.sync_x11_input_focus(id);
         // Clipboard offers follow keyboard focus, with or without a
@@ -6065,6 +6080,12 @@ impl WindowManager {
         pointer.frame(state);
     }
 
+    /// Mark the session locked as the lock engages, before the first
+    /// [`Self::hold_lock_focus`] of the tick.
+    pub fn set_session_locked(&mut self) {
+        self.session_locked = true;
+    }
+
     /// While locked, keyboard focus is the lock surface, or nobody when
     /// none is up (ext-session-lock-v1: nothing behind the lock has
     /// focus). Applications get wl_keyboard.leave as the session locks,
@@ -6076,6 +6097,7 @@ impl WindowManager {
         state: &mut State,
         surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) {
+        self.session_locked = true;
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
                 keyboard.set_focus(state, surface.cloned(), SERIAL_COUNTER.next_serial());
@@ -6123,6 +6145,7 @@ impl WindowManager {
     /// topmost popup); otherwise the owner a popup grab hands back to
     /// (the parked overview, an Exclusive layer, the focused window).
     pub fn unlock_input(&mut self, state: &mut State) {
+        self.session_locked = false;
         if let Some(keyboard) = &self.keyboard {
             self.unlock_quarantined.extend(keyboard.pressed_keys());
             keyboard.clear_forwarded_pressed_keys();
