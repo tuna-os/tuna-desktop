@@ -645,7 +645,7 @@ Our greeter (#1164) must render all four, from SSSD as well as from our
 broker (#1751). Its implementation follows gnome-shell's
 `authServicesSSSDSwitchable.js`, but it has not been tested against real
 SSSD output; that test is part of the FreeIPA and AD test plan in
-tuna-os/tuna-auth (`docs/test-plan-sssd.md`, tuna-os/tuna-auth#2).
+tuna-os/tuna-auth (tuna-os/tuna-auth#2).
 
 ## Summary table
 
