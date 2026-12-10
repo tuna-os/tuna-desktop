@@ -45,10 +45,17 @@ env:
 jobs:
   select-lanes:
     timeout-minutes: 10
-    # Seconds of Python and git, but every other job waits on it: on the
-    # self-hosted pool it sat queued 35 min on average (26-27 Nov 2026), so
-    # it always runs on a GitHub-hosted runner (docs/ci-runners.md).
-    runs-on: ubuntu-24.04
+    # Runner routing lives in one place: this anchor (&runner-24) and
+    # &runner-26 on the 26.04 lanes. Every job that can run on the karnataka
+    # scale sets uses one of them, so CI_RUNNERS (repository variable) moves
+    # them together; merge groups stay hosted. Only jobs that need something
+    # the runner pods lack stay pinned to a hosted label: /dev/kvm or
+    # /dev/dri (drm-smoke, hotplug, colour-native, gdm51-native-package,
+    # marlin-vm), a job container (arch-package) or a large image build
+    # (marlin-image). See check's comment below for the routing rules.
+    # select-lanes is seconds of Python and git, but every job waits on it:
+    # pinned to hosted it sat behind org-wide hosted queues for hours (Dec 2026).
+    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
       vm_matrix: ${{ steps.lanes.outputs.vm_matrix }}
@@ -135,7 +142,7 @@ jobs:
     # (check, gtk-shell-smoke) always run hosted so the queue never waits
     # for a self-hosted slot. The draft flag and labels are the event's: a
     # label takes effect from the next push.
-    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    runs-on: *runner-24
     permissions:
       contents: read
       actions: read
@@ -2863,8 +2870,8 @@ jobs:
   native-reference-context:
     # Artifact-only consumer of the two DEV members, not another VM producer.
     timeout-minutes: 10
-    # Artifact-only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact-only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
     # (select-lanes' vm_matrix).
@@ -2902,8 +2909,8 @@ jobs:
     # passed in this run. `needs: marlin-vm` waits for every leg of its
     # matrix, including the primary lifecycle leg whose assertions carry the
     # V-ORCA-* gates the ledger cites.
-    # Artifact and Python only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact and Python only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
     steps:
@@ -3012,8 +3019,8 @@ jobs:
 
   docs-shots:
     timeout-minutes: 20
-    # Artifact and shellcheck only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact and shellcheck only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, journey, desktop-proofs]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'docs-shots')
     steps:
@@ -3050,12 +3057,12 @@ jobs:
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. A superseded run
-    # (cancel-in-progress) needs no gate. It runs on a GitHub-hosted runner:
-    # on the self-hosted pool this seconds-long job waited 80 min on average
-    # for a slot, which held the required check (and the merge queue) open.
+    # (cancel-in-progress) needs no gate. Routed with &runner-24 (see
+    # select-lanes): in a merge group it stays hosted; pinned to hosted on
+    # pull requests it waited hours behind org-wide hosted queues (Dec 2026).
     if: ${{ !cancelled() }}
     needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
-    runs-on: ubuntu-24.04
+    runs-on: *runner-24
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
