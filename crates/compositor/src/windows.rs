@@ -12056,8 +12056,6 @@ pub(crate) fn buffer_size(surface: &WlSurface) -> Option<Size<i32, Logical>> {
         .flatten()
 }
 
-/// The size a client committed for its window: its xdg window geometry,
-/// else its buffer's size. `None` before the first buffer.
 /// Whether a window's client has acknowledged and committed a configure
 /// with no size, so its buffer is now the size it picked itself.
 fn answered_own_size(window: &ManagedWindow) -> bool {
@@ -12068,6 +12066,8 @@ fn answered_own_size(window: &ManagedWindow) -> bool {
     }
 }
 
+/// The size a client committed for its window: its xdg window geometry,
+/// else its buffer's size. `None` before the first buffer.
 pub(crate) fn committed_size(
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
 ) -> Option<Size<i32, Logical>> {
