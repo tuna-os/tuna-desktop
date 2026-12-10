@@ -340,6 +340,9 @@ pub struct Widgets {
     pub panel_power_profile: gtk::Image,
     pub panel_battery: gtk::Box,
     pub battery_icon: gtk::Image,
+    /// The battery gauges (ahead of GNOME, #1724): the panel's and the pill's.
+    pub battery_gauge: Rc<crate::battery_gauge::Gauge>,
+    pub power_item_gauge: Rc<crate::battery_gauge::Gauge>,
     pub battery_percentage: gtk::Label,
     /// The panel's power icon, shown only without a battery.
     pub panel_shutdown: gtk::Image,
@@ -1703,10 +1706,15 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             .settings_schema()
             .is_some_and(|schema| schema.has_key("show-battery-percentage"))
     });
+    let gauge_settings = crate::settings(crate::battery_gauge::SCHEMA);
     let refresh: Rc<dyn Fn()> = {
         let (remote, w, settings) = (remote.clone(), w.clone(), settings.clone());
+        let gauge_settings = gauge_settings.clone();
         Rc::new(move || {
             let (w, settings) = (w.clone(), settings.clone());
+            let gauge = gauge_settings
+                .as_ref()
+                .is_some_and(|s| s.boolean(crate::battery_gauge::KEY));
             remote.get_all(move |props| {
                 // A battery or a UPS (`Type` 2 or 3), as GNOME's "Do we
                 // have batteries or a UPS?".
@@ -1766,6 +1774,8 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 w.power_item_label.set_text(&title);
                 w.power_item
                     .update_property(&[gtk::accessible::Property::Label(&title)]);
+                w.battery_gauge.show(&battery, gauge, &summary);
+                w.power_item_gauge.show(&battery, gauge, &title);
             });
         })
     };
@@ -1776,6 +1786,11 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     if let Some(settings) = settings {
         let refresh = refresh.clone();
         settings.connect_changed(Some("show-battery-percentage"), move |_, _| refresh());
+    }
+    if let Some(gauge_settings) = gauge_settings {
+        let refresh = refresh.clone();
+        gauge_settings.connect_changed(Some(crate::battery_gauge::KEY), move |_, _| refresh());
+        std::mem::forget(gauge_settings);
     }
     // UPower gone answers no properties: no battery, the power icon.
     watch_name(conn, NAME, move |_| refresh());
