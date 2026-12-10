@@ -303,6 +303,26 @@ class Tray(unittest.TestCase):
         self.assertEqual(gates.tray_point({"nodes": [outer, inner]}, scene()), (1148, 16))
 
 
+class A11yClient(unittest.TestCase):
+    def flips(self, false_client=False, true_client=True, compositor=(False, True)):
+        return {"steps": [{"set": "false", "client": false_client, "compositor": compositor[0]},
+                          {"set": "true", "client": true_client, "compositor": compositor[1]}]}
+
+    def test_both_flips_reaching_client_and_compositor_pass(self):
+        self.assertEqual(gates.a11y_client_problems(self.flips()), [])
+
+    def test_a_client_or_compositor_that_ignores_a_flip_fails(self):
+        self.assertTrue(gates.a11y_client_problems(self.flips(false_client=True)))
+        self.assertTrue(gates.a11y_client_problems(self.flips(compositor=(True, True))))
+        self.assertTrue(gates.a11y_client_problems({"steps": []}))
+        self.assertTrue(gates.a11y_client_problems({}))
+
+    def test_the_gate_is_run_and_the_guest_probe_serves_it(self):
+        self.assertIn("V-A11Y-CLIENT", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-a11y-client"', source)
+
+
 class MultiOutput(unittest.TestCase):
     def test_gnome_keeps_one_top_bar_on_the_primary_output(self):
         plugged = scene(outputs=[PRIMARY, SECOND])
