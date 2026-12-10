@@ -122,6 +122,16 @@ struct ManagedWindow {
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
     unplaced: bool,
+    /// The floating rectangle stashed in `restore` was never placed at a
+    /// size of the client's own: the window became a scroll-mode column
+    /// before its first commit. Back in floating it picks its own size
+    /// and is placed then (#1676). Other early layouts (a window born
+    /// maximized) keep the stashed rectangle as before.
+    restore_unplaced: bool,
+    /// Placement waits for the client to answer the size-less configure
+    /// sent when the window left a managed layout unplaced: until then
+    /// its buffer still has the managed layout's size.
+    awaits_own_size: bool,
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
@@ -704,6 +714,10 @@ pub struct WindowManager {
     /// Client size limits the strip was last laid out with: a client
     /// changing them re-sizes its column (niri `update_window`).
     strip_hints: HashMap<u64, SizeHints>,
+    /// The strip's column order (stacking order) when scroll mode was
+    /// last left, put back when it returns: leaving raises the focused
+    /// window, and a round trip must not reorder the columns (#1675).
+    strip_stacking: Vec<u64>,
     /// GNOME's workspace switch motion, stepped by the runtime once a
     /// frame. Only render positions use it.
     workspace_slide: crate::workspace_slide::WorkspaceSlide,
@@ -1009,6 +1023,7 @@ impl WindowManager {
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
+            strip_stacking: Vec::new(),
             workspace_slide: Default::default(),
             super_held: false,
             // add_keyboard below: 200 ms delay, 200 keys/s.
@@ -2298,6 +2313,8 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced,
+                restore_unplaced: false,
+                awaits_own_size: false,
                 minimized: false,
                 above: false,
                 sticky: false,
@@ -2447,6 +2464,7 @@ impl WindowManager {
     fn settle(&mut self, id: u64) {
         if let Some(window) = self.windows.get_mut(&id) {
             window.unplaced = false;
+            window.awaits_own_size = false;
         }
     }
 
@@ -2459,6 +2477,10 @@ impl WindowManager {
             .windows
             .iter()
             .filter(|(_, w)| w.unplaced)
+            // Back from a managed layout, the buffer keeps that layout's
+            // size until the client commits an answer to the empty
+            // configure.
+            .filter(|(_, w)| !w.awaits_own_size || answered_own_size(w))
             .filter_map(|(id, w)| {
                 let size = committed_size(w.surface.wl_surface()?.as_ref())?;
                 (size.w > 0 && size.h > 0).then_some((*id, size))
@@ -2494,6 +2516,7 @@ impl WindowManager {
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.geometry = geometry;
                     window.unplaced = false;
+                    window.awaits_own_size = false;
                 }
                 self.note_preferred_output(state, id);
                 let parent = self.transient_parent(id);
@@ -2508,6 +2531,7 @@ impl WindowManager {
                 self.start_placed_toplevel_drag(state, id);
             } else if let Some(window) = self.windows.get_mut(&id) {
                 window.unplaced = false;
+                window.awaits_own_size = false;
             }
         }
     }
@@ -2759,6 +2783,8 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced: false,
+                restore_unplaced: false,
+                awaits_own_size: false,
                 minimized: false,
                 above: false,
                 sticky: false,
@@ -7244,6 +7270,20 @@ impl WindowManager {
             }
             window.layout = WindowLayout::Floating;
             window.restore = None;
+            // Never placed floating (opened in scroll mode before its
+            // first commit): a Wayland client picks its own
+            // size from an empty configure and is placed at it, instead
+            // of every such window taking the same default rectangle
+            // (#1676). X11 clients keep the stashed rectangle.
+            if std::mem::take(&mut window.restore_unplaced)
+                && matches!(
+                    window.surface.underlying_surface(),
+                    WindowSurface::Wayland(_)
+                )
+            {
+                window.unplaced = true;
+                window.awaits_own_size = true;
+            }
         }
         true
     }
@@ -8473,6 +8513,10 @@ impl WindowManager {
             SessionMode::Gnome
         };
         if scroll {
+            // The columns come back in the order they had when the strip
+            // was left; windows opened since keep their stacking order
+            // after them.
+            self.restore_strip_stacking();
             self.strip_offset = 0.0;
             self.follow_focus(state);
             // Entering the strip lays it out in place: nothing to
@@ -8490,6 +8534,13 @@ impl WindowManager {
                     self.restore_window(id);
                 }
             }
+            // The strip's order is its stacking order and focus never
+            // reorders it; back in floating, the focused window goes on
+            // top as any GNOME activation raises it (#1675).
+            self.strip_stacking = self.stacking.clone();
+            if let Some(focused) = self.model.focused() {
+                self.raise_family(focused);
+            }
         }
         // Greppable end-to-end signal for the CI proof: the mode
         // flipped (strip and floating can look alike with one narrow
@@ -8499,6 +8550,26 @@ impl WindowManager {
             if scroll { "scroll" } else { "gnome" }
         );
         true
+    }
+
+    /// Put the stacking order saved when scroll mode was left back, so
+    /// the strip's columns return in their order. Windows it does not
+    /// list (opened since) follow, in their own stacking order; Always
+    /// on Top windows stay above.
+    fn restore_strip_stacking(&mut self) {
+        let saved = std::mem::take(&mut self.strip_stacking);
+        if saved.is_empty() {
+            return;
+        }
+        let rank: HashMap<u64, usize> = saved
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index))
+            .collect();
+        // A stable sort: unknown windows share the last rank.
+        self.stacking
+            .sort_by_key(|id| rank.get(id).copied().unwrap_or(usize::MAX));
+        self.keep_above_on_top();
     }
 
     /// Maximize a window into the work area, stashing its floating
@@ -8638,6 +8709,16 @@ impl WindowManager {
         layout: WindowLayout,
         only_changes: bool,
     ) -> bool {
+        // A floating window still waiting on its first commit has no
+        // rectangle of its own yet: remember that with the stash when it
+        // becomes a strip column. Only scroll mode: a window born
+        // maximized and unmaximized keeps the stashed rectangle (the
+        // blur proof's maximized stripes window relies on it).
+        let unplaced_floating = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
+            && layout == WindowLayout::Strip;
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
@@ -8671,6 +8752,7 @@ impl WindowManager {
         };
         if window.layout == WindowLayout::Floating {
             window.restore = Some(window.geometry);
+            window.restore_unplaced = unplaced_floating;
         }
         let old = window.geometry;
         let only_changes = only_changes && window.layout == layout;
@@ -12021,6 +12103,16 @@ mod resize_tests {
 pub(crate) fn buffer_size(surface: &WlSurface) -> Option<Size<i32, Logical>> {
     smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.surface_size())
         .flatten()
+}
+
+/// Whether a window's client has acknowledged and committed a configure
+/// with no size, so its buffer is now the size it picked itself.
+fn answered_own_size(window: &ManagedWindow) -> bool {
+    match window.surface.underlying_surface() {
+        WindowSurface::Wayland(toplevel) => toplevel.current_state().size.is_none(),
+        #[cfg(feature = "xwayland")]
+        WindowSurface::X11(_) => true,
+    }
 }
 
 /// The size a client committed for its window: its xdg window geometry,
