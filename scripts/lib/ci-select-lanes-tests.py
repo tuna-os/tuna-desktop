@@ -176,6 +176,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["session-restore-gtk", "arch-package"], path)
         self.assertIn("session-restore-gtk", pr("crates/compositor/src/xdg_session.rs"))
         self.assertIn("gtk-shell", pr("crates/compositor/src/xdg_session.rs"))
+        for path in ("crates/compositor/src/app_restore.rs", "crates/compositor/src/session_manager.rs",
+                     "share/glib-2.0/schemas/org.tuna.shell.gschema.xml"):
+            self.assertIn("session-restore-gtk", pr(path), path)
         self.assertNotIn("session-restore-gtk", pr("crates/compositor/src/occlusion.rs", run=0))
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
