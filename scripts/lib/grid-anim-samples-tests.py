@@ -18,7 +18,17 @@ spec.loader.exec_module(samples)
 
 PREFIX = 'tuna-shell-gtk: grid-anim '
 ROOT = Path(__file__).resolve().parents[2]
-PROOF = (ROOT / 'scripts/tuna-gtk-shell-proof').read_text()
+def proof_text():
+    # tuna-gtk-shell-proof is split into parts it sources in place; read
+    # the whole logical script.
+    return ''.join((ROOT / p).read_text() for p in (
+        'scripts/tuna-gtk-shell-proof',
+        'scripts/lib/tuna-gtk-shell-proof-part-1.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-2.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-3.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-4.sh'))
+
+PROOF = proof_text()
 GRID_SAMPLES = 'grid_samples() {' + PROOF.split('grid_samples() {', 1)[1].split('\n}', 1)[0] + '\n}'
 
 
