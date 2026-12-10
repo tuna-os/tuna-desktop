@@ -28,10 +28,12 @@
 //!   distance between two window centres, each axis measured in work-area
 //!   fractions (MosaicWM's density score). Ties keep the first found:
 //!   rows before columns, fewer shelves first.
-//! - Nothing fits: the last window in the order (the newest) overflows
-//!   and the rest are laid out again, until what remains fits. A single
-//!   window larger than the work area overflows too. The others therefore
-//!   land exactly where they would without the overflowing windows.
+//! - Windows join in order, oldest first. A window that does not fit
+//!   with the ones already in overflows, and the next window is tried:
+//!   one window that does not fit never pushes out a newer, smaller one.
+//!   So the newest window overflows first, and a single window larger
+//!   than the work area overflows too. The others land exactly where
+//!   they would without the overflowing windows.
 
 /// Scores closer than this are a tie.
 const SCORE_EPSILON: f64 = 1e-9;
@@ -102,7 +104,7 @@ pub struct Layout {
     /// Where each tiled window goes, in the input order. Every rectangle
     /// has the window's own size.
     pub placed: Vec<(u64, Rect)>,
-    /// Windows that did not fit, in the input order: a suffix of it.
+    /// Windows that did not fit, in the input order.
     pub overflow: Vec<u64>,
     /// How the shelves run, when anything was placed.
     pub orientation: Option<Orientation>,
@@ -118,21 +120,31 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
         work.w - 2 * GAP,
         work.h - 2 * GAP,
     );
-    let mut count = tiles.len();
-    while count > 0 {
-        if let Some(found) = best(inner, &tiles[..count]) {
-            return Layout {
-                placed: found.placed,
-                overflow: tiles[count..].iter().map(|t| t.id).collect(),
-                orientation: Some(found.orientation),
-                shelves: found.shelves,
-            };
+    // The windows in so far, and the best arrangement of exactly them.
+    let mut kept: Vec<Tile> = Vec::with_capacity(tiles.len());
+    let mut found: Option<Candidate> = None;
+    let mut overflow = Vec::new();
+    for tile in tiles {
+        kept.push(*tile);
+        match best(inner, &kept) {
+            Some(candidate) => found = Some(candidate),
+            None => {
+                kept.pop();
+                overflow.push(tile.id);
+            }
         }
-        count -= 1;
     }
-    Layout {
-        overflow: tiles.iter().map(|t| t.id).collect(),
-        ..Layout::default()
+    match found {
+        Some(found) => Layout {
+            placed: found.placed,
+            overflow,
+            orientation: Some(found.orientation),
+            shelves: found.shelves,
+        },
+        None => Layout {
+            overflow,
+            ..Layout::default()
+        },
     }
 }
 
@@ -395,6 +407,24 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_does_not_fit_leaves_room_for_later_ones() {
+        // C fits with neither A nor B in any cut; D, newer and smaller,
+        // still tiles below them instead of overflowing behind C.
+        let tiles = [
+            tile(1, 640, 420),
+            tile(2, 480, 360),
+            tile(3, 360, 480),
+            tile(4, 300, 240),
+        ];
+        let out = checked(WORK, &tiles);
+        assert_eq!(out.overflow, vec![3]);
+        let tiled: Vec<u64> = out.placed.iter().map(|(id, _)| *id).collect();
+        assert_eq!(tiled, vec![1, 2, 4]);
+        let without = checked(WORK, &[tiles[0], tiles[1], tiles[3]]);
+        assert_eq!(out.placed, without.placed);
+    }
+
+    #[test]
     fn an_oversized_window_overflows_alone() {
         let out = checked(WORK, &[tile(1, 400, 300), tile(2, 2000, 300)]);
         assert_eq!(out.overflow, vec![2]);
@@ -481,13 +511,34 @@ mod tests {
                 .map(|i| tile(i as u64 + 1, rng.next(120, 1100), rng.next(90, 720)))
                 .collect();
             let out = checked(WORK, &tiles);
-            // Overflow is always a suffix of the order.
-            let tail: Vec<u64> = tiles[n - out.overflow.len()..]
+            assert_eq!(layout(WORK, &tiles), out, "round {round}");
+            // Overflow keeps the input order, and the tiled windows sit
+            // exactly where they would without the overflowing ones.
+            let order: Vec<u64> = tiles
                 .iter()
                 .map(|t| t.id)
+                .filter(|id| out.overflow.contains(id))
                 .collect();
-            assert_eq!(out.overflow, tail, "round {round}");
-            assert_eq!(layout(WORK, &tiles), out, "round {round}");
+            assert_eq!(out.overflow, order, "round {round}");
+            let kept: Vec<Tile> = tiles
+                .iter()
+                .copied()
+                .filter(|t| !out.overflow.contains(&t.id))
+                .collect();
+            assert_eq!(layout(WORK, &kept).placed, out.placed, "round {round}");
+            // Each overflowing window fits with none of the windows
+            // before it that were kept.
+            let inner = Rect::new(GAP, 32 + GAP, 1280 - 2 * GAP, 768 - 2 * GAP);
+            for id in &out.overflow {
+                let at = tiles.iter().position(|t| t.id == *id).unwrap();
+                let mut with: Vec<Tile> = tiles[..at]
+                    .iter()
+                    .copied()
+                    .filter(|t| !out.overflow.contains(&t.id))
+                    .collect();
+                with.push(tiles[at]);
+                assert!(best(inner, &with).is_none(), "round {round}: {id} fits");
+            }
         }
     }
 
