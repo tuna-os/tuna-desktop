@@ -131,6 +131,66 @@ Mockups are in os-mockups, under `mosaic/`, `system-status/quick-settings/`,
 | Mobile and adaptive shell | mockups; mobile MRs closed 2026-07-06 | XL | not now |
 | Newton accessibility stack | STF prototype; no public update since 2024 | — | watch |
 
+## Second batch (2026-12-10)
+
+These come from GNOME's open merge requests and design mockups as of
+2026-12-10. Nothing here has merged for GNOME 52. Each feature is
+user-visible, fits Tuna's compositor and GTK shell, and needs no
+unmerged GTK. All ship off.
+
+| # | Candidate | GNOME status | Tuna today | Effort | Key (Tuna, default false) |
+|---|---|---|---|---|---|
+| 11 | Automatic Screen Brightness switch in Quick Settings (#1723, PR #1729) | **MR**: [shell!4461](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4461), "Needs Design", 2026-11-23 | slider only; gsd-power already has `ambient-enabled` | S | `org.tuna.shell.quick-settings auto-brightness` |
+| 12 | Battery gauge indicator (#1724) | **mockup**: os-mockups `battery-status/`, restyled 2026-07-29 | Adwaita battery icons (`services.rs` `battery_icon`) | S | `org.tuna.shell.panel battery-gauge` |
+| 13 | Hide a window from screen sharing (#1725) | **MR**: [mutter!5466](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/5466), 2026-12-06; [shell!4543](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4543), 2026-11-18 | compositor draws every capture | M | `org.tuna.shell.privacy capture-exclusion` |
+| 14 | Bump at the first and last workspace (#1726) | **MR, stalled**: [shell!2537](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/2537), [shell!2539](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/2539), open since 2022 | compositor workspace slide and springs | S–M | `org.tuna.shell.workspaces edge-feedback` |
+| 15 | Zoom the magnifier by scrolling (#1727) | **MR**: [shell!4353](https://gitlab.gnome.org/GNOME/gnome-shell/-/merge_requests/4353), 2026-11-23 | magnifier (`crates/magnifier`) | S–M | `org.tuna.shell.magnifier scroll-zoom` |
+
+Notes:
+
+- **11** is the smallest, so it was built first (#1729).
+  - The switch writes gsd-power's own key, and the menu shows only with
+    a light sensor.
+  - A nested proof drives it against the mock iio-sensor-proxy.
+- **13** needs a shell-control protocol bump, because it adds a
+  window-menu action. Several PRs are renumbering around 0.74/0.75, so
+  coordinate when it lands.
+  - Upstream has no app-facing protocol yet, so Tuna offers it as a
+    user choice in the window menu.
+- **12**: the mockup's low-battery pop-ups stay with gsd-power. Only the
+  indicator is in scope.
+
+Considered and left out:
+
+| Candidate | Why |
+|---|---|
+| Click lock (mutter!5424, draft) | needs libinput!1540, not yet released |
+| Adaptive app grid for small screens (shell!4495) | a layout tune, not a feature to be first with |
+| Double-click Activities for the app grid (shell!4399) | very small and not clearly wanted; revisit if it merges |
+| Bedtime limits (shell!4140) | needs settings still in review (gsettings-desktop-schemas!123) |
+| Vertical halves on portrait monitors (mutter!5123) | close to quarter tiling (#1644) |
+| Preferred window widths (mutter!5520) | part of Mosaic (#1720) |
+
+Not checked: GUADEC 2026 talks and the GNOME 52 discourse planning
+threads.
+
+### Mosaic (item 9) after the first evaluation
+
+The nested evaluation of 2026-12-10 is in a #1685 comment. The
+recommendation is to **keep Mosaic as an experiment and grow it**, and
+not to offer it in Ohio yet.
+
+- The layout is valid in every case tried.
+- Fixes landed on #1689:
+  - a large window no longer pushes newer ones into overflow;
+  - dialogs move with their parent;
+  - drags and resizes are waited out;
+  - windows on other outputs are left alone.
+- The gaps are filed, in priority order:
+  1. shrink toward the minimum before overflowing (#1720);
+  2. stash overflowing windows, and no churn on maximize (#1722);
+  3. try other window orders (#1721).
+
 ## Policy notes
 
 - **AI.** GNOME has no project-wide policy.
@@ -163,3 +223,11 @@ Mockups are in os-mockups, under `mosaic/`, `system-status/quick-settings/`,
    split (#649)?
 - **5. Local AI search.** Is it acceptable at all, even as an opt-in Tuna
    extension?
+- **6. Second batch defaults.** Should Ohio turn on items 11 to 15?
+   - Recommended:
+     - yes to 11 (automatic brightness), 14 (workspace bump) and 15
+       (magnifier scroll zoom);
+     - 12 (battery gauge) once the drawn gauge has been reviewed
+       against the mockup;
+     - 13 (capture exclusion) off, because it only affects windows a
+       user marks.
