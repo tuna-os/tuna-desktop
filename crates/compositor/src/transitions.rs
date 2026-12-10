@@ -328,6 +328,18 @@ impl ManualFade {
         }
     }
 
+    /// The idle shield went black over the locked session
+    /// (`_onStatusChanged(IDLE)` → `_onLongLightbox`): the shield is
+    /// active from now on, even if input stopped this lock's short
+    /// lightbox. Without it an interrupted manual lock stayed inactive
+    /// until unlock, so nothing listening for `ActiveChanged(true)`
+    /// (gnome-settings-daemon's blank, password managers) ever heard it.
+    pub fn idle_shield_lit(&mut self) {
+        if self.armed {
+            self.active = true;
+        }
+    }
+
     /// `_wakeUpScreen` (resume, a lock-screen notification): only an
     /// active shield wakes.
     pub fn wake_up_screen(&mut self) {
@@ -623,6 +635,12 @@ impl Transitions {
     /// `_wakeUpScreen`: lights an active manual lock's lightbox off.
     pub fn wake_up_screen(&mut self) {
         self.manual_fade.wake_up_screen();
+    }
+
+    /// The idle shield is fully black over the locked session: the
+    /// screen saver is active even after an interrupted manual fade.
+    pub fn idle_shield_lit(&mut self) {
+        self.manual_fade.idle_shield_lit();
     }
 
     /// Whether an effect still needs frames (as of the last
@@ -1013,6 +1031,33 @@ mod tests {
         fade.advance(true, true, at(t, 600), full);
         fade.wake_up_screen();
         assert_eq!(fade.phase(), "off");
+    }
+
+    /// GNOME's `_onStatusChanged(IDLE)` activates a lock whose short
+    /// lightbox was lit off: an interrupted manual fade must not leave the
+    /// screen saver inactive for the rest of the lock.
+    #[test]
+    fn an_interrupted_manual_fade_goes_active_once_the_idle_shield_is_black() {
+        let t = Duration::ZERO;
+        let mut fx = Transitions::new(t);
+        fx.set_policy(policy(MotionLevel::Full));
+        fx.lock_manually();
+        fx.advance(t, true, true, true);
+        fx.advance(at(t, 250), true, true, true);
+        fx.advance(at(t, 700), true, true, true);
+        fx.user_active();
+        fx.advance(at(t, 701), true, true, true);
+        fx.advance(at(t, 60_000), true, true, true);
+        assert!(!fx.lock_shown(), "interrupted: not active yet");
+        fx.idle_shield_lit();
+        fx.advance(at(t, 60_001), true, true, true);
+        assert!(fx.lock_shown(), "the idle shield activates it");
+        // Unlocking still clears it for the next lock.
+        fx.advance(at(t, 61_000), false, true, true);
+        fx.lock_manually();
+        fx.advance(at(t, 62_000), true, true, true);
+        fx.advance(at(t, 62_250), true, true, true);
+        assert!(!fx.lock_shown(), "the next manual lock beats again");
     }
 
     #[test]

@@ -7854,6 +7854,11 @@ impl Runtime {
         self.wallpaper.set_time(now);
         self.transitions
             .advance(now, locked, lock_ready, shell_ready);
+        // An idle shield gone black over the lock activates the screen
+        // saver, even after input stopped a manual lock's fade.
+        if locked && self.blank_alpha() >= 1.0 {
+            self.transitions.idle_shield_lit();
+        }
         // The shell reports the screen saver active only once the
         // curtain has landed: gnome-settings-daemon blanks on it.
         self.control
