@@ -1,10 +1,45 @@
 # Auth primitives: what a Tuna-owned authentication stack would be made of
 
-Status: **research and design**, 2026-12-09. Nothing here is decided or
-built. The owner has not chosen between authd, SSSD and a Tuna-built stack
-([accounts-cloud-login.md](accounts-cloud-login.md#login-mechanism-authd-vs-sssd-vs-our-own)).
-This document designs the third option properly, so that the choice can be
-made on evidence.
+Status: **decided, 2026-12-10: Tuna builds its own login and authentication
+stack** (not authd, not SSSD). The owner's words: "Make the SSO thing the
+roll your own one". The code lives in
+[tuna-os/tuna-auth](https://github.com/tuna-os/tuna-auth). Nothing is
+enabled in Ohio or any image until the outside security review in
+[Risks](#risks), item 1.
+
+On 2026-12-10 the owner also widened the scope: "Tuna-desktop should
+support open standards and protocols for SSO and ideally freeipa and sssd
+(AD) too along with MDM future". Our stack is the consumer and self-hosted
+path; enterprise directories (FreeIPA, Active Directory) work through SSSD,
+side by side with it ([Coexistence with SSSD](#coexistence-with-sssd-freeipa-and-active-directory)).
+MDM is a future design: [mdm.md](mdm.md).
+
+### Why our own
+
+The comparison that led here is kept as background in
+[accounts-cloud-login.md](accounts-cloud-login.md#login-mechanism-authd-vs-sssd-vs-our-own).
+In short:
+
+- **It is the only option that does both of the owner's cases.** Google
+  login and login with our own server. SSSD's `idp` provider does Entra ID
+  and Keycloak only. authd cannot use Spindle, and it needs a downstream
+  adapter for its own `com.ubuntu.authd.gdm` protocol that stock GNOME
+  does not speak.
+- **No new greeter protocol.** The PAM module speaks SSSD's
+  `authSelection` JSON on `gdm-switchable-auth`, which gnome-shell 51 and
+  our greeter (#1164) already draw. So it also works under stock GNOME.
+- **No NSS module.** Users come through systemd's userdb varlink API.
+- **It leaves room for homed users**, which neither alternative does.
+- **The cost is accepted:** about two months of work, and a root
+  authentication path we own. The design narrows that path to a relay of
+  a few hundred lines, and nothing ships before an outside review.
+
+**The Kanidm-resolver variant is not taken.** Kanidm's AI/LLM policy
+forbids LLM-written contributions, so a provider written by our agents
+could only be a fork we could never upstream. We build the greenfield
+variant, contribute nothing to Kanidm, and copy none of its code. Depending
+on its published crates under their licence (for example
+`kanidm-hsm-crypto`, MPL-2.0, GPL-compatible) stays allowed.
 
 The owner asked:
 
@@ -87,7 +122,8 @@ Labels: **merged** (released), **proposed** (open PR, issue or draft),
 The working names avoid "tuna-authd", which would be confused with
 Canonical's authd.
 
-**The main alternative for the broker** is a downstream `IdProvider` for
+**The main alternative for the broker** (not taken on 2026-12-10; see
+[Why our own](#why-our-own)) was a downstream `IdProvider` for
 Kanidm's resolver: an OpenID Connect provider and a Matrix provider beside
 Kanidm's own.
 
@@ -484,6 +520,133 @@ BuildStream either way.
     pre-registered Tuna client instead (open question in
     accounts-cloud-login.md).
 
+## Open standards we commit to
+
+Every boundary that leaves our own code uses an open, published format.
+The one private format is the framing between `pam_tuna.so` and the
+broker, which is internal to one package and versioned
+([tuna-auth-proto](https://github.com/tuna-os/tuna-auth/blob/main/crates/tuna-auth-proto/src/lib.rs)).
+
+| Area | Standard | Where we use it |
+|---|---|---|
+| Sign-in to an IdP | OpenID Connect Core and Discovery | broker: discovery, ID-token validation, JWKS rotation |
+| Login without a browser | OAuth 2.0 Device Authorization Grant (RFC 8628) | greeter QR login, generic OIDC and Stalwart |
+| Login with a browser | Authorization code + PKCE (RFC 7636), loopback redirect (RFC 8252) | in-session sign-ins, Initial Setup |
+| Token lifecycle | Revocation (RFC 7009), dynamic client registration (RFC 7591) | removing a user; one client per machine |
+| Matrix | Matrix client-server API; OAuth 2.0 device grant for Matrix (MSC4341, MSC4108 for QR) plus `whoami` | Spindle login |
+| Enterprise directories | Kerberos 5 / GSSAPI (RFC 4120, RFC 2743), SPNEGO (RFC 4559), LDAP (RFC 4511) | through SSSD, never in our broker |
+| SAML | only behind an IdP that turns it into OIDC (Stalwart cannot; Kanidm, Authentik and Keycloak can) | we never speak SAML at the login screen |
+| Security keys and passkeys | FIDO2 (CTAP 2.1) and WebAuthn Level 3 | login factor (#1699), app passkeys (#1700) |
+| Provisioning | SCIM 2.0 (RFC 7643/7644), only if an IdP pushes users; not planned for login | — |
+| User records | systemd JSON user records, `io.systemd.UserDatabase` varlink | the broker's userdb provider |
+| The login prompt | SSSD's `authSelection` JSON on GDM's `gdm-switchable-auth` | the same format SSSD uses, so one greeter renders both |
+| Secrets | freedesktop Secret Service | oo7 |
+
+## Coexistence with SSSD (FreeIPA and Active Directory)
+
+The owner wants enterprise directories to work too. They work through
+SSSD and realmd, unchanged, next to our stack. Our broker never speaks
+Kerberos or LDAP; SSSD never sees our users.
+
+### Who owns a user
+
+Every account has exactly one owner, decided by its name and its UID:
+
+| Owner | Names | UIDs | Served through |
+|---|---|---|---|
+| Local (`/etc/passwd`) | local names | 1000–60000 | `files` |
+| systemd-homed | homed names | 60001–60513 | `systemd` (userdb) |
+| SSSD (FreeIPA, AD) | names in a joined realm (`alice@corp.example`, or short names if the domain says so) | the realm's ID range | `sss` |
+| tuna-idbroker | names in a provider domain the broker is configured for, and users it has provisioned | the Tuna range | `systemd` (userdb) |
+
+- **UID ranges.** FreeIPA picks a random 200,000-ID base up to about
+  2,000,000,000 at install; SSSD's AD ID mapping defaults to
+  200,000–2,000,200,000. systemd reserves 524288–1879048191 for containers
+  and 2147352576–2147418111 for "foreign" UIDs. A Tuna range just above
+  SSSD's defaults, for example 2,000,300,000–2,000,499,999, clears all of
+  them. This is a proposal for #1697, to check against
+  [systemd's UID and GID ranges](https://systemd.io/UIDS-GIDS/) before it
+  is fixed. The broker refuses to start if `sssd.conf` configures an
+  overlapping range.
+- **Names.** A domain belongs to one owner. The broker refuses a provider
+  whose domain is also an SSSD domain or realm on the machine. At first
+  login it looks the name up through NSS (without its own userdb socket)
+  and refuses to provision a name that already exists anywhere.
+- **The broker answers `UserUnknown` at once** for any name it does not
+  own, with no network call, so a stack falls through to `pam_sss` or
+  `pam_unix` without delay.
+
+### The PAM stack when both are present
+
+```
+# gdm-switchable-auth, login, sudo (auth), sketch
+auth  [success=done user_unknown=ignore authinfo_unavail=ignore ignore=ignore default=die]  pam_tuna.so
+auth  [success=done user_unknown=ignore authinfo_unavail=ignore default=die]  pam_sss.so  forward_pass
+auth  sufficient  pam_unix.so  try_first_pass
+auth  required    pam_deny.so
+```
+
+- `pam_tuna` goes first because it is fast for strangers (above), and so
+  that a broker failure for one of *its* users is fatal (`default=die`)
+  instead of falling through to a password module that might know the
+  same name. That is what "fail closed for its own users" means.
+- `user_unknown` and `authinfo_unavail` fall through: a user who is not
+  ours, or a broker that is not running, goes to SSSD and then
+  `pam_unix`.
+- On Fedora-family systems authselect writes `pam_sss` lines into
+  `system-auth`. Ohio has no authselect; we ship the stack files
+  ourselves, generated for "Tuna only", "SSSD only" and "both".
+- `account` and `session` follow the same order. `pam_sss` keeps
+  `pam_mkhomedir` or oddjob for directory users; `tuna-idtasks` does the
+  same for ours.
+
+### Joining a domain: realmd
+
+- **GNOME Settings → Users → Add User → Enterprise Login** calls realmd
+  over D-Bus (`org.freedesktop.realmd`). `realm join` is the same from a
+  terminal.
+- **Active Directory:** realmd uses `adcli` to join and configures SSSD
+  (`id_provider = ad`) and Kerberos.
+- **FreeIPA:** realmd runs `ipa-client-install` (the `freeipa-client`
+  package), which configures SSSD (`id_provider = ipa`), Kerberos and
+  certificates.
+- realmd installs missing packages through PackageKit. On a bootc image
+  it cannot, so the image must already ship `sssd`, `realmd`, `adcli`,
+  the Kerberos client tools and `freeipa-client`. Ohio ships none of them
+  today (packaging issues filed in tuna-os/ohio).
+
+### Kerberos single sign-on into the session
+
+- **The ticket.** `pam_sss` stores a TGT at login, in SSSD's KCM cache
+  (`KRB5CCNAME=KCM:`, `sssd-kcm`). `pam_krb5` is the alternative where
+  SSSD is not used.
+- **GOA's Kerberos provider** ("Enterprise Login") shows and renews the
+  ticket (`goa-identity-service`), and GOA hands it to apps that ask.
+- **Browsers** use SPNEGO (`Negotiate`) for intranet sites: Firefox needs
+  `network.negotiate-auth.trusted-uris` and Chromium
+  `AuthServerAllowlist`, set by policy ([mdm.md](mdm.md)). A Flatpak
+  browser needs access to the KCM socket, which is a sandbox gap to
+  research.
+- Our own users get no Kerberos ticket. Their single sign-on is the OIDC
+  path in [accounts-sso.md](accounts-sso.md).
+
+### SSSD's prompts at our greeter
+
+SSSD (2.10 and later, `pam_json_services = gdm-switchable-auth`) sends the
+same `authSelection` JSON our broker sends, with these mechanisms:
+
+- `password`;
+- `smartcard` (PIN, and a choice of certificate);
+- `passkey` (PIN, then "touch the key");
+- `eidp`, the external IdP web login, for `id_provider = idp` (Entra ID,
+  Keycloak): a URI, a code and a QR.
+
+Our greeter (#1164) must render all four, from SSSD as well as from our
+broker. Its implementation follows gnome-shell's
+`authServicesSSSDSwitchable.js`, but it has not been tested against real
+SSSD output; that test is part of the FreeIPA test plan in
+tuna-os/tuna-auth (`docs/test-plan-sssd.md`).
+
 ## Summary table
 
 | Primitive | Reused component (license, language) | Gap | Tuna glue |
@@ -530,9 +693,11 @@ BuildStream either way.
 
 ## Work items
 
-Each is filed as a research or design issue, part of the tracking issue
-#1695. None is approved for implementation, because the owner
-has not chosen between authd, SSSD and our own.
+Each is an issue under the tracking issue #1695. Since the 2026-12-10
+decision they are approved for implementation in tuna-os/tuna-auth, in
+this order: wire protocol and PAM shim (#1696), broker skeleton, userdb
+provider (#1697), OIDC device flow, offline cache and PIN (#1698), Matrix
+device grant. None is enabled in an image before the security review.
 
 | Layer | Issue |
 |---|---|

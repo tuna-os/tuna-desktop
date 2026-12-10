@@ -1,8 +1,22 @@
 # Accounts: single sign-on for mail, Matrix and files
 
-Status: **proposed**, 2026-12-09. Design only; nothing here is built yet.
-The owner has made no decisions on it: every choice below is listed under
-[Open questions](#open-questions), with the evidence so far.
+Status: **proposed**, 2026-12-09; **two decisions recorded 2026-12-10**:
+
+- **The identity provider for the owner's own services is Stalwart**
+  ("My stuff can be stalwart"). The reference self-hosted stack is
+  Stalwart as the IdP plus mail, calendar and contacts; Spindle for
+  Matrix, signing in through Stalwart (`[[auth.upstream_oidc]]`); and
+  Nextcloud through `user_oidc` against Stalwart. Growing Spindle into a
+  general IdP is no longer needed.
+- **Signing in to the computer uses our own stack** ("Make the SSO thing
+  the roll your own one"),
+  [tuna-os/tuna-auth](https://github.com/tuna-os/tuna-auth); see
+  [accounts-cloud-login.md](accounts-cloud-login.md). Its broker speaks
+  generic OpenID Connect plus the Matrix device grant, so it works with
+  Stalwart and with any other standard provider.
+
+The remaining choices are listed under [Open questions](#open-questions),
+with the evidence so far. Nothing here is built yet.
 It extends [accounts-collab-office.md](accounts-collab-office.md) and
 replaces none of it: GOA stays, the Matrix provider in the
 tuna-os/gnome-online-accounts fork stays, and the accounts portal of
@@ -40,12 +54,11 @@ Labels, as in the parent document: **merged** (shipped or released),
   provider and fits; GitHub does not. Spindle's own built-in provider is
   Matrix-only: it issues no ID tokens, so Nextcloud and a mail server
   cannot use it as their identity provider.
-- **Which identity provider a Tuna family server should run is open.**
-  The evidence so far leans towards Stalwart, the mail server, as the
-  provider, with Spindle and Nextcloud signing in through it: Stalwart
-  already implements the IETF profile that lets a mail client sign in
-  without a client registered in advance. The main alternative is growing
-  Spindle's built-in provider into a general one.
+- **A Tuna family server runs Stalwart as its identity provider**
+  (decided 2026-12-10), with Spindle and Nextcloud signing in through it.
+  Stalwart already implements the IETF profile that lets a mail client
+  sign in without a client registered in advance. Spindle's built-in
+  provider stays Matrix-only.
 - **A new phase, 1b**, after phase 1 and independent of `tuna-identityd`,
   holds the GOA fork patches, a small Settings patch and a test stack. The suite apps change nothing; Lifafa already uses any OAuth mail
   account GOA has.
@@ -266,11 +279,11 @@ first-party client IDs into GOA is a policy question for upstream GOA, and
 SSO does not need it. A Microsoft 365 address in the group flow goes
 to GOA's Microsoft 365 provider, as Google's goes to the Google provider.
 
-## The self-hosted stack (open)
+## The self-hosted stack (decided: Stalwart)
 
-What a Tuna user, or a family server, would run to get SSO from one
-sign-in. The provider is an [open question](#open-questions); the drawing
-shows the option the evidence currently leans towards.
+What a Tuna user, or a family server, runs to get SSO from one sign-in.
+The owner decided on 2026-12-10 that Stalwart is the identity provider
+for their own services; the evidence that led there is kept below.
 
 ```
    alice@example.org
@@ -308,11 +321,11 @@ shows the option the evidence currently leans towards.
 - **The family server already needs a mail server.** Making it the IdP
   adds no service.
 
-### The evidence on the other candidates
+### The evidence on the other candidates (background)
 
 | Candidate | Evidence, for this stack |
 |---|---|
-| **Spindle's built-in provider** | Matrix-only by design. Its discovery offers `code` only, `none` client authentication, no `openid` scope, no ID token, no JWKS. Every token must carry the Matrix API scope and a device scope ([`oidc.rs`](https://github.com/tuna-os/spindle/blob/main/crates/spindle-server/src/oidc.rs): "no JWT machinery, no signing-key rotation surface"). Nextcloud and a mail server cannot use it. It stays the **Matrix issuer**, signing in through the IdP. Making it a general IdP is possible, but it widens Spindle's scope (open question 1). |
+| **Spindle's built-in provider** | Matrix-only by design. Its discovery offers `code` only, `none` client authentication, no `openid` scope, no ID token, no JWKS. Every token must carry the Matrix API scope and a device scope ([`oidc.rs`](https://github.com/tuna-os/spindle/blob/main/crates/spindle-server/src/oidc.rs): "no JWT machinery, no signing-key rotation surface"). Nextcloud and a mail server cannot use it. It stays the **Matrix issuer**, signing in through the IdP. Making it a general IdP is no longer needed (decided 2026-12-10). |
 | **MAS** | A Matrix authentication service: it adds a service and PostgreSQL, and Spindle's built-in provider already covers the Matrix side. It is the right choice only when "Sign in with GitHub" is wanted for Matrix. |
 | **Kanidm** | A good dedicated IdP (Rust, PKCE, token exchange, revocation), but one more service. Its documentation lists no dynamic client registration and no device grant. A mail client would then need a client registered in advance per server, or app passwords. |
 | **Authentik** | Has GitHub and Google sources, but it is the heaviest option. Pick it only if social login for every service is a requirement. |
@@ -524,34 +537,19 @@ apps ([ADR 0010](../adr/0010-same-uid-trusted-identity.md)).
 
 ## Open questions
 
-The owner has decided none of these. Each lists the evidence so far.
+Question 1 was decided on 2026-12-10. The others are open; each lists
+the evidence so far.
 
 1. **Which identity provider should the reference stack use?**
-   - *Stalwart* (the mail server).
-     - It is already an OpenID Connect provider: ID tokens, userinfo, the
-       device grant.
-     - It implements the IETF mail profile by default.
-     - It adds no service.
-     - Against: its provider has not been tested with Spindle or
-       Nextcloud. The phase 1b exit would be the first test.
-   - *Spindle's built-in provider, grown into a general one.* A family
-     server would be Spindle plus a mail server that trusts it. It needs:
-     - ID tokens, the `openid` scope and a JWKS;
-     - confidential clients;
-     - the mail profile, if mail clients are to register dynamically.
-
-     That reverses the "no JWT machinery" simplification in
-     [`oidc.rs`](https://github.com/tuna-os/spindle/blob/main/crates/spindle-server/src/oidc.rs),
-     and it is a Spindle scope question.
-   - *Kanidm.*
-     - A dedicated IdP, one more service.
-     - Its docs list no dynamic registration and no device grant, so mail
-       would need pre-registered clients or app passwords.
-   - *Authentik.*
-     - The only candidate with Google and GitHub sources for every
-       service.
-     - The heaviest.
-   - *Leaning:* Stalwart, on the evidence so far.
+   **Decided 2026-12-10: Stalwart.** Spindle stays the Matrix issuer and
+   signs in through Stalwart (`[[auth.upstream_oidc]]`); Nextcloud uses
+   `user_oidc` against Stalwart. Spindle as a general IdP, Kanidm and
+   Authentik are no longer candidates for the reference stack. Our login
+   broker uses only open standards (OpenID Connect, the device grant,
+   PKCE), so a household that runs another standard IdP still works.
+   Still to prove: Stalwart with Spindle and with Nextcloud (the phase 1b
+   exit), and Stalwart's device grant and ID tokens from the login screen
+   (tuna-os/tuna-auth's tests).
 2. **Is "Sign in with Google or GitHub" needed for every family service?**
    - If yes: Authentik in front of everything, or MAS for Matrix alone, or
      a new OAuth-2.0-plus-userinfo upstream mode in Spindle for GitHub.

@@ -1,8 +1,14 @@
 # Accounts: signing in to the computer with Google or a server account
 
-Status: **research**, 2026-12-09. Design only. The owner has made no
-decisions on it: whether to do it, and how, are
-[open questions](#open-questions). A companion to
+Status: **mechanism decided, 2026-12-10: our own** ("Make the SSO thing
+the roll your own one"), built in
+[tuna-os/tuna-auth](https://github.com/tuna-os/tuna-auth). **Reference
+provider decided, 2026-12-10: Stalwart** ("My stuff can be stalwart"; see
+[accounts-sso.md](accounts-sso.md#the-self-hosted-stack-decided-stalwart)).
+Enterprise directories (FreeIPA, AD) stay on SSSD, side by side
+([coexistence](#coexistence-with-sssd)). It stays opt-in and enabled in no
+image until the security review in #1695. The comparison below is kept as
+background for the decision. A companion to
 [accounts-sso.md](accounts-sso.md), which covers signing in to
 *services* once a session is running. This document covers the login
 screen.
@@ -37,8 +43,11 @@ The owner asked:
     to Online Accounts: a second, browser sign-in.
   - A server account works the same way: login, then the SSO group flow,
     prefilled.
-- **Whether to do it, which mechanism, and when are all open.** The
-  evidence and the questions the owner would need answered are at the end.
+- **Decided on 2026-12-10: our own.** The reasons are in
+  [auth-primitives.md](auth-primitives.md#why-our-own): it is the only
+  option that does Google *and* our own server, it needs no new greeter
+  protocol, and it works under stock GNOME. Still open: the Google
+  client, and the offline default ([Open questions](#open-questions)).
 
 ## What exists
 
@@ -130,6 +139,9 @@ in place of gnome-shell's login dialog.
   joined before a first online login.
 
 ## Login mechanism: authd vs SSSD vs our own
+
+*Background. The owner chose "our own" on 2026-12-10; the comparison
+is kept as the record of why.*
 
 ### authd
 
@@ -258,7 +270,7 @@ need. Every primitive it would need, with the components to reuse, is in
   - **A Rust PAM module**: a thin shim that only relays the conversation
     to a daemon, as authd's exec wrapper and `pam_systemd_home` do, so that
     no OAuth or network code runs inside GDM's worker or `sudo`.
-  - **A daemon** (`tuna-logind-idp`, a working name). It does:
+  - **A daemon** (`tuna-idbroker`; the 2026-12-10 decision made this the design). It does:
     - the device grant;
     - ID-token checks, or for Spindle the Matrix device grant (MSC4341)
       plus `whoami`, so Spindle needs no ID tokens;
@@ -322,7 +334,12 @@ need. Every primitive it would need, with the components to reuse, is in
 | Upstreamability of our work | the greeter adapter is Tuna-only | already upstream | none, except a later SSSD `idp_type` proposal |
 | Maintenance for a small team | track a fast-moving 0.x project plus a downstream adapter | low, but it cannot do the owner's case | the highest: a root auth path we own |
 
-### What the owner would need answered to decide
+### What the owner would need answered to decide (answered)
+
+Answered by the 2026-12-10 decisions: our server too (Stalwart, with
+Spindle through the Matrix device grant), we own the root-side code but
+keep it a relay with an outside review, no downstream authd adapter,
+stock GNOME works, and homed stays possible.
 
 1. **Is Google login itself the goal, or "log in with my server" too?** If
    only Entra or Keycloak fleets mattered, SSSD would need no work; neither
@@ -378,9 +395,13 @@ need. Every primitive it would need, with the components to reuse, is in
 
 ## The same model with our own provider
 
+Stalwart is the reference provider (decided 2026-12-10); our broker
+supports any generic OpenID Connect provider plus the Matrix device grant,
+so the others below also work where the table says so.
+
 | Provider | Device grant | ID token | authd `oidc` | SSSD `idp` | Our own |
 |---|---|---|---|---|---|
-| Stalwart | yes ([docs](https://stalw.art/docs/auth/oauth/openid-connect)) | yes | probably (untested) | no | yes |
+| **Stalwart (reference)** | yes ([docs](https://stalw.art/docs/auth/oauth/openid-connect); to be proved in tuna-auth's tests) | yes | probably (untested) | no | yes |
 | Spindle built-in | yes (spindle#1002, closed) | no | no | no | yes, through the Matrix device grant and `whoami` |
 | Kanidm | not listed in its docs | yes | no | no | no |
 
@@ -429,9 +450,20 @@ A test that fits all three: in an Ohio VM with TPM2 unlock,
 - the same with a Google test account where the mechanism supports
   Google.
 
+## Coexistence with SSSD
+
+Enterprise logins (FreeIPA, Active Directory, and Entra ID or Keycloak
+through SSSD's `id_provider = idp`) use SSSD and realmd, unchanged, next
+to our stack. Each user has one owner, decided by name and UID range; the
+PAM stack tries `pam_tuna` first, which answers "unknown user" at once for
+anyone not its own, then `pam_sss`, then `pam_unix`. SSSD's prompts use
+the same `authSelection` JSON, so the greeter renders both. The details
+(stack, ranges, realmd joins, Kerberos single sign-on, the prompts) are in
+[auth-primitives.md](auth-primitives.md#coexistence-with-sssd-freeipa-and-active-directory).
+
 ## Open questions
 
-The owner has decided none of these.
+Decided on 2026-12-10: question 2 (our own). The rest stay open.
 
 1. **Whether to do this at all, and when.**
    - For: the owner asked for it, and GNOME 51 and our greeter already
@@ -440,7 +472,8 @@ The owner has decided none of these.
      and it needs TPM2 unlock to feel like a Chromebook.
    - Leaning, on sequencing only: after SSO phase 1b, which it builds on,
      and opt-in rather than the default.
-2. **Which mechanism**: authd, SSSD or our own. See the table and the
+2. **Which mechanism**: **decided 2026-12-10, our own.** It was authd,
+   SSSD or our own. See the table and the
    questions [above](#what-the-owner-would-need-answered-to-decide).
    - The evidence leans away from SSSD for this use, because it cannot do
      Google or our server.
@@ -449,7 +482,8 @@ The owner has decided none of these.
 3. **A Tuna Google client.** Registering a device-type client means a
    Google Cloud project in Tuna's name and Google's brand verification for
    the consent screen. Not yet researched: what that verification asks for,
-   and who holds the project.
+   and who holds the project. The broker's Google profile is not built
+   until the owner registers the client; what is needed is listed in #1693.
 4. **The offline default.** Should a disabled account still log in while
    the provider is unreachable?
    - authd's default is yes, to avoid lockouts.
