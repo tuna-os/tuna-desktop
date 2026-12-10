@@ -76,9 +76,21 @@ pub(crate) fn start() {
     let _ = std::thread::Builder::new()
         .name("tuna-night-light-coords".into())
         .spawn(move || {
+            // The settings are opened at the first fix, not at start. The
+            // first GSettings in the process creates the default backend,
+            // and the keyfile backend watches its file from the creating
+            // thread's main context. This thread never runs one: had it
+            // won that race at start, no reader in the compositor would
+            // ever see a key changed by another process (G-SCROLL-X11's
+            // `focus-indicator`, run 48197066530). The settings workers
+            // that run a context have created it long before a fix.
+            let Ok(first) = rx.recv() else {
+                return;
+            };
             let Some(settings) = writer_settings() else {
                 return;
             };
+            store_fix(&settings, first);
             while let Ok(fix) = rx.recv() {
                 store_fix(&settings, fix);
             }
