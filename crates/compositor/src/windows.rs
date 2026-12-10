@@ -2357,7 +2357,7 @@ impl WindowManager {
         if self.overview_held.is_some() {
             self.focus_parked(Some(id));
         }
-        self.apply_focus(state, Some(id));
+        self.focus_raise_keeping_grab(state, Some(id), true);
     }
 
     /// Where a new floating window goes. With a real output this follows
@@ -3653,6 +3653,29 @@ impl WindowManager {
     /// Focus, raising the floating stack only when `raise` (GNOME's
     /// `raise-on-click` and pointer focus focus without raising).
     fn apply_focus_raise(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
+        // Focus moving to another window (Alt+Tab, a strip key, a click
+        // through to another window, an activation) ends a popup grab
+        // with its popups, as the popover's own window losing focus
+        // closes it in GNOME: else the grab outlives the popover it was
+        // for and swallows the next click (#1677). Focus staying on the
+        // popups' own window (a reassertion) keeps them.
+        let target = id.map(|id| self.activation_target(id));
+        if target != self.model.focused() && state.popup_grab_active() {
+            let surface = target
+                .and_then(|id| self.windows.get(&id))
+                .and_then(|window| window.surface.wl_surface())
+                .map(|surface| surface.into_owned());
+            if surface.is_none() || state.popup_grab_root() != surface {
+                state.dismiss_popup_grab();
+            }
+        }
+        self.focus_raise_keeping_grab(state, id, raise);
+    }
+
+    /// `apply_focus_raise` without ending a live popup grab: a window
+    /// mapping under an open menu, which Mutter's focus-stealing
+    /// prevention would mostly leave unfocused, must not close it.
+    fn focus_raise_keeping_grab(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
         // GNOME attaches modal dialogs to their parent: the parent
         // cannot take focus from its dialog (xdg-dialog, #89).
         let id = id.map(|id| self.activation_target(id));
