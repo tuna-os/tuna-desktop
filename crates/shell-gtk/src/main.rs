@@ -104,6 +104,7 @@ mod app_menu;
 mod audio_devices;
 mod audio_selection;
 mod audio_state;
+mod auto_brightness;
 mod background_settings;
 mod blur;
 mod brightness;
@@ -1635,6 +1636,10 @@ fn quick_settings_popover(
     brightness.set_hexpand(true);
     brightness.update_property(&[gtk::accessible::Property::Label("Brightness")]);
     brightness_row.append(&brightness);
+    // Ahead of GNOME (#1723, gnome-shell!4461), off by default: the
+    // slider's menu with the Automatic Screen Brightness switch.
+    let brightness_menu_ui = QsMenu::new("display-brightness-symbolic", "Brightness");
+    auto_brightness::install(&brightness_row, &brightness_menu_ui);
 
     // Toggle grid, two columns, GNOME 51 order (panel.js
     // `_setupIndicators`). Tiles whose service is absent hide, and the
@@ -2160,6 +2165,7 @@ fn quick_settings_popover(
     col.append(&sound_menu_ui.revealer);
     col.append(&mic_row);
     col.append(&brightness_row);
+    col.append(&brightness_menu_ui.revealer);
     col.append(&grid.grid);
     // Everything but an open toggle menu dims with the panel.
     for widget in [
