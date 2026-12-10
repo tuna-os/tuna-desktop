@@ -123,11 +123,10 @@ struct ManagedWindow {
     /// Mutter does.
     unplaced: bool,
     /// The floating rectangle stashed in `restore` was never placed at a
-    /// size of the client's own: the window entered a managed layout
-    /// (a scroll-mode column, an early maximize) before its first
-    /// commit. Back in floating it picks its own size again and is
-    /// placed then, as Mutter unmaximizes a window born maximized
-    /// (#1676).
+    /// size of the client's own: the window became a scroll-mode column
+    /// before its first commit. Back in floating it picks its own size
+    /// and is placed then (#1676). Other early layouts (a window born
+    /// maximized) keep the stashed rectangle as before.
     restore_unplaced: bool,
     /// Placement waits for the client to answer the size-less configure
     /// sent when the window left a managed layout unplaced: until then
@@ -7225,8 +7224,8 @@ impl WindowManager {
             }
             window.layout = WindowLayout::Floating;
             window.restore = None;
-            // Never placed floating (opened in scroll mode or maximized
-            // before its first commit): a Wayland client picks its own
+            // Never placed floating (opened in scroll mode before its
+            // first commit): a Wayland client picks its own
             // size from an empty configure and is placed at it, instead
             // of every such window taking the same default rectangle
             // (#1676). X11 clients keep the stashed rectangle.
@@ -8665,11 +8664,15 @@ impl WindowManager {
         only_changes: bool,
     ) -> bool {
         // A floating window still waiting on its first commit has no
-        // rectangle of its own yet: remember that with the stash.
+        // rectangle of its own yet: remember that with the stash when it
+        // becomes a strip column. Only scroll mode: a window born
+        // maximized and unmaximized keeps the stashed rectangle (the
+        // blur proof's maximized stripes window relies on it).
         let unplaced_floating = self
             .windows
             .get(&id)
-            .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating);
+            .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
+            && layout == WindowLayout::Strip;
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
