@@ -76,9 +76,9 @@ run by itself, so labelling never cancels a run in progress.
 
 | Runner (when opted in) | Lanes |
 | --- | --- |
-| `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke |
+| `tuna-ci-24.04` | select-lanes, check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger, docs-shots and ci-gate |
 | `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
-| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, and the short coordination jobs select-lanes, native-reference-context, parity-ledger, docs-shots and ci-gate (`ubuntu-24.04`) |
+| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -101,10 +101,14 @@ Why the always-hosted lanes stay hosted:
   sign or push a release image.
 - **select-lanes, native-reference-context, parity-ledger, docs-shots and
   ci-gate** run for seconds to a few minutes (git, Python, artifacts,
-  shellcheck, jq) but held a full runner slot. On 26-27 Nov 2026 they waited
-  35 to 131 minutes on average for a self-hosted slot while GitHub-hosted
-  jobs started at once; select-lanes gates every other job and ci-gate is
-  the required check, so that wait delayed every run and the merge queue.
+  shellcheck, jq). On 26-27 Nov 2026, on the old fixed pool, they waited 35
+  to 131 minutes for a self-hosted slot, so they were pinned to GitHub-hosted
+  runners. In December 2026 the hosted side became the bottleneck instead:
+  org-wide hosted queues of several hundred runs held select-lanes and
+  ci-gate for hours while the autoscaling karnataka scale set sat idle. They
+  now follow `&runner-24` like check (merge groups stay hosted), so the
+  routing for every movable job lives in one expression (select-lanes holds
+  the anchor).
 
 The required `gdm51-native-package` factory remains GitHub-hosted and feeds
 only the ordinary lifecycle images' final GDM overlay and fresh-account
