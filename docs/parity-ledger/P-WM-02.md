@@ -1,0 +1,3 @@
+| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |
+|---|---|---|---|---|---|
+| P-WM-02 | Super+Up maximizes, Super+Left/Right tiles halves | pass (nested) | cargo:super_arrows_drive_layouts_and_consume, proof:V-TILING-KEYS | Native and Tuna Desktop key captures produce identical work-area rectangles; frame 21-maximized is 0.3% off, frame 22-tiled-left 0.5%, frame 22b-tiled-right 0.3%; state records and comparison in `docs/gnome-parity.md`; on the installed Marlin image V-TILING-KEYS drives the same keys through QMP (`scripts/lib/vm_shell_gates.py`) | — |

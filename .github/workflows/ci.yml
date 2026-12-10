@@ -233,6 +233,9 @@ jobs:
       - run: python3 scripts/lib/ci-runner-guard-tests.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
+      # The native Orca factory's Ubuntu container needs a bounded APT
+      # retry; execute the real step body against a stubbed factory.
+      - run: python3 scripts/tests/test_native_orca_factory_retry.py
       - run: python3 scripts/tests/test_vm_guest_agent_deadline.py
       # The native-desktop driver's readiness verdict and late child
       # retirement under a fake guest and clock (#1013).
@@ -286,6 +289,7 @@ jobs:
       - run: python3 scripts/lib/tray-absence-proof-tests.py
       - run: python3 scripts/lib/proof-session-tz-tests.py
       - run: python3 scripts/lib/ledger-tests.py
+      - run: python3 scripts/lib/parity-ledger-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
@@ -1913,13 +1917,36 @@ jobs:
           [[ "$source_date_epoch" =~ ^[0-9]+$ ]]
           printf 'factory_commit=%s\nSOURCE_DATE_EPOCH=%s\n' \
             "$factory_commit" "$source_date_epoch" > "$receipt"
-          (
-            cd "$factory/source"
-            env CELL_ID=tideforge-orca-ubuntu-amd64 ENGINE=tideforge TARGET=ubuntu \
-              ARCHITECTURE=amd64 FORMAT=deb RECIPE=packages/orca/package.yaml \
-              IMAGE=docker.io/library/ubuntu:26.04 OUT_DIR="$factory/output" \
-              SOURCE_DATE_EPOCH="$source_date_epoch" bash scripts/run-package-factory-cell.sh
-          ) 2>&1 | tee "$artifacts/native-orca-factory.log"
+          # The factory's Ubuntu container runs apt-get update without a
+          # retry. archive.ubuntu.com mirrors sync at different speeds, so
+          # one caught mid-sync fails the whole cell with "File has
+          # unexpected size" (run 48338686200) or 404s on packages its
+          # index still names (run 48305161727). Main hits this too. Retry
+          # the cell a bounded number of times, each from a clean output
+          # directory: the source assembler creates it afresh, so a retry
+          # over a partial tree would fail on its own leftovers.
+          factory_log="$artifacts/native-orca-factory.log"
+          : > "$factory_log"
+          built=0
+          for attempt in 1 2 3; do
+            # The container runs as root and writes root-owned files into
+            # the mounted output directory, so the runner user cannot
+            # remove them on the next attempt.
+            sudo rm -rf "$factory/output"
+            printf '=== native Orca factory attempt %s ===\n' "$attempt" | tee -a "$factory_log"
+            if (
+              cd "$factory/source"
+              env CELL_ID=tideforge-orca-ubuntu-amd64 ENGINE=tideforge TARGET=ubuntu \
+                ARCHITECTURE=amd64 FORMAT=deb RECIPE=packages/orca/package.yaml \
+                IMAGE=docker.io/library/ubuntu:26.04 OUT_DIR="$factory/output" \
+                SOURCE_DATE_EPOCH="$source_date_epoch" bash scripts/run-package-factory-cell.sh
+            ) 2>&1 | tee -a "$factory_log"; then
+              built=1
+              break
+            fi
+            echo "native Orca factory attempt $attempt failed; see $factory_log" >&2
+          done
+          test "$built" = 1
           shopt -s nullglob
           debs=("$factory/output/artifacts"/orca_*_all.deb)
           test "${#debs[@]}" -eq 1

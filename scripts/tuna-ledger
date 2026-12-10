@@ -5,6 +5,13 @@ Usage:
   scripts/tuna-ledger check --tests LIST [--assertions FILE ...] [--ledger PATH]
                             [--require-complete]
   scripts/tuna-ledger summary [--ledger PATH]
+  scripts/tuna-ledger render [--ledger PATH | --rev REV]   (also: --render)
+
+The ledger's table rows live one per file in docs/parity-ledger/<ID>.md;
+scripts/lib/parity_ledger.py assembles them with docs/parity-ledger.md into
+the single Markdown table read here. `render` prints that assembled ledger
+(at git revision REV with --rev). A --ledger file without the rows block
+is read as a single-file ledger.
 
 LIST is `cargo test --workspace -- --list --format terse` output. Each
 --assertions file is a journey's assertions.txt ("<ID> pass|fail <desc>").
@@ -13,39 +20,59 @@ Fails (exit 1) when:
   - a row whose status starts with "pass" cites no test;
   - a cited cargo test does not exist in LIST;
   - a cited journey assertion is not recorded as passing;
-  - the table is malformed or a row ID repeats.
+  - the table is malformed or a row ID repeats;
+  - a row file is misnamed or malformed, or order.txt lists a missing row.
 Writes a status summary to stdout and to $GITHUB_STEP_SUMMARY when set.
 """
 import argparse
 import os
 import sys
 from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
 
 HEADER = ["ID", "GNOME 51 behavior", "Tuna Desktop status", "Tests",
           "Evidence / notes", "Deviation and owner"]
 
 
 def parse_ledger(path):
+    try:
+        text, sources = parity_ledger.load(ledger=path)
+    except parity_ledger.LedgerError as exc:
+        return [], [str(exc)]
+    return parse_ledger_text(text, sources)
+
+
+def where(sources, n):
+    """'line N' of a single-file ledger, or the row file that line came from."""
+    path = sources[n - 1][0] if 0 < n <= len(sources) else None
+    if path and path.startswith(parity_ledger.ROWS_DIR + "/"):
+        return path
+    return f"line {n}"
+
+
+def parse_ledger_text(text, sources=()):
     rows, header, errors = [], None, []
-    with open(path, encoding="utf-8") as fh:
-        for n, line in enumerate(fh, 1):
-            if not line.startswith("|"):
-                continue
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if cells and cells[0] == "ID":
-                header = cells
-                if header != HEADER:
-                    errors.append(f"ledger header must be {HEADER}, got {header}")
-                    return [], errors
-                continue
-            if set("".join(cells)) <= set("-: "):
-                continue
-            if header is None:
-                continue
-            if len(cells) != len(header):
-                errors.append(f"line {n}: {len(cells)} cells, header has {len(header)}")
-                continue
-            rows.append(dict(zip(header, cells), _line=n))
+    for n, line in enumerate(text.splitlines(keepends=True), 1):
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if cells and cells[0] == "ID":
+            header = cells
+            if header != HEADER:
+                errors.append(f"ledger header must be {HEADER}, got {header}")
+                return [], errors
+            continue
+        if set("".join(cells)) <= set("-: "):
+            continue
+        if header is None:
+            continue
+        if len(cells) != len(header):
+            errors.append(f"{where(sources, n)}: {len(cells)} cells, header has {len(header)}")
+            continue
+        rows.append(dict(zip(header, cells), _line=n, _where=where(sources, n)))
     if header != HEADER:
         errors.append(f"ledger header must be {HEADER}, got {header}")
         return [], errors
@@ -53,7 +80,7 @@ def parse_ledger(path):
         errors.append("ledger has no capability rows")
     for row in rows:
         if not row["ID"] or not row["GNOME 51 behavior"]:
-            errors.append(f"line {row['_line']}: capability ID and behavior must be nonempty")
+            errors.append(f"{row['_where']}: capability ID and behavior must be nonempty")
         status = row["Tuna Desktop status"].split(" ")[0]
         if status not in {"pass", "partial", "missing", "deviation", "untested"}:
             errors.append(f"{row['ID']}: unsupported status '{row['Tuna Desktop status']}'")
@@ -105,14 +132,29 @@ def summary(rows):
 
 
 def main():
+    argv = ["render" if arg == "--render" else arg for arg in sys.argv[1:]]
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["check", "summary"])
+    ap.add_argument("cmd", choices=["check", "summary", "render"])
     ap.add_argument("--ledger", default="docs/parity-ledger.md")
+    ap.add_argument("--rev", help="render: the ledger at this git revision")
     ap.add_argument("--tests")
     ap.add_argument("--require-complete", action="store_true",
                     help="fail unless every row is exactly 'pass' (v1 qualification)")
     ap.add_argument("--assertions", action="append", default=[])
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.rev and a.cmd != "render":
+        ap.error("--rev goes with render")
+    if a.cmd == "render":
+        try:
+            if a.rev:
+                text = parity_ledger.read_ledger_at(a.rev, ".")
+            else:
+                text = parity_ledger.read_ledger(ledger=a.ledger)
+        except (OSError, parity_ledger.LedgerError) as exc:
+            print(f"tuna-ledger: {exc}", file=sys.stderr)
+            sys.exit(1)
+        sys.stdout.write(text)
+        sys.exit(0)
     if a.require_complete and a.cmd != "check":
         ap.error("--require-complete needs check with proof inputs")
     rows, errors = parse_ledger(a.ledger)

@@ -45,7 +45,8 @@ A pull request that adds or changes a feature includes:
    ([how lanes are selected](docs/testing.md#which-lanes-a-pull-request-runs)).
 3. **Ledger wiring**: the assertion's lane output reaches the
    `parity-ledger` job's `scripts/tuna-ledger check` step, and the matching
-   row of [docs/parity-ledger.md](docs/parity-ledger.md) cites the tests
+   row of [docs/parity-ledger.md](docs/parity-ledger.md) (its own file,
+   `docs/parity-ledger/<ID>.md`) cites the tests
    and assertions that prove it
    ([parity ledger check](docs/testing.md#parity-ledger-check)).
 

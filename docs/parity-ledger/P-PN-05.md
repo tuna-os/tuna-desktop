@@ -1,0 +1,3 @@
+| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |
+|---|---|---|---|---|---|
+| P-PN-05 | Quick settings Airplane Mode and keyboard backlight toggles | partial | cargo:airplane_toggle_hidden_without_should_show, cargo:keyboard_levels_follow_gnome_steps, cargo:keyboard_click_turns_off_or_full | Implemented in #1053 (`crates/shell-gtk/src/rfkill.rs`, `kbd_backlight.rs`) following gnome-shell 51 `rfkill.js` and `backlight.js`. Unit-tested logic only; no nested or installed proof and no paired GNOME frames. ([#1038](https://github.com/tuna-os/tuna-desktop/issues/1038)) | — |

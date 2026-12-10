@@ -14,7 +14,8 @@ artifact is never an error: the page section that needs it says that no
 current capture exists.
 
 `build` writes a static site to --out from DIR, the committed docs
-(docs/parity-ledger.md, docs/gnome-parity.md, committed reference images)
+(the parity ledger, assembled from docs/parity-ledger.md and its row files
+in docs/parity-ledger/; docs/gnome-parity.md; committed reference images)
 and site/ (style sheet and script). Image pairs are measured as
 scripts/lib/tuna-parity-compare.py measures them: the mean channel
 difference and the share of pixels off by more than 24 levels. Pillow is
@@ -37,6 +38,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import parity_ledger  # noqa: E402
 REPO = "tuna-os/tuna-desktop"
 REPO_URL = f"https://github.com/{REPO}"
 BLOB = f"{REPO_URL}/blob/main"
@@ -1301,6 +1304,13 @@ def render_benchmarks(ctx):
     return section("benchmarks", "Benchmarks", lead, body)
 
 
+def ledger_row_href(row):
+    """The row's own file when the ledger is split, else its line in the single file."""
+    if row.get("file"):
+        return f"{BLOB}/{row['file']}"
+    return f"{BLOB}/docs/parity-ledger.md?plain=1#L{row['line']}"
+
+
 def render_ledger(ctx):
     rows = ctx["ledger_rows"]
     areas, totals = ctx["ledger"]
@@ -1312,7 +1322,7 @@ def render_ledger(ctx):
     for area, counts in areas:
         cells = "".join(f"<td>{counts.get(s, 0) or ''}</td>" for s in STATUSES)
         items = "".join(
-            f'<li><a href="{BLOB}/docs/parity-ledger.md?plain=1#L{r["line"]}"><code>{e(r["id"])}</code></a> '
+            f'<li><a href="{ledger_row_href(r)}"><code>{e(r["id"])}</code></a> '
             f'<span class="badge st-{re.sub(r"[^a-z]+", "-", r["status"]).strip("-")}">{e(r["status"])}</span> '
             f'{e(re.sub(r"`", "", r["behavior"]))}</li>'
             for r in rows if r["area"] == area)
@@ -1482,7 +1492,15 @@ def build(data, out, built=None):
         except OSError:
             return ""
 
-    rows = ledger_rows(read("docs/parity-ledger.md"))
+    try:
+        ledger_text, ledger_sources = parity_ledger.load(ROOT)
+    except (OSError, parity_ledger.LedgerError):
+        ledger_text, ledger_sources = "", []
+    rows = ledger_rows(ledger_text)
+    for row in rows:
+        source = ledger_sources[row["line"] - 1][0] if row["line"] <= len(ledger_sources) else ""
+        if source.startswith(parity_ledger.ROWS_DIR + "/"):
+            row["file"] = source
     ctx = {
         "sources": sources,
         "pairs": pairs,

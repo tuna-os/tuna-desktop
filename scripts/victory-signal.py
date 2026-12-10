@@ -13,6 +13,10 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
 
 REPO = os.environ.get("VICTORY_REPO", "tuna-os/tuna-desktop")
 # Ledger status vocabulary. "pass (nested)" rows pass in the nested session
@@ -21,11 +25,11 @@ STATUSES = ("pass", "pass (nested)", "partial", "missing", "deviation", "unteste
 
 
 def ledger_counts(path):
+    """Row counts by status of the ledger at PATH (its row files assembled in, when split)."""
     counts = {s: 0 for s in STATUSES}
     try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.readlines()
-    except OSError as exc:
+        lines = parity_ledger.read_ledger(ledger=path).splitlines(keepends=True)
+    except (OSError, parity_ledger.LedgerError) as exc:
         return counts, f"ledger unreadable: {exc}"
     for line in lines:
         cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
