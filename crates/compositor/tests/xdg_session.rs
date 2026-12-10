@@ -5,7 +5,8 @@
 //! reading the store the first one wrote at exit; the nested proof
 //! (`scripts/tuna-session-restore-proof`) restarts the real binary.
 
-use std::os::unix::net::UnixStream;
+use std::os::fd::AsFd as _;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -18,6 +19,10 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, QueueHandle,
+};
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    wp_security_context_v1::WpSecurityContextV1,
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
@@ -63,6 +68,7 @@ struct App {
     compositor: Option<WlCompositor>,
     wm: Option<XdgWmBase>,
     sessions: Option<XdgSessionManagerV1>,
+    contexts: Option<WpSecurityContextManagerV1>,
     created: Option<String>,
     /// Every event that matters, in arrival order.
     events: Vec<String>,
@@ -87,6 +93,9 @@ impl Dispatch<WlRegistry, ()> for App {
                 "wl_compositor" => app.compositor = Some(registry.bind(name, 4, qh, ())),
                 "xdg_wm_base" => app.wm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_session_manager_v1" => app.sessions = Some(registry.bind(name, 1, qh, ())),
+                "wp_security_context_manager_v1" => {
+                    app.contexts = Some(registry.bind(name, 1, qh, ()))
+                }
                 _ => {}
             }
             app.globals.push((interface, version));
@@ -177,6 +186,8 @@ impl Dispatch<XdgToplevelSessionV1, String> for App {
 wayland_client::delegate_noop!(App: ignore WlCompositor);
 wayland_client::delegate_noop!(App: ignore WlSurface);
 wayland_client::delegate_noop!(App: ignore XdgSessionManagerV1);
+wayland_client::delegate_noop!(App: ignore WpSecurityContextManagerV1);
+wayland_client::delegate_noop!(App: ignore WpSecurityContextV1);
 
 struct Peer {
     conn: Connection,
@@ -271,6 +282,62 @@ impl Session {
     fn connect(&mut self) -> Peer {
         let (server, stream) = UnixStream::pair().unwrap();
         self.comp.add_client(server);
+        self.peer(stream)
+    }
+
+    /// A client of a sandbox: `engine` (an unsandboxed client) commits a
+    /// `wp_security_context_v1` with this sandbox engine and app id on a
+    /// private listening socket in `dir`, as Flatpak does, and the client
+    /// connects to that socket.
+    fn connect_sandboxed(
+        &mut self,
+        engine: &mut Peer,
+        dir: &Path,
+        sandbox_engine: &str,
+        app_id: Option<&str>,
+    ) -> Peer {
+        // Unique across the compositors of one test sharing `dir`.
+        static SOCKETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SOCKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("wayland-{n}"));
+        let listener = UnixListener::bind(&path).unwrap();
+        let (close_fd, engine_end) = UnixStream::pair().unwrap();
+        let qh = engine.qh();
+        let context = engine
+            .app
+            .contexts
+            .as_ref()
+            .expect("wp_security_context_manager_v1 advertised")
+            .create_listener(listener.as_fd(), close_fd.as_fd(), &qh, ());
+        context.set_sandbox_engine(sandbox_engine.into());
+        if let Some(app_id) = app_id {
+            context.set_app_id(app_id.into());
+        }
+        context.set_instance_id("1".into());
+        context.commit();
+        // The context lives until the engine closes its end.
+        std::mem::forget((listener, engine_end));
+        let before = self.comp.security_context_clients().len();
+        self.pump(&mut [engine]);
+        let conn = Connection::from_socket(UnixStream::connect(&path).unwrap()).unwrap();
+        let queue = conn.new_event_queue();
+        conn.display().get_registry(&queue.handle(), ());
+        let mut peer = Peer {
+            conn,
+            queue,
+            app: App::default(),
+        };
+        self.pump(&mut [engine, &mut peer]);
+        assert_eq!(
+            self.comp.security_context_clients().len(),
+            before + 1,
+            "the listener admits the sandboxed client"
+        );
+        self.pump(&mut [engine, &mut peer]);
+        peer
+    }
+
+    fn peer(&mut self, stream: UnixStream) -> Peer {
         let conn = Connection::from_socket(stream).unwrap();
         let queue = conn.new_event_queue();
         conn.display().get_registry(&queue.handle(), ());
@@ -800,4 +867,221 @@ fn a_window_closed_just_before_its_client_exits_is_still_recorded() {
             .map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h)),
         Some((200, 150, 640, 480))
     );
+||||||| e7b745693
+/// A new session's id as `peer` hears it, after asking for `requested`.
+fn open_session(
+    run: &mut Session,
+    peer: &mut Peer,
+    requested: Option<&str>,
+) -> (XdgSessionV1, String) {
+    peer.app.created = None;
+    let before = peer.app.events.len();
+    let session = peer.get_session(xdg_session_manager_v1::Reason::SessionRestore, requested);
+    run.pump(&mut [peer]);
+    assert!(peer.error().is_none(), "{:?}", peer.error());
+    let id = match peer.app.created.clone() {
+        Some(id) => id,
+        None => {
+            assert_eq!(
+                peer.app.events[before..].first().map(String::as_str),
+                Some("session restored")
+            );
+            requested.unwrap().to_owned()
+        }
+    };
+    (session, id)
+}
+
+/// Flatpak isolation of window sessions (#1633, a deliberate difference
+/// from Mutter 51, which lets any client holding an id take the session
+/// over): a session created inside a `wp_security_context_v1` context
+/// is stored with its sandbox engine and app id, and opens again only for
+/// a client of the same sandbox; an unsandboxed session opens only for an
+/// unsandboxed client. Every other claim is an unknown id: a new session,
+/// `created`, no error and no `replaced` to the holder. The clients
+/// connect through real security-context listeners on private sockets.
+#[test]
+fn a_session_id_from_another_app_or_sandbox_opens_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let sockets = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    const NOTES: &str = "org.example.Notes";
+
+    // First login: a Flatpak app and a host app each keep a window.
+    let mut run = Session::start(&store);
+    let mut engine = run.connect();
+    let mut notes = run.connect_sandboxed(&mut engine, sockets.path(), "org.flatpak", Some(NOTES));
+    let mut host = run.connect();
+    let mut anonymous = run.connect_sandboxed(&mut engine, sockets.path(), "org.flatpak", None);
+    let (notes_session, notes_id) = open_session(&mut run, &mut notes, None);
+    let (host_session, host_id) = open_session(&mut run, &mut host, None);
+    let (_anonymous_session, anonymous_id) = open_session(&mut run, &mut anonymous, None);
+    let mut keep = Vec::new();
+    for (peer, session, title) in [
+        (&notes, &notes_session, "notes"),
+        (&host, &host_session, "host"),
+    ] {
+        let (surface, toplevel) = peer.toplevel(title);
+        keep.push(session.add_toplevel(&toplevel, "main".into(), &peer.qh(), "main".into()));
+        surface.commit();
+        keep_alive(surface, toplevel);
+    }
+    run.pump(&mut [&mut notes, &mut host]);
+    let window = run.id("notes");
+    assert!(run.manager.set_maximized(&mut run.comp.state, window, true));
+    run.pump(&mut [&mut notes, &mut host]);
+    run.exit();
+    let saved = stored(&store);
+    assert_eq!(
+        saved["sessions"][&notes_id]["sandbox"],
+        serde_json::json!({"engine": "org.flatpak", "app-id": NOTES})
+    );
+    assert!(saved["sessions"][&host_id].get("sandbox").is_none());
+    assert_eq!(
+        saved["sessions"][&anonymous_id]["sandbox"],
+        serde_json::json!({})
+    );
+    drop(keep);
+
+    // Next login: everyone presents every id.
+    let mut run = Session::start(&store);
+    let mut engine = run.connect();
+    let mut mail = run.connect_sandboxed(
+        &mut engine,
+        sockets.path(),
+        "org.flatpak",
+        Some("org.example.Mail"),
+    );
+    let mut snap = run.connect_sandboxed(&mut engine, sockets.path(), "io.snapcraft", Some(NOTES));
+    let mut anonymous = run.connect_sandboxed(&mut engine, sockets.path(), "org.flatpak", None);
+    let mut notes = run.connect_sandboxed(&mut engine, sockets.path(), "org.flatpak", Some(NOTES));
+    let mut host = run.connect();
+    let refused = |run: &mut Session, peer: &mut Peer, id: &str, case: &str| {
+        let (session, got) = open_session(run, peer, Some(id));
+        assert_ne!(got, id, "{case}: a new session");
+        assert!(
+            !peer.app.events.iter().any(|e| e == "session restored"),
+            "{case}"
+        );
+        session.destroy();
+        run.pump(&mut [peer]);
+    };
+    refused(
+        &mut run,
+        &mut mail,
+        &notes_id,
+        "another app presents the app's id (spoof)",
+    );
+    refused(
+        &mut run,
+        &mut snap,
+        &notes_id,
+        "the same app id under another sandbox engine",
+    );
+    refused(
+        &mut run,
+        &mut host,
+        &notes_id,
+        "an unsandboxed client presents a sandboxed session's id",
+    );
+    refused(
+        &mut run,
+        &mut notes,
+        &host_id,
+        "a sandboxed client presents an unsandboxed session's id",
+    );
+    refused(
+        &mut run,
+        &mut anonymous,
+        &notes_id,
+        "a context with no app id",
+    );
+    refused(
+        &mut run,
+        &mut host,
+        &anonymous_id,
+        "nobody reopens a session created with no app id",
+    );
+
+    // The owners get theirs back.
+    let (notes_session, got) = open_session(&mut run, &mut notes, Some(&notes_id));
+    assert_eq!(got, notes_id);
+    let qh = notes.qh();
+    let (surface, toplevel) = notes.toplevel("notes");
+    let _handle = notes_session.restore_toplevel(&toplevel, "main".into(), &qh, "main".into());
+    surface.commit();
+    run.pump(&mut [&mut notes]);
+    assert!(
+        notes.position("restored main").is_some(),
+        "{:?}",
+        notes.app.events
+    );
+    let window = run.id("notes");
+    assert_eq!(
+        run.rect(window),
+        [0, PANEL, WIDTH, HEIGHT - PANEL],
+        "back maximized"
+    );
+    let (_host_session, got) = open_session(&mut run, &mut host, Some(&host_id));
+    assert_eq!(got, host_id);
+
+    // A spoof while the owner holds it neither takes it nor tells the
+    // owner anything.
+    let (_spoof, got) = open_session(&mut run, &mut mail, Some(&notes_id));
+    assert_ne!(got, notes_id);
+    run.pump(&mut [&mut notes, &mut mail]);
+    assert!(notes.position("session replaced").is_none());
+    assert!(notes.error().is_none() && mail.error().is_none());
+    // Another instance of the same app does take it over, as in Mutter.
+    let mut second = run.connect_sandboxed(&mut engine, sockets.path(), "org.flatpak", Some(NOTES));
+    let (_taken, got) = open_session(&mut run, &mut second, Some(&notes_id));
+    assert_eq!(got, notes_id);
+    run.pump(&mut [&mut notes, &mut second]);
+    assert!(notes.position("session replaced").is_some());
+    keep_alive(surface, toplevel);
+}
+
+/// Matching rule 5 of docs/design/session-restore.md: a saved workspace
+/// index past the last workspace under GNOME's dynamic workspaces.
+#[test]
+fn a_saved_workspace_past_the_last_one_lands_after_the_last_non_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(
+        &store,
+        r#"{"version":1,"sessions":{"far":{"version":1,"last-used":1,"toplevels":{
+            "main":{"state":1,"floating-rect":[200,150,640,480],"workspace":5}}}}}"#,
+    )
+    .unwrap();
+    let mut run = Session::start(&store);
+    let mut peer = run.connect();
+    let session = peer.get_session(xdg_session_manager_v1::Reason::Launch, Some("far"));
+    let qh = peer.qh();
+    let (other, other_top) = peer.toplevel("other");
+    other.commit();
+    run.pump(&mut [&mut peer]);
+    let (main, main_top) = peer.toplevel("main");
+    let _handle = session.restore_toplevel(&main_top, "main".into(), &qh, "main".into());
+    main.commit();
+    run.pump(&mut [&mut peer]);
+    let window = run.id("main");
+    // Applied as saved, then the runtime's per-frame compaction of dynamic
+    // workspaces closes the gap: the window ends one past the last
+    // workspace holding a window, as when a window is moved there.
+    assert_eq!(run.workspace(window), 5);
+    for _ in 0..3 {
+        run.manager.reconcile_dynamic_workspaces(
+            false,
+            std::time::Duration::ZERO,
+            WIDTH,
+            tuna_shell_control::motion::MotionPolicy::default(),
+        );
+    }
+    assert_eq!(run.workspace(run.id("other")), 0);
+    assert_eq!(run.workspace(window), 1);
+    assert_eq!(run.rect(window), [200, 150, 640, 480]);
+    assert!(peer.position("restored main").is_some());
+    keep_alive(main, main_top);
+    keep_alive(other, other_top);
 }
