@@ -87,7 +87,10 @@ jobs:
   capture:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 14 legs share the runner's mirrors: apt-get install has taken over
+    # 24 minutes under load (run 47910952651 cancelled the input leg before
+    # it captured), so keep room for install, CJK fonts and the capture.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

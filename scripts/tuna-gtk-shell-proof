@@ -55,8 +55,9 @@
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
 #   --clipboard-only runs panel readiness, the clipboard history gates
 #   (G-CLIPBOARD-OFF, G-CLIPBOARD-HISTORY, G-CLIPBOARD-SENSITIVE: GNOME's
-#   clipboard history mockup, off by default, #1556) and G-SHELL-STABLE
-#   only.
+#   clipboard history mockup, off by default, #1556) and
+#   G-CLIPBOARD-PERSIST (#1207, P-SY-11: real GTK apps copy text and an image,
+#   quit, and another app pastes both), then G-SHELL-STABLE only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
 #   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
@@ -1413,6 +1414,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
+. "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
@@ -3255,6 +3257,7 @@ if [ "$CLIPBOARD_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     clipboard_history_proof
+    clipboard_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

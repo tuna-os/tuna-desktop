@@ -782,6 +782,54 @@ fn an_app_popup_grab_outlives_the_lock_and_gets_the_keyboard_back() {
 }
 
 #[test]
+fn a_background_client_grab_never_takes_the_keyboard() {
+    // A client with neither input focus nor a press delivered to it
+    // cannot take the keyboard with a made-up serial, as in Mutter
+    // (`meta_wayland_seat_can_popup`): the popup is dismissed and the
+    // keyboard stays where it was.
+    let mut f = fixture();
+    let host = f.manager.window_ids().next().expect("the menu host");
+    let (_other, probe) = other_client(&mut f);
+    let other_id = f
+        .manager
+        .window_ids()
+        .find(|id| *id != host)
+        .expect("the other window");
+    assert!(f.manager.focus(&mut f.comp.state, Some(other_id)));
+    f.manager.pointer_motion(&mut f.comp.state, probe, 2);
+    sync(&mut f);
+    let entered = f.client.keyboard_entered.len();
+    let (_popup_surface, _popup) = open_popup(&mut f, true);
+    pump(&mut f, |c| c.popup_done);
+    assert!(!f.comp.state.popup_grab_active());
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "the background grab took the keyboard"
+    );
+}
+
+#[test]
+fn a_grab_requested_while_locked_is_dismissed() {
+    // Behind the lock an application's popup grab is answered with
+    // popup_done and no keyboard enter, so nothing about the keys
+    // held on the lock screen reaches it.
+    let mut f = fixture();
+    f.comp.state.set_shortcut_inhibition_locked(true);
+    f.manager.hold_lock_focus(&mut f.comp.state, None);
+    sync(&mut f);
+    let entered = f.client.keyboard_entered.len();
+    let (_popup_surface, _popup) = open_popup(&mut f, true);
+    pump(&mut f, |c| c.popup_done);
+    assert!(!f.comp.state.popup_grab_active());
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "a grab behind the lock took the keyboard"
+    );
+}
+
+#[test]
 fn popup_slides_back_onto_the_output() {
     use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
     let mut f = fixture();

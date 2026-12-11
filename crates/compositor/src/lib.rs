@@ -337,6 +337,10 @@ pub struct State {
     /// Popups holding an explicit grab, oldest first: an outside click
     /// dismisses all of them; keyboard focus sits on the newest.
     pub(crate) popup_grab: Vec<PopupSurface>,
+    /// The surface holding keyboard focus for the lock, recorded by
+    /// `hold_lock_focus` and cleared at unlock: while locked, keys the
+    /// IBus bridge returns go only there.
+    pub(crate) lock_focus_surface: Option<wl_surface::WlSurface>,
     /// Set when the last grabbed popup went away, so the manager hands
     /// keyboard focus back to the focused window on its next reconcile.
     pub(crate) popup_refocus: bool,
@@ -651,6 +655,55 @@ impl State {
             .values()
             .find(|press| press.serial == serial)
     }
+
+    /// Whether `client` earned a popup grab carrying `serial`: it owns
+    /// the keyboard focus (a menu opened from the keyboard, or a nested
+    /// popup of a chain already holding the grab), or the serial is the
+    /// seat's latest pointer press with the pointer on its surface, or
+    /// a touch point still down on its surface.
+    fn grab_earned(
+        &self,
+        surface: &wl_surface::WlSurface,
+        client: Option<&smithay::reexports::wayland_server::backend::ClientId>,
+        serial: Serial,
+    ) -> bool {
+        // The supervised shell opens its menus from compositor
+        // shortcuts (Super+V) with no input of its own; it is trusted.
+        if surface
+            .client()
+            .is_some_and(|c| ClientState::privileged(&c, |data| data.supervised_shell))
+        {
+            return true;
+        }
+        let owns = |surface: Option<wl_surface::WlSurface>| {
+            client.is_some() && surface.and_then(|s| s.client()).map(|c| c.id()).as_ref() == client
+        };
+        if owns(self.seat.get_keyboard().and_then(|k| k.current_focus())) {
+            return true;
+        }
+        if self
+            .popup_grab
+            .iter()
+            .any(|p| owns(Some(p.wl_surface().clone())))
+        {
+            return true;
+        }
+        if self.pointer_press_serial == Some(serial) {
+            let pointer = self.seat.get_pointer();
+            if owns(pointer.as_ref().and_then(|p| p.current_focus()))
+                || owns(
+                    pointer
+                        .and_then(|p| p.grab_start_data())
+                        .and_then(|start| start.focus)
+                        .map(|(surface, _)| surface),
+                )
+            {
+                return true;
+            }
+        }
+        self.touch_press(serial)
+            .is_some_and(|press| owns(Some(press.surface.clone())))
+    }
 }
 
 /// A touch point delivered to a client, while it is down.
@@ -712,15 +765,22 @@ impl XdgShellHandler for State {
 
     /// Explicit grab (menus): keyboard focus moves to the popup and an
     /// outside click dismisses the whole grabbed chain.
-    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
-        // While locked only the lock client's own popups may grab, as
-        // GNOME's modal stage grab keeps menus behind the lock closed.
-        if self.protocols.shortcut_locked {
-            let client = surface.wl_surface().client().map(|c| c.id());
-            if client.is_none() || client != self.lock_protocol.owner {
-                surface.send_popup_done();
-                return;
-            }
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        // A grab the seat did not earn is dismissed, never focused, as
+        // in Mutter (`meta_wayland_seat_can_popup`): while locked only
+        // the lock client's own popups may grab (GNOME's modal stage
+        // grab keeps menus behind the lock closed); unlocked, the
+        // requesting client must hold input focus or present the
+        // serial of a press delivered to it.
+        let client = surface.wl_surface().client().map(|c| c.id());
+        let admitted = if self.protocols.shortcut_locked {
+            client.is_some() && client == self.lock_protocol.owner
+        } else {
+            self.seat.owns(&seat) && self.grab_earned(surface.wl_surface(), client.as_ref(), serial)
+        };
+        if !admitted {
+            surface.send_popup_done();
+            return;
         }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
@@ -1469,6 +1529,7 @@ impl State {
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
             popup_grab: Vec::new(),
+            lock_focus_surface: None,
             popup_refocus: false,
             touch_presses: std::collections::HashMap::new(),
             window_origins: std::collections::HashMap::new(),
