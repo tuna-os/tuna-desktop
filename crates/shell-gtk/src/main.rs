@@ -2809,6 +2809,19 @@ fn build(app: &adw::Application) {
     if let Some(settings) = brightness_policy_settings {
         brightness_controller.settings(settings);
     }
+    // Tuna's opt-in lower floor (GNOME's by default).
+    if let Some(settings) = settings("org.tuna.shell.brightness") {
+        brightness_controller.floor_settings(settings);
+    }
+    {
+        // Leave GNOME's floor behind for the greeter at a clean exit.
+        let controller = Rc::downgrade(&brightness_controller);
+        app.connect_shutdown(move |_| {
+            if let Some(controller) = controller.upgrade() {
+                controller.restore_gnome_floor_sync();
+            }
+        });
+    }
     // Out-of-process extensions (docs/extensions.md): their toggles go
     // into the grid, their indicators left of the tray.
     let extension_host = extensions::Host::new(notify.clone());
@@ -4042,7 +4055,12 @@ fn build(app: &adw::Application) {
                         } else {
                             // Preserve explicitly global legacy access, but this
                             // fallback cannot establish the new interface capability.
-                            services::step_brightness_for(step, output, Box::new(show));
+                            services::step_brightness_for(
+                                step,
+                                output,
+                                brightness_controller.floor(),
+                                Box::new(show),
+                            );
                         }
                     }
                 }
@@ -4545,6 +4563,7 @@ fn build(app: &adw::Application) {
                 }
                 let mut shell = shell.borrow_mut();
                 let locked = shell.control.as_ref().is_some_and(|c| c.locked());
+                brightness_controller.set_locked(locked);
                 let lock_shown = shell
                     .control
                     .as_ref()

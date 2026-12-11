@@ -1097,12 +1097,14 @@ pub fn brightness_step(percent: f64, up: bool) -> f64 {
     (next * step).clamp(0.0, 100.0)
 }
 
-/// Backlight value for a slider percentage. Never zero: a black
-/// screen is not a brightness level. GNOME 51's sysfs backlight minimum
-/// is max(1, max_brightness / 100), so zero percent selects that floor.
-pub fn brightness_value(percent: f64, max: u32) -> u32 {
+/// Backlight value for a slider percentage, never below `minimum`, the
+/// floor's value (`tuna_backlight::floor_value`). GNOME 51's is
+/// max(1, max_brightness / 100), so zero percent selects that floor and
+/// the screen never goes black; `org.tuna.shell.brightness` `floor` can
+/// lower it to 1 or 0.
+pub fn brightness_value(percent: f64, max: u32, minimum: u32) -> u32 {
     let raw = (percent.clamp(0.0, 100.0) * max as f64 / 100.0).round() as u32;
-    raw.clamp((max / 100).max(1).min(max), max)
+    raw.clamp(minimum.min(max), max)
 }
 
 #[cfg(test)]
@@ -1178,12 +1180,38 @@ mod service_tests {
     fn brightness_round_trips_and_never_goes_black() {
         assert_eq!(brightness_percent(512, 1024), 50.0);
         assert_eq!(brightness_percent(5, 0), 0.0);
-        assert_eq!(brightness_value(50.0, 1024), 512);
-        assert_eq!(brightness_value(0.0, 1024), 10);
-        assert_eq!(brightness_value(0.0, 1000), 10);
-        assert_eq!(brightness_value(0.0, 20), 1);
-        assert_eq!(brightness_value(100.0, 1024), 1024);
-        assert_eq!(brightness_value(30.0, 0), 0);
+        let gnome = |max: u32| {
+            tuna_backlight::floor_value(
+                tuna_backlight::BacklightKind::Firmware,
+                max,
+                tuna_backlight::Floor::Gnome,
+            )
+        };
+        assert_eq!(brightness_value(50.0, 1024, gnome(1024)), 512);
+        assert_eq!(brightness_value(0.0, 1024, gnome(1024)), 10);
+        assert_eq!(brightness_value(0.0, 1000, gnome(1000)), 10);
+        assert_eq!(brightness_value(0.0, 20, gnome(20)), 1);
+        assert_eq!(brightness_value(100.0, 1024, gnome(1024)), 1024);
+        assert_eq!(brightness_value(30.0, 0, gnome(0)), 0);
+    }
+
+    #[test]
+    fn brightness_value_reaches_each_floor_and_steps_back_up() {
+        use tuna_backlight::{floor_value, BacklightKind, Floor};
+        for kind in [BacklightKind::Raw, BacklightKind::Firmware] {
+            for (floor, bottom) in [(Floor::Gnome, 4), (Floor::Minimum, 1), (Floor::Off, 0)] {
+                let min = floor_value(kind, 400, floor);
+                assert_eq!(brightness_value(0.0, 400, min), bottom);
+                assert_eq!(brightness_value(0.1, 400, min), bottom);
+                assert_eq!(brightness_value(100.0, 400, min), 400);
+                // A key press up from the bottom lights the panel again.
+                let up = brightness_step(brightness_percent(bottom, 400), true);
+                assert_eq!(brightness_value(up, 400, min), 20);
+                // And down from the first step lands on the floor.
+                let down = brightness_step(brightness_percent(20, 400), false);
+                assert_eq!(brightness_value(down, 400, min), bottom);
+            }
+        }
     }
 }
 
