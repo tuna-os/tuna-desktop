@@ -131,6 +131,7 @@ mod ime_returns;
 pub mod input_aids;
 pub mod input_mapper;
 pub mod introspect;
+pub mod keyboard_leds;
 pub mod layer;
 pub mod lock;
 pub mod lockdown;

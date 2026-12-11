@@ -443,6 +443,22 @@ Accessibility menu's Color Filter turns on deuteranopia correction),
 G-COLOR-FILTER-PIXELS (every other filter, within three levels),
 G-COLOR-FILTER-CAPTURE (a screenshot carries the filter) and
 G-COLOR-FILTER-RESET (off restores the bands).
+`scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
+GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
+daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
+and for gsd-power's keyboard interface, which fronts the UPower
+`KbdBacklight` (three levels) that `tuna-service-stubs.py` serves, as
+gsd-power does. Every press is a real pointer click at the control's
+on-screen centre (`scripts/lib/tuna-airplane-kbd-proof.sh` pins the
+popover's accessible bounds to the screen by its card), and every write is
+read back from the stand-in's log with `tuna-shell-gtk` as its writer:
+G-QS-AIRPLANE (AirplaneMode true and false, the tile and the panel icon
+follow, `ShouldShowAirplaneMode` false hides the tile), G-QS-KBD-BACKLIGHT
+(Brightness 100 and 0 from the tile, UPower levels 2 and 0; the level
+buttons draw the checked level in the accent colour and Low writes 50;
+off and on again restores 50, GNOME's saved brightness) and
+G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
+radio or keyboard backlight is touched; hardware qualification is #1049.
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
@@ -1240,6 +1256,22 @@ backdrop. This rules out a DRM-side stall behind the part-way card in the
 VM journeys' frame 06. Those frames come from the QEMU VNC console, which
 can keep stale pixels for page-flipping virtio-gpu guests (QEMU's
 "ui/vnc: recover a job dropped by vnc_abort_display_jobs()").
+
+`D-KEYBOARD-LEDS` (P-IN-09, #1619) uses the same session's emulated
+keyboard. The keyboard declares Num, Caps and Scroll Lock LEDs, and the
+emulator's `leds` command reads them back from the kernel (`EVIOCGLED`).
+The gate presses Caps Lock and requires the LED to light: libinput's
+`led_update` from the compositor is the only writer. It then plugs in a
+second keyboard (`plug`), which must arrive with Caps Lock lit while the
+first stays lit. When a keyboard connects, the kernel's console handler
+resets every keyboard's LEDs to the text console's state, so the
+compositor relights all of them. Caps Lock pressed on the second keyboard
+(`tap2`) must then darken both, because one seat XKB state is shared.
+While it runs, the emulator turns the text console's keyboard off
+(`K_OFF` on `/dev/tty0`), as logind does for a graphical session's VT.
+Otherwise the console would also take the emulated keys and light the LEDs
+itself through the `kbd-*` LED triggers. Without the fix, the first step
+fails with the LED dark, as on himachal.
 
 `scripts/tuna-drm-dual` is the two-output leg the `drm-smoke` job runs
 after the smoke test. It creates a vkms configfs device (`tuna-dual`,
