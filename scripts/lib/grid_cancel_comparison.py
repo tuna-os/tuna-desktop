@@ -124,7 +124,7 @@ def validate_old_source(root, commit):
             or [p.get("sha") for p in commit.get("parents", [])] != [OLD_PARENT]
             or git(root, "rev-parse", "HEAD^").decode().strip() != OLD_PARENT):
         raise ValueError("old observation source identity mismatch")
-    patch = git(root, "diff", OLD_PARENT, OLD_SHA, "--binary")
+    patch = git(root, "-c", "core.abbrev=8", "diff", OLD_PARENT, OLD_SHA, "--binary")
     if hashlib.sha256(patch).hexdigest() != OLD_PATCH:
         raise ValueError("old source observation-only patch differs from review")
     return source
