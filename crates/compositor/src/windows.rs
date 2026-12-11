@@ -8161,7 +8161,12 @@ impl WindowManager {
         let down = detents(&mut self.strip_wheel.1, vertical);
         let mut columns = right;
         if self.shift_held {
-            columns = columns.saturating_add(down);
+            // One wheel click is one column. A backend that reports a
+            // Shift+wheel click on both axes (the nested X11 one does) must
+            // not move two, so the vertical detent wins and the horizontal
+            // one stands in only when the vertical is absent (a toolkit or
+            // device that turns Shift+wheel into horizontal scrolling).
+            columns = if down != 0 { down } else { right };
         } else if down != 0 {
             let cooling = self
                 .strip_wheel_workspace_at

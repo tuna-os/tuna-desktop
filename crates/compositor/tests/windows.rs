@@ -3315,6 +3315,17 @@ fn super_wheel_focuses_columns_like_niri() {
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
     axis(&mut f.manager, &mut f.comp, 0.0, 240.0);
     assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    // A Shift+wheel click that arrives on both axes (nested X11) is still
+    // one column, not two: c -> b, then b -> a is one click each way.
+    axis(&mut f.manager, &mut f.comp, -120.0, -120.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    axis(&mut f.manager, &mut f.comp, 120.0, 120.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    // A device that turns Shift+wheel into horizontal scrolling moves one.
+    axis(&mut f.manager, &mut f.comp, -120.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     // The view followed focus, as for Super+arrows.

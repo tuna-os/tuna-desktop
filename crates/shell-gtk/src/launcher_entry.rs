@@ -671,13 +671,23 @@ pub fn watch(conn: &gio::DBusConnection) {
         },
     );
     std::mem::forget(sub);
-    // Held as long as the shell (an `OwnerId` does not release on drop).
-    let _ = gio::bus_own_name_on_connection(
-        conn,
-        UNITY_NAME,
-        gio::BusNameOwnerFlags::ALLOW_REPLACEMENT | gio::BusNameOwnerFlags::REPLACE,
-        |_, _| {},
-        |_, _| {},
+    // Held as long as the shell's bus connection lives. A plain
+    // `RequestName` rather than `bus_own_name_on_connection`: GLib calls the
+    // name-lost handler with a NULL connection when the bus goes away, and
+    // gio-rs unwraps that argument as a `DBusConnection`, so the shell panicked
+    // at logout (gio-0.22.11 dbus.rs:19, V-NOPANIC in the Marlin VM lane).
+    // Flags: ALLOW_REPLACEMENT (1) | REPLACE_EXISTING (2).
+    conn.call(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "RequestName",
+        Some(&(UNITY_NAME, 3u32).to_variant()),
+        glib::VariantTy::new("(u)").ok(),
+        gio::DBusCallFlags::NONE,
+        -1,
+        gio::Cancellable::NONE,
+        |_| {},
     );
 }
 
