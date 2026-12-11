@@ -325,10 +325,48 @@ class MultiOutput(unittest.TestCase):
 
     def test_every_app_integration_gate_is_defaulted_by_the_lane(self):
         self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN",
-                                          "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX"})
+                                          "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX",
+                                          "V-SERVICE-BOUNDARY"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertEqual(lane.count("for gate in app_integration.GATES:"), 2)
         self.assertIn("for gate in DESKTOP_GATES:", lane)
+
+
+class ServiceBoundary(unittest.TestCase):
+    NAMES = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
+             "org.gnome.Nautilus")
+
+    def report(self, **change):
+        denied = [{"call": f"c{n}", "denied": True} for n in range(7)]
+        value = {"uid": 1000, "baseline": denied, "ordinary": {"ok": True, "completed": 2},
+                 "forged": [{"name": n, "acquired": False, "outcome": "refused"} for n in self.NAMES]}
+        value.update(change)
+        return value
+
+    def test_a_clean_report_passes(self):
+        self.assertEqual(app.boundary_problems(self.report()), [])
+
+    def test_an_accepted_untrusted_call_fails(self):
+        baseline = [{"call": f"c{n}", "denied": n != 3, "error": "ok"} for n in range(7)]
+        self.assertTrue(app.boundary_problems(self.report(baseline=baseline)))
+        self.assertTrue(app.boundary_problems(self.report(baseline=baseline[:5])))
+
+    def test_a_missing_or_unrecorded_forged_name_fails(self):
+        forged = [{"name": n, "outcome": "refused"} for n in self.NAMES[:2]]
+        self.assertTrue(app.boundary_problems(self.report(forged=forged)))
+        self.assertTrue(app.boundary_problems(self.report(forged=[{"name": n} for n in self.NAMES])))
+
+    def test_an_acquired_name_must_still_be_denied_every_control(self):
+        held = [{"call": f"c{n}", "denied": n != 0} for n in range(7)]
+        forged = [{"name": self.NAMES[0], "acquired": True, "outcome": "acquired", "controls_while_owned": held},
+                  *({"name": n, "acquired": False, "outcome": "refused"} for n in self.NAMES[1:])]
+        self.assertTrue(app.boundary_problems(self.report(forged=forged)))
+        forged[0]["controls_while_owned"] = held[:3]
+        self.assertTrue(app.boundary_problems(self.report(forged=forged)))
+
+    def test_root_and_failed_display_sync_fail(self):
+        self.assertTrue(app.boundary_problems(self.report(uid=0)))
+        self.assertTrue(app.boundary_problems(self.report(ordinary={"ok": False})))
 
 
 class FakeAgent:

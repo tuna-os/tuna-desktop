@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+"""CI-only untrusted session-bus caller for V-SERVICE-BOUNDARY.
+
+Runs as the fixture session's ordinary user, never as the compositor or a
+portal. It prints one JSON object: every denial control it ran, and for each
+forged well-known name whether the bus actually granted it. A name that was
+already owned or refused is recorded as such and is not counted as a forged
+acquisition run; the gate never treats a skipped branch as a pass.
+"""
+import json
+import os
+import socket
+import struct
+import sys
+
+from gi.repository import Gio, GLib
+
+SERVICE = ("org.gnome.Mutter.ServiceChannel", "/org/gnome/Mutter/ServiceChannel",
+           "org.gnome.Mutter.ServiceChannel")
+CAPTURE = (
+    ("org.gnome.Shell.Introspect", "/org/gnome/Shell/Introspect", "org.gnome.Shell.Introspect", "GetWindows", None),
+    ("org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast", "org.gnome.Mutter.ScreenCast",
+     "CreateSession", GLib.Variant("(a{sv})", ({},))),
+    ("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
+     GLib.Variant("(bbs)", (False, False, "/tmp/tuna-vm-boundary.png"))),
+    ("org.gnome.Shell.Screencast", "/org/gnome/Shell/Screencast", "org.gnome.Shell.Screencast", "Screencast",
+     GLib.Variant("(sa{sv})", ("untrusted", {}))),
+)
+FORGED = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
+          "org.gnome.Nautilus")
+DBUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def call(dest, path, iface, method, args):
+    return bus.call_sync(dest, path, iface, method, args, None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+def denial(dest, path, iface, method, args):
+    """The caller must be refused with AccessDenied; anything else is a failure."""
+    try:
+        call(dest, path, iface, method, args)
+    except GLib.Error as error:
+        return {"call": f"{iface}.{method}", "denied": "AccessDenied" in error.message,
+                "error": error.message[:160]}
+    return {"call": f"{iface}.{method}", "denied": False, "error": "accepted an untrusted caller"}
+
+
+def controls():
+    rows = [denial(*SERVICE, "OpenWaylandServiceConnection", GLib.Variant("(u)", (role,)))
+            for role in (1, 2, 3)]
+    rows += [denial(*row) for row in CAPTURE]
+    return rows
+
+
+def ordinary_displays():
+    """Two ordinary tagged displays from this caller complete a real wl_display.sync."""
+    sockets, done = [], 0
+    try:
+        for tag in ("boundary-a", "boundary-b"):
+            reply, fds = bus.call_with_unix_fd_list_sync(
+                *SERVICE[:2], SERVICE[2], "OpenWaylandConnection",
+                GLib.Variant("(a{sv})", ({"window-tag": GLib.Variant("s", tag)},)),
+                GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 10000, None, None)
+            display = socket.socket(fileno=fds.get(reply.unpack()[0]))
+            sockets.append(display)
+            display.settimeout(10)
+            display.sendall(struct.pack("=III", 1, 12 << 16, 2))
+            events = b""
+            while len(events) < 24:
+                data = display.recv(24 - len(events))
+                if not data:
+                    raise RuntimeError("display closed before sync")
+                events += data
+            words = struct.unpack("=IIIIII", events)
+            if words[:2] == (2, 12 << 16) and words[3:] == (1, (12 << 16) | 1, 2):
+                done += 1
+        return {"completed": done, "ok": done == 2}
+    except (GLib.Error, OSError, RuntimeError) as error:
+        return {"completed": done, "ok": False, "error": str(error)[:160]}
+    finally:
+        for display in sockets:
+            display.close()
+
+
+def forged_name(name):
+    """Try to own a provider name (replace-existing off); record what the bus said."""
+    record = {"name": name}
+    try:
+        code = call(*DBUS, "RequestName", GLib.Variant("(su)", (name, 4))).unpack()[0]
+    except GLib.Error as error:
+        record.update(acquired=False, outcome="refused", error=error.message[:160])
+        return record
+    record["code"] = code
+    record["acquired"] = code == 1
+    record["outcome"] = {1: "acquired", 2: "queued", 3: "already-owned", 4: "already-owner"}.get(code, "other")
+    if code == 1:
+        record["controls_while_owned"] = controls()
+        call(*DBUS, "ReleaseName", GLib.Variant("(s)", (name,)))
+    return record
+
+
+result = {"uid": os.getuid(), "baseline": controls(), "ordinary": ordinary_displays(),
+          "forged": [forged_name(name) for name in FORGED]}
+print(json.dumps(result))
+sys.exit(0)
