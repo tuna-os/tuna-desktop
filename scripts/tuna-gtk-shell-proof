@@ -33,8 +33,10 @@
 #   and G-SHELL-STABLE only.
 #   --datemenu-only runs panel readiness, G-CLOCK-DAMAGE, the date menu's
 #   gates (G-CAL-OPEN, G-CAL-EVENTS, G-CAL-PREFS, G-CAL-LAUNCH,
-#   G-DATEMENU-WORLD-CLOCKS, G-DATEMENU-WEATHER), its accessibility golden
-#   and G-SHELL-STABLE only.
+#   G-DATEMENU-WORLD-CLOCKS, G-DATEMENU-WEATHER), its accessibility golden,
+#   G-DATEMENU-OVER-OVERVIEW and G-SHELL-STABLE only.
+#   --qs-dim-only runs panel readiness, G-QS-DIM-ALL (an open toggle menu
+#   dims every quick-settings toggle) and G-SHELL-STABLE only.
 #   --wallpaper-only runs panel readiness, G-WALLPAPER-GNOME-XML (Bluefin's
 #   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint)
 #   and G-SHELL-STABLE only.
@@ -141,6 +143,11 @@
 #               cards the menu stays on the output and its displays
 #               section scrolls; the card activates Weather; both cards
 #               hide again when their apps go (P-PN-04)
+#   G-DATEMENU-OVER-OVERVIEW the date menu opened over the app grid is
+#               drawn as over the desktop: the top bar and its menus stack
+#               above every overview surface, as in GNOME
+#   G-QS-DIM-ALL an open toggle menu dims every quick-settings toggle,
+#               the Printers tile included (quickSettings.js _setDimmed)
 #   G-QS-OPEN   clicking the system indicators opens quick settings
 #   A11Y-QS     quick-settings toggles and the volume slider are exposed
 #   G-WINDOWS   three libadwaita app windows map
@@ -765,6 +772,7 @@ GRID_HOVER_ONLY=0
 KEYBOARD_ROUTES_ONLY=0
 X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
+QS_DIM_ONLY=0
 WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
 SEARCH_KEYNAV_ONLY=0
@@ -830,6 +838,7 @@ while [ $# -gt 0 ]; do
         --x11-frames-only) X11_FRAMES_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --qs-dim-only) QS_DIM_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1362,6 +1371,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-x11-unmanaged-proof.sh"
 . "$ROOT/scripts/lib/tuna-resize-border-proof.sh"
 . "$ROOT/scripts/lib/tuna-datemenu-proof.sh"
+. "$ROOT/scripts/lib/tuna-qs-dim-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
@@ -3662,6 +3672,17 @@ if [ "$DATEMENU_ONLY" = 1 ]; then
     "$ROOT/scripts/tuna-a11y-golden" check "$ARTIFACTS" calendar ||
         fail A11Y-GOLDEN "the date menu's accessible tree differs from tests/a11y/calendar.txt (see above)"
     pass A11Y-GOLDEN "the date menu's tree without Clocks and Weather matches its golden"
+    datemenu_over_overview_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$QS_DIM_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "quick settings desktop ready" ||
+        fail G-QS-DIM-ALL "desktop never became ready"
+    # The startup cover must be gone before frames are read.
+    sleep 3
+    qs_dim_all_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3811,6 +3832,13 @@ fi
 
 xdotool key Escape
 sleep 1
+# The bar's menus over the overview (#1616) and every toggle dimmed
+# under an open quick-settings menu (#1615); the comparison slice's old
+# binaries predate both.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    datemenu_over_overview_proof
+    qs_dim_all_gate
+fi
 
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
