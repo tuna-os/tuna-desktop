@@ -465,7 +465,9 @@ panel mode), G-DOCK-ICON-SIZE (32 and 64 px icons differ by 32 px of
 thickness), G-DOCK-CLICK (with two windows of one app, `cycle-windows`
 moves the focus between them and `minimize` minimizes both, the next click
 raising one), G-DOCK-SCROLL (`switch-workspace` over the dock),
-G-DOCK-INDICATOR (`DOTS` marks two windows) and G-DOCK-PLACES (Trash, and
+G-DOCK-INDICATOR (`DOTS` marks two windows), G-DOCK-BADGE (an app's Unity
+LauncherEntry count and progress on its icon, named to screen readers, and
+gone once the app leaves the bus) and G-DOCK-PLACES (Trash, and
 Show Apps first) and G-DOCK-ANIMATION (with animations on, a dodging
 window fades the dock out over `animation-time` 0.4 s with intermediate
 frames and back in; off, it hides at once).

@@ -267,8 +267,17 @@ fn connect_live_app_activation(
 }
 
 /// One dash item (`#dash .overview-tile`): the 64px icon in a 76px
-/// rounded tile, with GNOME's running dot under it while it runs.
-fn dash_tile(name: &str, icon: Option<&str>) -> (gtk::Button, gtk::Image, gtk::Widget) {
+/// rounded tile, with GNOME's running dot under it while it runs, and
+/// the app's launcher-entry badge and progress on the icon.
+fn dash_tile(
+    name: &str,
+    icon: Option<&str>,
+) -> (
+    gtk::Button,
+    gtk::Image,
+    gtk::Widget,
+    crate::launcher_entry::Decor,
+) {
     let tile = gtk::Overlay::new();
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("overview-icon");
@@ -277,7 +286,8 @@ fn dash_tile(name: &str, icon: Option<&str>) -> (gtk::Button, gtk::Image, gtk::W
     image.set_pixel_size(64);
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
-    frame.append(&image);
+    let (decorated, decor) = crate::launcher_entry::Decor::wrap(&image);
+    frame.append(&decorated);
     tile.set_child(Some(&frame));
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("app-grid-running-dot");
@@ -288,7 +298,8 @@ fn dash_tile(name: &str, icon: Option<&str>) -> (gtk::Button, gtk::Image, gtk::W
     let button = gtk::Button::builder().child(&tile).build();
     button.add_css_class("dash-tile");
     button.update_property(&[gtk::accessible::Property::Label(name)]);
-    (button, image, dot.upcast())
+    decor.set_button(&button);
+    (button, image, dot.upcast(), decor)
 }
 
 /// An app's icon: a file path, a themed name, or the generic one.
@@ -313,6 +324,8 @@ struct DashSlot {
     button: gtk::Button,
     image: gtk::Image,
     dot: gtk::Widget,
+    /// Its launcher-entry badge and progress.
+    decor: crate::launcher_entry::Decor,
     /// The app it activates; a window-backed item raises its window.
     entry: Option<Rc<RefCell<AppEntry>>>,
     /// Its windows, for their minimize targets.
@@ -1373,6 +1386,8 @@ impl OverviewUi {
                 });
             });
         }
+        // Unity launcher entries: badges and progress on the app icons.
+        crate::launcher_entry::attach();
         Self::relayout_dock(&ui);
         ui
     }
@@ -2214,6 +2229,8 @@ impl OverviewUi {
             slot.item.set_label_text(&want.name);
             set_app_icon(&slot.image, want.icon.as_deref());
             slot.image.set_pixel_size(icon);
+            slot.decor
+                .set_app(want.entry.as_ref().map(|e| e.app_id.as_str()), &want.name);
             if (slot.dot.halign(), slot.dot.valign()) != (dot_h, dot_v) {
                 slot.dot.set_halign(dot_h);
                 slot.dot.set_valign(dot_v);
@@ -2310,7 +2327,7 @@ impl OverviewUi {
     /// A new dash item for `want` (`_createAppItem`, dash.js:505-524):
     /// its tile, hover label and activation.
     fn dash_slot(me: &Self, want: &DashWant) -> DashSlot {
-        let (button, image, dot) = dash_tile(&want.name, want.icon.as_deref());
+        let (button, image, dot, decor) = dash_tile(&want.name, want.icon.as_deref());
         let item = crate::dash_motion::DashItem::new(&want.key, &button, &want.name);
         me.dash_labels.hook(&item, &button);
         // A place opens in its handler (the file manager); it has no app
@@ -2326,6 +2343,7 @@ impl OverviewUi {
                 button,
                 image,
                 dot,
+                decor,
                 entry: None,
                 windows: Vec::new(),
             };
@@ -2376,6 +2394,7 @@ impl OverviewUi {
             button,
             image,
             dot,
+            decor,
             entry,
             windows: want.windows.clone(),
         }
@@ -2638,8 +2657,9 @@ impl OverviewUi {
             };
             let mut tiles: Vec<gtk::Widget> = Vec::new();
             for item in items {
-                let (button, image, dot) = dash_tile(&item.name, item.icon.as_deref());
+                let (button, image, dot, decor) = dash_tile(&item.name, item.icon.as_deref());
                 image.set_pixel_size(icon);
+                decor.set_app(item.entry.as_ref().map(|e| e.app_id.as_str()), &item.name);
                 dot.set_halign(dot_h);
                 dot.set_valign(dot_v);
                 crate::dock::mark_running(
