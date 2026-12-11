@@ -6147,6 +6147,7 @@ impl WindowManager {
         surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) {
         self.session_locked = true;
+        state.lock_focus_surface = surface.cloned();
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
                 keyboard.set_focus(state, surface.cloned(), SERIAL_COUNTER.next_serial());
@@ -6195,6 +6196,7 @@ impl WindowManager {
     /// (the parked overview, an Exclusive layer, the focused window).
     pub fn unlock_input(&mut self, state: &mut State) {
         self.session_locked = false;
+        state.lock_focus_surface = None;
         if let Some(keyboard) = &self.keyboard {
             self.unlock_quarantined.extend(keyboard.pressed_keys());
             keyboard.clear_forwarded_pressed_keys();

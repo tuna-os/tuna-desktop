@@ -178,6 +178,15 @@ their repeats and eventual releases for ordinary session clients and shortcuts
 until genuine key-up; a fresh press can then route normally. Physical pressed
 state and XKB state remain intact, without synthetic modifier releases.
 
+While locked, no focus change reaches the seat at all: window activation
+and mapping update the model only, and a popup grab from any client other
+than the lock owner's is dismissed. The focus chosen behind the lock
+applies at unlock, after the quarantine above, so no enter event behind
+the lock lists lock-held keys. Unlocked, a popup grab must be earned the
+way Mutter requires (`meta_wayland_seat_can_popup`): the requesting
+client holds input focus or presents the serial of a press delivered to
+it; anything else is dismissed without focus.
+
 Keys the IBus bridge returns from its input-method grab are bound by the
 same boundary. Each routed key records the lock generation it was routed
 in. A returned key from another generation is dropped and does not go to

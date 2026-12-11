@@ -4823,6 +4823,37 @@ fn unlock_without_lock_surface_resets_prelock_client_visible_held_key() {
     assert!(f.client_b.keys.is_empty());
 }
 
+/// While locked, activating another window updates the model only:
+/// no enter reaches it behind the lock, and the focus chosen there
+/// applies at unlock.
+#[test]
+fn activation_while_locked_sends_no_enter_and_applies_at_unlock() {
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.hold_lock_focus(&mut f.comp.state, None);
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    f.client_a.keyboard_enters.clear();
+    f.client_b.keyboard_enters.clear();
+
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert!(
+        f.client_b.keyboard_enters.is_empty(),
+        "activation behind the lock sent an enter"
+    );
+    assert!(f.client_a.keyboard_enters.is_empty());
+
+    f.manager.unlock_input(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert_eq!(
+        f.client_b.keyboard_enters,
+        [Vec::<u32>::new()],
+        "the focus chosen while locked applies at unlock, keys empty"
+    );
+}
+
 #[test]
 fn relock_release_clears_unlock_quarantine_for_the_next_session() {
     let mut f = two_windows();
