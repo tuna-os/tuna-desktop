@@ -306,6 +306,21 @@ Design proposals, not yet decisions:
   compose in the overview: sources, ordering, caps, deduplication,
   timeout/failure, and which behaviours are emergent rather than chosen
   (#1758).
+- [design/accounts-sso.md](design/accounts-sso.md) — single sign-on:
+  one sign-in at an identity provider, one "Add account" from an address
+  that creates a linked group of GOA accounts, and the self-hosted stack.
+  Proposed; Stalwart as the identity provider decided 2026-12-10.
+- [design/accounts-cloud-login.md](design/accounts-cloud-login.md) —
+  signing in to the computer with Google or a server account. Decided
+  2026-12-10: our own stack (tuna-os/tuna-auth); the authd, SSSD and
+  our-own comparison is kept as background.
+- [design/auth-primitives.md](design/auth-primitives.md) — every
+  authentication and authorization primitive of the Tuna login stack, the
+  components to reuse, the open standards we commit to, and coexistence
+  with SSSD for FreeIPA and Active Directory. Decided 2026-12-10.
+- [design/mdm.md](design/mdm.md) — device management, future: policy
+  surfaces, enrolment, compliance reporting and candidate servers.
+  Research.
 
 ## Releases
 
