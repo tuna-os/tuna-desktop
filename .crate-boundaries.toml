@@ -35,7 +35,8 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 # Every workspace crate (a crate never matches itself).
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
-processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg"]
+processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
+             "tuna-identityd"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -205,6 +206,17 @@ forbid = ["@workspace", "@compositor-stack", "@wire", "@dbus", "@media", "@kms"]
 reason = """The frames client speaks only Mutter's X11 frames protocol to Xwayland; it has no
 control channel to the compositor."""
 
+# --- Session services -------------------------------------------------------------
+
+[[rule]]
+name = "identity-service"
+crates = ["tuna-identityd"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """The identity service (#1547) is a session D-Bus service that holds the person's p2panda
+key: it speaks only D-Bus (Online Accounts, the Secret Service, org.tunaos.Identity1) and links no
+display server, toolkit, GLib, control protocol or other workspace crate, so a shell or compositor
+change never reaches the process that holds the key."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -212,7 +224,8 @@ name = "processes-are-leaves"
 crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
-          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports"]
+          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
+          "tuna-identityd"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

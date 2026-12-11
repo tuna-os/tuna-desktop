@@ -103,7 +103,7 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -114,7 +114,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+    for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -133,6 +133,13 @@ package() {
     done
     # The Extensions window (docs/extensions.md), built with tuna-shell-gtk.
     install -Dm0755 "$target/tuna-extensions" "$pkgdir/usr/bin/tuna-extensions"
+    # Tuna Accounts' identity service (#1547): D-Bus activated through its
+    # user unit.
+    install -Dm0755 "$target/tuna-identityd" "$pkgdir/usr/bin/tuna-identityd"
+    install -Dm0644 "$root/share/systemd/user/tuna-identityd.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-identityd.service"
+    install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Identity1.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.tunaos.Identity1.service"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     # Extension ports (docs/extension-ports.md): one binary and manifest

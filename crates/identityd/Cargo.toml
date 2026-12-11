@@ -1,0 +1,22 @@
+[package]
+name = "tuna-identityd"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Tuna Accounts' identity service: one p2panda key per person, bound to the Online Accounts Matrix ID and served as org.tunaos.Identity1 (#1547)"
+
+[dependencies]
+zbus.workspace = true
+serde_json.workspace = true
+# The person's Ed25519 identity, as p2panda apps (Reflection) name a peer.
+p2panda-core = { version = "0.8.3", default-features = false }
+# The Secret Service on the host. Its default `tokio` feature would turn on
+# zbus/tokio for the whole workspace build, so the zbus runtime it uses is
+# the async-io one every other crate here runs on.
+oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+# Matrix signatures are unpadded standard base64 (spec appendix).
+base64 = "0.22"
+zeroize = "1"
+# Merging GOA's signal streams; waking WhoAmI once the first state is known.
+futures-lite = "2"
+event-listener = "5"
