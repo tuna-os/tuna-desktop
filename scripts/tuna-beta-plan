@@ -41,6 +41,10 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import parity_ledger  # noqa: E402
 
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.(\d+))?$")
 USER_FACING = re.compile(r"^(crates/|share/|packaging/|third-party/|Cargo\.toml$|Cargo\.lock$|scripts/tuna-release$)")
@@ -201,7 +205,9 @@ def plan(repo: str, min_days: int, now: dt.datetime) -> tuple[dict[str, str], li
 
 
 def ledger_limitations(sha: str) -> list[str]:
-    text = run("git", "show", f"{sha}:docs/parity-ledger.md")
+    # The ledger at SHA, its row files (docs/parity-ledger/) assembled in;
+    # a revision from before the split reads as the single file it was.
+    text = parity_ledger.read_ledger_at(sha)
     rows = []
     for line in text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]

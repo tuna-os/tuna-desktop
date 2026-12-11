@@ -135,7 +135,11 @@ if [ "$MODE" = "check-matrix" ]; then
     MATRIX="$ROOT/docs/visual-capture-matrix.md"
     [ -f "$MATRIX" ] || { echo "tuna-visual-capture: no $MATRIX" >&2; exit 1; }
     gaps="$(mktemp)"
-    grep -o '^| P-[A-Z0-9-]*' "$ROOT/docs/parity-ledger.md" | cut -d' ' -f2 | sort -u | while read -r id; do
+    # The ledger's rows live one per file in docs/parity-ledger/; read the
+    # assembled table.
+    ledger="$(python3 "$ROOT/scripts/tuna-ledger" render --ledger "$ROOT/docs/parity-ledger.md")" ||
+        { echo "tuna-visual-capture: cannot read the parity ledger" >&2; rm -f "$gaps"; exit 1; }
+    printf '%s\n' "$ledger" | grep -o '^| P-[A-Z0-9-]*' | cut -d' ' -f2 | sort -u | while read -r id; do
         grep -q "$id" "$MATRIX" || echo "matrix misses ledger row $id"
     done >"$gaps"
     grep -v '^#' "$ROOT/docs/walkthrough.tsv" | grep -v '^[[:space:]]*$' | cut -f1 | while read -r id; do
@@ -151,7 +155,7 @@ if [ "$MODE" = "check-matrix" ]; then
         exit 1
     fi
     rm -f "$gaps"
-    echo "tuna-visual-capture: matrix covers $(grep -c '^| P-' "$ROOT/docs/parity-ledger.md") ledger rows, $(grep -v '^#' "$ROOT/docs/walkthrough.tsv" | grep -vc '^[[:space:]]*$') walkthrough states, $(echo "$STAGES" | wc -w) stages"
+    echo "tuna-visual-capture: matrix covers $(printf '%s\n' "$ledger" | grep -c '^| P-') ledger rows, $(grep -v '^#' "$ROOT/docs/walkthrough.tsv" | grep -vc '^[[:space:]]*$') walkthrough states, $(echo "$STAGES" | wc -w) stages"
     exit 0
 fi
 

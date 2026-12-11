@@ -434,6 +434,10 @@ OWNED = [
     ("scripts/lib/tuna-datetime-proof.py", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-ledger", ["parity-ledger"]),
     ("docs/parity-ledger.md", ["parity-ledger"]),
+    # The ledger's rows, one per file, and the reader that assembles them.
+    ("docs/parity-ledger/*", ["parity-ledger"]),
+    ("scripts/lib/parity_ledger.py", ["parity-ledger"]),
+    ("scripts/tuna-ledger-split", ["parity-ledger"]),
     ("scripts/tuna-docs-shots", ["docs-shots"]),
 ]
 

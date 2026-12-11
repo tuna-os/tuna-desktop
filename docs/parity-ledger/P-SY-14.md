@@ -1,0 +1,3 @@
+| ID | GNOME 51 behavior | Tuna Desktop status | Tests | Evidence / notes | Deviation and owner |
+|---|---|---|---|---|---|
+| P-SY-14 | Thunderbolt device authorisation notifications | partial | cargo:bolt_absent_does_nothing, cargo:auto_policy_enrols_when_the_user_may, cargo:unauthorized_device_while_locked_notifies_without_enrolling, cargo:failed_enrolment_stops_auto_enrolment_until_restart | Implemented in #1058 (`crates/shell-gtk/src/thunderbolt.rs`) following thunderbolt.js. No boltd or Thunderbolt hardware was involved; ADR 0008 allows labelled emulated-device evidence. ([#1208](https://github.com/tuna-os/tuna-desktop/issues/1208)) | — |
