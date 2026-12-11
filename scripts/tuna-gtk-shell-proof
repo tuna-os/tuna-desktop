@@ -3602,7 +3602,11 @@ tailscale_gate() {
     fi
     [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
     TS_DIR="$ARTIFACTS/tailscale-mock"
-    TS_SOCK="$TS_DIR/tailscaled.sock"
+    # A Unix socket path is limited to 107 bytes; the installed-package run's
+    # artifacts directory is too deep for one under $ARTIFACTS, so the socket
+    # lives in a short directory of its own (the data files stay in $TS_DIR).
+    TS_SOCK_DIR="$(mktemp -d /tmp/tuna-ts.XXXXXX)"
+    TS_SOCK="$TS_SOCK_DIR/tailscaled.sock"
     TS_WRAP="$ARTIFACTS/ext-tailscale-wrapper"
     TS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Tailscale.toml"
     TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
@@ -3618,6 +3622,7 @@ tailscale_gate() {
         # The top bar as it failed, before the extension goes.
         scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
+        rm -rf "$TS_SOCK_DIR"
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
         fail G-TAILSCALE-INDICATOR "$1"
     }
@@ -3669,7 +3674,7 @@ tailscale_gate() {
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
     kill "$TS_PID" 2>/dev/null || true
-    rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    rm -rf "$TS_MANIFEST" "$TS_ICONS" "$TS_SOCK_DIR"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 
