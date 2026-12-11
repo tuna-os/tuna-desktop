@@ -291,6 +291,16 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/clipboard-history.md](design/clipboard-history.md) — GNOME's
+  clipboard feedback and history mockup in Tuna: compositor-owned
+  history, a top-bar indicator and popover, off by default. Proposed.
+- [design/session-restore.md](design/session-restore.md) — window
+  placement and app relaunch after logout and reboot: upstream state
+  (xdg-session-management, Mutter 51, GTK 4.24/4.26, gnome-session, the
+  SaveRestore portal) and Tuna's slices. Proposed.
+- [design/ahead-of-gnome.md](design/ahead-of-gnome.md) — GNOME's
+  experimental and backlog shell ideas Tuna could ship first, off by
+  default, ranked by value per effort. Proposed.
 - [design/search-result-composition.md](design/search-result-composition.md)
   — how app results, SearchProvider2 provider sections and Compass
   compose in the overview: sources, ordering, caps, deduplication,

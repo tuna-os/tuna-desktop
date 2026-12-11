@@ -112,6 +112,7 @@ mod bt_menu;
 mod caffeine;
 mod calendar;
 mod captive_portal;
+mod cli;
 mod close_dialog;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -5073,18 +5074,38 @@ fn usable_window_icon(icon: &str) -> bool {
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("tuna-shell-gtk {}", release_version());
-        return glib::ExitCode::SUCCESS;
+    // Before GTK: these must work with no display (#1622).
+    match cli::parse(std::env::args().skip(1)) {
+        cli::Invocation::Run => {}
+        cli::Invocation::Help => {
+            print!("{}", cli::usage());
+            return glib::ExitCode::SUCCESS;
+        }
+        cli::Invocation::Version => {
+            println!("tuna-shell-gtk {}", release_version());
+            return glib::ExitCode::SUCCESS;
+        }
+        cli::Invocation::Unknown(arg) => {
+            eprintln!("tuna-shell-gtk: unknown option {arg:?}; see tuna-shell-gtk --help");
+            return glib::ExitCode::from(2);
+        }
     }
     glib::set_prgname(Some("tuna-shell-gtk"));
     // GTK and libadwaita must not block startup on portal activation.
     portal_opt_out::disable();
     // Before any window is realized, so GSK's first renderer follows it.
-    if gtk::init().is_ok() {
-        if let Some(display) = gtk::gdk::Display::default() {
-            renderer::prefer_cairo_on_software_gl(&display);
-        }
+    // Without a display every widget `build` makes would crash in GTK's
+    // style code (#1622): stop here instead.
+    if gtk::init().is_err() {
+        let var = |name| std::env::var(name).ok();
+        eprintln!(
+            "{}",
+            cli::no_display_message(var("WAYLAND_DISPLAY").as_deref(), var("DISPLAY").as_deref())
+        );
+        return glib::ExitCode::FAILURE;
+    }
+    if let Some(display) = gtk::gdk::Display::default() {
+        renderer::prefer_cairo_on_software_gl(&display);
     }
     let app = adw::Application::builder()
         .application_id("org.tuna.Shell")

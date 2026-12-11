@@ -687,6 +687,10 @@ pub struct WindowManager {
     /// The running view spring and its elapsed seconds, while the drawn
     /// view has not settled on the target.
     strip_anim: Option<(crate::spring::Spring, f64)>,
+    /// Super+wheel travel short of a whole detent, per axis (value120).
+    strip_wheel: (f64, f64),
+    /// When Super+wheel last switched workspace, for niri's cooldown.
+    strip_wheel_workspace_at: Option<u32>,
     /// Dwell belongs to the active strip move, never an idle global timer.
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
@@ -1012,6 +1016,8 @@ impl WindowManager {
             animations_enabled: true,
             column_animations: HashMap::new(),
             strip_anim: None,
+            strip_wheel: (0.0, 0.0),
+            strip_wheel_workspace_at: None,
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
@@ -2208,7 +2214,9 @@ impl WindowManager {
                         keyboard.set_focus(state, Some(target.clone()), serial);
                     }
                     state.sync_selection_focus(Some(&target));
-                    eprintln!("tuna-compositor: overview focus parked");
+                    if *WINDOW_TRACE {
+                        eprintln!("tuna-compositor: overview focus parked");
+                    }
                     self.overview_held = Some(target);
                 }
                 (None, Some(_)) => {
@@ -2275,7 +2283,9 @@ impl WindowManager {
             }
         }
         self.apply_focus(state, restore);
-        eprintln!("tuna-compositor: overview focus restored");
+        if *WINDOW_TRACE {
+            eprintln!("tuna-compositor: overview focus restored");
+        }
     }
 
     /// Register one toplevel: model insert with cascaded geometry,
@@ -3374,7 +3384,9 @@ impl WindowManager {
             hidden.retain(|w| *w != id);
         }
         if let Some(window) = self.windows.remove(&id) {
-            eprintln!("tuna-compositor: window {id} unmapped");
+            if *WINDOW_TRACE {
+                eprintln!("tuna-compositor: window {id} unmapped");
+            }
             match window.surface.underlying_surface() {
                 WindowSurface::Wayland(toplevel) => {
                     self.surface_index.remove(toplevel.wl_surface());
@@ -7364,6 +7376,8 @@ impl WindowManager {
     /// Default preset slot: 1/2 of the work area (niri
     /// default-column-width).
     const STRIP_DEFAULT_PRESET: usize = 1;
+    /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
+    const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
 
     /// Work-area fraction for a column's preset slot, or the default.
     fn strip_proportion(width: ColumnWidth) -> f64 {
@@ -8094,24 +8108,73 @@ impl WindowManager {
         true
     }
 
-    /// Scroll the strip by axis amounts (positive moves the view
-    /// right, toward later columns). Only acts in scroll mode; the
-    /// offset clamps to the strip overflow and focus stays on the
-    /// same window. False when not scrolling.
-    fn scroll_strip(&mut self, state: &mut State, horizontal: f64, vertical: f64) -> bool {
+    /// Move the strip view directly by `amount` pixels (positive toward
+    /// later columns), without a spring and keeping focus: the offset
+    /// clamps to the strip overflow. Only in scroll mode; false
+    /// otherwise.
+    pub fn scroll_strip_view(&mut self, state: &mut State, amount: f64) -> bool {
         if self.mode != SessionMode::Scroll {
             return false;
         }
         let max = self.strip_max_offset(state);
-        let next = (self.strip_offset + horizontal + vertical).clamp(0.0, max);
+        let next = (self.strip_offset + amount).clamp(0.0, max);
         if next == self.strip_offset {
             return true;
         }
         self.strip_offset = next;
-        // Wheel and touchpad scrolling is direct manipulation: the view
-        // follows the fingers without a spring (niri's gesture too).
         self.snap_strip_view();
         self.relayout_strip(state);
+        true
+    }
+
+    /// niri 26.04's default wheel binds in scroll mode
+    /// (`resources/default-config.kdl`): Super+wheel down/up focuses the
+    /// workspace below/above (`cooldown-ms=150`), Super+wheel right/left
+    /// and Super+Shift+wheel down/up focus the column to the right/left.
+    /// Only a mouse wheel binds (niri's `WheelScroll*`, in value120 per
+    /// detent; a high-resolution wheel fires once per whole detent), so
+    /// touchpad and continuous scrolling always reach the client. True
+    /// when consumed.
+    fn strip_wheel_bind(
+        &mut self,
+        state: &mut State,
+        horizontal: f64,
+        vertical: f64,
+        source: ScrollSource,
+        time: u32,
+    ) -> bool {
+        if self.mode != SessionMode::Scroll
+            || !self.super_held
+            || source != ScrollSource::Wheel
+            || self.overview_open
+        {
+            self.strip_wheel = (0.0, 0.0);
+            return false;
+        }
+        let detents = |acc: &mut f64, amount: f64| {
+            *acc += amount;
+            let whole = (*acc / 120.0).trunc();
+            *acc -= whole * 120.0;
+            whole as i32
+        };
+        let right = detents(&mut self.strip_wheel.0, horizontal);
+        let down = detents(&mut self.strip_wheel.1, vertical);
+        let mut columns = right;
+        if self.shift_held {
+            columns = columns.saturating_add(down);
+        } else if down != 0 {
+            let cooling = self
+                .strip_wheel_workspace_at
+                .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
+            if !cooling {
+                self.strip_wheel_workspace_at = Some(time);
+                self.switch_relative(state, down.signum());
+            }
+        }
+        if columns != 0 {
+            self.cancel_strip_pointer(state);
+            self.focus_neighbor_in_strip(state, columns);
+        }
         true
     }
 
@@ -9495,11 +9558,19 @@ pub const XKB_X11_OFFSET: u32 = 8;
 /// stderr reaches the journal at warning priority through
 /// gdm-wayland-session, where himachal's journal had every Super and
 /// Shift press and release twice. Proofs that count Super releases set `TUNA_MODIFIER_TRACE`.
+/// It also covers Alt, Ctrl and the cycle-chord near-miss.
 static MODIFIER_TRACE: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("TUNA_MODIFIER_TRACE").is_some());
 
-/// The trace line for a Super/Shift event, when tracing is on and the
-/// event changes the held state.
+/// Per-window and per-overview focus transitions (`window N unmapped`,
+/// `overview focus parked`/`restored`) are proof aids too: every
+/// overview open and window close was a warning-priority journal line.
+/// Proofs that read them set `TUNA_WINDOW_TRACE`.
+static WINDOW_TRACE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TUNA_WINDOW_TRACE").is_some());
+
+/// The trace line for a Super/Shift/Alt/Ctrl event, when tracing is on
+/// and the event changes the held state.
 fn modifier_trace_line(
     enabled: bool,
     name: &str,
@@ -10388,10 +10459,12 @@ impl WindowManager {
                 stop,
                 time,
             } => {
-                // Wheel scrolls the strip in scroll mode (focus stays
-                // on the same window); everywhere else it scrolls the
-                // client under the pointer, as in GNOME.
-                if !self.scroll_strip(state, horizontal, vertical) {
+                // Scrolling reaches the client under the pointer in
+                // every mode, as in GNOME and niri. Only Super+wheel in
+                // scroll mode is the compositor's (niri's default wheel
+                // binds); the strip view itself moves with Super+arrows
+                // and focus.
+                if !self.strip_wheel_bind(state, horizontal, vertical, source, time) {
                     self.pointer_axis(
                         state,
                         Scroll {
@@ -10932,18 +11005,23 @@ impl WindowManager {
         keycode == ALT_LEFT_KEYCODE || keycode == ALT_RIGHT_KEYCODE
     }
 
-    /// Track Alt hold state for the switcher. The modifier events
-    /// themselves still forward to clients. Every transition is
-    /// logged: a press the harness never sent (or a release it never
-    /// delivered) shows up here first.
+    /// Track Alt and Ctrl hold state for the switcher. The modifier
+    /// events themselves still forward to clients. Under
+    /// `TUNA_MODIFIER_TRACE` every transition is logged once, as for
+    /// Super and Shift: a press the harness never sent (or a release
+    /// it never delivered) shows up here first.
     fn track_switcher_modifiers(&mut self, keycode: u32, pressed: bool) {
-        if self.is_alt(keycode) {
-            eprintln!("tuna-compositor: modifier alt keycode={keycode} pressed={pressed}");
-            self.alt_held = pressed;
+        let (name, held) = if self.is_alt(keycode) {
+            ("alt", &mut self.alt_held)
         } else if keycode == CTRL_LEFT_KEYCODE || keycode == CTRL_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier ctrl keycode={keycode} pressed={pressed}");
-            self.ctrl_held = pressed;
+            ("ctrl", &mut self.ctrl_held)
+        } else {
+            return;
+        };
+        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
+            eprintln!("{line}");
         }
+        *held = pressed;
     }
 
     /// The modifiers held now, as `MOD_*` bits.
@@ -11048,8 +11126,12 @@ impl WindowManager {
         {
             // Fixed-shape near-miss receipt for the CI journey: the
             // direct-cycle key arrived with the rebound keysym but the
-            // modifiers did not match, so no Cycle action queued.
-            eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
+            // modifiers did not match, so no Cycle action queued. Every
+            // F-key tap without its chord is one, so it is a
+            // `TUNA_MODIFIER_TRACE` line, not a session log line.
+            if *MODIFIER_TRACE {
+                eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
+            }
         }
         let key = key?;
         let flip = mods & MOD_SHIFT != 0 && key.mods & MOD_SHIFT == 0;

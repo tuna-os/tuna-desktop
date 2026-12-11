@@ -28,6 +28,15 @@ In the strip:
 | Super+[ / Super+] | Join the column on that side, or leave a shared column for a new one |
 | Super+, / Super+. | Take the next column's top window into this column / send this column's bottom window out to the right |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
+| Super+wheel right / left, Super+Shift+wheel down / up | Focus the column to the right or left (niri's default wheel binds) |
+| Super+wheel down / up | Focus the next or previous workspace, at most once per 150 ms (niri's `cooldown-ms=150`) |
+
+Plain wheel and two-finger touchpad scrolling reach the window under the
+pointer in scroll mode, as in niri and GNOME
+([#1652](https://github.com/tuna-os/tuna-desktop/issues/1652)). Only a
+mouse wheel with Super held is the compositor's; touchpad scrolling
+reaches the client even with Super held, since niri binds only
+`Mod+WheelScroll*` by default.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
 on 2026-12-04. Dialogs currently become columns of their own rather than
@@ -127,11 +136,12 @@ package measurements above establish its observed behavior; #233's captures
 remain evidence only for the earlier baseline.
 
 The GTK proof now checks insertion right of focus, column movement and
-closure, wheel scrolling, overview previews, workspace thumbnails,
+closure, a plain wheel reaching the client and Super+Shift+wheel moving
+focus, overview previews, workspace thumbnails,
 Alt+Tab and client maximize/fullscreen/edge-snap requests. The output-failover
 wire test checks that surviving columns resize for the new primary output
 without losing focus or workspace membership. Current differences remain
-explicit: wheel/touchpad scrolling is direct; maximize, fullscreen and edge
+explicit: maximize, fullscreen and edge
 tiling keep a window in the strip; there is one strip using the primary
 output area, rather than niri's independent layout on every output.
 
