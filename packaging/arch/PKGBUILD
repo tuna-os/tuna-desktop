@@ -154,6 +154,10 @@ package() {
     if [[ -d "$pkgdir/usr/share/tuna/extensions/schemas" ]]; then
         glib-compile-schemas --strict "$pkgdir/usr/share/tuna/extensions/schemas"
     fi
+    # Icons the ports show (a hicolor tree the shell searches after the
+    # theme, docs/extensions.md "Icons").
+    install -d "$pkgdir/usr/share/tuna/extensions/icons"
+    cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.
@@ -163,6 +167,8 @@ package() {
     # tuna-rename: keep-end
     install -Dm0644 "$root/share/systemd/user/tuna-session.target" \
         "$pkgdir/usr/lib/systemd/user/tuna-session.target"
+    install -Dm0644 "$root/share/systemd/user/tuna-session-services.target" \
+        "$pkgdir/usr/lib/systemd/user/tuna-session-services.target"
     # The login screen (#1164): its user unit, and GDM's gnome-login drop-in
     # that selects it, installed inactive. GDM owns the active drop-in's
     # /usr/lib path; an image opts in by copying this file over it in /etc

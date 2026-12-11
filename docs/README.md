@@ -132,6 +132,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [color-filters.md](color-filters.md) — Tuna's colour-vision filters
   (#1643), a Tuna extension beyond GNOME 51: keys, matrices and where the
   compositor applies them.
+- [shake-to-find.md](shake-to-find.md) — shake to find the pointer
+  (#1647), a Tuna extension beyond GNOME 51: the key, KWin's detector
+  and how the compositor enlarges the cursor.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.

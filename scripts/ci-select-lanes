@@ -61,8 +61,8 @@ import sys
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
-    "portal-security", "remote-security", "niri-parity", "blur-parity", "arch-package",
-    "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
+    "arch-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -96,10 +96,11 @@ NEEDS = {
     "remote-security": ["arch-package"],
     "niri-parity": ["arch-package"],
     "blur-parity": ["arch-package"],
+    "session-restore-gtk": ["arch-package"],
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security", "blur-parity"],
+                      "remote-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -162,6 +163,9 @@ CODE_OWNED = [
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
+    # Window sessions: only session-restore-gtk drives them from a real GTK
+    # app (#1631).
+    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
@@ -199,6 +203,9 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the clipboard history gates (#1556) and their client.
+    ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
     # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
     # they drive.
     ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
@@ -208,6 +215,8 @@ OWNED = [
     ("scripts/lib/tuna-inhibit-portal-client.py", ["gtk-shell"]),
     # Sourced by it: G-OV-CLOSE (#1530), its only-mode slice.
     ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
+    # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
+    ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -312,6 +321,8 @@ OWNED = [
     ("scripts/lib/tuna-color-filter-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-color-filter-window.py", ["gtk-shell"]),
     ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
+    # Sourced by it: the --shake-only slice (G-SHAKE-*).
+    ("scripts/lib/tuna-shake-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --airplane-kbd-only slice (G-QS-AIRPLANE,
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
@@ -416,6 +427,10 @@ OWNED = [
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
     ("scripts/lib/tuna-shell-blur.py", ["blur-parity"]),
     ("tests/blur-reference/*", ["blur-parity"]),
+    # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
+    # its harness and the pinned GTK 4.23.2 build.
+    ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
+    ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),

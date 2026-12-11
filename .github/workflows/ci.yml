@@ -1562,6 +1562,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
+      # Clipboard history (#1556): off by default as GNOME 51 has none; on,
+      # GTK copies are listed, searched and picked, and a concealed copy
+      # is never shown.
+      - name: Clipboard history
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --clipboard-only --artifacts gtk-shell-artifacts/clipboard
       # GNOME 51's GtkNotificationDaemon (#1531): org.gtk.Notifications from
       # a host GApplication, a sandboxed app through the installed
       # Notification portal, and what xdg-desktop-portal-gnome 51 forwards.
@@ -1686,6 +1695,16 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --color-filter-only --artifacts gtk-shell-artifacts/color-filter
+      # Tuna's shake to find the pointer (#1647, docs/shake-to-find.md): off
+      # by default; enabled, a quick shake grows the proof cursor to 3x in
+      # actual pixels and back, not while dragging, and at once with
+      # animations off.
+      - name: Shake to find the pointer
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --shake-only --artifacts gtk-shell-artifacts/shake
       # GNOME 51's Airplane Mode and keyboard backlight tiles (P-PN-05,
       # #1038), emulated: real clicks against a gsd-rfkill and gsd-power
       # stand-in over UPower's KbdBacklight, each write read back from the
@@ -2158,6 +2177,56 @@ jobs:
         with:
           name: blur-parity
           path: blur-parity-artifacts/
+          retention-days: 90
+
+  # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
+  # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
+  # public API until GTK 4.26), so the gate builds GTK 4.23.2, pinned by
+  # tag commit and tarball SHA-256 (tests/session-restore-gtk/build-gtk.sh),
+  # in a Fedora 45 container, about 3 to 8 minutes cold. The build is
+  # cached under the hash of its script and image recipe; only main saves
+  # the cache, as the ci-tool action does, so a pull request never seeds
+  # it. The candidate package's compositor then restores a GTK 4.23.2
+  # app's windows after a SIGTERM and after the app quits, and places the
+  # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
+  # (G-SESSION-RESTORE-GTK*).
+  session-restore-gtk:
+    runs-on: *runner-26
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: session-restore-package
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      - run: shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - run: |
+          mkdir -p session-restore-candidate
+          tar --zstd -xf session-restore-package/tuna-desktop-*.pkg.tar.zst -C session-restore-candidate
+          scripts/tuna-session-restore-gtk-proof --candidate session-restore-candidate \
+            --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
+          printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
+      - uses: actions/cache/save@v6.1.0
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - if: always()
+        run: scripts/ci-prepare-artifacts session-restore-gtk-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: session-restore-gtk
+          path: session-restore-gtk-artifacts/
           retention-days: 90
 
   arch-package:
@@ -2967,7 +3036,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity]
+    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity, session-restore-gtk]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
     steps:
       - uses: actions/checkout@v7.0.1
@@ -3025,6 +3094,10 @@ jobs:
         with:
           name: blur-parity
           path: ledger-in/blur-parity
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: session-restore-gtk
+          path: ledger-in/session-restore-gtk
       - run: >-
           scripts/tuna-ledger check --tests ledger-in/test-list.txt
           --assertions ledger-in/journey/assertions.txt
@@ -3047,9 +3120,11 @@ jobs:
           --assertions ledger-in/gtk-shell/dock/assertions.txt
           --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
           --assertions ledger-in/gtk-shell/color-filter/assertions.txt
+          --assertions ledger-in/gtk-shell/shake/assertions.txt
           --assertions ledger-in/gtk-shell/airplane-kbd/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
+          --assertions ledger-in/gtk-shell/clipboard/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt
           --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt
           --assertions ledger-in/gtk-shell/preview-close/assertions.txt
@@ -3075,6 +3150,7 @@ jobs:
           --assertions ledger-in/marlin-vm-autotz/assertions.txt
           --assertions ledger-in/remote-security/assertions.txt
           --assertions ledger-in/blur-parity/assertions.txt
+          --assertions ledger-in/session-restore-gtk/assertions.txt
 
   docs-shots:
     timeout-minutes: 20
@@ -3120,7 +3196,7 @@ jobs:
     # select-lanes): in a merge group it stays hosted; pinned to hosted on
     # pull requests it waited hours behind org-wide hosted queues (Dec 2026).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
     runs-on: *runner-24
     steps:
       - env:

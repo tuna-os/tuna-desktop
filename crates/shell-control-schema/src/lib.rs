@@ -325,9 +325,16 @@ impl ProtocolVersion {
     /// `0.74` appends `color_filter` to InputSettings: Tuna's colour-vision
     /// filter (`org.tuna.shell.color-filter`, #1643). Positional postcard
     /// peers must ship together.
+    /// `0.75` appends `SetClipboardHistory` and `ClipboardHistory`
+    /// commands and the compositor-to-shell `ClipboardHistory` and
+    /// `ClipboardRevealed` messages (clipboard history, #1556). Positional postcard peers must ship
+    /// together.
+    /// `0.76` appends `shake_to_find` to InputSettings: Tuna's shake to
+    /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 74,
+        minor: 76,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -674,7 +681,86 @@ pub enum CommandKind {
     /// `PressureBarrier`, 1000 ms); 0 turns the barrier off. A backend
     /// without relative pointer motion (nested) reports the push at once.
     SetDockPressure { threshold: u32 },
+    /// Since 0.75: `org.tuna.shell.clipboard`: keep a history of the
+    /// clipboard's text in the compositor's memory, at most `max_items`
+    /// entries (clamped to [`MAX_CLIP_ITEMS`]), each dropped
+    /// `max_age_secs` after it was copied (0: kept until pushed out), a
+    /// sensitive one after `sensitive_max_age_secs` (at least 1 s).
+    /// Turning it off drops every entry at once.
+    SetClipboardHistory {
+        enabled: bool,
+        max_items: u32,
+        max_age_secs: u32,
+        sensitive_max_age_secs: u32,
+    },
+    /// Since 0.75: act on the clipboard history.
+    ClipboardHistory { action: ClipboardHistoryAction },
 }
+
+/// Since 0.75: what [`CommandKind::ClipboardHistory`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardHistoryAction {
+    /// Make the entry the clipboard again.
+    Activate { id: u64 },
+    /// Drop one entry.
+    Remove { id: u64 },
+    /// Drop every entry; the clipboard itself is kept.
+    Clear,
+    /// Empty the clipboard itself.
+    ClearCurrent,
+    /// Show a sensitive entry's text once: the compositor answers with
+    /// [`Message::ClipboardRevealed`].
+    Reveal { id: u64 },
+}
+
+/// Since 0.75: what a clipboard item holds, as far as the shell may know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipKind {
+    /// Text; `preview` holds its start.
+    Text,
+    /// An image; no preview is sent.
+    Image,
+    /// Content its app marked sensitive (a password manager's hint): no
+    /// preview is ever sent; the history keeps it masked for a few
+    /// minutes, and only [`ClipboardHistoryAction::Reveal`] shows it.
+    Sensitive,
+    /// Content of a type the history does not keep.
+    Other,
+}
+
+/// Since 0.75: one clipboard item as the shell shows it. Its `Debug`
+/// shows the preview's length, never its text, so no log line carries
+/// clipboard content.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipItem {
+    /// The history entry's id; 0 for a current clipboard that is not in
+    /// the history.
+    pub id: u64,
+    pub kind: ClipKind,
+    /// The start of the text, at most [`MAX_CLIP_PREVIEW`] bytes, cut at
+    /// a character boundary; empty unless `kind` is `Text`.
+    pub preview: String,
+    /// When it was copied, in seconds since the Unix epoch.
+    pub copied_at: i64,
+}
+
+impl std::fmt::Debug for ClipItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipItem")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("preview_len", &self.preview.len())
+            .field("copied_at", &self.copied_at)
+            .finish()
+    }
+}
+
+/// The most entries a [`Message::ClipboardHistory`] carries.
+pub const MAX_CLIP_ITEMS: usize = 100;
+/// The longest [`ClipItem::preview`], in bytes.
+pub const MAX_CLIP_PREVIEW: usize = 1024;
+/// The longest [`Message::ClipboardRevealed`] text, in bytes.
+pub const MAX_CLIP_REVEAL: usize = 4096;
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
 pub const MAX_BLUR_APPS: usize = 64;
@@ -1569,6 +1655,19 @@ pub enum Message {
     /// `output` by the `SetDockPressure` threshold: the dock shows. Sent
     /// once per push, only to peers advertising minor >= 73.
     DockPressure { output: String },
+    /// Since 0.75: the clipboard and its history, newest first, sent
+    /// whole on every change and in each handshake, only to peers
+    /// advertising minor >= 74. `current` is `None` when the clipboard is
+    /// empty; `items` is empty while the history is off. At most
+    /// [`MAX_CLIP_ITEMS`] items.
+    ClipboardHistory {
+        current: Option<ClipItem>,
+        items: Vec<ClipItem>,
+    },
+    /// Since 0.75: a sensitive entry's text, answering
+    /// [`ClipboardHistoryAction::Reveal`]; at most [`MAX_CLIP_REVEAL`]
+    /// bytes, cut at a character boundary. Its `Debug` never shows it.
+    ClipboardRevealed { id: u64, text: Secret },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -1831,6 +1930,11 @@ pub struct InputSettings {
     /// 51 has none; `None` (the default) reproduces it.
     #[serde(default)]
     pub color_filter: ColorFilter,
+    /// Since 0.76: Tuna's shake to find the pointer (`org.tuna.shell.pointer
+    /// shake-to-find`, #1647): a quick back-and-forth shake briefly enlarges
+    /// the cursor. GNOME 51 has none; off (the default) reproduces it.
+    #[serde(default)]
+    pub shake_to_find: bool,
 }
 
 /// Tuna's colour-vision filters (#1643): `org.tuna.shell.color-filter`'s
@@ -2272,6 +2376,7 @@ impl Default for InputSettings {
             xkb_options: String::new(),
             xkb_model: String::new(),
             color_filter: ColorFilter::None,
+            shake_to_find: false,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -2916,6 +3021,30 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
             check_title(output)?
         }
+        Message::ClipboardHistory { current, items } => {
+            if items.len() > MAX_CLIP_ITEMS {
+                return Err(DecodeError::CollectionTooLong {
+                    len: items.len(),
+                    max: MAX_CLIP_ITEMS,
+                });
+            }
+            if current
+                .iter()
+                .chain(items)
+                .any(|item| item.preview.len() > MAX_CLIP_PREVIEW)
+            {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::ClipboardRevealed { text, .. } => {
+            if text.0.len() > MAX_CLIP_REVEAL {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
         // Names and values share the title bound: short by nature.
         Message::Environment { vars } => {
             for (name, value) in vars {
@@ -3320,11 +3449,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_74() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 74));
-        // A 0.73 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 73).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 75).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_76() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 76));
+        // A 0.75 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 75).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -3343,6 +3472,19 @@ mod tests {
         );
         let settings = InputSettings {
             color_filter: ColorFilter::TritanopiaSimulation,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn shake_to_find_defaults_off_and_round_trips() {
+        assert!(!InputSettings::default().shake_to_find);
+        let settings = InputSettings {
+            shake_to_find: true,
             ..InputSettings::default()
         };
         let mut buffer = [0u8; 4096];
@@ -5378,5 +5520,103 @@ mod input_panel_wire_tests {
             postcard::to_slice(&kind, &mut buffer).unwrap()[0],
             style + 1
         );
+    }
+
+    fn clip(id: u64, preview: &str) -> ClipItem {
+        ClipItem {
+            id,
+            kind: ClipKind::Text,
+            preview: preview.into(),
+            copied_at: 1_765_000_000,
+        }
+    }
+
+    #[test]
+    fn clipboard_history_follows_dock_pressure_and_round_trips() {
+        let pressure = encode_frame(&Message::DockPressure {
+            output: String::new(),
+        })[4];
+        let message = Message::ClipboardHistory {
+            current: Some(clip(3, "gamma")),
+            items: vec![clip(3, "gamma"), clip(1, "alpha")],
+        };
+        let frame = encode_frame(&message);
+        assert_eq!(frame[4], pressure + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+
+        let mut buffer = [0u8; 64];
+        let dock = postcard::to_slice(&CommandKind::SetDockPressure { threshold: 0 }, &mut buffer)
+            .unwrap()[0];
+        let set = CommandKind::SetClipboardHistory {
+            enabled: true,
+            max_items: 25,
+            max_age_secs: 3 * 3600,
+            sensitive_max_age_secs: 300,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&set, &mut buffer).unwrap()[0], dock + 1);
+        let act = CommandKind::ClipboardHistory {
+            action: ClipboardHistoryAction::Activate { id: 7 },
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&act, &mut buffer).unwrap()[0], dock + 2);
+        for kind in [set, act] {
+            let message = Message::Command { id: 5, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn clipboard_item_debug_never_shows_the_text() {
+        let shown = format!(
+            "{:?}",
+            Message::ClipboardHistory {
+                current: Some(clip(1, "hunter2")),
+                items: vec![clip(1, "hunter2")],
+            }
+        );
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("preview_len: 7"), "{shown}");
+        let revealed = Message::ClipboardRevealed {
+            id: 1,
+            text: Secret("hunter2".into()),
+        };
+        assert!(!format!("{revealed:?}").contains("hunter2"));
+        let history = encode_frame(&Message::ClipboardHistory {
+            current: None,
+            items: Vec::new(),
+        })[4];
+        let frame = encode_frame(&revealed);
+        assert_eq!(frame[4], history + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), revealed);
+        let too_long = Message::ClipboardRevealed {
+            id: 1,
+            text: Secret("x".repeat(MAX_CLIP_REVEAL + 1)),
+        };
+        assert!(decode_frame(&encode_frame(&too_long)).is_err());
+    }
+
+    #[test]
+    fn clipboard_history_is_bounded() {
+        let too_many = Message::ClipboardHistory {
+            current: None,
+            items: (0..=MAX_CLIP_ITEMS as u64)
+                .map(|id| clip(id, "x"))
+                .collect(),
+        };
+        assert!(decode_frame(&encode_frame(&too_many)).is_err());
+        let long = "x".repeat(MAX_CLIP_PREVIEW + 1);
+        let too_long = Message::ClipboardHistory {
+            current: Some(clip(1, &long)),
+            items: Vec::new(),
+        };
+        assert!(decode_frame(&encode_frame(&too_long)).is_err());
+        let full = Message::ClipboardHistory {
+            current: None,
+            items: (0..MAX_CLIP_ITEMS as u64)
+                .map(|id| clip(id, &"x".repeat(MAX_CLIP_PREVIEW)))
+                .collect(),
+        };
+        assert_eq!(decode_frame(&encode_frame(&full)).unwrap(), full);
     }
 }

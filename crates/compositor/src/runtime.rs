@@ -1225,6 +1225,9 @@ pub struct Runtime {
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
     shell_swipe: crate::touchpad_swipe::TouchpadSwipe,
+    /// `org.tuna.shell.strip touchpad-swipe` is `niri` (the default):
+    /// scroll mode's three-finger swipes follow niri.
+    strip_swipe_niri: bool,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2085,6 +2088,7 @@ impl Runtime {
             shell_retry_ms: None,
             proof_polling: false,
             shell_swipe: Default::default(),
+            strip_swipe_niri: true,
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -2160,6 +2164,8 @@ impl Runtime {
         runtime.animation_clock =
             crate::animation_clock::AnimationClock::from_env(runtime.state_publisher.is_some());
         runtime.wallpaper.set_wake(&runtime.wake);
+        // A finished clipboard copy reaches the history at once (#1556).
+        runtime.state.clipboard_manager.set_wake(&runtime.wake);
         // Night Light (#339): D-Bus preview/clear/temp-disable
         // records ping the already-registered wake above; its no-op
         // callback plus the unconditional tick/render below serve
@@ -2927,6 +2933,24 @@ impl Runtime {
             self.cursor
                 .locate
                 .feed_matched(&input, matches_key, self.manager.pointer_pos(), now);
+            // Shake to find the pointer (#1647), off the frame path: not
+            // while a button is held (smithay's implicit grab) or another
+            // grab owns the pointer, nor while a client locks or confines
+            // it, nor while input is captured to another machine.
+            if let ManagerInput::Motion { pos, .. } = &input {
+                if self.cursor.shake.enabled() {
+                    let suppressed = self
+                        .state
+                        .seat
+                        .get_pointer()
+                        .is_some_and(|pointer| pointer.is_grabbed())
+                        || self.manager.pointer_constraint_owns_motion(&self.state)
+                        || self.input_capture.is_capturing();
+                    self.cursor
+                        .shake
+                        .motion(*pos, now, suppressed, self.input_settings.motion);
+                }
+            }
         }
         // Trusted AT already received the genuine event above. Session
         // shortcuts, grabs and clients must not see a lock-origin hold.
@@ -3498,6 +3522,7 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -4424,8 +4449,31 @@ impl Runtime {
     /// opening (workspaceAnimation.js:363-372); with workspaces only on
     /// the primary monitor, a horizontal swipe over another monitor moves
     /// nothing (workspaceAnimation.js:509-512, workspacesView.js:961-962).
+    ///
+    /// In scroll mode outside the overview a three-finger swipe follows
+    /// niri 26.04 instead (`on_gesture_swipe_update`, #1648): horizontal
+    /// moves the strip's view, vertical switches workspaces. Four or more
+    /// fingers keep GNOME's trackers, so a four-finger vertical swipe
+    /// opens the overview as niri's does. `org.tuna.shell.strip
+    /// touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
         use crate::touchpad_swipe::Orientation;
+        if self.niri_swipe() {
+            self.swipe_target = match orientation {
+                Orientation::Horizontal
+                    if self.manager.strip_swipe_begin(&mut self.state, time) =>
+                {
+                    SwipeTarget::Strip
+                }
+                Orientation::Horizontal => SwipeTarget::None,
+                Orientation::Vertical if self.swipe_over_secondary() => SwipeTarget::None,
+                Orientation::Vertical => {
+                    self.workspace_swipe_begin(time);
+                    SwipeTarget::Workspaces
+                }
+            };
+            return;
+        }
         self.swipe_target = match orientation {
             Orientation::Vertical => {
                 let app_grid = self.control.overview_open() && self.overview_app_grid;
@@ -4473,7 +4521,27 @@ impl Runtime {
             }
             SwipeTarget::Workspaces => self.workspace_swipe_update(-delta, time),
             SwipeTarget::OverviewWorkspaces => self.overview_motion.scroll_update(time, delta),
+            SwipeTarget::Strip => {
+                // The strip is laid out left to right whatever the text
+                // direction: undo the tracker's right-to-left flip.
+                let delta = if self.input_settings.right_to_left {
+                    -delta
+                } else {
+                    delta
+                };
+                self.manager
+                    .strip_swipe_update(&mut self.state, delta, time);
+            }
         }
+    }
+
+    /// Whether a three-finger swipe now follows niri's scroll-mode
+    /// mapping rather than GNOME's.
+    fn niri_swipe(&self) -> bool {
+        self.strip_swipe_niri
+            && self.shell_swipe.fingers() == crate::touchpad_swipe::GESTURE_FINGER_COUNT
+            && self.manager.session_mode() == crate::windows::SessionMode::Scroll
+            && !self.control.overview_open()
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -4497,6 +4565,8 @@ impl Runtime {
                 }
             }
             SwipeTarget::Workspaces => self.workspace_swipe_end(time, interrupted),
+            // niri finishes a lost view gesture as a release too.
+            SwipeTarget::Strip => self.manager.strip_swipe_end(&mut self.state, time),
             SwipeTarget::OverviewWorkspaces => {
                 let motion = self.input_settings.motion;
                 let Some(target) = self.overview_motion.scroll_end(time, interrupted, motion)
@@ -6053,6 +6123,7 @@ impl Runtime {
         self.cursor
             .set_theme(&settings.cursor_theme, settings.cursor_size);
         self.cursor.set_locate_pointer(settings.locate_pointer);
+        self.cursor.shake.set_enabled(settings.shake_to_find);
         self.cursor.locate.set_key(&settings.locate_pointer_key);
         // Introspect's AnimationsEnabled is GNOME's enable-animations
         // (St): reduced motion keeps it true, as in GNOME 51.
@@ -6515,6 +6586,8 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            // The oldest clipboard history entry's expiry (#1556).
+            self.state.clipboard_history.next_deadline(),
             // A client's drag resting on the Activities button or a
             // window preview (#1189).
             self.dnd_overview.deadline(),
@@ -6699,8 +6772,19 @@ impl Runtime {
             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
         self.state.send_color_information();
         // Smithay has stored this dispatch's selections: copy a new one,
+        // Clipboard history (#1556): nothing is recorded while locked.
+        let locked = self.is_locked();
+        self.state.clipboard_history.set_locked(locked);
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        // Entries past their age go; the shell hears of any change.
+        self.state.clipboard_history.expire(Instant::now());
+        if let Some((current, items)) = self.state.clipboard_history.take_update() {
+            self.control.set_clipboard_history(current, items);
+        }
+        for (id, text) in self.state.clipboard_history.take_reveals() {
+            self.control.push_clipboard_reveal(id, text);
+        }
         self.admit_security_contexts();
         crate::grid_trace::event(&self.state, "flush_begin", format_args!("site=pre_render"));
         let flushed = self.display.flush_clients();
@@ -6904,6 +6988,28 @@ impl Runtime {
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
+        }
+        if let Some((enabled, max_items, max_age_secs, sensitive_max_age_secs)) =
+            outcome.clipboard_settings
+        {
+            let settings = crate::clipboard_history::Settings::from_wire(
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            );
+            eprintln!(
+                "tuna-compositor: clipboard history {} ({} items, max age {:?})",
+                if settings.enabled { "on" } else { "off" },
+                settings.max_items,
+                settings.max_age
+            );
+            self.state
+                .clipboard_history
+                .set_settings(settings, Instant::now());
+        }
+        for action in outcome.clipboard_actions {
+            self.state.clipboard_history_action(action);
         }
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
@@ -7773,6 +7879,7 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 // Scroll mode follows the key (Quick Settings, gsettings,
                 // the saved choice at login) when the key changes.
                 let stale = self.strip_written.is_some_and(|(value, at)| {
@@ -7931,6 +8038,10 @@ impl Runtime {
             locked,
         );
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
+        // Shake to find (#1647): the enlarged pointer shrinks after its hold.
+        self.cursor
+            .shake
+            .tick(self.animation_clock.now(), self.input_settings.motion);
         // Hardware outputs take Night Light and the assigned profile's
         // calibration as the CRTC white point (P-DS-03); the renderer
         // tints only outputs without one.
@@ -9147,6 +9258,9 @@ enum SwipeTarget {
     /// The open overview's workspaces (`WorkspacesView`), scrolled by
     /// [`crate::overview::OverviewMotion`].
     OverviewWorkspaces,
+    /// The scroll-mode strip's view (niri's three-finger horizontal
+    /// swipe, [`crate::strip_swipe`]).
+    Strip,
 }
 
 /// Overview backdrop (GNOME 51's `#overviewGroup`, #222226).

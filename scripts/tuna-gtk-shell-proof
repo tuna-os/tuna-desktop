@@ -51,6 +51,10 @@
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
+#   --clipboard-only runs panel readiness, the clipboard history gates
+#   (G-CLIPBOARD-OFF, G-CLIPBOARD-HISTORY, G-CLIPBOARD-SENSITIVE: GNOME's
+#   clipboard history mockup, off by default, #1556) and G-SHELL-STABLE
+#   only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
 #   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
@@ -82,7 +86,8 @@
 #   (G-OV-OPEN, G-OV-PICK), locking over the open date menu and quick
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
-#   --extensions-only runs desktop readiness and G-EXTENSIONS alone.
+#   --extensions-only runs desktop readiness, G-EXTENSIONS and the
+#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -95,6 +100,9 @@
 #   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
 #   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-CLICK,
 #   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION,
+#   --shake-only runs panel readiness, Tuna's shake to find the pointer
+#   gates (G-SHAKE-OFF, G-SHAKE-GROW, G-SHAKE-DRAG, G-SHAKE-REDUCED;
+#   scripts/lib/tuna-shake-proof.sh) and G-SHELL-STABLE only.
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
@@ -536,6 +544,7 @@
 #   G-WINDOW-MENU-KEYS Up/Down walk the window menu's rows
 #   G-SCREENSHOT-CTRL-C Ctrl+C captures in the screenshot UI (screenshot.js)
 #   G-KEY-BRIGHTNESS the brightness key steps the backlight through logind
+#   G-BRIGHTNESS-FLOOR org.tuna.shell.brightness floor minimum/off reach raw 1/0, dimming stops at 1
 #   G-SCREENSHOT-UI  Print opens the screenshot UI; Screen + Capture saves
 #   G-SCREENSHOT-UI-WINDOW Window shows GNOME's window selector, the
 #                  focused window chosen; picking another and Capture
@@ -694,6 +703,11 @@
 #               subtitle, both devices with battery and connection, every
 #               row reaching Valent's D-Bus API, and the tile stopping it
 #               (docs/extension-ports.md)
+#   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
+#               LocalAPI: the Tailscale logo among the system indicators
+#               while connected, the exit-node icon after it while one
+#               is in use, both gone once Tailscale is off, as
+#               tailscale-gnome-qs shows them (docs/extension-ports.md)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -714,6 +728,12 @@
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
+#   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
+#                    strip view tracks the fingers, snaps and focuses;
+#                    vertical switches workspaces; four fingers still
+#                    open the overview (#1648)
+#   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
+#                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -762,6 +782,7 @@ WIDTH=1280
 HEIGHT=800
 INSTALLED_PACKAGE=0
 SCREENSHOT_KEYS_ONLY=0
+SHAKE_ONLY=0
 A11Y_FOCUS_ONLY=0
 NOTIFY_LOCK_ONLY=0
 TRAY_ONLY=0
@@ -778,6 +799,7 @@ SEARCH_LEAK_ONLY=0
 SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+CLIPBOARD_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
 INHIBIT_PORTAL_ONLY=0
@@ -843,12 +865,14 @@ while [ $# -gt 0 ]; do
         --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --folder-dnd-only) FOLDER_DND_ONLY=1; only_mode "$1" no-examples; shift ;;
         --blur-apps-only) BLUR_APPS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --shake-only) SHAKE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1350,6 +1374,7 @@ button_showing "$ARTIFACTS/a11y-grid-key-down.json" "AAA Move Late" ||
 xdotool key Right
 sleep 0.6
 grid_tiles key-right
+. "$ROOT/scripts/lib/tuna-shake-proof.sh"
 grid_second="$(grid_focused_tile "$ARTIFACTS/a11y-grid-key-right.json")"
 if [ -z "$grid_second" ] || [ "$grid_second" = "$grid_first" ]; then
     fail G-GRID-ON-DEMAND "Right did not move the focus from '$grid_first' to the next tile (got '$grid_second')"
@@ -1376,6 +1401,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
+. "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
@@ -1565,7 +1591,8 @@ fi
 # (GNOME 51 has none): the proof turns it on, and G-TRAY-OFF checks the
 # default.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray || \
-   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions; then
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions || \
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.clipboard; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas "$ARTIFACTS/schemas"
@@ -2035,6 +2062,9 @@ if [ "$BLUR_APPS_ONLY" = 1 ]; then
 fi
 if [ "$COLOR_FILTER_ONLY" = 1 ]; then
     color_filter_setup
+fi
+if [ "$SHAKE_ONLY" = 1 ]; then
+    shake_setup
 fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
@@ -3175,6 +3205,16 @@ if [ "$GTK_NOTIFICATIONS_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$CLIPBOARD_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "clipboard desktop ready" ||
+        fail G-CLIPBOARD-HISTORY "desktop never became ready"
+    # Let the startup cover settle before the first window.
+    sleep 3
+    clipboard_history_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "window attention desktop ready" ||
         fail G-WINDOW-ATTENTION "desktop never became ready"
@@ -3325,6 +3365,15 @@ if [ "$COLOR_FILTER_ONLY" = 1 ]; then
         fail G-COLOR-FILTER-OFF "desktop never became ready"
     sleep 3
     color_filter_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$SHAKE_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "shake desktop ready" ||
+        fail G-SHAKE-OFF "desktop never became ready"
+    sleep 3
+    shake_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3532,12 +3581,98 @@ valent_gate() {
     pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
 }
 
+# The Tailscale extension's top-bar icons (docs/extension-ports.md,
+# "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
+# serving the unit tests' fixtures: connected, no exit node.
+tailscale_gate() {
+    TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
+    if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        TS_BIN=/usr/libexec/tuna-extensions/tuna-ext-tailscale
+    fi
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-TAILSCALE-INDICATOR skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
+    TS_DIR="$ARTIFACTS/tailscale-mock"
+    TS_SOCK="$TS_DIR/tailscaled.sock"
+    TS_WRAP="$ARTIFACTS/ext-tailscale-wrapper"
+    TS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Tailscale.toml"
+    TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
+    TS_DUMP="$ARTIFACTS/a11y-tailscale.json"
+    mkdir -p "$TS_DIR" "$XDG_DATA_HOME/tuna/extensions"
+    cp "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" "$TS_DIR/status.json"
+    # This session's user is the operator, so the toggle is live.
+    jq --arg u "$(id -un)" '.OperatorUser = $u' \
+        "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
+    "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
+    TS_PID=$!
+    ts_fail() {
+        # The top bar as it failed, before the extension goes.
+        scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
+        kill "$TS_PID" 2>/dev/null || true
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        fail G-TAILSCALE-INDICATOR "$1"
+    }
+    for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
+    grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
+    # The shell passes extensions no environment of their own: point the
+    # port at the stand-in through its exec.
+    printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
+    chmod +x "$TS_WRAP"
+    sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    # The logo, where an image installs it under its data dir.
+    mkdir -p "$TS_ICONS"
+    cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
+    # Wait (polls come every 5 s) until `$1` (showing|hidden) holds for `$2`.
+    ts_wait() {
+        for _ in $(seq 1 40); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 >/dev/null 2>&1
+            "$1" "$TS_DUMP" "$2" && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    # The icons are images in the System button's indicators, Quick
+    # Settings closed: nothing else named so is showing.
+    ts_icon() {
+        jq -e --arg n "$1" 'any(.[]; .name == $n and .showing and .role == "image")' "$TS_DUMP" >/dev/null
+    }
+    ts_wait showing "Tailscale" || ts_fail "no Tailscale icon in the top bar while connected"
+    ts_icon "Tailscale" || ts_fail "the Tailscale indicator is not a status icon"
+    hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "an exit-node icon showed without an exit node"
+    scrot "$ARTIFACTS/03f-tailscale-indicator.png" >/dev/null
+    # An exit node in use: the VPN icon joins, after the logo.
+    jq '.ExitNodeID = "nHome000000CNTRL"' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait showing "Tailscale exit node" || ts_fail "no exit-node icon while an exit node is in use"
+    ts_icon "Tailscale exit node" || ts_fail "the exit-node indicator is not a status icon"
+    jq -e '[.[] | select(.showing and .role == "image" and .bounds != null)]
+        | (map(select(.name == "Tailscale"))[0].bounds[0]) < (map(select(.name == "Tailscale exit node"))[0].bounds[0])' \
+        "$TS_DUMP" >/dev/null ||
+        ts_fail "the exit-node icon is not after the logo"
+    scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # Turned off: both icons leave the top bar.
+    jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
+    hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "the exit-node icon stayed once Tailscale was off"
+    # Back on, then the extension disabled: the icon goes with it.
+    jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
+    kill "$TS_PID" 2>/dev/null || true
+    rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
     valent_gate
+    tailscale_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3964,6 +4099,7 @@ sleep 1
 
 extensions_gate
 valent_gate
+tailscale_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

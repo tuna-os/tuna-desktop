@@ -113,6 +113,7 @@ mod caffeine;
 mod calendar;
 mod captive_portal;
 mod cli;
+mod clipboard;
 mod close_dialog;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -309,12 +310,24 @@ struct Drained {
     dock_overlaps: Vec<(String, dock::Overlap)>,
     /// Pushes past a hidden dock's edge, by output (wire 0.73).
     dock_pressures: Vec<String>,
+    /// The clipboard and its history, when the compositor sent them
+    /// (wire 0.75, #1556).
+    clipboard: Option<(
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    )>,
+    /// Sensitive clipboard entries' texts the user asked to see.
+    clipboard_reveals: Vec<(u64, tuna_shell_control::Secret)>,
     /// The latest active remote access grants, when the compositor sent
     /// them (#1162 F2).
     remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
     /// The output inventory changed: backlight capability follows it.
     outputs_changed: bool,
 }
+
+/// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
+/// items, max age and sensitive max age in seconds (#1556).
+type ClipboardWire = (bool, u32, u32, u32);
 
 /// One compositor message for the on-screen keyboard.
 enum OskUpdate {
@@ -477,6 +490,8 @@ fn drain(
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
             Handled::DockPressure { output } => out.dock_pressures.push(output),
+            Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
+            Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
             Handled::DockOverlap {
                 output,
                 any,
@@ -2548,6 +2563,11 @@ fn build(app: &adw::Application) {
     }
     clock.add_css_class("clock-display");
 
+    // Out-of-process extensions (docs/extensions.md): their toggles go
+    // into the grid, their panel indicators left of the tray, and their
+    // Quick Settings indicators among the system indicators below.
+    let extension_host = extensions::Host::new(notify.clone());
+
     // System indicators in GNOME's order (panel.js `_indicators`): each
     // shows only while it means something; the power icon always does.
     let indicators = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2582,6 +2602,10 @@ fn build(app: &adw::Application) {
     let panel_network = status_icon("network-wired-symbolic", false);
     let panel_location = status_icon("location-services-active-symbolic", false);
     panel_location.update_property(&[gtk::accessible::Property::Label("Location in use")]);
+    // Extensions' system indicators (tailscale-gnome-qs's): GNOME's
+    // `addExternalIndicator` puts them after the privacy indicators,
+    // before brightness, which shows no icon here.
+    indicators.append(&extension_host.system_indicators());
     // GNOME's Thunderbolt indicator: shown while boltd probes.
     let panel_thunderbolt = status_icon(thunderbolt::ICON, false);
     let panel_dnd = status_icon("notifications-disabled-symbolic", false);
@@ -2798,9 +2822,19 @@ fn build(app: &adw::Application) {
     if let Some(settings) = brightness_policy_settings {
         brightness_controller.settings(settings);
     }
-    // Out-of-process extensions (docs/extensions.md): their toggles go
-    // into the grid, their indicators left of the tray.
-    let extension_host = extensions::Host::new(notify.clone());
+    // Tuna's opt-in lower floor (GNOME's by default).
+    if let Some(settings) = settings("org.tuna.shell.brightness") {
+        brightness_controller.floor_settings(settings);
+    }
+    {
+        // Leave GNOME's floor behind for the greeter at a clean exit.
+        let controller = Rc::downgrade(&brightness_controller);
+        app.connect_shutdown(move |_| {
+            if let Some(controller) = controller.upgrade() {
+                controller.restore_gnome_floor_sync();
+            }
+        });
+    }
     let qs = quick_settings_popover(
         app,
         &shell,
@@ -2843,6 +2877,21 @@ fn build(app: &adw::Application) {
     let panel_escape_guard: Rc<Cell<panel_focus::EscapeGuard>> = Rc::default();
     // GNOME's hover-click chooser (dwellClick.js), before the system
     // indicators.
+    // The clipboard history (#1556): the compositor keeps it, the panel
+    // shows it while org.tuna.shell.clipboard is on.
+    let clipboard_settings = clipboard::settings();
+    let clipboard_ui = {
+        let shell = shell.clone();
+        clipboard::Clipboard::new(Rc::new(move |action| {
+            if let Some(control) = shell.borrow_mut().control.as_mut() {
+                let _ = control.clipboard_history(action);
+            }
+        }))
+    };
+    clipboard_ui.set_enabled(clipboard::wire_settings(clipboard_settings.as_ref()).0);
+    if let Some(interface) = settings(INTERFACE_SCHEMA) {
+        clipboard_ui.set_clock(ClockFormat::from_setting(&interface.string("clock-format")));
+    }
     let dwell_chooser = {
         let shell = shell.clone();
         pointer_a11y::DwellChooser::new(Rc::new(move |click| {
@@ -2951,6 +3000,10 @@ fn build(app: &adw::Application) {
     end.append(&dwell_chooser.button);
     end.append(&input);
     end.append(&a11y);
+    // The clipboard indicator (#1556), beside the system status as in
+    // GNOME's mockup; hidden unless org.tuna.shell.clipboard is on and
+    // the clipboard holds something.
+    end.append(&clipboard_ui.button);
     end.append(&system);
     bar.set_end_widget(Some(&end));
     window.set_child(Some(&bar));
@@ -3669,6 +3722,7 @@ fn build(app: &adw::Application) {
             let run_dialog = run_dialog.clone();
             let (panel_window_keys, panel_held_keys) = (window.clone(), panel_held.clone());
             let ctrl_alt_tab_keys = ctrl_alt_tab.clone();
+            let clipboard_keys = clipboard_ui.clone();
             Rc::new(move |action, mode| {
                 use keybindings::Action;
                 // Ctrl+Alt+Tab owns the keyboard while held: a session
@@ -3738,6 +3792,7 @@ fn build(app: &adw::Application) {
                         overview::OverviewUi::toggle_apps(&overview_ui);
                     }
                     Action::FocusActiveNotification => notify.focus_active(),
+                    Action::ToggleClipboardHistory => clipboard_keys.toggle_from_keyboard(),
                     Action::ShiftOverviewUp | Action::ShiftOverviewDown => {
                         overview::OverviewUi::shift(
                             &overview_ui,
@@ -4031,7 +4086,12 @@ fn build(app: &adw::Application) {
                         } else {
                             // Preserve explicitly global legacy access, but this
                             // fallback cannot establish the new interface capability.
-                            services::step_brightness_for(step, output, Box::new(show));
+                            services::step_brightness_for(
+                                step,
+                                output,
+                                brightness_controller.floor(),
+                                Box::new(show),
+                            );
                         }
                     }
                 }
@@ -4042,7 +4102,7 @@ fn build(app: &adw::Application) {
         let mutter_settings = keybindings::mutter_settings();
         let media_settings = keybindings::media_settings();
         // gsd-media-keys owns the media-keys schema's bindings whenever it
-        // runs (every hardware session, tuna-session.target). Until the
+        // runs (every hardware session, tuna-session-services.target). Until the
         // watch has answered the shell binds none of them, so a daemon
         // that grabs first never meets a key the shell reserved; its
         // NameOwnerChanged reaches the shell before its GrabAccelerators.
@@ -4057,6 +4117,7 @@ fn build(app: &adw::Application) {
             );
             let shell = shell.clone();
             let gsd_media_keys = gsd_media_keys.clone();
+            let clipboard_keys_settings = clipboard_settings.clone();
             Rc::new(move || {
                 // The switcher's chords go to the compositor, which holds
                 // the popup open while their modifiers are held.
@@ -4075,6 +4136,7 @@ fn build(app: &adw::Application) {
                     mutter_settings.as_ref(),
                     media_settings.as_ref(),
                     gsd_media_keys.get().unwrap_or(true),
+                    &clipboard::accelerators(clipboard_keys_settings.as_ref()),
                 );
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
@@ -4136,9 +4198,17 @@ fn build(app: &adw::Application) {
                 move || vanished(false),
             );
         }
-        for settings in [settings, wm_settings, mutter_settings, media_settings]
-            .into_iter()
-            .flatten()
+        for settings in [
+            settings,
+            wm_settings,
+            mutter_settings,
+            media_settings,
+            // The clipboard history's shortcut is grabbed only while
+            // the history is on (#1556).
+            clipboard::settings(),
+        ]
+        .into_iter()
+        .flatten()
         {
             let apply = apply.clone();
             settings.connect_changed(None, move |_, _| apply());
@@ -4189,9 +4259,14 @@ fn build(app: &adw::Application) {
         let color_filter = Rc::new(tuna_shell_control::gsettings::settings(
             tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
         ));
+        // Tuna's shake to find the pointer (#1647) rides along too.
+        let pointer = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::POINTER_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
             let color_filter = color_filter.clone();
+            let pointer = pointer.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4203,6 +4278,8 @@ fn build(app: &adw::Application) {
                 }
                 out.color_filter =
                     tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
+                out.shake_to_find =
+                    tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4217,12 +4294,18 @@ fn build(app: &adw::Application) {
             })
         };
         send();
-        for settings in all.iter().chain(std::iter::once(&*color_filter)).flatten() {
+        for settings in all
+            .iter()
+            .chain(std::iter::once(&*color_filter))
+            .chain(std::iter::once(&*pointer))
+            .flatten()
+        {
             let send = send.clone();
             settings.connect_changed(None, move |_, _| send());
         }
         std::mem::forget(all);
         std::mem::forget(color_filter);
+        std::mem::forget(pointer);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock
@@ -4460,6 +4543,7 @@ fn build(app: &adw::Application) {
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
+        let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
         let last_frames: RefCell<Vec<tuna_shell_control::SwitcherThumbnail>> = RefCell::default();
         // A later re-sync, however often it is asked for before it runs
@@ -4490,6 +4574,16 @@ fn build(app: &adw::Application) {
                 .borrow()
                 .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
         }
+        // The clipboard history's settings reach the compositor from a
+        // sync, and its indicator follows `enabled` (#1556).
+        if let Some(settings) = clipboard_settings.as_ref() {
+            let resync_after = resync_after.clone();
+            let clipboard_ui = clipboard_ui.clone();
+            settings.connect_changed(None, move |settings, _| {
+                clipboard_ui.set_enabled(clipboard::wire_settings(Some(settings)).0);
+                resync_after(Duration::ZERO);
+            });
+        }
         let sync: Rc<dyn Fn(Drained)> = {
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
@@ -4502,6 +4596,8 @@ fn build(app: &adw::Application) {
             let gnome_shell = gnome_shell.clone();
             let window_attention = window_attention.clone();
             let brightness_controller = brightness_controller.clone();
+            let (clipboard_ui, clipboard_settings) =
+                (clipboard_ui.clone(), clipboard_settings.clone());
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4525,6 +4621,8 @@ fn build(app: &adw::Application) {
                     window_attention: attention_updates,
                     dock_overlaps,
                     dock_pressures,
+                    clipboard: clipboard_update,
+                    clipboard_reveals,
                     osk_gestures,
                     remote_access: remote_access_update,
                     outputs_changed,
@@ -4534,6 +4632,7 @@ fn build(app: &adw::Application) {
                 }
                 let mut shell = shell.borrow_mut();
                 let locked = shell.control.as_ref().is_some_and(|c| c.locked());
+                brightness_controller.set_locked(locked);
                 let lock_shown = shell
                     .control
                     .as_ref()
@@ -4826,6 +4925,27 @@ fn build(app: &adw::Application) {
                 }
                 for output in dock_pressures {
                     overview_ui.borrow().dock_pressure(&output);
+                }
+                if let Some((current, items)) = clipboard_update {
+                    clipboard_ui.update(current, items);
+                }
+                for (id, text) in clipboard_reveals {
+                    clipboard_ui.revealed(id, text.0);
+                }
+                // The clipboard history's settings, sent again on each
+                // connection (#1556).
+                if let Ok(mut shell) = shell_rc.try_borrow_mut() {
+                    if let Some(control) = shell.control.as_mut() {
+                        let wire = clipboard::wire_settings(clipboard_settings.as_ref());
+                        let key = (control.connection_generation(), wire);
+                        if clipboard_sent.get() != Some(key)
+                            && control
+                                .set_clipboard_history(wire.0, wire.1, wire.2, wire.3)
+                                .is_ok()
+                        {
+                            clipboard_sent.set(Some(key));
+                        }
+                    }
                 }
                 // Dash to Dock's pressure barrier, sent again on each
                 // connection.

@@ -111,6 +111,67 @@ done
 # GNOME normalized zero maps to the hardware minimum, not a powered-off
 # panel: Mutter's sysfs floor is max(1, max_brightness / 100).
 [ "$(cat "$BACKLIGHT/brightness")" = 10 ] || fail G-MONITOR-BRIGHTNESS-KEYS "cycle did not wrap to the GNOME hardware minimum"
+# Tuna's opt-in lower floor (org.tuna.shell.brightness floor, #1650):
+# "minimum" reaches raw 1 and "off" raw 0 through the same keys; the first
+# step up lights the panel again; idle dimming never goes below "minimum";
+# turning the key back to "gnome" lifts a black panel to GNOME's floor at
+# once. Synthetic raw 0..1010 fixture through the logind stub.
+floor_press() { # KEY EXPECTED-TEST
+    end=$(($(date +%s) + 15))
+    until eval "$2" || [ "$(date +%s)" -gt "$end" ]; do
+        xdotool key "shift+$1"
+        sleep 1
+    done
+    eval "$2"
+}
+floor_wait() { # PRIMARY OTHER
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ] ||
+        [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ]
+}
+floor_dimming() {
+    end=$(($(date +%s) + 10))
+    until gdbus call --session --dest org.gnome.Shell.Brightness \
+        --object-path /org/gnome/Shell/Brightness \
+        --method org.gnome.Shell.Brightness.SetDimming "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -gt "$end" ] && return 1
+        sleep 0.1
+    done
+}
+gsettings set org.tuna.shell.brightness floor minimum ||
+    fail G-BRIGHTNESS-FLOOR "org.tuna.shell.brightness floor is not installed"
+echo 1010 >"$BACKLIGHT/brightness"
+floor_press XF86MonBrightnessCycle '[ "$(cat "$BACKLIGHT/brightness")" = 1 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=minimum: cycle wrapped to $(cat "$BACKLIGHT/brightness"), not raw 1"
+gsettings set org.tuna.shell.brightness floor off
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down left $(cat "$BACKLIGHT/brightness"), not 0"
+[ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] ||
+    fail G-BRIGHTNESS-FLOOR "a different monitor's backlight changed"
+floor_press XF86MonBrightnessUp '[ "$(cat "$BACKLIGHT/brightness")" != 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-up did not bring the backlight back from 0"
+floor_lit="$(cat "$BACKLIGHT/brightness")"
+[ "$floor_lit" = 51 ] || fail G-BRIGHTNESS-FLOOR "floor=off: one step up from 0 is $floor_lit, not 51 (a twentieth of 0..1010)"
+floor_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness 0
+floor_dimming true || fail G-BRIGHTNESS-FLOOR "SetDimming(true) refused"
+floor_wait 1 1 ||
+    fail G-BRIGHTNESS-FLOOR "floor=off, idle-brightness 0: dimming reached $(cat "$BACKLIGHT/brightness")/$(cat "$ARTIFACTS/backlight/aaa-other/brightness"), not the minimum 1/1"
+floor_dimming false || fail G-BRIGHTNESS-FLOOR "SetDimming(false) refused"
+floor_wait "$floor_lit" 700 ||
+    fail G-BRIGHTNESS-FLOOR "undimming did not restore $floor_lit/700"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
+floor_wait "$floor_lit" 700 || fail G-BRIGHTNESS-FLOOR "restoring idle-brightness moved the backlight"
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down did not return to 0"
+gsettings set org.tuna.shell.brightness floor gnome
+floor_wait 10 700 ||
+    fail G-BRIGHTNESS-FLOOR "floor=gnome did not lift a black panel to GNOME's floor 10 at once (left $(cat "$BACKLIGHT/brightness"))"
+gsettings reset org.tuna.shell.brightness floor
+pass G-BRIGHTNESS-FLOOR "opt-in floor: minimum cycles to raw 1, off steps to 0 and back up, dimming stops at 1, gnome lifts 0 to GNOME's floor live; synthetic sysfs/logind only"
 for key in screen-brightness-up-monitor screen-brightness-down-monitor screen-brightness-cycle-monitor; do
     gsettings reset org.gnome.shell.keybindings "$key"
 done
