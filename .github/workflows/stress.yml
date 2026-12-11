@@ -36,9 +36,12 @@ on:
 permissions:
   contents: read
 
+# Only a pull request's run is superseded by a newer push to it. The group was
+# shared by the schedule and a dispatch on main with unconditional cancelling,
+# so one cancelled the other (the iso-builder#185 / branding#45 pattern).
 concurrency:
-  group: nested-stress-${{ github.ref }}
-  cancel-in-progress: true
+  group: nested-stress-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   churn:
