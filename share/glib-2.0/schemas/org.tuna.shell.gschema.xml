@@ -104,6 +104,20 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.mosaic" path="/org/tuna/shell/mosaic/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Mosaic window layout (experimental)</summary>
+      <description>
+        Arrange the windows of the active workspace automatically, without
+        overlap, at the size each window asks for, after GNOME Design's
+        Mosaic mockups. A window that does not fit floats centred above
+        the others. An experiment, off by default: GNOME Shell 51 floats
+        windows. Scrolling (org.tuna.shell.strip enabled) takes precedence
+        while it is on.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.blur" path="/org/tuna/shell/blur/">
     <key name="enabled" type="b">
       <default>false</default>

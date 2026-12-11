@@ -14,6 +14,7 @@
 
 mod alive;
 mod attention;
+mod mosaic;
 mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
@@ -801,6 +802,8 @@ pub struct WindowManager {
     suspension: crate::suspend::Suspension,
     /// Mutter's `demands-attention` and `urgent` flags.
     attention: attention::Attention,
+    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`).
+    mosaic: mosaic::Mosaic,
 }
 
 impl WindowManager {
@@ -1083,6 +1086,7 @@ impl WindowManager {
             toplevel_drag: None,
             suspension: Default::default(),
             attention: Default::default(),
+            mosaic: Default::default(),
         }
     }
 
@@ -2153,6 +2157,7 @@ impl WindowManager {
             window.surface.on_commit();
         }
         self.place_committed(state);
+        self.refresh_mosaic(state);
         self.refresh_strip_hints(state);
         self.refresh_workspace_affinity(state);
         // Focus tracks the active workspace: a model-level switch (e.g.
