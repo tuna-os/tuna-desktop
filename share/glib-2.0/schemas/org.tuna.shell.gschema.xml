@@ -617,4 +617,19 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
+    <key name="auto-brightness" type="b">
+      <default>false</default>
+      <summary>Automatic Screen Brightness switch in Quick Settings</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!4461, unmerged). When true and the
+        computer has an ambient light sensor (iio-sensor-proxy's
+        HasAmbientLight), the Quick Settings brightness slider gets a
+        menu with an "Automatic Screen Brightness" switch. The switch is
+        org.gnome.settings-daemon.plugins.power ambient-enabled, the
+        setting GNOME Settings shows under Power. False is GNOME 51: no
+        menu on the brightness slider.
+      </description>
+    </key>
+  </schema>
 </schemalist>

@@ -235,11 +235,15 @@ class Selection(unittest.TestCase):
         # native colour consumer: NEEDS marlin-vm, which needs arch-package),
         # not gtk-shell plus a rotation.
         for path in ("scripts/lib/tuna-uinput-touchscreen.py", "scripts/lib/tuna-touch-client.py",
-                     "scripts/lib/tuna-mock-sensor-proxy.py",
                      "tests/settings/gnome51-peripherals-touchscreen.gschema.xml"):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"],
                                  (path, run))
+        # The mock sensor proxy also serves G-AUTOBRIGHT-* (#1723): its light
+        # sensor runs the gtk-shell lane too, still without a rotation.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/lib/tuna-mock-sensor-proxy.py", run=run),
+                             ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"], run)
 
     def test_protocol_gate_inputs_run_the_gtk_shell_proof(self):
         # The Mutter 51 protocol gates (--protocols-only) and G-WAYLAND-INFO
