@@ -2234,8 +2234,19 @@ impl Runtime {
                 );
             }
         }
-        // GNOME Shell greets a login with the overview.
-        if startup_overview(session.startup_overview, session.greeter) {
+        // GNOME Shell greets a login with the overview. Mark the shell for
+        // the matching one-shot `runStartupAnimation`; a session that starts
+        // on the desktop must not replay it on the first manual overview.
+        let starts_in_overview = startup_overview(session.startup_overview, session.greeter);
+        runtime.shell.set_env(
+            tuna_shell_control::STARTUP_OVERVIEW_ENV,
+            if starts_in_overview {
+                tuna_shell_control::STARTUP_OVERVIEW_ENV_VALUE
+            } else {
+                "0"
+            },
+        );
+        if starts_in_overview {
             runtime.control.set_overview(true);
         }
         Ok((runtime, event_loop))

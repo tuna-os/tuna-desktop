@@ -467,6 +467,20 @@ pub fn subscribe(
 mod tests {
     use super::*;
 
+    /// GLib initializes GObject types lazily, and its `g_once_init_enter`
+    /// lock and the GObject type lock are taken in opposite orders on
+    /// different threads. Two tests that first touch GIO types at the same
+    /// time can therefore deadlock the whole test process (seen in CI: a
+    /// `tuna-gdm` test binary hung until the job timeout). Every test that
+    /// enters GIO holds this lock for its whole body, so the first GIO
+    /// calls happen one thread at a time.
+    static GIO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Held for the whole body of a test that enters GIO.
+    fn gio_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        GIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn parse(interface: &str, member: &str, params: glib::Variant) -> Option<Signal> {
         parse_signal(interface, member, &params)
     }
@@ -748,6 +762,7 @@ mod tests {
     /// reach the handler (gio-rs's own subscription aborts on them).
     #[test]
     fn peer_signals_without_a_sender_reach_the_handler() {
+        let _serialized = gio_test_lock();
         use std::cell::RefCell;
         use std::rc::Rc;
         let dir = tempfile::tempdir().unwrap();
@@ -817,6 +832,7 @@ mod tests {
 
     #[test]
     fn access_denied_is_gdms_refusal_only() {
+        let _serialized = gio_test_lock();
         assert!(access_denied(&gio::DBusError::new_for_dbus_error(
             "org.freedesktop.DBus.Error.AccessDenied",
             "Login screen only allowed to open reauthentication channels for running sessions",
@@ -844,6 +860,7 @@ mod tests {
     /// refuses ada as gdm-manager.c does.
     #[test]
     fn reauthentication_channels_are_opened_for_running_sessions_only() {
+        let _serialized = gio_test_lock();
         use std::io::BufRead;
         let mut daemon = std::process::Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
