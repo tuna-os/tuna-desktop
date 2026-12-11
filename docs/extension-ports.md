@@ -377,12 +377,12 @@ Known gaps:
   with `systemctl --user`. The name is checked against upstream's rule
   first.
 - The subtitle follows the unit's `LoadState`/`ActiveState` and
-  `GET /rest/system/status` on `127.0.0.1:<port>`: Running, Stopped,
+  `GET /rest/noauth/health` on `127.0.0.1:<port>`: Running, Stopped,
   Starting, Stopping, Error, "Invalid service name" or "Service
   unavailable".
-- The REST check sends `X-API-Key`. The key comes from the toggle's
-  `$XDG_STATE_HOME/syncthing/container.env` (`STGUIAPIKEY`), or else
-  from Syncthing's own `config.xml`.
+- The REST check is Syncthing's unauthenticated health endpoint, so the
+  extension never reads or sends the API key: whatever else listens on
+  the configured port gets no secret (#1657).
 - "Sharing Settings…" opens the web UI.
 - A failed start or stop posts "Unable to Change File Sharing".
 - Polls every 60 s, and every 2 s while a change settles.
