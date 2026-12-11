@@ -147,6 +147,9 @@ CODE_OWNED = [
     # Touchpad gestures (P-IN-02) through real libinput: only
     # D-TOUCHPAD-SWIPE's emulated clickpad on vkms drives them.
     ("crates/compositor/src/touchpad_swipe.rs", ["drm-smoke"]),
+    # Keyboard lock LEDs on libinput keyboards (#1619): only
+    # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
+    ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
     # The closed-lid configuration (a laptop panel switched off beside
     # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
@@ -318,6 +321,10 @@ OWNED = [
     ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
     # Sourced by it: the --shake-only slice (G-SHAKE-*).
     ("scripts/lib/tuna-shake-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the --airplane-kbd-only slice (G-QS-AIRPLANE,
+    # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
+    ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),

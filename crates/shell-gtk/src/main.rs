@@ -189,6 +189,7 @@ mod services;
 mod shell_dbus;
 mod shortcut_consent;
 mod sound_feedback;
+mod startup_animation;
 mod switcher;
 mod switcheroo;
 #[cfg(test)]
