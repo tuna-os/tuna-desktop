@@ -129,6 +129,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [dock-and-blur.md](dock-and-blur.md) — the built-in Dash to Dock and
   Blur my Shell: how to turn them on, which of the extensions' keys are
   honoured, and how they work.
+- [color-filters.md](color-filters.md) — Tuna's colour-vision filters
+  (#1643), a Tuna extension beyond GNOME 51: keys, matrices and where the
+  compositor applies them.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.

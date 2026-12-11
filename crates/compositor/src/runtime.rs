@@ -3626,6 +3626,11 @@ impl Runtime {
             "brightness": wellbeing_sample.brightness,
             "animating": self.wellbeing_effects.animating(wellbeing_now),
         });
+        let color_filter = self.wellbeing_effects.filter();
+        doc["color_filter"] = serde_json::json!({
+            "filter": color_filter.nick(),
+            "matrix": crate::color_filter::matrix(color_filter),
+        });
         // Where the switcher's window images go: each frame the shell laid
         // out (the window switcher's 128px boxes, altTab.js
         // WINDOW_PREVIEW_SIZE), and the window fitted into it.
@@ -5997,6 +6002,10 @@ impl Runtime {
     /// repeat, libinput pointer devices (hardware), the hot corner.
     fn apply_input_settings(&mut self, settings: tuna_shell_control::InputSettings) {
         self.wellbeing_effects.motion(settings.motion);
+        // Tuna's colour-vision filter (#1643): drawn with the wellbeing
+        // transforms, so screenshots and casts carry it as they do GNOME's
+        // stage colour effects.
+        self.wellbeing_effects.set_filter(settings.color_filter);
         self.state.protocols.bell.set_policy(settings.bell.clone());
         self.manager
             .apply_workspace_policy(&mut self.state, settings.workspace_policy);
