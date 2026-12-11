@@ -101,7 +101,7 @@ Sending a contribution again with the same `key` updates it in place.
 Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
 `radio`, `header` or `separator`), plus `checked` and `sensitive`.
 Icons are themed icon names only, never paths or URIs. Text is plain
-(never markup), bounded, and free of control characters.
+(never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
 
 An indicator's optional `area` says where it sits. `panel`, the default,
 is its own button left of the tray that reports presses, like GNOME's
