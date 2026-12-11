@@ -144,6 +144,9 @@ before decoding.
 - Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
   a hidden dock's edge strip a pointer barrier; the compositor answers a
   push past it with `Message::DockPressure { output }` (peers >=73).
+- Colour filter (0.74): `InputSettings.color_filter` carries Tuna's
+  colour-vision filter (`org.tuna.shell.color-filter`, #1643), drawn by
+  the compositor as a screen-wide colour transform.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -93,6 +93,7 @@ pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
 pub mod clipboard_manager;
+pub mod color_filter;
 pub mod color_management;
 pub mod color_manager;
 #[cfg(feature = "drm")]
@@ -697,6 +698,15 @@ impl XdgShellHandler for State {
     /// Explicit grab (menus): keyboard focus moves to the popup and an
     /// outside click dismisses the whole grabbed chain.
     fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        // While locked only the lock client's own popups may grab, as
+        // GNOME's modal stage grab keeps menus behind the lock closed.
+        if self.protocols.shortcut_locked {
+            let client = surface.wl_surface().client().map(|c| c.id());
+            if client.is_none() || client != self.lock_protocol.owner {
+                surface.send_popup_done();
+                return;
+            }
+        }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
         // A new grab supersedes a pending hand-back from a popup that
@@ -1245,6 +1255,14 @@ impl State {
     /// Keyboard owner at the deepest surviving level of an explicit grab.
     pub(crate) fn popup_grab_surface(&self) -> Option<&wl_surface::WlSurface> {
         self.popup_grab.last().map(|popup| popup.wl_surface())
+    }
+
+    /// The toplevel or layer surface the explicit grab's popup chain
+    /// hangs off, if a grab is active and its root is still alive.
+    pub(crate) fn popup_grab_root(&self) -> Option<wl_surface::WlSurface> {
+        let popup = self.popup_grab.first()?;
+        smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
+            .ok()
     }
 
     /// Whether `surface` is a popup holding (part of) the explicit grab.
