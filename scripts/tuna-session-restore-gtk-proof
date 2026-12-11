@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# tuna-session-restore-gtk-proof — window session restore with a real GTK
+# app (P-SY-08, #1631).
+#
+# Usage: scripts/tuna-session-restore-gtk-proof (--compositor FILE | --candidate DIR)
+#            --artifacts DIR [--gtk-cache DIR] [--break-store]
+#
+# GNOME 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped
+# the public API until GTK 4.26), so no GNOME 51 app uses Mutter 51's
+# xdg_session_manager_v1. GTK 4.23.0 to 4.23.2 can. In one Fedora 45
+# container (tests/session-restore-gtk) the candidate compositor runs
+# nested on Xvfb with a GTK app (session-client.c) built against a pinned
+# GTK 4.23.2 and, as the control, against Fedora's GTK 4.24; run.py drives
+# them with real xdotool input and writes DIR/assertions.txt:
+#   G-SESSION-RESTORE-GTK           windows back after logout (SIGTERM)
+#   G-SESSION-RESTORE-GTK-EXIT      a window back after the app quits
+#   G-SESSION-RESTORE-GTK-PRISTINE  GTK told to start afresh: placed as usual
+#   G-SESSION-RESTORE-GTK424        GNOME 51's GTK: placed as usual
+# with DIR/receipt.json (GTK tag, commit, tarball and library checksums,
+# the compositor's SHA-256) and every client's GTK_DEBUG=session-mgmt and
+# WAYLAND_DEBUG log.
+#
+# --compositor is a tuna-compositor binary; --candidate an extracted
+# package holding usr/bin/tuna-compositor (as scripts/tuna-blur-parity).
+# GTK 4.23.2 is built once (tests/session-restore-gtk/build-gtk.sh, about
+# 3 minutes on 4 cores) into --gtk-cache (default
+# ${XDG_CACHE_HOME:-~/.cache}/tuna-gtk-4.23.2) and reused while build-gtk.sh
+# and the Containerfile are unchanged. --break-store truncates the
+# compositor's store between the two logout compositors, which must make
+# G-SESSION-RESTORE-GTK fail. PODMAN overrides the podman command.
+set -euo pipefail
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+PROOF="$ROOT/tests/session-restore-gtk"
+COMPOSITOR=""
+CANDIDATE=""
+ARTIFACTS=""
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tuna-gtk-4.23.2"
+EXTRA=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --compositor) COMPOSITOR="$2"; shift 2 ;;
+        --candidate) CANDIDATE="$2"; shift 2 ;;
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --gtk-cache) CACHE="$2"; shift 2 ;;
+        --break-store) EXTRA+=(--break-store); shift ;;
+        --help|-h) sed -n '2,32p' "$0"; exit 0 ;;
+        *) echo "tuna-session-restore-gtk-proof: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$ARTIFACTS" ] || { echo 'tuna-session-restore-gtk-proof: --artifacts is required' >&2; exit 2; }
+if [ -n "$CANDIDATE" ]; then
+    COMPOSITOR="$CANDIDATE/usr/bin/tuna-compositor"
+fi
+[ -n "$COMPOSITOR" ] && [ -x "$COMPOSITOR" ] || {
+    echo "tuna-session-restore-gtk-proof: no compositor binary at '${COMPOSITOR}'" >&2
+    exit 2
+}
+COMPOSITOR="$(cd "$(dirname "$COMPOSITOR")" && pwd)/$(basename "$COMPOSITOR")"
+mkdir -p "$ARTIFACTS" "$CACHE"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+CACHE="$(cd "$CACHE" && pwd)"
+rm -f "$ARTIFACTS/assertions.txt" "$ARTIFACTS/receipt.json"
+PODMAN="${PODMAN:-podman}"
+read -ra podman <<<"$PODMAN"
+IMAGE=localhost/tuna-session-restore-gtk
+GTK_PREFIX=/opt/tuna-gtk-4.23.2
+"${podman[@]}" build -q -t "$IMAGE" "$PROOF" >/dev/null
+# The cached build is valid for exactly this build script and image recipe.
+key="$(cat "$PROOF/build-gtk.sh" "$PROOF/Containerfile" | sha256sum | cut -d' ' -f1)"
+# A cache with the right key but files missing (a partial restore or a
+# cleanup) is rebuilt too.
+if [ "$(cat "$CACHE/build-key" 2>/dev/null || true)" != "$key" ] ||
+    [ ! -f "$CACHE/prefix/include/gtk-4.0/gtk/gtk.h" ] ||
+    [ ! -f "$CACHE/prefix/lib64/pkgconfig/gtk4.pc" ] ||
+    [ ! -f "$CACHE/prefix/tuna-gtk-build.json" ] ||
+    ! sha256sum --status -c <<<"$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["library_sha256"], sys.argv[2] + "/" + r["library"])' \
+        "$CACHE/prefix/tuna-gtk-build.json" "$CACHE/prefix/lib64" 2>/dev/null)"; then
+    rm -rf "$CACHE/prefix" "$CACHE/build-key"
+    mkdir -p "$CACHE/prefix"
+    "${podman[@]}" run --rm --pull=never --security-opt label=disable \
+        -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$GTK_PREFIX" "$IMAGE" \
+        /proof/build-gtk.sh "$GTK_PREFIX" >"$ARTIFACTS/gtk-build.log" 2>&1 || {
+        tail -n 40 "$ARTIFACTS/gtk-build.log" >&2
+        echo 'tuna-session-restore-gtk-proof: the GTK 4.23.2 build failed' >&2
+        exit 1
+    }
+    printf '%s\n' "$key" >"$CACHE/build-key"
+fi
+"${podman[@]}" run --rm --pull=never --security-opt label=disable \
+    -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$GTK_PREFIX:ro" \
+    -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$ARTIFACTS:/out" "$IMAGE" \
+    python3 /proof/run.py --out /out --compositor /candidate/tuna-compositor --gtk "$GTK_PREFIX" "${EXTRA[@]}" \
+    >"$ARTIFACTS/run.log" 2>&1 || {
+    tail -n 40 "$ARTIFACTS/run.log" >&2
+    echo "tuna-session-restore-gtk-proof: failed; see $ARTIFACTS" >&2
+    exit 1
+}
+cat "$ARTIFACTS/assertions.txt"
+echo "session restore GTK proof passed: $ARTIFACTS"

@@ -111,6 +111,67 @@ done
 # GNOME normalized zero maps to the hardware minimum, not a powered-off
 # panel: Mutter's sysfs floor is max(1, max_brightness / 100).
 [ "$(cat "$BACKLIGHT/brightness")" = 10 ] || fail G-MONITOR-BRIGHTNESS-KEYS "cycle did not wrap to the GNOME hardware minimum"
+# Tuna's opt-in lower floor (org.tuna.shell.brightness floor, #1650):
+# "minimum" reaches raw 1 and "off" raw 0 through the same keys; the first
+# step up lights the panel again; idle dimming never goes below "minimum";
+# turning the key back to "gnome" lifts a black panel to GNOME's floor at
+# once. Synthetic raw 0..1010 fixture through the logind stub.
+floor_press() { # KEY EXPECTED-TEST
+    end=$(($(date +%s) + 15))
+    until eval "$2" || [ "$(date +%s)" -gt "$end" ]; do
+        xdotool key "shift+$1"
+        sleep 1
+    done
+    eval "$2"
+}
+floor_wait() { # PRIMARY OTHER
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ] ||
+        [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ]
+}
+floor_dimming() {
+    end=$(($(date +%s) + 10))
+    until gdbus call --session --dest org.gnome.Shell.Brightness \
+        --object-path /org/gnome/Shell/Brightness \
+        --method org.gnome.Shell.Brightness.SetDimming "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -gt "$end" ] && return 1
+        sleep 0.1
+    done
+}
+gsettings set org.tuna.shell.brightness floor minimum ||
+    fail G-BRIGHTNESS-FLOOR "org.tuna.shell.brightness floor is not installed"
+echo 1010 >"$BACKLIGHT/brightness"
+floor_press XF86MonBrightnessCycle '[ "$(cat "$BACKLIGHT/brightness")" = 1 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=minimum: cycle wrapped to $(cat "$BACKLIGHT/brightness"), not raw 1"
+gsettings set org.tuna.shell.brightness floor off
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down left $(cat "$BACKLIGHT/brightness"), not 0"
+[ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] ||
+    fail G-BRIGHTNESS-FLOOR "a different monitor's backlight changed"
+floor_press XF86MonBrightnessUp '[ "$(cat "$BACKLIGHT/brightness")" != 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-up did not bring the backlight back from 0"
+floor_lit="$(cat "$BACKLIGHT/brightness")"
+[ "$floor_lit" = 51 ] || fail G-BRIGHTNESS-FLOOR "floor=off: one step up from 0 is $floor_lit, not 51 (a twentieth of 0..1010)"
+floor_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness 0
+floor_dimming true || fail G-BRIGHTNESS-FLOOR "SetDimming(true) refused"
+floor_wait 1 1 ||
+    fail G-BRIGHTNESS-FLOOR "floor=off, idle-brightness 0: dimming reached $(cat "$BACKLIGHT/brightness")/$(cat "$ARTIFACTS/backlight/aaa-other/brightness"), not the minimum 1/1"
+floor_dimming false || fail G-BRIGHTNESS-FLOOR "SetDimming(false) refused"
+floor_wait "$floor_lit" 700 ||
+    fail G-BRIGHTNESS-FLOOR "undimming did not restore $floor_lit/700"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
+floor_wait "$floor_lit" 700 || fail G-BRIGHTNESS-FLOOR "restoring idle-brightness moved the backlight"
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down did not return to 0"
+gsettings set org.tuna.shell.brightness floor gnome
+floor_wait 10 700 ||
+    fail G-BRIGHTNESS-FLOOR "floor=gnome did not lift a black panel to GNOME's floor 10 at once (left $(cat "$BACKLIGHT/brightness"))"
+gsettings reset org.tuna.shell.brightness floor
+pass G-BRIGHTNESS-FLOOR "opt-in floor: minimum cycles to raw 1, off steps to 0 and back up, dimming stops at 1, gnome lifts 0 to GNOME's floor live; synthetic sysfs/logind only"
 for key in screen-brightness-up-monitor screen-brightness-down-monitor screen-brightness-cycle-monitor; do
     gsettings reset org.gnome.shell.keybindings "$key"
 done
@@ -1007,6 +1068,29 @@ screen_active() {
     gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
         --method org.gnome.ScreenSaver.GetActive
 }
+# A manual lock's short lightbox (screenShield.js MANUAL_FADE_TIME) is
+# black 600 ms after its curtain lands; input lights it off
+# (`_onUserBecameActive`). Wait for it to settle, then move the pointer
+# (twice: one of the two is a real motion).
+manual_fade_off() {
+    cstate '.transitions.manual_fade.phase | IN("landing", "beat", "fading") | not' "manual fade settled" 10 ||
+        return 1
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+    xdotool mousemove --window "$WID" $((WIDTH / 2 + 1)) $((HEIGHT / 2))
+    cstate '(.transitions.manual_fade.value // 0) == 0' "manual lightbox off" 5
+}
+# The lock screen's lower-left pixel, shot as $1, is the landed lock
+# screen ($fade_ref) under black at opacity $2.
+manual_fade_pixel() {
+    fade_end=$(($(date +%s) + 5))
+    while :; do
+        scrot -o "$ARTIFACTS/$1.png" >/dev/null
+        fade_rgb=$(px "$ARTIFACTS/$1.png" 10 $((HEIGHT - 10)))
+        "$PY" "$ROOT/scripts/lib/lock-fade-proof.py" shade "$fade_rgb" "$fade_ref" "$2" && return 0
+        [ "$(date +%s)" -ge "$fade_end" ] && return 1
+        sleep 0.2
+    done
+}
 screen_active | grep -q false || fail G-SCREENSAVER "screen saver started active"
 
 # A distinct solid background makes the screen-saver URI observable.
@@ -1068,6 +1152,9 @@ if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     pass G-CAPTURE-LOCK-REVOKE "lock revokes active consented recording and removes PipeWire node"
 fi
 scrot "$ARTIFACTS/23-locked-after-suspend.png" >/dev/null
+# The shell locks before sleep as GNOME's `_prepareForSleep` does
+# (`lock(true)`): its lightbox may have faded the lock screen to black.
+manual_fade_off || fail G-LOCK-BACKGROUND "the suspend lock's lightbox did not light off"
 # Wait for asynchronous decode and test the unobscured lower-left pixel.
 end=$(($(date +%s) + 15))
 while :; do
@@ -1143,8 +1230,46 @@ if [ -n "$PAM_ON" ]; then
     cstate '.locked' "still locked after the curtain" 2 || fail G-LOCK-SLIDE "the curtain unlocked the session"
     curtain_started=$(tval lock_curtain started)
     curtain_frames=$(tval lock_curtain animated_frames)
+    # A manual lock (screenShield.js `lock(true)`, MANUAL_FADE_TIME): the
+    # landed curtain takes a 300 ms beat, then the short lightbox eases
+    # the lock screen to black over 300 ms (ease-out quad), and only then
+    # does the screen saver go active. The session was locked throughout.
+    cstate '.transitions.manual_fade.phase == "beat" and .transitions.manual_fade.value == 0' "manual lock beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "Super+L's landed curtain did not start the beat"
+    fade_started=$(tval manual_fade started)
+    scrot -o "$ARTIFACTS/25c-manual-fade-landed.png" >/dev/null
+    fade_ref=$(px "$ARTIFACTS/25c-manual-fade-landed.png" 10 $((HEIGHT - 10)))
+    anim_clock 549
+    cstate '.transitions.manual_fade.phase == "beat" and .transitions.manual_fade.value == 0' "still the beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "the lock screen darkened during the 300 ms beat"
+    screen_active | grep -q false ||
+        fail G-LOCK-MANUAL-FADE "the screen saver went active during the beat"
+    anim_clock 550
+    cstate ".transitions.manual_fade.phase == \"fading\" and .transitions.manual_fade.started > $fade_started" "fade begun" 5 ||
+        fail G-LOCK-MANUAL-FADE "the fade did not begin 300 ms after the curtain landed"
+    anim_clock 700
+    tvalue manual_fade "$("$PY" "$ROOT/scripts/lib/lock-fade-proof.py" alpha 450)" ||
+        fail G-LOCK-MANUAL-FADE "150 ms into the fade the lightbox was not at ease-out quad 75%"
+    manual_fade_pixel 25d-manual-fade-150ms 0.75 ||
+        fail G-LOCK-MANUAL-FADE "150 ms into the fade the lock screen was not 75% black"
+    cstate '.locked' "locked under the fade" 2 || fail G-LOCK-MANUAL-FADE "the fade unlocked the session"
+    screen_active | grep -q false ||
+        fail G-LOCK-MANUAL-FADE "the screen saver went active before the fade ended"
+    anim_clock 850
+    cstate '.transitions.manual_fade.phase == "lit" and .transitions.manual_fade.value == 1' "black" 5 ||
+        fail G-LOCK-MANUAL-FADE "the lightbox was not black 300 ms into the fade"
+    manual_fade_pixel 25e-manual-fade-black 1 ||
+        fail G-LOCK-MANUAL-FADE "the faded lock screen is not black"
     sleep 0.5
     screen_active | grep -q true || fail G-LOCK-KEY "GetActive missed Super+L"
+    # Input lights it off at once (`_onUserBecameActive`); the shield
+    # stays active and locked.
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+    cstate '.transitions.manual_fade.phase == "off" and .transitions.manual_fade.value == 0 and .locked' "lightbox off" 5 ||
+        fail G-LOCK-MANUAL-FADE "pointer motion did not light the lightbox off"
+    manual_fade_pixel 25f-manual-fade-off 0 ||
+        fail G-LOCK-MANUAL-FADE "the lit-off lock screen is not the landed one"
+    screen_active | grep -q true || fail G-LOCK-MANUAL-FADE "lighting off deactivated the screen saver"
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
     sleep 1
     xdotool type --delay 30 "$UNLOCK_PASSWORD"
@@ -1195,11 +1320,22 @@ if [ -n "$PAM_ON" ]; then
     cstate ".cursor.locate_pointer.active and .cursor.locate_pointer.at != null and .cursor.locate_pointer.frames > $locate_lock_frames" "rendered ripple before D-Bus lock" ||
         fail G-POINTER-TRACE-PRIVATE "no actual active rendered ripple before locking"
     snapshot_state "$CSTATE" "$ARTIFACTS/locate-before-dbus-lock.json"
+    # Lock returns once the screen saver is active: after the manual
+    # lock's beat, which the frozen clock holds.
     gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/ScreenSaver \
-        --method org.gnome.ScreenSaver.Lock >/dev/null || fail G-DBUS-LOCK "D-Bus Lock failed"
-    cstate '.locked' "D-Bus locked" 5 || fail G-DBUS-LOCK "D-Bus Lock replied without locking"
+        --method org.gnome.ScreenSaver.Lock >"$ARTIFACTS/dbus-lock-reply.log" 2>&1 &
+    dbus_lock_pid=$!
+    cstate '.locked' "D-Bus locked" 5 || fail G-DBUS-LOCK "D-Bus Lock did not lock"
     tsettled lock_curtain "$curtain_started" "$curtain_frames" same ||
         fail G-LOCK-SLIDE "with animations off the curtain did not lower at once"
+    # The beat is a GLib timeout, not an animation: it stays with
+    # animations off, and the fade after it is instant.
+    cstate '.transitions.manual_fade.phase == "beat" and .transitions.manual_fade.value == 0' "D-Bus lock beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "with animations off the D-Bus lock did not take its beat"
+    anim_clock 20300
+    cstate '.transitions.manual_fade.phase == "lit" and .transitions.manual_fade.value == 1' "black at once" 5 ||
+        fail G-LOCK-MANUAL-FADE "with animations off the lightbox was not black at once after the beat"
+    wait "$dbus_lock_pid" || fail G-DBUS-LOCK "D-Bus Lock failed: $(cat "$ARTIFACTS/dbus-lock-reply.log")"
     curtain_started=$(tval lock_curtain started)
     cstate '.locked and .animation_clock_manual and has("cursor") and .cursor == null and .pointer_position == null and .pointer_fullscreen_blocked == null' "D-Bus lock redacts active ripple" ||
         fail G-POINTER-TRACE-PRIVATE "D-Bus lock retained cursor activity or pointer coordinates"
@@ -1247,6 +1383,15 @@ if [ -n "$PAM_ON" ]; then
     tvalue lock_curtain 0.75 alpha || fail G-LOCK-SLIDE "the curtain did not fade in on ease-out-quad under Reduced Motion"
     anim_clock 250
     tvalue lock_curtain 1 alpha || fail G-LOCK-SLIDE "the reduced-motion curtain did not settle opaque"
+    # Reduced Motion keeps the lightbox's fade (an opacity ease).
+    cstate '.transitions.manual_fade.phase == "beat"' "reduced beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "the reduced-motion lock did not take its beat"
+    anim_clock 700
+    tvalue manual_fade "$("$PY" "$ROOT/scripts/lib/lock-fade-proof.py" alpha 450)" ||
+        fail G-LOCK-MANUAL-FADE "under Reduced Motion the lightbox did not fade on ease-out quad"
+    anim_clock 850
+    cstate '.transitions.manual_fade.phase == "lit"' "reduced black" 5 ||
+        fail G-LOCK-MANUAL-FADE "under Reduced Motion the lightbox did not reach black"
     real_clock || fail G-LOCK-SLIDE "removing the clock file did not resume real time"
     sleep 0.5
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
@@ -1261,6 +1406,7 @@ if [ -n "$PAM_ON" ]; then
     cstate '.motion_policy == "full"' "full motion after the curtain" ||
         fail G-LOCK-SLIDE "the full motion policy did not return"
     pass G-LOCK-SLIDE "the curtain lowers on lock and lifts only after PAM on GNOME's exact curves; fades only under Reduced Motion; instant with animations off"
+    pass G-LOCK-MANUAL-FADE "a manual lock's landed curtain takes a 300 ms beat, then the lock screen eases to black over 300 ms ease-out quad (75% black at 150 ms, black at 300 ms, by pixel); the screen saver goes active only then; motion lights it off; the beat stays with animations off and the fade under Reduced Motion"
 
     pass G-DBUS-LOCK "org.gnome.Shell exposes the screen-saver object and Lock waits for confirmation"
 
@@ -1296,6 +1442,10 @@ if [ -n "$PAM_ON" ]; then
     xdotool key super+l
     cstate '.locked' "unlock dialog locked" 10 || fail G-LOCK-CURTAIN-CLOCK "Super+L did not lock"
     sleep 1
+    # Freeze the clock only once the manual lock's lightbox is black, so
+    # its beat or fade is not held under the curtain's frames.
+    cstate '.transitions.manual_fade.phase | IN("landing", "beat", "fading") | not' "manual fade settled" 10 ||
+        fail G-LOCK-CURTAIN-CLOCK "the manual lock's lightbox did not settle"
     anim_clock 0
     cstate '.animation_clock_manual' "frozen unlock dialog clock" ||
         fail G-LOCK-CURTAIN-CLOCK "the clock file did not freeze animation time"

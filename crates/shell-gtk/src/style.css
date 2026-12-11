@@ -195,6 +195,34 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: #525256;
 }
 
+/* GNOME 51 `.keyboard-brightness-level .button:checked` extends
+   %default_button: the checked level is drawn in the accent colour. */
+.tuna-qs .keyboard-brightness-level .qs-round:checked {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+/* The battery pill leading the system row (GNOME 51 .quick-settings-
+   system-item .power-item): a quick toggle's pill, padding and bold
+   title, sized to its content and the row's 38px buttons. */
+.tuna-qs .qs-power-item {
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 12px 0 15px;
+  border-radius: 999px;
+  background-color: #48484b;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.tuna-qs .qs-power-item:dir(rtl) {
+  padding: 0 15px 0 12px;
+}
+
+.tuna-qs .qs-power-item:hover {
+  background-color: #525256;
+}
+
 .tuna-qs .qs-toggle {
   /* GTK's min-width excludes padding, so the pill's 15px and 12px
      sides are margins on its content and the toggle is GNOME's 12em. */

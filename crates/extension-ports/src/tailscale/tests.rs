@@ -83,6 +83,134 @@ fn states_follow_ohios_mapping() {
     }
 }
 
+fn icons(poll: &Poll, user: &str) -> Icons {
+    view(poll, user).map(|v| v.icons).unwrap_or_default()
+}
+
+const LOGO: Icons = Icons {
+    logo: true,
+    exit_node: false,
+};
+const NONE: Icons = Icons {
+    logo: false,
+    exit_node: false,
+};
+
+/// Upstream's `TailscaleIndicator`: the logo while running, the VPN icon
+/// too while an exit node is in use, nothing otherwise; `running` as
+/// Ohio's patch has it (`WantRunning` and `BackendState` `Running`).
+#[test]
+fn top_bar_icons_follow_upstreams_indicator() {
+    // The fixture: connected, no exit node (himachal today).
+    assert_eq!(icons(&poll(), "user"), LOGO);
+    let exit = with_prefs(|p| p["ExitNodeID"] = json!("nHome000000CNTRL"));
+    assert_eq!(
+        icons(&exit, "user"),
+        Icons {
+            logo: true,
+            exit_node: true
+        }
+    );
+    // Turned off: no icons, exit node or not.
+    assert_eq!(
+        icons(&with_prefs(|p| p["WantRunning"] = json!(false)), "user"),
+        NONE
+    );
+    let off_with_exit = with_prefs(|p| {
+        p["WantRunning"] = json!(false);
+        p["ExitNodeID"] = json!("nHome000000CNTRL");
+    });
+    assert_eq!(icons(&off_with_exit, "user"), NONE);
+    // Wanted but not running yet, or needing login or approval: none.
+    for backend in [
+        "Starting",
+        "Stopped",
+        "NeedsLogin",
+        "NeedsMachineAuth",
+        "NoState",
+    ] {
+        assert_eq!(icons(&with_backend(backend), "user"), NONE, "{backend}");
+    }
+    // Running under another operator still shows (upstream's `running`
+    // does not depend on the operator; only the toggle sends to setup).
+    assert_eq!(icons(&poll(), "someone-else"), LOGO);
+    // No daemon, or one that does not answer: none.
+    assert_eq!(icons(&Poll::Missing, "user"), NONE);
+    assert_eq!(icons(&Poll::Error("HTTP 403".into()), "user"), NONE);
+}
+
+#[test]
+fn top_bar_icons_are_quick_settings_indicators() {
+    let both = Icons {
+        logo: true,
+        exit_node: true,
+    };
+    let requests = both.requests();
+    let keys: Vec<&str> = requests.iter().map(|(k, _)| *k).collect();
+    assert_eq!(keys, [LOGO_KEY, EXIT_NODE_KEY]);
+    assert!(
+        LOGO_KEY < EXIT_NODE_KEY,
+        "the shell orders an extension's icons by key"
+    );
+    let drawn: Vec<(String, String, String, IndicatorArea)> = requests
+        .into_iter()
+        .map(|(key, r)| match r {
+            Some(Request::SetIndicator {
+                key: k,
+                icon,
+                tooltip,
+                area,
+                ..
+            }) => {
+                assert_eq!(k, key);
+                (k, icon, tooltip, area)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            (
+                LOGO_KEY.to_string(),
+                "tailscale-symbolic".to_string(),
+                "Tailscale".to_string(),
+                IndicatorArea::QuickSettings
+            ),
+            (
+                EXIT_NODE_KEY.to_string(),
+                "network-vpn-symbolic".to_string(),
+                "Tailscale exit node".to_string(),
+                IndicatorArea::QuickSettings
+            ),
+        ]
+    );
+    assert!(NONE.requests().iter().all(|(_, r)| r.is_none()));
+    // The broker accepts them as built.
+    let (mut s, now) = session();
+    for (key, r) in both.requests() {
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &r.unwrap()).unwrap();
+        assert_eq!(
+            s.handle_frame(&frame[4..], now),
+            Ok(Outcome::Upsert(key.into()))
+        );
+    }
+}
+
+/// The logo is upstream's SVG, installed where the shell finds it.
+#[test]
+fn logo_ships_in_the_extensions_icon_theme() {
+    let svg = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../share/tuna/extensions/icons/hicolor/scalable/status/{LOGO_ICON}.svg"
+    ));
+    let text = std::fs::read_to_string(&svg).unwrap();
+    assert!(
+        text.contains("<svg") && text.contains("dot dot-a2"),
+        "upstream's logo"
+    );
+}
+
 #[test]
 fn another_operator_is_sent_to_setup_and_rows_are_greyed() {
     let v = view(&poll(), "someone-else").unwrap();
@@ -296,6 +424,7 @@ fn shipped_manifest_parses_and_supersedes_the_systray() {
         processes: vec!["tailscale".into()],
     };
     assert!(m.supersedes_tray_items.iter().any(|r| r.matches(&systray)));
+    assert!(m.capabilities.contains(&Capability::AddIndicator));
 }
 
 fn session() -> (Session, Instant) {
@@ -410,7 +539,17 @@ fn loop_publishes_patches_and_republishes() {
     let mut out = shell.try_clone().unwrap();
     write_frame(&mut out, &event).unwrap();
     assert_eq!(next(), Outcome::Upsert("toggle".into()));
+    // Connected without an exit node: the logo alone in the top bar.
+    assert_eq!(next(), Outcome::Upsert(LOGO_KEY.into()));
     drop(next);
+    match s.contribution(LOGO_KEY) {
+        Some(Contribution::Indicator { icon, area, .. }) => {
+            assert_eq!(icon, LOGO_ICON);
+            assert_eq!(*area, IndicatorArea::QuickSettings);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(s.contribution(EXIT_NODE_KEY).is_none());
     match s.contribution("toggle") {
         Some(Contribution::Toggle {
             active, subtitle, ..
@@ -430,6 +569,12 @@ fn loop_publishes_patches_and_republishes() {
         Some(Contribution::Toggle { active, .. }) => assert!(!*active, "daemon's new state"),
         other => panic!("{other:?}"),
     }
+    // Disconnected: the logo leaves the top bar.
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    assert_eq!(
+        s.handle_frame(&frame, Instant::now()),
+        Ok(Outcome::Removed(LOGO_KEY.into()))
+    );
     assert_eq!(
         patches.lock().unwrap().as_slice(),
         [json!({"WantRunning": false, "WantRunningSet": true})]

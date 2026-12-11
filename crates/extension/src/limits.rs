@@ -54,13 +54,21 @@ pub fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
 }
 
-/// User-visible text: bounded and free of control characters (newlines
-/// allowed only where `multiline`). Shown as plain text, never markup.
+/// Characters that are not Cc controls but still break a line or reorder
+/// text: line and paragraph separators, bidi embeddings, overrides and
+/// isolates (#1656).
+fn is_layout_control(c: char) -> bool {
+    matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// User-visible text: bounded and free of control characters, line and
+/// paragraph separators and bidi controls (newlines allowed only where
+/// `multiline`). Shown as plain text, never markup.
 pub fn valid_text(text: &str, max: usize, multiline: bool) -> bool {
     text.len() <= max
         && text
             .chars()
-            .all(|c| !c.is_control() || (multiline && c == '\n'))
+            .all(|c| !is_layout_control(c) && (!c.is_control() || (multiline && c == '\n')))
 }
 
 #[cfg(test)]
@@ -92,6 +100,23 @@ mod tests {
         assert!(!valid_text("two\nlines", MAX_TEXT, false));
         assert!(valid_text("two\nlines", MAX_BODY, true));
         assert!(!valid_text(&"x".repeat(MAX_TEXT + 1), MAX_TEXT, false));
+    }
+
+    #[test]
+    fn text_rejects_separators_and_bidi_controls() {
+        // #1656: not Cc, so `char::is_control` lets them through.
+        for bad in [
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\u{202A}b",
+            "a\u{202E}evil",
+            "a\u{2066}b",
+            "a\u{2069}b",
+        ] {
+            assert!(!valid_text(bad, MAX_TEXT, false), "{bad:?}");
+            assert!(!valid_text(bad, MAX_BODY, true), "{bad:?} multiline");
+        }
+        assert!(valid_text("Zażółć gęślą jaźń · Ünïcode", MAX_TEXT, false));
     }
 
     #[test]

@@ -895,6 +895,11 @@ fn page_tiles(pager: &crate::grid_pager::GridPager, page: u32) -> Vec<gtk::Widge
         .collect()
 }
 
+/// The search surface's resting gap below the top bar, in px.
+const SEARCH_TOP_MARGIN: i32 = 12;
+/// The overview dash's resting gap above the bottom edge, in px.
+const DASH_BOTTOM_MARGIN: i32 = 12;
+
 fn layer_window(app: &gtk::Application, namespace: &str, css: &str) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.add_css_class(css);
@@ -963,6 +968,10 @@ pub struct OverviewUi {
     open: bool,
     /// Open on the app grid once the overview opens (ShowApplications).
     want_apps: std::cell::Cell<bool>,
+    /// The session's first overview has played GNOME's startup animation.
+    startup_played: std::cell::Cell<bool>,
+    /// The startup animation's frame callback while it runs.
+    startup_tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
     /// GNOME's app folder dialog.
     folder_dialog: Rc<crate::folder_dialog::FolderDialog>,
     /// Docks on the other outputs (`multi-monitor`), by connector.
@@ -1091,7 +1100,7 @@ impl OverviewUi {
         // Search: top center, below the panel.
         let search = layer_window(app, OVERVIEW_NAMESPACE, "tuna-overview-search");
         search.set_anchor(Edge::Top, true);
-        search.set_margin(Edge::Top, 12);
+        search.set_margin(Edge::Top, SEARCH_TOP_MARGIN);
         search.set_title(Some("Search"));
         let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let entry = gtk::SearchEntry::new();
@@ -1185,7 +1194,7 @@ impl OverviewUi {
             "tuna-overview-dash",
         );
         dash.set_anchor(Edge::Bottom, true);
-        dash.set_margin(Edge::Bottom, 12);
+        dash.set_margin(Edge::Bottom, DASH_BOTTOM_MARGIN);
         dash.set_keyboard_mode(KeyboardMode::None);
         dash.set_title(Some("Dash"));
         let dash_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1273,6 +1282,11 @@ impl OverviewUi {
             dash_dnd,
             open: false,
             want_apps: std::cell::Cell::new(false),
+            // Absent when the session starts on the desktop: the login
+            // animation belongs to the startup overview alone, not to the
+            // first overview opened by hand.
+            startup_played: std::cell::Cell::new(!crate::startup_animation::session_startup()),
+            startup_tick: Rc::default(),
             mirrors: RefCell::new(Vec::new()),
             dock_outputs: RefCell::new(Vec::new()),
             mirror_retry: RefCell::new(None),
@@ -3481,6 +3495,9 @@ impl OverviewUi {
             me.search.present();
             me.dash.present();
             me.entry.grab_focus();
+            if !me.startup_played.replace(true) {
+                me.play_startup(docked);
+            }
             if me.want_apps.replace(false) {
                 drop(me);
                 Self::show_apps(ui);
@@ -3510,6 +3527,8 @@ impl OverviewUi {
                 toggle.set_active(false);
                 toggle.unblock_signal(toggled);
             }
+            // Closed mid-startup: everything lands where it belongs.
+            me.stop_startup();
             me.search.set_keyboard_mode(KeyboardMode::None);
             me.search.set_visible(false);
             // Dash to Dock: the dash stays as the dock, refreshed.
@@ -3545,6 +3564,108 @@ impl OverviewUi {
                 list.set_visible(false);
             }
             *me.first_remote_hit.borrow_mut() = None;
+        }
+    }
+
+    /// GNOME's `runStartupAnimation` (overviewControls.js:798-860) on the
+    /// session's first overview: the search and dash contents fade in,
+    /// the search surface falls from above the monitor and the dash rises
+    /// from below it, sampled on [`crate::anim_clock`] (see
+    /// [`crate::startup_animation`]). A dash placed as Dash to Dock's dock
+    /// keeps its place and only fades.
+    fn play_startup(&self, docked: bool) {
+        use crate::startup_animation as startup;
+        self.stop_startup();
+        let natural = |window: &gtk::ApplicationWindow| {
+            window
+                .child()
+                .map_or(0, |child| child.measure(gtk::Orientation::Vertical, -1).1)
+                as f64
+        };
+        let search_from = startup::search_start(
+            f64::from(tuna_shell_control::PANEL_HEIGHT) + f64::from(SEARCH_TOP_MARGIN),
+            natural(&self.search),
+        );
+        let dash_from = if docked {
+            0.0
+        } else {
+            startup::dash_start(natural(&self.dash), f64::from(DASH_BOTTOM_MARGIN))
+        };
+        let started = crate::anim_clock::now();
+        let search = self.search.downgrade();
+        let dash = self.dash.downgrade();
+        let apply = move |frame: startup::Frame| {
+            if let Some(search) = search.upgrade() {
+                search.set_margin(Edge::Top, SEARCH_TOP_MARGIN + frame.search_y.round() as i32);
+                if let Some(child) = search.child() {
+                    child.set_opacity(frame.opacity);
+                }
+            }
+            if let Some(dash) = dash.upgrade() {
+                if !docked {
+                    dash.set_margin(
+                        Edge::Bottom,
+                        DASH_BOTTOM_MARGIN - frame.dash_y.round() as i32,
+                    );
+                }
+                if let Some(child) = dash.child() {
+                    child.set_opacity(frame.opacity);
+                }
+            }
+        };
+        let sample = move || {
+            let elapsed = crate::anim_clock::now()
+                .saturating_sub(started)
+                .as_secs_f64()
+                * 1000.0;
+            startup::frame(elapsed, crate::motion::current(), search_from, dash_from)
+        };
+        let first = sample();
+        apply(first);
+        crate::grid_animation::trace(
+            "startup",
+            format_args!(
+                "start search_from={search_from:.0} dash_from={dash_from:.0} motion={}",
+                crate::motion::current().level.as_str()
+            ),
+        );
+        if first.done {
+            crate::grid_animation::trace("startup", format_args!("instant"));
+            return;
+        }
+        let slot = Rc::downgrade(&self.startup_tick);
+        let id = self.search.add_tick_callback(move |_, _| {
+            let frame = sample();
+            apply(frame);
+            if !frame.done {
+                return glib::ControlFlow::Continue;
+            }
+            crate::grid_animation::trace("startup", format_args!("settle"));
+            if let Some(slot) = slot.upgrade() {
+                // Returning Break removes the callback; forget its id.
+                if let Some(id) = slot.borrow_mut().take() {
+                    std::mem::forget(id);
+                }
+            }
+            glib::ControlFlow::Break
+        });
+        *self.startup_tick.borrow_mut() = Some(id);
+    }
+
+    /// End a running startup animation with everything in place.
+    fn stop_startup(&self) {
+        let Some(id) = self.startup_tick.borrow_mut().take() else {
+            return;
+        };
+        id.remove();
+        self.search.set_margin(Edge::Top, SEARCH_TOP_MARGIN);
+        if !self.dock.active() {
+            self.dash.set_margin(Edge::Bottom, DASH_BOTTOM_MARGIN);
+        }
+        for window in [&self.search, &self.dash] {
+            if let Some(child) = window.child() {
+                child.set_opacity(1.0);
+            }
         }
     }
 

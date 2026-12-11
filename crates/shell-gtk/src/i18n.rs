@@ -13,6 +13,17 @@ pub fn tr(msgid: &str) -> String {
     glib::dgettext(Some(DOMAIN), msgid).into()
 }
 
+/// `_()` in another GNOME module's domain, for strings the shell shows
+/// in that module's words (GNOME Settings' battery row).
+pub fn dtr(domain: &str, msgid: &str) -> String {
+    glib::dgettext(Some(domain), msgid).into()
+}
+
+/// `ngettext()` in another GNOME module's domain.
+pub fn dntr(domain: &str, singular: &str, plural: &str, n: u32) -> String {
+    glib::dngettext(Some(domain), singular, plural, n.into()).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

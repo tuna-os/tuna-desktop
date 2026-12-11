@@ -72,8 +72,7 @@ On the hardware backend the compositor then, in order
    (`localsearch-3.service`, GNOME Initial Setup's first-login units) need the
    class;
 2. starts `tuna-session.target` (`share/systemd/user/tuna-session.target`),
-   which binds `graphical-session.target` and pulls in GNOME Settings Daemon's
-   plugins through `gnome-session.target`, and logs `session services:
+   which binds `graphical-session.target`, and logs `session services:
    graphical target active`;
 3. holds GNOME's session leader FIFO (`$XDG_RUNTIME_DIR/gnome-session-leader-fifo`),
    so those targets stop when the compositor exits;
@@ -82,7 +81,16 @@ On the hardware backend the compositor then, in order
 5. waits for the shell to own `org.gnome.Shell` on the session bus, then tells
    GDM the session and display are ready (`session services: GDM session and
    display registered`). After 15 seconds without the shell it logs `shell bus
-   name not ready; still waiting` and keeps waiting.
+   name not ready; still waiting` and keeps waiting;
+6. once the shell also owns `org.gnome.ScreenSaver`, starts
+   `tuna-session-services.target`
+   (`share/systemd/user/tuna-session-services.target`), which pulls in
+   `gnome-session.target`, `gnome-session-initialized.target` and GNOME
+   Settings Daemon's plugins, as GNOME starts them only after
+   `org.gnome.Shell@.service` is ready (#1624), and logs `session services:
+   GNOME session services started after the shell`; then restarts a running
+   xdg-desktop-portal-gtk so its Inhibit backend sees the shell's screen
+   saver (#1532).
 
 A nested session skips all of this and never changes your host session's
 environment.
