@@ -40,8 +40,15 @@ class FractionalScaleStateTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        script = Path(__file__).resolve().parents[1] / "tuna-gtk-shell-proof"
-        source = script.read_text()
+        scripts = Path(__file__).resolve().parents[1]
+        # tuna-gtk-shell-proof is split into parts it sources in place;
+        # read the whole logical script.
+        source = "".join(part.read_text() for part in (
+            scripts / "tuna-gtk-shell-proof",
+            scripts / "lib/tuna-gtk-shell-proof-part-1.sh",
+            scripts / "lib/tuna-gtk-shell-proof-part-2.sh",
+            scripts / "lib/tuna-gtk-shell-proof-part-3.sh",
+            scripts / "lib/tuna-gtk-shell-proof-part-4.sh"))
         cls.filters = {}
         for label in ("48px image at 125%", "scalable cursor at 125%"):
             matches = re.findall(r"^cstate '([^']+)' \"" + re.escape(label) + r"\"",
