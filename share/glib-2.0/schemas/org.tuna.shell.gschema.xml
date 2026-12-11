@@ -60,6 +60,10 @@
     <value nick="tritanopia-simulation" value="6"/>
     <value nick="grayscale" value="7"/>
   </enum>
+  <enum id="org.tuna.shell.TouchpadSwipe">
+    <value nick="niri" value="0"/>
+    <value nick="gnome" value="1"/>
+  </enum>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -79,6 +83,19 @@
         "paperwm" draws PaperWM's selection: a translucent rounded
         rectangle in the accent colour just outside the focused window.
         "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+    <key name="touchpad-swipe" enum="org.tuna.shell.TouchpadSwipe">
+      <default>'niri'</default>
+      <summary>Three-finger swipes in the scrolling layout</summary>
+      <description>
+        "niri" makes a three-finger swipe in the scrolling layout act as
+        it does in niri: sideways it scrolls the strip of columns, with
+        momentum, settling on a column edge and focusing the furthest
+        column in view; up and down it switches workspaces. Four-finger
+        swipes keep GNOME's gestures, so up opens the Activities overview.
+        "gnome" keeps GNOME's three-finger gestures in the scrolling
+        layout too. The floating layout always uses GNOME's gestures.
       </description>
     </key>
   </schema>

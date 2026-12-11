@@ -1225,6 +1225,9 @@ pub struct Runtime {
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
     shell_swipe: crate::touchpad_swipe::TouchpadSwipe,
+    /// `org.tuna.shell.strip touchpad-swipe` is `niri` (the default):
+    /// scroll mode's three-finger swipes follow niri.
+    strip_swipe_niri: bool,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -2082,6 +2085,7 @@ impl Runtime {
             shell_retry_ms: None,
             proof_polling: false,
             shell_swipe: Default::default(),
+            strip_swipe_niri: true,
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -3475,6 +3479,7 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -4401,8 +4406,31 @@ impl Runtime {
     /// opening (workspaceAnimation.js:363-372); with workspaces only on
     /// the primary monitor, a horizontal swipe over another monitor moves
     /// nothing (workspaceAnimation.js:509-512, workspacesView.js:961-962).
+    ///
+    /// In scroll mode outside the overview a three-finger swipe follows
+    /// niri 26.04 instead (`on_gesture_swipe_update`, #1648): horizontal
+    /// moves the strip's view, vertical switches workspaces. Four or more
+    /// fingers keep GNOME's trackers, so a four-finger vertical swipe
+    /// opens the overview as niri's does. `org.tuna.shell.strip
+    /// touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
         use crate::touchpad_swipe::Orientation;
+        if self.niri_swipe() {
+            self.swipe_target = match orientation {
+                Orientation::Horizontal
+                    if self.manager.strip_swipe_begin(&mut self.state, time) =>
+                {
+                    SwipeTarget::Strip
+                }
+                Orientation::Horizontal => SwipeTarget::None,
+                Orientation::Vertical if self.swipe_over_secondary() => SwipeTarget::None,
+                Orientation::Vertical => {
+                    self.workspace_swipe_begin(time);
+                    SwipeTarget::Workspaces
+                }
+            };
+            return;
+        }
         self.swipe_target = match orientation {
             Orientation::Vertical => {
                 let app_grid = self.control.overview_open() && self.overview_app_grid;
@@ -4450,7 +4478,27 @@ impl Runtime {
             }
             SwipeTarget::Workspaces => self.workspace_swipe_update(-delta, time),
             SwipeTarget::OverviewWorkspaces => self.overview_motion.scroll_update(time, delta),
+            SwipeTarget::Strip => {
+                // The strip is laid out left to right whatever the text
+                // direction: undo the tracker's right-to-left flip.
+                let delta = if self.input_settings.right_to_left {
+                    -delta
+                } else {
+                    delta
+                };
+                self.manager
+                    .strip_swipe_update(&mut self.state, delta, time);
+            }
         }
+    }
+
+    /// Whether a three-finger swipe now follows niri's scroll-mode
+    /// mapping rather than GNOME's.
+    fn niri_swipe(&self) -> bool {
+        self.strip_swipe_niri
+            && self.shell_swipe.fingers() == crate::touchpad_swipe::GESTURE_FINGER_COUNT
+            && self.manager.session_mode() == crate::windows::SessionMode::Scroll
+            && !self.control.overview_open()
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -4474,6 +4522,8 @@ impl Runtime {
                 }
             }
             SwipeTarget::Workspaces => self.workspace_swipe_end(time, interrupted),
+            // niri finishes a lost view gesture as a release too.
+            SwipeTarget::Strip => self.manager.strip_swipe_end(&mut self.state, time),
             SwipeTarget::OverviewWorkspaces => {
                 let motion = self.input_settings.motion;
                 let Some(target) = self.overview_motion.scroll_end(time, interrupted, motion)
@@ -7747,6 +7797,7 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 // Scroll mode follows the key (Quick Settings, gsettings,
                 // the saved choice at login) when the key changes.
                 let stale = self.strip_written.is_some_and(|(value, at)| {
@@ -9121,6 +9172,9 @@ enum SwipeTarget {
     /// The open overview's workspaces (`WorkspacesView`), scrolled by
     /// [`crate::overview::OverviewMotion`].
     OverviewWorkspaces,
+    /// The scroll-mode strip's view (niri's three-finger horizontal
+    /// swipe, [`crate::strip_swipe`]).
+    Strip,
 }
 
 /// Overview backdrop (GNOME 51's `#overviewGroup`, #222226).

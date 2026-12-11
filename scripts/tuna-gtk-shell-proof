@@ -689,6 +689,12 @@
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
+#   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
+#                    strip view tracks the fingers, snaps and focuses;
+#                    vertical switches workspaces; four fingers still
+#                    open the overview (#1648)
+#   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
+#                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
