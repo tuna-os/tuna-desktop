@@ -265,6 +265,9 @@ jobs:
       - run: python3 scripts/tests/test_vm_reference_login.py
       # The gdm51 overlay may update only gdm.service in the shipped-payload receipt.
       - run: python3 scripts/tests/test_gdm51_payload_reconcile.py
+      # The GeoClue agent hook's image-build path for images without a
+      # package database (#1498); the pacman controls skip without root.
+      - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
