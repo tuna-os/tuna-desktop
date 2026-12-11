@@ -489,6 +489,23 @@
       </description>
     </key>
   </schema>
+  <!-- Shake to find the pointer (#1647): a Tuna extension beyond GNOME 51,
+       which has only the request gnome-shell#4027 and whiteboards#229.
+       docs/shake-to-find.md. -->
+  <schema id="org.tuna.shell.pointer" path="/org/tuna/shell/pointer/">
+    <key name="shake-to-find" type="b">
+      <default>false</default>
+      <summary>Shake to find the pointer</summary>
+      <description>
+        Shaking the mouse quickly back and forth enlarges the pointer for a
+        moment so it is easy to find, as KDE Plasma's shake cursor does.
+        Not while a button is held, the pointer is locked or confined by a
+        game, or the session is locked. With reduced motion the pointer
+        grows and shrinks without animating. Off by default: GNOME Shell 51
+        has no such feature.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.tray" path="/org/tuna/shell/tray/">
     <key name="enabled" type="b">
       <default>false</default>

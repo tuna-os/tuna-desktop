@@ -155,6 +155,9 @@ before decoding.
   at most 1 KiB and never a sensitive item's text, and answers a reveal
   with `Message::ClipboardRevealed { id, text }` (a `Secret`, at most
   4 KiB) (peers >=75).
+- Shake to find the pointer (0.76): `InputSettings.shake_to_find` carries
+  `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
+  the shake and enlarges the cursor it draws.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -459,6 +459,14 @@ Accessibility menu's Color Filter turns on deuteranopia correction),
 G-COLOR-FILTER-PIXELS (every other filter, within three levels),
 G-COLOR-FILTER-CAPTURE (a screenshot carries the filter) and
 G-COLOR-FILTER-RESET (off restores the bands).
+`scripts/tuna-gtk-shell-proof --shake-only --artifacts DIR` shakes the
+pointer over the bare desktop with the proof cursor theme on a frozen
+animation clock (`scripts/lib/tuna-shake-proof.sh`) and reads the drawn
+cursor's actual pixels with `scripts/lib/cursor-pixels.py`: G-SHAKE-OFF
+(nothing by default), G-SHAKE-GROW (`org.tuna.shell.pointer
+shake-to-find` on: 24 px, 48 px halfway through 200 ms, 72 px, held 2 s,
+back to 24 px), G-SHAKE-DRAG (no shake with a button held) and
+G-SHAKE-REDUCED (animations off: 72 px at once).
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug

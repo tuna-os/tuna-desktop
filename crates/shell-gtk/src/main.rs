@@ -4270,9 +4270,14 @@ fn build(app: &adw::Application) {
         let color_filter = Rc::new(tuna_shell_control::gsettings::settings(
             tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
         ));
+        // Tuna's shake to find the pointer (#1647) rides along too.
+        let pointer = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::POINTER_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
             let color_filter = color_filter.clone();
+            let pointer = pointer.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4284,6 +4289,8 @@ fn build(app: &adw::Application) {
                 }
                 out.color_filter =
                     tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
+                out.shake_to_find =
+                    tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4298,12 +4305,18 @@ fn build(app: &adw::Application) {
             })
         };
         send();
-        for settings in all.iter().chain(std::iter::once(&*color_filter)).flatten() {
+        for settings in all
+            .iter()
+            .chain(std::iter::once(&*color_filter))
+            .chain(std::iter::once(&*pointer))
+            .flatten()
+        {
             let send = send.clone();
             settings.connect_changed(None, move |_, _| send());
         }
         std::mem::forget(all);
         std::mem::forget(color_filter);
+        std::mem::forget(pointer);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock

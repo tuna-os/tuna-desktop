@@ -318,9 +318,12 @@ impl ProtocolVersion {
     /// commands and the compositor-to-shell `ClipboardHistory` and
     /// `ClipboardRevealed` messages (clipboard history, #1556). Positional postcard peers must ship
     /// together.
+    /// `0.76` appends `shake_to_find` to InputSettings: Tuna's shake to
+    /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 75,
+        minor: 76,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1916,6 +1919,11 @@ pub struct InputSettings {
     /// 51 has none; `None` (the default) reproduces it.
     #[serde(default)]
     pub color_filter: ColorFilter,
+    /// Since 0.76: Tuna's shake to find the pointer (`org.tuna.shell.pointer
+    /// shake-to-find`, #1647): a quick back-and-forth shake briefly enlarges
+    /// the cursor. GNOME 51 has none; off (the default) reproduces it.
+    #[serde(default)]
+    pub shake_to_find: bool,
 }
 
 /// Tuna's colour-vision filters (#1643): `org.tuna.shell.color-filter`'s
@@ -2357,6 +2365,7 @@ impl Default for InputSettings {
             xkb_options: String::new(),
             xkb_model: String::new(),
             color_filter: ColorFilter::None,
+            shake_to_find: false,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -3429,11 +3438,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_75() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 75));
-        // A 0.74 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 74).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 76).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_76() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 76));
+        // A 0.75 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 75).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -3452,6 +3461,19 @@ mod tests {
         );
         let settings = InputSettings {
             color_filter: ColorFilter::TritanopiaSimulation,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn shake_to_find_defaults_off_and_round_trips() {
+        assert!(!InputSettings::default().shake_to_find);
+        let settings = InputSettings {
+            shake_to_find: true,
             ..InputSettings::default()
         };
         let mut buffer = [0u8; 4096];

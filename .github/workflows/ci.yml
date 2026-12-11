@@ -1684,6 +1684,16 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --color-filter-only --artifacts gtk-shell-artifacts/color-filter
+      # Tuna's shake to find the pointer (#1647, docs/shake-to-find.md): off
+      # by default; enabled, a quick shake grows the proof cursor to 3x in
+      # actual pixels and back, not while dragging, and at once with
+      # animations off.
+      - name: Shake to find the pointer
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --shake-only --artifacts gtk-shell-artifacts/shake
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -3089,6 +3099,7 @@ jobs:
           --assertions ledger-in/gtk-shell/dock/assertions.txt
           --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
           --assertions ledger-in/gtk-shell/color-filter/assertions.txt
+          --assertions ledger-in/gtk-shell/shake/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
           --assertions ledger-in/gtk-shell/clipboard/assertions.txt

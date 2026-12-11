@@ -316,6 +316,8 @@ OWNED = [
     ("scripts/lib/tuna-color-filter-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-color-filter-window.py", ["gtk-shell"]),
     ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
+    # Sourced by it: the --shake-only slice (G-SHAKE-*).
+    ("scripts/lib/tuna-shake-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
