@@ -1352,6 +1352,19 @@ jobs:
         with:
           name: magnifier-scroll-proof
           path: ${{ runner.temp }}/magnifier-scroll/
+      # Ahead of GNOME (#1724, os-mockups battery-status): the battery
+      # gauge in the top bar and the quick-settings pill, off by default,
+      # against the UPower stub on a private system bus.
+      - name: Prove the battery gauge
+        run: |
+          /usr/bin/python3 scripts/tuna-battery-gauge-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/battery-gauge" --display :119
+          mkdir -p gtk-shell-artifacts/battery-gauge
+          cp "$RUNNER_TEMP/battery-gauge/assertions.txt" "$RUNNER_TEMP/battery-gauge/manifest.json" gtk-shell-artifacts/battery-gauge/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: battery-gauge-proof
+          path: ${{ runner.temp }}/battery-gauge/
           retention-days: 14
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
@@ -3147,6 +3160,7 @@ jobs:
           --assertions ledger-in/gtk-shell/osk/assertions.txt
           --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
+          --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt
           --assertions ledger-in/gtk-shell/lock-auth/assertions.txt
           --assertions ledger-in/gtk-shell/colour/assertions.txt
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt

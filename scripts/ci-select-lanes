@@ -276,6 +276,8 @@ OWNED = [
     ("scripts/tuna-auto-brightness-proof", ["gtk-shell"]),
     # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
+    # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.
+    ("scripts/tuna-battery-gauge-proof", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),

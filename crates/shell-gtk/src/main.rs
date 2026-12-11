@@ -107,6 +107,7 @@ mod audio_state;
 mod auto_brightness;
 mod background_settings;
 mod battery;
+mod battery_gauge;
 mod blur;
 mod brightness;
 mod brightness_service;
@@ -1414,6 +1415,7 @@ struct PanelIcons {
     power_profile: gtk::Image,
     battery: gtk::Box,
     battery_icon: gtk::Image,
+    battery_gauge: Rc<battery_gauge::Gauge>,
     battery_percentage: gtk::Label,
     shutdown: gtk::Image,
 }
@@ -1447,6 +1449,8 @@ fn quick_settings_popover(
     let power_item_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     power_item_box.append(&power_item_icon);
     power_item_box.append(&power_item_label);
+    // Ahead of GNOME (#1724), off by default: the mockup's gauge.
+    let power_item_gauge = battery_gauge::Gauge::beside(&power_item_box, &power_item_icon);
     let power_item = gtk::Button::new();
     power_item.set_child(Some(&power_item_box));
     power_item.add_css_class("qs-power-item");
@@ -2159,6 +2163,8 @@ fn quick_settings_popover(
         panel_power_profile: icons.power_profile,
         panel_battery: icons.battery,
         battery_icon: icons.battery_icon,
+        battery_gauge: icons.battery_gauge,
+        power_item_gauge,
         battery_percentage: icons.battery_percentage,
         panel_shutdown: icons.shutdown,
         power_item,
@@ -2667,6 +2673,7 @@ fn build(app: &adw::Application) {
     let battery_percentage = gtk::Label::new(None);
     panel_battery.append(&battery_icon);
     panel_battery.append(&battery_percentage);
+    let battery_gauge = battery_gauge::Gauge::beside(&panel_battery, &battery_icon);
     panel_battery.set_visible(false);
     indicators.append(&panel_battery);
     // GNOME's system indicator: the battery, or this without one.
@@ -2900,6 +2907,7 @@ fn build(app: &adw::Application) {
             power_profile: panel_power_profile,
             battery: panel_battery,
             battery_icon,
+            battery_gauge,
             battery_percentage,
             shutdown: panel_shutdown,
         },
