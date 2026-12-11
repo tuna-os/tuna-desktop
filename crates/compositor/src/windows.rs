@@ -7670,7 +7670,16 @@ impl WindowManager {
         let Some(first) = columns.first().and_then(|(_, members)| members.first()) else {
             return Vec::new();
         };
-        let mut x = work.loc.x + Self::STRIP_GAP - self.strip_column_layout_offset(*first);
+        // The view offset belongs to the active workspace. Another
+        // workspace's strip is laid out at the view it shows when it
+        // becomes active (#1674), not at the active workspace's offset:
+        // the overview draws its windows in its own card and thumbnail.
+        let offset = if workspace == self.model.active_workspace() {
+            self.strip_column_layout_offset(*first)
+        } else {
+            self.strip_resting_offset(state, workspace)
+        };
+        let mut x = work.loc.x + Self::STRIP_GAP - offset;
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
@@ -7694,6 +7703,35 @@ impl WindowManager {
             x = x.saturating_add(width).saturating_add(Self::STRIP_GAP);
         }
         out
+    }
+
+    /// The view offset `workspace`'s strip shows once it is the active
+    /// workspace and `follow_focus` has scrolled to its most recently
+    /// focused column from the strip's start (#1674): the first column
+    /// when nothing on it was focused.
+    fn strip_resting_offset(&self, state: &State, workspace: u32) -> i32 {
+        let work = Self::work_area(state);
+        let columns = self.strip_columns_on(workspace);
+        let focused = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|id| columns.iter().any(|(_, members)| members.contains(id)));
+        let total = self.strip_total(&columns, work.size.w) + 2 * Self::STRIP_GAP;
+        let max = (total - work.size.w).max(0);
+        let Some(focused) = focused else { return 0 };
+        let mut start = 0;
+        for (_, members) in &columns {
+            let width = self.strip_column_pixels(members, work.size.w);
+            if members.contains(&focused) {
+                // `follow_focus` from offset 0: scroll just far enough
+                // to show the column whole.
+                let right = start + width + 2 * Self::STRIP_GAP - work.size.w;
+                return right.clamp(0, max);
+            }
+            start += width + Self::STRIP_GAP;
+        }
+        0
     }
 
     /// One strip window's rectangle: its column's x and width, its own
