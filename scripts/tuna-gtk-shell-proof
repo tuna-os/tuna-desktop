@@ -161,6 +161,10 @@
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
+#   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
+#                      a restart: switched off in
+#                      org.gnome.desktop.search-providers, the result
+#                      leaves; switched on again, it returns
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
