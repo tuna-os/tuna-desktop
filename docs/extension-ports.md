@@ -187,15 +187,38 @@ gsettings set org.tuna.shell.search fuzzy-app-search true
 
 ### Bazaar (built-in)
 
-In the app menu, App Details for a Flatpak app opens
-`appstream:<app-id>` with its default handler (Bazaar). Otherwise it
-asks GNOME Software (`org.gtk.Actions.Activate("details", …)`), as
-GNOME 51 does. Uninstall opens the same Bazaar page rather than running
-`flatpak uninstall` from the shell.
+Bazaar Companion is the only shell integration Bazaar's authors
+publish ([bazaar-org/bazaar-companion](https://github.com/bazaar-org/bazaar-companion),
+not on extensions.gnome.org). Tuna's port covers both of its features
+in the app menu of the grid, the dash and dock, and the search results:
+
+- **App Details** for a Flatpak app launches the store with
+  `appstream:<app-id>`, as the extension launches Bazaar. Other apps
+  keep GNOME 51's App Details: GNOME Software's
+  `org.gtk.Actions.Activate("details", …)`.
+- **Uninstall…** for a Flatpak app is the extension's remove dialog
+  (`crates/shell-gtk/src/app_remove.rs`):
+  1. `flatpak info --user`, then `--system`, finds the app.
+  2. Installed nowhere: a "Cannot Uninstall App" notification.
+  3. Installed in both: a dialog that refers the person to the store.
+  4. Installed once: "Remove <app>?" with Keep Data (the default) or
+     Delete Data, then `flatpak uninstall <--user|--system> -y <id>
+     [--delete-data]`.
+  5. The icon greys while the uninstall runs, and a notification from
+     the store reports the outcome.
+
+  Unlike the extension, only the icon the menu came from greys; the
+  app's other icons go when its desktop file does.
+
+A Flatpak app is one whose desktop file is a Flatpak export, as the
+extension tells. Both rows need the store installed:
+`org.tuna.shell.app-menu store-app-id` (for example
+`io.github.kolunmi.Bazaar`), or, when that key is empty (the default),
+whatever handles `appstream:` URIs.
 
 The switch is `org.tuna.shell.app-menu flatpak-store-pages`. It is off
-by default, so the menu stays GNOME's. Ohio turns it on, as Dakota
-enables the extension.
+by default, so the menu stays GNOME's. Ohio turns it on and names Bazaar
+as its store, as Dakota enables the extension.
 
 ### Gradia (built-in)
 
