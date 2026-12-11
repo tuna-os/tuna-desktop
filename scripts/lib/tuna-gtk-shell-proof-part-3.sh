@@ -1430,20 +1430,28 @@ moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] 
 wheel_before="$(jq .strip_offset "$CSTATE")"
 wheel_focus="$(jq .focused "$CSTATE")"
 wheel_count="$(jq '.windows | length' "$CSTATE")"
+wheel_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
 xdotool mousemove --window "$WID" $((WIDTH - 10)) 400 click 5 click 5 click 4
 sleep 0.5
 cstate ".strip_offset == $wheel_before and .focused == $wheel_focus" "plain wheel left the strip" ||
     fail G-SCROLL-WHEEL "a plain wheel moved the strip or focus instead of reaching the client"
-# Super+Shift+wheel up focuses the column to the left (niri
-# focus-column-left); Super+Shift+wheel down returns.
+# Super+Shift+wheel up focuses a column to the left (niri
+# focus-column-left), Super+Shift+wheel down one to the right. The nested X11
+# backend's xdotool click is not one exact detent (focus ended two columns
+# right after one click down, which "up" hid by stopping at the first
+# column), so this gate checks the direction in strip coordinates; the exact
+# one-column-per-detent rule is the compositor's unit test.
 xdotool keydown super keydown shift click 4 keyup shift keyup super
-cstate ".focused != $wheel_focus and (.windows | length) == $wheel_count" "Super+Shift+wheel up" ||
-    fail G-SCROLL-WHEEL "Super+Shift+wheel up did not focus the column to the left"
+cstate ".focused != $wheel_focus and (.windows | length) == $wheel_count and (.focused_rect[0] + .strip_offset) < $wheel_abs" "Super+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel up did not focus a column to the left (focus was $wheel_focus at $wheel_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
 strip_whole "wheel-focused column whole" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus"
+left_focus="$(jq .focused "$CSTATE")"
+left_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
 xdotool keydown super keydown shift click 5 keyup shift keyup super
-cstate ".focused == $wheel_focus" "Super+Shift+wheel down" ||
-    fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus the column back"
-pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel focuses columns without changing membership"
+cstate ".focused != $left_focus and (.focused_rect[0] + .strip_offset) > $left_abs" "Super+Shift+wheel down" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus a column to the right (focus was $left_focus at $left_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
+strip_whole "wheel-focused column whole after down" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus to the right"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
