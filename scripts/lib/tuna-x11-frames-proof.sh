@@ -694,6 +694,9 @@ PIXELS
 # Whether PaperWM's selection shows 5 px left of and above the focused
 # column; x11f_ring_px holds the deltas read.
 x11f_wait_ring() {
+    # Set before any early return, so the failure names what stopped it
+    # rather than `set -u` aborting the proof on an unset variable.
+    x11f_ring_px="not read: the indicator never settled"
     x11f_ring_png="$ARTIFACTS/24j-scroll-x11.png"
     x11f_none_png="$ARTIFACTS/24j-scroll-x11-none.png"
     read -r x11f_rx x11f_ry x11f_rw x11f_rh <<RECT

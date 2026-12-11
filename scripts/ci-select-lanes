@@ -187,6 +187,9 @@ PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
 
 OWNED = [
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
+    # Sourced by it, in place: the proof's later sections, split into
+    # parts so no single file outgrows what CI's shellcheck can analyse.
+    ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
     # Sourced by it (journey's installed run included): the sound-alert
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),

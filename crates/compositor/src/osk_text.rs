@@ -28,6 +28,17 @@ pub const BACKSPACE_WORD_DELETE_THRESHOLD: u32 = 50;
 /// text update before a held Backspace deletes again.
 pub const KEY_RELEASE_TIMEOUT: Duration = Duration::from_millis(50);
 
+/// The seat's key repeat, as `wl_keyboard`'s `repeat_info` advertises
+/// it: a held key first repeats after `delay`, then every `interval`.
+/// The fallback's held BackSpace is a key like any other, so it repeats
+/// on this clock — the one the shell's input settings already gave the
+/// seat — and not on a second, private one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyRepeat {
+    pub delay: Duration,
+    pub interval: Duration,
+}
+
 /// `zwp_text_input_v3` content hints.
 pub mod hints {
     pub const AUTO_CAPITALIZATION: u32 = 0x4;
@@ -193,6 +204,9 @@ pub struct DeleteField<'a> {
     pub surrounding: Option<(&'a str, usize, usize)>,
     /// `Main.inputMethod.hasPreedit()`.
     pub preedit: bool,
+    /// The input method's commits so far: one more is its answer to a
+    /// key it composed with.
+    pub im_commits: u64,
     /// `Clutter.InputContentPurpose.TERMINAL`.
     pub terminal: bool,
 }
@@ -202,6 +216,12 @@ pub struct DeleteField<'a> {
 pub enum DeleteOp {
     /// `keyvalPress(Clutter.KEY_BackSpace)`.
     PressBackspace,
+    /// One repeat of the held BackSpace on the seat's repeat clock: the
+    /// key stays down and is pressed again, as a held physical key is
+    /// delivered again. The input method sees another key event; with
+    /// no repeat clock of its own it would otherwise see only the one
+    /// press, and a composition under it would never clear.
+    RepeatBackspace,
     /// `keyvalRelease(Clutter.KEY_BackSpace)`.
     ReleaseBackspace,
     /// `delete_surrounding`, as text-input-v3 byte lengths.
@@ -211,6 +231,10 @@ pub enum DeleteOp {
 /// `KeyboardController.toggleDelete` and its `surrounding-text-set`
 /// loop: while the delete key is held, each update of the field's text
 /// is followed, after `KEY_RELEASE_TIMEOUT`, by the next deletion.
+/// In the fallback the loop holds BackSpace instead, and the held key
+/// repeats on the seat's repeat clock: GNOME's key stays down in the
+/// seat, whose clock delivers it again and again, while here the one
+/// press would reach the input method exactly once.
 #[derive(Debug, Default)]
 pub struct DeleteLoop {
     /// `_deleteEnabled`.
@@ -219,31 +243,60 @@ pub struct DeleteLoop {
     times: u32,
     /// `_backspacePressed`.
     backspace: bool,
-    /// `_surroundingUpdateTimeoutId`'s due time.
+    /// `_surroundingUpdateTimeoutId`'s due time; in the fallback, the
+    /// next repeat of the held BackSpace.
     due: Option<Instant>,
+    /// The seat's repeat timing, taken when the fallback engaged;
+    /// `None` with key repeat off, when the press stands alone.
+    repeat: Option<KeyRepeat>,
+    /// The fallback engaged for a composition: its repeats are for the
+    /// input method and end with the preedit.
+    composing: bool,
+    /// While composing, the input method's commit count when the last
+    /// BackSpace went out: the next waits for its answer.
+    sent_at: Option<u64>,
 }
 
 impl DeleteLoop {
     /// `toggleDelete(enabled)`. `field` is `None` without input-method
-    /// focus.
+    /// focus. `repeat` is the seat's advertised repeat timing, or
+    /// `None` with key repeat off.
     ///
     /// GNOME falls back to a held BackSpace key without input-method
     /// focus, during preedit and in a terminal. Tuna also falls back for
     /// a field that never sent surrounding text, where GNOME deletes
     /// nothing.
-    pub fn toggle(&mut self, enabled: bool, field: Option<DeleteField<'_>>) -> Option<DeleteOp> {
+    pub fn toggle(
+        &mut self,
+        enabled: bool,
+        now: Instant,
+        repeat: Option<KeyRepeat>,
+        field: Option<DeleteField<'_>>,
+    ) -> Option<DeleteOp> {
         if self.enabled == enabled {
             return None;
         }
         self.enabled = enabled;
         self.times = 0;
         self.due = None;
+        self.repeat = None;
+        self.composing = false;
+        self.sent_at = None;
         if enabled {
             let surrounding = field
                 .filter(|field| !field.preedit && !field.terminal)
                 .and_then(|field| field.surrounding);
             let Some((text, cursor, anchor)) = surrounding else {
                 self.backspace = true;
+                // The key stays down, so it repeats: the first repeat
+                // is due after the repeat delay, the rest follow on
+                // the interval (see `fire`).
+                self.repeat = repeat;
+                self.due = repeat.map(|repeat| now + repeat.delay);
+                self.composing = field.is_some_and(|field| field.preedit);
+                self.sent_at = field
+                    .filter(|_| self.composing)
+                    .map(|field| field.im_commits);
                 return Some(DeleteOp::PressBackspace);
             };
             return self.step(text, cursor, anchor);
@@ -273,12 +326,46 @@ impl DeleteLoop {
         None
     }
 
-    /// The pause ended: `func(text, cursor, cursor)`.
+    /// The pause ended: `func(text, cursor, cursor)`. In the fallback
+    /// the repeat clock ended instead: the held BackSpace is pressed
+    /// again and the next repeat is due one interval later. The field
+    /// is not consulted — the key repeats wherever it is held, as a
+    /// physical key does.
     pub fn fire(&mut self, now: Instant, field: Option<DeleteField<'_>>) -> Option<DeleteOp> {
         if self.due.is_none_or(|due| due > now) {
             return None;
         }
         self.due = None;
+        if self.backspace {
+            // Held through a composition, the repeats clear the preedit
+            // and stop with it: the input method declines a BackSpace
+            // with nothing to compose, and a declined synthetic repeat
+            // would reach the client and delete committed text, which
+            // keeps its own wl_keyboard repeat clock for the held key.
+            let repeat = self.repeat?;
+            if self.composing {
+                // One BackSpace at a time: the next goes only after the
+                // input method answered the last with a commit, and none
+                // once that left no preedit. A repeat sent before the
+                // answer of the one emptying the composition would be
+                // declined and edit the committed text.
+                let Some(field) = field else {
+                    self.repeat = None;
+                    return None;
+                };
+                if self.sent_at == Some(field.im_commits) {
+                    self.due = Some(now + repeat.interval);
+                    return None;
+                }
+                if !field.preedit {
+                    self.repeat = None;
+                    return None;
+                }
+                self.sent_at = Some(field.im_commits);
+            }
+            self.due = Some(now + repeat.interval);
+            return Some(DeleteOp::RepeatBackspace);
+        }
         let (text, cursor, _) = field?.surrounding?;
         self.step(text, cursor, cursor)
     }
@@ -473,6 +560,7 @@ mod tests {
         DeleteField {
             surrounding: Some((text, text.len(), text.len())),
             preedit: false,
+            im_commits: 0,
             terminal: false,
         }
     }
@@ -482,13 +570,16 @@ mod tests {
         let mut held = DeleteLoop::default();
         let text = "Hi. To";
         assert_eq!(
-            held.toggle(true, Some(field(text))),
+            held.toggle(true, Instant::now(), None, Some(field(text))),
             Some(DeleteOp::DeleteSurrounding {
                 before: 1,
                 after: 0
             })
         );
-        assert_eq!(held.toggle(false, Some(field(text))), None);
+        assert_eq!(
+            held.toggle(false, Instant::now(), None, Some(field(text))),
+            None
+        );
         assert_eq!(held.deadline(), None);
     }
 
@@ -507,7 +598,7 @@ mod tests {
             text.truncate(text.len() - before as usize);
             before
         };
-        let first = held.toggle(true, Some(field(&text)));
+        let first = held.toggle(true, start, None, Some(field(&text)));
         assert_eq!(op(&mut text, first), 1);
         let mut now = start;
         let mut sizes = Vec::new();
@@ -531,17 +622,36 @@ mod tests {
             text.ends_with("beta") || text.ends_with("gamma"),
             "{text:?}"
         );
-        assert_eq!(held.toggle(false, Some(field(&text))), None);
+        assert_eq!(held.toggle(false, now, None, Some(field(&text))), None);
         assert_eq!(held.surrounding_changed(now, Some(field(&text))), None);
         assert_eq!(held.deadline(), None);
     }
 
+    /// The seat's own repeat timing in these tests: GNOME's defaults,
+    /// a 500 ms delay and a 30 ms interval.
+    const SEAT_REPEAT: KeyRepeat = KeyRepeat {
+        delay: Duration::from_millis(500),
+        interval: Duration::from_millis(30),
+    };
+
     #[test]
     fn falls_back_to_a_held_backspace_like_gnome() {
+        // A held BackSpace in GNOME repeats — the seat's clock delivers
+        // the key again and again — so the fallback arms that clock
+        // with the press instead of pressing once and going quiet.
+        let now = Instant::now();
         let mut held = DeleteLoop::default();
-        assert_eq!(held.toggle(true, None), Some(DeleteOp::PressBackspace));
-        assert_eq!(held.surrounding_changed(Instant::now(), None), None);
-        assert_eq!(held.toggle(false, None), Some(DeleteOp::ReleaseBackspace));
+        assert_eq!(
+            held.toggle(true, now, Some(SEAT_REPEAT), None),
+            Some(DeleteOp::PressBackspace)
+        );
+        assert_eq!(held.deadline(), Some(now + SEAT_REPEAT.delay));
+        assert_eq!(held.surrounding_changed(now, None), None);
+        assert_eq!(
+            held.toggle(false, now, Some(SEAT_REPEAT), None),
+            Some(DeleteOp::ReleaseBackspace)
+        );
+        assert_eq!(held.deadline(), None);
         for fallback in [
             DeleteField {
                 preedit: true,
@@ -557,21 +667,142 @@ mod tests {
             },
         ] {
             assert_eq!(
-                held.toggle(true, Some(fallback)),
+                held.toggle(true, now, Some(SEAT_REPEAT), Some(fallback)),
                 Some(DeleteOp::PressBackspace)
             );
             assert_eq!(
-                held.toggle(false, Some(fallback)),
+                held.toggle(false, now, Some(SEAT_REPEAT), Some(fallback)),
                 Some(DeleteOp::ReleaseBackspace)
             );
         }
     }
 
     #[test]
+    fn a_held_fallback_backspace_repeats_on_the_seat_clock() {
+        let start = Instant::now();
+        let mut held = DeleteLoop::default();
+        // Preedit is the case the ibus gate holds the key through: the
+        // composition only clears if the presses keep coming.
+        let preedit = DeleteField {
+            preedit: true,
+            ..field("nihao")
+        };
+        assert_eq!(
+            held.toggle(true, start, Some(SEAT_REPEAT), Some(preedit)),
+            Some(DeleteOp::PressBackspace)
+        );
+        // Nothing before the delay ends, and the deadline is what
+        // wakes the compositor for the first repeat.
+        assert_eq!(held.deadline(), Some(start + SEAT_REPEAT.delay));
+        assert_eq!(
+            held.fire(
+                start + SEAT_REPEAT.delay - Duration::from_millis(1),
+                Some(preedit)
+            ),
+            None
+        );
+        // The first repeat at the delay, then one per interval, each
+        // once the input method answered the last with a commit.
+        let mut now = start + SEAT_REPEAT.delay;
+        let mut answered = preedit;
+        for _ in 0..8 {
+            answered.im_commits += 1;
+            assert_eq!(
+                held.fire(now, Some(answered)),
+                Some(DeleteOp::RepeatBackspace)
+            );
+            assert_eq!(held.deadline(), Some(now + SEAT_REPEAT.interval));
+            now += SEAT_REPEAT.interval;
+        }
+        // Unanswered, the next repeat waits, polling on the interval.
+        assert_eq!(held.fire(now, Some(answered)), None);
+        assert_eq!(held.deadline(), Some(now + SEAT_REPEAT.interval));
+        now += SEAT_REPEAT.interval;
+        // A preedit update neither deletes nor disturbs the clock.
+        answered.im_commits += 1;
+        assert_eq!(held.surrounding_changed(now, Some(answered)), None);
+        assert_eq!(held.deadline(), Some(now));
+        assert_eq!(
+            held.fire(now, Some(answered)),
+            Some(DeleteOp::RepeatBackspace)
+        );
+        // The release lifts the key and stops the repeats.
+        assert_eq!(
+            held.toggle(false, now, Some(SEAT_REPEAT), Some(preedit)),
+            Some(DeleteOp::ReleaseBackspace)
+        );
+        assert_eq!(held.deadline(), None);
+        assert_eq!(
+            held.fire(now + Duration::from_secs(10), Some(preedit)),
+            None
+        );
+    }
+
+    #[test]
+    fn held_through_a_composition_the_repeats_end_with_the_preedit() {
+        let start = Instant::now();
+        let mut held = DeleteLoop::default();
+        let preedit = DeleteField {
+            preedit: true,
+            ..field("TuNAs")
+        };
+        assert_eq!(
+            held.toggle(true, start, Some(SEAT_REPEAT), Some(preedit)),
+            Some(DeleteOp::PressBackspace)
+        );
+        let mut now = start + SEAT_REPEAT.delay;
+        let answered = DeleteField {
+            im_commits: 1,
+            ..preedit
+        };
+        assert_eq!(
+            held.fire(now, Some(answered)),
+            Some(DeleteOp::RepeatBackspace)
+        );
+        // The answer to that repeat emptied the composition.
+        let committed = DeleteField {
+            im_commits: 2,
+            ..field("TuNAs")
+        };
+        // The preedit is gone: no repeat reaches the committed text, and
+        // nothing is due until the release, which lifts the key.
+        now += SEAT_REPEAT.interval;
+        assert_eq!(held.fire(now, Some(committed)), None);
+        assert_eq!(held.deadline(), None);
+        assert_eq!(
+            held.fire(now + Duration::from_secs(1), Some(committed)),
+            None
+        );
+        assert_eq!(
+            held.toggle(false, now, Some(SEAT_REPEAT), Some(committed)),
+            Some(DeleteOp::ReleaseBackspace)
+        );
+    }
+
+    #[test]
+    fn a_held_fallback_backspace_without_repeat_presses_once() {
+        // Key repeat off in the seat's settings: the advertised rate is
+        // 0, ordinary clients do not repeat, and neither does the
+        // fallback — the single press is the whole behaviour.
+        let start = Instant::now();
+        let mut held = DeleteLoop::default();
+        assert_eq!(
+            held.toggle(true, start, None, None),
+            Some(DeleteOp::PressBackspace)
+        );
+        assert_eq!(held.deadline(), None);
+        assert_eq!(held.fire(start + Duration::from_secs(10), None), None);
+        assert_eq!(
+            held.toggle(false, start, None, None),
+            Some(DeleteOp::ReleaseBackspace)
+        );
+    }
+
+    #[test]
     fn an_empty_field_waits_for_text_and_focus_changes_stop_it() {
         let now = Instant::now();
         let mut held = DeleteLoop::default();
-        assert_eq!(held.toggle(true, Some(field(""))), None);
+        assert_eq!(held.toggle(true, now, None, Some(field(""))), None);
         // `_timesDeleted === 0`: the first text update deletes at once.
         assert_eq!(
             held.surrounding_changed(now, Some(field("ab"))),
@@ -586,7 +817,7 @@ mod tests {
         assert_eq!(held.fire(now + KEY_RELEASE_TIMEOUT, Some(field("a"))), None);
         assert_eq!(held.surrounding_changed(now, Some(field("x"))), None);
         // The release that follows changes nothing.
-        assert_eq!(held.toggle(false, Some(field("x"))), None);
+        assert_eq!(held.toggle(false, now, None, Some(field("x"))), None);
     }
 
     #[test]
@@ -599,7 +830,7 @@ mod tests {
             ..field(text)
         };
         assert_eq!(
-            held.toggle(true, Some(selected)),
+            held.toggle(true, now, None, Some(selected)),
             Some(DeleteOp::DeleteSurrounding {
                 before: 3,
                 after: 0

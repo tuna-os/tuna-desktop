@@ -1475,12 +1475,16 @@ jobs:
       # failed and the full proof was skipped. Without it every slice failed
       # A11Y-PANEL with no shell binary (jobs 136589617134, 136611210918,
       # 136757959409). The full proof's own build is then a no-op.
+      # protocol-probe belongs here for the same reason: the protocols slice
+      # drives every gate through it, and when the full proof was skipped it
+      # died at G-XDG-WM-BASE-7 with the client binary missing (jobs
+      # 147147637176, 147189224391).
       - name: Build the nested proof binaries
         id: proof-binaries
         if: ${{ !cancelled() }}
         run: |
           cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
-          cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client
+          cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example protocol-probe
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
         run: scripts/tuna-gtk-shell-proof --sound-alerts-only --artifacts gtk-shell-artifacts/sound-alerts

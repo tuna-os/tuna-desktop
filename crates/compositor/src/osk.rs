@@ -116,6 +116,8 @@ pub struct TextInputs {
     preedit: bool,
     /// Its `set_preedit_string` awaiting the input method's `commit`.
     pending_preedit: bool,
+    /// Counts the input method's commits (its answers to keys).
+    im_commits: u64,
     /// Counts keyboard focus changes.
     focus_epoch: u64,
 }
@@ -274,6 +276,7 @@ impl TextInputs {
     /// unset one is empty (input-method-v2's double-buffered state).
     pub fn im_commit(&mut self) {
         self.preedit = std::mem::take(&mut self.pending_preedit);
+        self.im_commits = self.im_commits.wrapping_add(1);
     }
 
     /// `Main.inputMethod.hasPreedit()`.
@@ -316,6 +319,7 @@ impl TextInputs {
                 .as_ref()
                 .map(|s| (s.text.as_str(), s.cursor, s.anchor)),
             preedit: self.preedit,
+            im_commits: self.im_commits,
             terminal: active.content.1 == crate::osk_text::purpose::TERMINAL,
         })
     }
