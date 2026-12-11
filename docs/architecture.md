@@ -40,8 +40,9 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 | Shell clients | `tuna-shell-host`, `tuna-shell-gtk`, `tuna-greeter` | Wayland client, GTK, GIO, zbus, the wire protocol | Smithay, `wayland-server`, every process crate |
 | Toolkit widget | `tuna-osk` | GTK | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
 | X11 frames client | `tuna-x11-frames` | GTK, X11 | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
+| Identity service | `tuna-identityd` | zbus, oo7 (Secret Service), p2panda-core | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, the wire protocol, PipeWire, KMS, X11, workspace crates |
 
-No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
+No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`, `tuna-identityd`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
 
 Known violations are dated `[[exception]]` entries with a tracking issue; none is recorded.
 
