@@ -246,8 +246,6 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/share/wayland-sessions/tuna.desktop', 'share/wayland-sessions/tuna.desktop'),
                 ('usr/share/wayland-sessions/roost.desktop', 'share/compat/wayland-sessions/roost.desktop'),
                 ('usr/lib/systemd/user/tuna-session.target', 'share/systemd/user/tuna-session.target'),
-                ('usr/lib/systemd/user/tuna-session-services.target',
-                 'share/systemd/user/tuna-session-services.target'),
                 ('usr/lib/systemd/user/tuna-greeter.service', 'share/systemd/user/tuna-greeter.service'),
                 ('usr/share/tuna-desktop/greeter/gnome-login.session.conf', 'share/greeter/gnome-login.session.conf'),
                 ('usr/lib/systemd/user/tuna-initial-setup.service', 'share/systemd/user/tuna-initial-setup.service'),
@@ -469,7 +467,7 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-session-services.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)
