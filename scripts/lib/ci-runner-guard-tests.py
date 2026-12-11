@@ -157,9 +157,9 @@ class RunsOnExpression(unittest.TestCase):
             # never ubuntu-latest (26.04 since late 2026).
             hosted = 'ubuntu-24.04' if name == 'runner-24' else 'ubuntu-26.04'
             own = 'tuna-ci-24.04' if name == 'runner-24' else 'tuna-ci-26.04'
-            # A merge group's runner-24 jobs (check, gtk-shell-smoke) never
-            # wait for a self-hosted slot; runner-26 jobs do not run in one.
-            group = hosted if name == 'runner-24' else own
+            # A merge group's jobs never wait for a self-hosted slot, on
+            # either alias (runner-26 jobs normally do not run in one).
+            group = hosted
             group_hosted = hosted
             cases = [
                 # (CI_RUNNERS, event, head repository) -> label

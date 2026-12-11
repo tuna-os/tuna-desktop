@@ -815,6 +815,26 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("BASE_SHA=$STACK_BASE_SHA", step["run"])
         self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index('git fetch --no-tags --quiet origin "$BASE_SHA"'))
 
+    def test_proof_lanes_can_move_to_the_merge_group(self):
+        # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+        # queue's battery, and the merge group selects lanes from its diff
+        # against the group's base as a pull request would. Jobs that must
+        # not run in a group (the package image, the reference context
+        # whose legs a pull request selection does not build) and the
+        # self-hosted pool stay off it.
+        step = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")
+        self.assertEqual(step["env"]["PROOF_LANES_AT"], "${{ vars.CI_PROOF_LANES_AT }}")
+        self.assertEqual(step["env"]["MERGE_GROUP_BASE_SHA"], "${{ github.event.merge_group.base_sha }}")
+        self.assertIn('if [ "$PROOF_LANES_AT" = merge_group ]; then', step["run"])
+        self.assertIn("scripts/ci-select-lanes --event merge_group >>", step["run"])
+        self.assertIn('scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA"', step["run"])
+        # The stack and draft decisions come first: a draft or a lower
+        # stacked pull request still runs check alone.
+        self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index("$PROOF_LANES_AT"))
+        for name in ("marlin-image", "native-reference-context"):
+            self.assertIn("github.event_name != 'merge_group'", self.jobs[name]["if"], name)
+        self.assertIn("github.event_name != 'merge_group'", self.jobs["journey"]["runs-on"])
+
     def test_parity_ledger_reads_every_vm_leg_assertion_file_it_cites(self):
         # The ledger cites V-AUTOTZ (marlin-vm-autotz), the V-ORCA-* gates
         # of the primary lifecycle leg (marlin-vm) and the native colour

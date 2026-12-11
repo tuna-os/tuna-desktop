@@ -21,6 +21,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PROOF = ROOT / 'scripts' / 'tuna-gtk-shell-proof'
 
+def proof_text():
+    # tuna-gtk-shell-proof is split into parts it sources in place; read
+    # the whole logical script.
+    return ''.join((ROOT / p).read_text() for p in (
+        'scripts/tuna-gtk-shell-proof',
+        'scripts/lib/tuna-gtk-shell-proof-part-1.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-2.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-3.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-4.sh'))
+
+
 BRACKETED = ['gray-baseline', 'fade-baseline', 'both-baseline',
              'reset-baseline', 'take-fade-baseline', 'take-fade-settled']
 
@@ -30,7 +41,7 @@ RM_CLOCK = 'rm -f "$TUNA_ANIMATION_CLOCK"'
 class FrozenClockOrder(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.lines = PROOF.read_text().splitlines()
+        cls.lines = proof_text().splitlines()
 
     def capture_index(self, label):
         found = [i for i, line in enumerate(self.lines)
@@ -76,7 +87,7 @@ class FrozenClockOrder(unittest.TestCase):
 
 class FailChainShape(unittest.TestCase):
     def test_no_and_or_fail_chains(self):
-        text = PROOF.read_text()
+        text = proof_text()
         # Join shell continuations into logical lines, keeping any
         # list operator: a line ending in && or || continues below.
         logical = re.sub(r'\\\n[ \t]*', '', text)
@@ -110,7 +121,7 @@ class FadeSettleFilter(unittest.TestCase):
         assert jq is not None, 'jq is required (GitHub ubuntu runners ship it)'
         cls.jq = jq
         match = re.search(r"cstate '([^']+)' \"fade settled\"",
-                          PROOF.read_text())
+                          proof_text())
         assert match is not None, 'fade-settled cstate line went missing'
         cls.filt = match.group(1)
 
@@ -155,7 +166,7 @@ class FadeSettleFilter(unittest.TestCase):
 
 class LiveActionCapture(unittest.TestCase):
     def test_actual_capture_clock_filter_refuses_live_missing_and_untyped_values(self):
-        match = re.search(r"cstate '([^']+)' \"manual capture clock\"", PROOF.read_text())
+        match = re.search(r"cstate '([^']+)' \"manual capture clock\"", proof_text())
         self.assertIsNotNone(match)
         good = {'animation_clock_manual': True, 'animation_clock_ms': 42}
         cases = [(good, True)]
@@ -173,7 +184,7 @@ class LiveActionCapture(unittest.TestCase):
                 self.assertEqual(proc.returncode == 0, accepted, proc.stderr)
 
     def test_live_action_sites_use_the_bracketed_capture(self):
-        source = PROOF.read_text()
+        source = proof_text()
         for label in ('delay-redue', 'skip-redue', 'negative-baseline'):
             self.assertEqual(source.count('wb_capture_after_live_action ' + label), 1)
             self.assertNotRegex(source, re.compile(r'^wb_capture\s+' + re.escape(label) + r'\s*$', re.MULTILINE),
@@ -183,7 +194,7 @@ class LiveActionCapture(unittest.TestCase):
         self.assertIn('(.animation_clock_ms | floor)', capture)
 
     def test_actual_shell_wrapper_freezes_captures_and_restores(self):
-        source = PROOF.read_text()
+        source = proof_text()
         match = re.search(r'^wb_capture_after_live_action\(\) \{\n.*?^\}',
                           source, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(match)
@@ -224,7 +235,7 @@ class DisableFrameBarrier(unittest.TestCase):
                                      'animating': animating}}
 
     def run_helper(self, applied, submitted):
-        source = PROOF.read_text()
+        source = proof_text()
         match = re.search(r'^wb_await_off\(\) \{\n.*?^\}',
                           source, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(match)
@@ -294,7 +305,7 @@ fail() { printf '%s\n' "$2" >&2; exit 7; }
         self.assertEqual(result.returncode, 7)
 
     def test_every_immediate_off_capture_uses_the_barrier(self):
-        source = PROOF.read_text()
+        source = proof_text()
         for label in ('gray', 'fade', 'both'):
             self.assertRegex(source, 'wb_await_off G-WELLBEING-PIXEL-' + label.upper()
                              + r'\nwb_capture ' + label + '-off\n')
