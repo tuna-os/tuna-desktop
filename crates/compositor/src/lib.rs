@@ -663,6 +663,7 @@ impl XdgShellHandler for State {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.window_sessions.toplevel_closed(surface.wl_surface());
         let parent = smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
             states
                 .data_map
