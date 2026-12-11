@@ -126,9 +126,10 @@ GNOME 51 starts gnome-settings-daemon's plugins from gnome-session's
 `gnome-session-basic-services.target` and `gnome-session-services.target`
 (gnome-session 51 `data/`), each through the plugin's own
 `org.gnome.SettingsDaemon.<Plugin>.target`, which requires
-`gnome-session-initialized.target`. `tuna-session.target` wants
+`gnome-session-initialized.target`. `tuna-session-services.target` wants
 `gnome-session.target`, `gnome-session-initialized.target` and the plugin
-targets below; the compositor holds gnome-session's leader FIFO so the targets
+targets below, and the compositor starts it once the shell owns
+`org.gnome.ScreenSaver`, as GNOME starts the plugins after the shell (#1624); the compositor holds gnome-session's leader FIFO so the targets
 and plugins stop with the session, and starts
 `gnome-session-x11-services-ready.target` when Xwayland is up, as GNOME Shell
 51 does. The compositor serves the `org.gnome.SessionManager` subset the
