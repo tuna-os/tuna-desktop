@@ -433,6 +433,17 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60).
 
+`scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
+window of three bands (red, green, blue) and reads them back from the
+nested framebuffer (`scripts/lib/tuna-color-filter-proof.sh`) against the
+independent reference in `scripts/lib/tuna-color-filter-check.py`, which
+also checks the matrix the compositor publishes in its state:
+G-COLOR-FILTER-OFF (no filter by default), G-COLOR-FILTER-MENU (the
+Accessibility menu's Color Filter turns on deuteranopia correction),
+G-COLOR-FILTER-PIXELS (every other filter, within three levels),
+G-COLOR-FILTER-CAPTURE (a screenshot carries the filter) and
+G-COLOR-FILTER-RESET (off restores the bands).
+
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
 lane's hardware: D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI and

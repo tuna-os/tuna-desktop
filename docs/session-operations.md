@@ -62,9 +62,15 @@ the seat from logind.
 On the hardware backend the compositor then, in order
 (`crates/compositor/src/session_services.rs:281-443`):
 
-1. imports `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE` and an
-   empty `DISPLAY` into the systemd user manager and the D-Bus activation
-   environment, and logs `session services: display environment imported`;
+1. imports `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, an
+   empty `DISPLAY` and, in a user session, `XDG_SESSION_CLASS` and
+   `XDG_SESSION_DESKTOP` into the systemd user manager and the D-Bus
+   activation environment, and logs `session services: display environment
+   imported`. As gnome-session does, it unsets `XDG_SEAT`, `XDG_SESSION_ID`
+   and `XDG_VTNR` there, because the user manager is shared by all of the
+   user's sessions. Units gated on `ConditionEnvironment=XDG_SESSION_CLASS=user`
+   (`localsearch-3.service`, GNOME Initial Setup's first-login units) need the
+   class;
 2. starts `tuna-session.target` (`share/systemd/user/tuna-session.target`),
    which binds `graphical-session.target` and pulls in GNOME Settings Daemon's
    plugins through `gnome-session.target`, and logs `session services:

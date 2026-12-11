@@ -1070,9 +1070,13 @@ fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry)
 }
 
 /// One GNOME 51 quick toggle (`.quick-toggle`): icon, bold title and an
-/// optional subtitle in a 176x48 pill.
+/// optional subtitle in a 12em by 48px pill (176x48 at 11pt), so it
+/// grows with the text scaling factor as GNOME's does (#1707).
 fn qs_tile(icon: &str, title: &str, subtitle: Option<&str>) -> services::Tile {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    // The pill's inner padding lives on its content, so the toggle's
+    // own min-width is GNOME's whole 12em.
+    content.add_css_class("qs-toggle-content");
     let image = gtk::Image::from_icon_name(icon);
     image.set_valign(gtk::Align::Center);
     image.add_css_class("qs-icon");
@@ -1235,8 +1239,8 @@ impl QsMenu {
     }
 }
 
-/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 176px
-/// columns, 12px apart; hidden toggles leave no gap; an open toggle
+/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
+/// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
 struct QsGrid {
     grid: gtk::Grid,
@@ -4190,8 +4194,14 @@ fn build(app: &adw::Application) {
     // hot corner, sent now and on every change.
     {
         let all = Rc::new(tuna_shell_control::gsettings::input_schemas());
+        // Tuna's colour-vision filter (#1643) rides along; the greeter
+        // does not read it.
+        let color_filter = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
+            let color_filter = color_filter.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4201,6 +4211,8 @@ fn build(app: &adw::Application) {
                 if let Some(mutter) = all[8].as_ref() {
                     read_auto_maximize_and_overlay_key(mutter, &mut out);
                 }
+                out.color_filter =
+                    tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4215,11 +4227,12 @@ fn build(app: &adw::Application) {
             })
         };
         send();
-        for settings in all.iter().flatten() {
+        for settings in all.iter().chain(std::iter::once(&*color_filter)).flatten() {
             let send = send.clone();
             settings.connect_changed(None, move |_, _| send());
         }
         std::mem::forget(all);
+        std::mem::forget(color_filter);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock
