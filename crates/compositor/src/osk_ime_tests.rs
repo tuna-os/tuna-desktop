@@ -800,7 +800,12 @@ fn surrounding_text_drives_auto_shift_and_delete_inside_the_compositor() {
     commit(&mut b, &mut app, "Hi. To", 6, auto, ContentPurpose::Normal);
     let inputs = &b.comp.state.protocols.text_inputs;
     let mut held = DeleteLoop::default();
-    let op = held.toggle(true, inputs.delete_field(Some(&surface)));
+    let op = held.toggle(
+        true,
+        std::time::Instant::now(),
+        None,
+        inputs.delete_field(Some(&surface)),
+    );
     assert_eq!(
         op,
         Some(DeleteOp::DeleteSurrounding {
@@ -810,7 +815,12 @@ fn surrounding_text_drives_auto_shift_and_delete_inside_the_compositor() {
     );
     assert!(inputs.delete_surrounding(Some(&surface), 1, 0));
     assert_eq!(
-        held.toggle(false, inputs.delete_field(Some(&surface))),
+        held.toggle(
+            false,
+            std::time::Instant::now(),
+            None,
+            inputs.delete_field(Some(&surface))
+        ),
         None
     );
     app.state.dones.clear();
@@ -826,11 +836,21 @@ fn surrounding_text_drives_auto_shift_and_delete_inside_the_compositor() {
     let inputs = &b.comp.state.protocols.text_inputs;
     assert!(inputs.preedit());
     assert_eq!(
-        held.toggle(true, inputs.delete_field(Some(&surface))),
+        held.toggle(
+            true,
+            std::time::Instant::now(),
+            None,
+            inputs.delete_field(Some(&surface))
+        ),
         Some(DeleteOp::PressBackspace)
     );
     assert_eq!(
-        held.toggle(false, inputs.delete_field(Some(&surface))),
+        held.toggle(
+            false,
+            std::time::Instant::now(),
+            None,
+            inputs.delete_field(Some(&surface))
+        ),
         Some(DeleteOp::ReleaseBackspace)
     );
     // A commit without preedit clears it.

@@ -1270,6 +1270,11 @@ pub struct Runtime {
     /// When hidden windows last got their throttled frame callbacks
     /// ([`HIDDEN_FRAME_INTERVAL`](crate::occlusion::HIDDEN_FRAME_INTERVAL)).
     hidden_beat: Option<Instant>,
+    /// `TUNA_SKIP_TIMING_FLIPS=1` (#1180): a frame owed only timing work
+    /// skips its page flip; [`Self::timing_frame_beat`] dispatches instead.
+    skip_timing_flips: bool,
+    timing_beat: Option<Instant>,
+    timing_waiting: bool,
     /// Hidden windows hold frame callbacks for the next beat (#503).
     hidden_waiting: bool,
     /// The last input event or power-on; see [`ACTIVITY_LINGER`].
@@ -2066,6 +2071,9 @@ impl Runtime {
             winit_signature: None,
             winit_age: 0,
             hidden_beat: None,
+            skip_timing_flips: crate::native_repaint::skip_timing_flips_enabled(),
+            timing_beat: None,
+            timing_waiting: false,
             hidden_waiting: false,
             active_at: Instant::now(),
             idle_inhibited: false,
@@ -2467,6 +2475,7 @@ impl Runtime {
             monitor.set_locked(true);
         }
         self.lock.lock();
+        self.manager.set_session_locked();
         // Pre-lock presses never report repeats or releases across the
         // lock boundary.
         self.manager.invalidate_held_accelerators();
@@ -3616,6 +3625,11 @@ impl Runtime {
             "desaturation": wellbeing_sample.desaturation,
             "brightness": wellbeing_sample.brightness,
             "animating": self.wellbeing_effects.animating(wellbeing_now),
+        });
+        let color_filter = self.wellbeing_effects.filter();
+        doc["color_filter"] = serde_json::json!({
+            "filter": color_filter.nick(),
+            "matrix": crate::color_filter::matrix(color_filter),
         });
         // Where the switcher's window images go: each frame the shell laid
         // out (the window switcher's 128px boxes, altTab.js
@@ -5988,6 +6002,10 @@ impl Runtime {
     /// repeat, libinput pointer devices (hardware), the hot corner.
     fn apply_input_settings(&mut self, settings: tuna_shell_control::InputSettings) {
         self.wellbeing_effects.motion(settings.motion);
+        // Tuna's colour-vision filter (#1643): drawn with the wellbeing
+        // transforms, so screenshots and casts carry it as they do GNOME's
+        // stage colour effects.
+        self.wellbeing_effects.set_filter(settings.color_filter);
         self.state.protocols.bell.set_policy(settings.bell.clone());
         self.manager
             .apply_workspace_policy(&mut self.state, settings.workspace_policy);
@@ -6537,6 +6555,11 @@ impl Runtime {
         if self.hidden_waiting {
             due(self.hidden_beat.map_or(Duration::ZERO, |last| {
                 (last + crate::occlusion::HIDDEN_FRAME_INTERVAL).saturating_duration_since(now)
+            }));
+        }
+        if self.timing_waiting {
+            due(self.timing_beat.map_or(Duration::ZERO, |last| {
+                (last + self.timing_beat_interval()).saturating_duration_since(now)
             }));
         }
         if self.power_save_waiting() {
@@ -8464,6 +8487,8 @@ impl Runtime {
                     throttled: &throttled,
                 };
                 let mut queued = false;
+                let mut timing_skipped = false;
+                let skip_timing = self.skip_timing_flips && !self.animation_clock.is_manual();
                 let mut owed = false;
                 let mut cursor_presented = false;
                 for (index, out) in outputs.iter_mut().enumerate() {
@@ -8694,6 +8719,19 @@ impl Runtime {
                     ) {
                         continue;
                     }
+                    // Timing-only frame (#1180): same image, callbacks or
+                    // barriers owed, no presentation feedback asked. Skip
+                    // the flip, as Mutter's IDLE frame does; the timing
+                    // beat dispatches the callbacks.
+                    if crate::native_repaint::skips_flip(
+                        skip_timing,
+                        out.last_frame.as_ref(),
+                        &signature,
+                        crate::frame_timing::pending_presentation(&mine),
+                    ) {
+                        timing_skipped = true;
+                        continue;
+                    }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
                     let (mut dmabuf, age) = match out.surface.next_buffer() {
@@ -8916,6 +8954,7 @@ impl Runtime {
                     // idles between a client's frames.
                 }
                 self.frame_owed = owed;
+                self.timing_waiting = timing_skipped && !queued;
                 queued
             }
         };
@@ -8929,11 +8968,45 @@ impl Runtime {
             // let redraws outrun the display and keep the loop busy.
             send_frame_callbacks(&self.state, &self.manager, &throttled);
         }
+        if self.timing_waiting {
+            self.timing_frame_beat(&throttled);
+        }
         crate::grid_trace::event(&self.state, "render_end", format_args!("queued={queued}"));
         // Hidden windows get theirs on a slow beat of their own, whether
         // or not anything was drawn.
         self.hidden_frame_beat(&throttled);
         Ok(())
+    }
+
+    /// The refresh interval timing-only frames are paced at (#1180).
+    fn timing_beat_interval(&self) -> Duration {
+        self.state
+            .primary_output()
+            .map_or(Duration::from_millis(16), |o| {
+                crate::frame_timing::refresh_of(&o)
+            })
+    }
+
+    /// Dispatch what a skipped timing-only frame owed (#1180): frame
+    /// callbacks and the refresh cycle, at most once per refresh, as
+    /// [`power_save_flip`] does for a dummy flip. No scanout, no
+    /// presentation feedback (none was pending).
+    fn timing_frame_beat(
+        &mut self,
+        throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    ) {
+        let now = Instant::now();
+        let interval = self.timing_beat_interval();
+        if self
+            .timing_beat
+            .is_some_and(|last| now.saturating_duration_since(last) < interval)
+        {
+            return;
+        }
+        if power_save_flip(&mut self.state, &self.manager, throttled) {
+            self.timing_beat = Some(now);
+            self.timing_waiting = false;
+        }
     }
 
     /// Send hidden windows their frame callbacks at most once per

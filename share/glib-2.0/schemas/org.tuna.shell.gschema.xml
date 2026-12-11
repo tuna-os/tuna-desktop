@@ -51,6 +51,15 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.ColorFilter">
+    <value nick="protanopia-correction" value="1"/>
+    <value nick="deuteranopia-correction" value="2"/>
+    <value nick="tritanopia-correction" value="3"/>
+    <value nick="protanopia-simulation" value="4"/>
+    <value nick="deuteranopia-simulation" value="5"/>
+    <value nick="tritanopia-simulation" value="6"/>
+    <value nick="grayscale" value="7"/>
+  </enum>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -361,6 +370,33 @@
         DEFAULT and DOT draw GNOME's one dot; DOTS, SQUARES and DASHES one
         mark per window (up to four); SEGMENTED a bar split per window;
         SOLID one bar. CILIORA, METRO and BINARY draw as DOTS.
+      </description>
+    </key>
+  </schema>
+  <!-- Colour-vision filters (#1643): a Tuna extension beyond GNOME 51,
+       which has none (gnome-shell#6569, gnome-control-center#2416 are
+       requests without code). docs/color-filters.md. -->
+  <schema id="org.tuna.shell.color-filter" path="/org/tuna/shell/color-filter/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Colour filter</summary>
+      <description>
+        Have the compositor draw the whole screen through the colour filter
+        chosen in "filter". Off by default: GNOME Shell 51 has no colour
+        filters. The Accessibility menu's "Color Filter" item changes this
+        key.
+      </description>
+    </key>
+    <key name="filter" enum="org.tuna.shell.ColorFilter">
+      <default>'deuteranopia-correction'</default>
+      <summary>Which colour filter</summary>
+      <description>
+        "protanopia-correction", "deuteranopia-correction" and
+        "tritanopia-correction" shift colours a person with that colour
+        blindness cannot tell apart towards ones they can (daltonization).
+        The "-simulation" values show the screen as such a person sees it
+        (Machado, Oliveira and Fernandes 2009, full severity).
+        "grayscale" keeps luminance only. Applied in linear light.
       </description>
     </key>
   </schema>
