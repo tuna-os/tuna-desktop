@@ -508,6 +508,13 @@ impl ClientState {
             ..Self::native_connection(socket)
         }
     }
+    /// The `wp_security_context_v1` context `client` connected through,
+    /// if any.
+    pub(crate) fn security_context_of(
+        client: &Client,
+    ) -> Option<smithay::wayland::security_context::SecurityContext> {
+        client.get_data::<ClientState>()?.security_context.clone()
+    }
     /// Whether `client` connected through a `wp_security_context_v1`
     /// listener.
     pub(crate) fn sandboxed(client: &Client) -> bool {
