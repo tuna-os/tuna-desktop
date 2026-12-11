@@ -2471,6 +2471,7 @@ impl Runtime {
             monitor.set_locked(true);
         }
         self.lock.lock();
+        self.manager.set_session_locked();
         // Pre-lock presses never report repeats or releases across the
         // lock boundary.
         self.manager.invalidate_held_accelerators();
