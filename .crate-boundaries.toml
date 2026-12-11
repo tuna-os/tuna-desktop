@@ -195,9 +195,12 @@ the control protocol and Wayland, never by linking the compositor or its server 
 name = "toolkit-widget"
 crates = ["tuna-osk"]
 forbid = ["@workspace", "@compositor-stack", "@wire", "@dbus", "@media", "@kms"]
-reason = """The on-screen keyboard widget is shared by the shell and the greeter; the session
-keyboard that types through the compositor stays in the shell, so the widget carries no
-control protocol."""
+allow = ["tuna-shell-control", "tuna-output", "postcard"]
+reason = """The on-screen keyboard widget is shared by the shell and the greeter. The session
+keyboard (session.rs) types into other clients through the compositor, and the greeter shows it
+in GNOME Initial Setup's session, so the crate may link the control schema (tuna-shell-control)
+and what the schema itself carries (tuna-output, postcard), nothing else from the workspace,
+and not the compositor's server stack, D-Bus, media or KMS."""
 
 [[rule]]
 name = "x11-frames-client"

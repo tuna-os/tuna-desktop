@@ -38,7 +38,7 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 | Isolated decoder process | `tuna-wallpaper-svg` | GdkPixbuf, librsvg through GLib | Wayland, GTK, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11, workspace crates |
 | Compositor | `tuna-compositor` | Smithay, the Wayland server, zbus, GIO, PipeWire, KMS | GTK, GdkPixbuf/Pango/Cairo, `tuna-shell-host`, `tuna-auth-prompt`, `tuna-osk` and every other process crate |
 | Shell clients | `tuna-shell-host`, `tuna-shell-gtk`, `tuna-greeter` | Wayland client, GTK, GIO, zbus, the wire protocol | Smithay, `wayland-server`, every process crate |
-| Toolkit widget | `tuna-osk` | GTK | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
+| Toolkit widget | `tuna-osk` | GTK | Smithay, `wayland-server`, D-Bus, PipeWire, KMS, workspace crates other than `tuna-shell-control` (the session keyboard types through the compositor) |
 | X11 frames client | `tuna-x11-frames` | GTK, X11 | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
 | Identity service | `tuna-identityd` | zbus, oo7 (Secret Service), p2panda-core, matrix-sdk-crypto (device keys, 4S), ureq (Matrix client-server API) | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, the wire protocol, PipeWire, KMS, X11, workspace crates |
 

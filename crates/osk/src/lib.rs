@@ -7,12 +7,14 @@
 //! and the language menu. [`view::KeyboardView`] draws one keyboard;
 //! [`prompt::PromptKeyboard`] is the keyboard of an authentication prompt
 //! (the lock screen's and the login screen's), which edits only that
-//! prompt. The shell's session keyboard, which types through the
-//! compositor, stays in the shell.
+//! prompt. [`session::SessionKeyboard`] is the session keyboard, which
+//! types into other clients through the compositor: the shell's, and the
+//! greeter's in GNOME Initial Setup's session.
 
 pub mod layout;
 pub mod model;
 pub mod prompt;
+pub mod session;
 pub mod view;
 pub mod xkb;
 
