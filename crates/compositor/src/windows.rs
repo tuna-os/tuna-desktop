@@ -122,6 +122,16 @@ struct ManagedWindow {
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
     unplaced: bool,
+    /// The floating rectangle stashed in `restore` was never placed at a
+    /// size of the client's own: the window became a scroll-mode column
+    /// before its first commit. Back in floating it picks its own size
+    /// and is placed then (#1676). Other early layouts (a window born
+    /// maximized) keep the stashed rectangle as before.
+    restore_unplaced: bool,
+    /// Placement waits for the client to answer the size-less configure
+    /// sent when the window left a managed layout unplaced: until then
+    /// its buffer still has the managed layout's size.
+    awaits_own_size: bool,
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
@@ -607,6 +617,11 @@ pub struct WindowManager {
     accel_fired: Vec<(u32, u32, u32)>,
     /// Input is going to the session-lock surface.
     lock_input_active: bool,
+    /// The session is locked: from `engage_lock` (or the first
+    /// [`Self::hold_lock_focus`]) until [`Self::unlock_input`]. While set,
+    /// focus changes update the model only; the seat stays with the lock
+    /// and `unlock_input` applies the model focus.
+    session_locked: bool,
     /// Physical holds quarantined at unlock, until their genuine keyup.
     unlock_quarantined: HashSet<Keycode>,
     /// Unlock found no popup grab to return the keyboard to: the next
@@ -703,6 +718,10 @@ pub struct WindowManager {
     /// Client size limits the strip was last laid out with: a client
     /// changing them re-sizes its column (niri `update_window`).
     strip_hints: HashMap<u64, SizeHints>,
+    /// The strip's column order (stacking order) when scroll mode was
+    /// last left, put back when it returns: leaving raises the focused
+    /// window, and a round trip must not reorder the columns (#1675).
+    strip_stacking: Vec<u64>,
     /// GNOME's workspace switch motion, stepped by the runtime once a
     /// frame. Only render positions use it.
     workspace_slide: crate::workspace_slide::WorkspaceSlide,
@@ -969,6 +988,7 @@ impl WindowManager {
             accel_released: Vec::new(),
             accel_fired: Vec::new(),
             lock_input_active: false,
+            session_locked: false,
             unlock_quarantined: HashSet::new(),
             unlock_pointer_refocus: false,
             lock_swipe: false,
@@ -1009,6 +1029,7 @@ impl WindowManager {
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
+            strip_stacking: Vec::new(),
             workspace_slide: Default::default(),
             super_held: false,
             // add_keyboard below: 200 ms delay, 200 keys/s.
@@ -2302,6 +2323,8 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced,
+                restore_unplaced: false,
+                awaits_own_size: false,
                 minimized: false,
                 above: false,
                 sticky: false,
@@ -2361,7 +2384,7 @@ impl WindowManager {
         if self.overview_held.is_some() {
             self.focus_parked(Some(id));
         }
-        self.apply_focus(state, Some(id));
+        self.focus_raise_keeping_grab(state, Some(id), true);
     }
 
     /// Where a new floating window goes. With a real output this follows
@@ -2451,6 +2474,7 @@ impl WindowManager {
     fn settle(&mut self, id: u64) {
         if let Some(window) = self.windows.get_mut(&id) {
             window.unplaced = false;
+            window.awaits_own_size = false;
         }
     }
 
@@ -2463,6 +2487,10 @@ impl WindowManager {
             .windows
             .iter()
             .filter(|(_, w)| w.unplaced)
+            // Back from a managed layout, the buffer keeps that layout's
+            // size until the client commits an answer to the empty
+            // configure.
+            .filter(|(_, w)| !w.awaits_own_size || answered_own_size(w))
             .filter_map(|(id, w)| {
                 let size = committed_size(w.surface.wl_surface()?.as_ref())?;
                 (size.w > 0 && size.h > 0).then_some((*id, size))
@@ -2498,6 +2526,7 @@ impl WindowManager {
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.geometry = geometry;
                     window.unplaced = false;
+                    window.awaits_own_size = false;
                 }
                 self.note_preferred_output(state, id);
                 let parent = self.transient_parent(id);
@@ -2512,6 +2541,7 @@ impl WindowManager {
                 self.start_placed_toplevel_drag(state, id);
             } else if let Some(window) = self.windows.get_mut(&id) {
                 window.unplaced = false;
+                window.awaits_own_size = false;
             }
         }
     }
@@ -2763,6 +2793,8 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced: false,
+                restore_unplaced: false,
+                awaits_own_size: false,
                 minimized: false,
                 above: false,
                 sticky: false,
@@ -3659,6 +3691,29 @@ impl WindowManager {
     /// Focus, raising the floating stack only when `raise` (GNOME's
     /// `raise-on-click` and pointer focus focus without raising).
     fn apply_focus_raise(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
+        // Focus moving to another window (Alt+Tab, a strip key, a click
+        // through to another window, an activation) ends a popup grab
+        // with its popups, as the popover's own window losing focus
+        // closes it in GNOME: else the grab outlives the popover it was
+        // for and swallows the next click (#1677). Focus staying on the
+        // popups' own window (a reassertion) keeps them.
+        let target = id.map(|id| self.activation_target(id));
+        if target != self.model.focused() && state.popup_grab_active() {
+            let surface = target
+                .and_then(|id| self.windows.get(&id))
+                .and_then(|window| window.surface.wl_surface())
+                .map(|surface| surface.into_owned());
+            if surface.is_none() || state.popup_grab_root() != surface {
+                state.dismiss_popup_grab();
+            }
+        }
+        self.focus_raise_keeping_grab(state, id, raise);
+    }
+
+    /// `apply_focus_raise` without ending a live popup grab: a window
+    /// mapping under an open menu, which Mutter's focus-stealing
+    /// prevention would mostly leave unfocused, must not close it.
+    fn focus_raise_keeping_grab(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
         // GNOME attaches modal dialogs to their parent: the parent
         // cannot take focus from its dialog (xdg-dialog, #89).
         let id = id.map(|id| self.activation_target(id));
@@ -3707,10 +3762,16 @@ impl WindowManager {
                 self.deactivate(old);
             }
         }
+        // The lock owns the seat: keep the choice in the model and let
+        // `unlock_input` hand the keyboard over.
+        let locked = self.session_locked;
         if let Some(id) = id {
             self.configure(id, true);
             self.activated = Some(id);
-            if let (Some(keyboard), Some(window)) = (self.keyboard.clone(), self.windows.get(&id)) {
+            if let (Some(keyboard), Some(window)) = (
+                self.keyboard.clone().filter(|_| !locked),
+                self.windows.get(&id),
+            ) {
                 // Unassociated X11 windows contribute no surface yet;
                 // the model focus stands and the seat follows on
                 // association via the reconcile re-sync.
@@ -3721,8 +3782,11 @@ impl WindowManager {
                 self.focus_awaits_surface = focus.is_none().then_some(id);
                 keyboard.set_focus(state, focus, serial);
             }
-        } else if let Some(keyboard) = self.keyboard.clone() {
+        } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !locked) {
             keyboard.set_focus(state, None, serial);
+        }
+        if locked {
+            return;
         }
         self.sync_x11_input_focus(id);
         // Clipboard offers follow keyboard focus, with or without a
@@ -6077,6 +6141,12 @@ impl WindowManager {
         pointer.frame(state);
     }
 
+    /// Mark the session locked as the lock engages, before the first
+    /// [`Self::hold_lock_focus`] of the tick.
+    pub fn set_session_locked(&mut self) {
+        self.session_locked = true;
+    }
+
     /// While locked, keyboard focus is the lock surface, or nobody when
     /// none is up (ext-session-lock-v1: nothing behind the lock has
     /// focus). Applications get wl_keyboard.leave as the session locks,
@@ -6088,6 +6158,7 @@ impl WindowManager {
         state: &mut State,
         surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) {
+        self.session_locked = true;
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
                 keyboard.set_focus(state, surface.cloned(), SERIAL_COUNTER.next_serial());
@@ -6135,6 +6206,7 @@ impl WindowManager {
     /// topmost popup); otherwise the owner a popup grab hands back to
     /// (the parked overview, an Exclusive layer, the focused window).
     pub fn unlock_input(&mut self, state: &mut State) {
+        self.session_locked = false;
         if let Some(keyboard) = &self.keyboard {
             self.unlock_quarantined.extend(keyboard.pressed_keys());
             keyboard.clear_forwarded_pressed_keys();
@@ -7210,6 +7282,20 @@ impl WindowManager {
             }
             window.layout = WindowLayout::Floating;
             window.restore = None;
+            // Never placed floating (opened in scroll mode before its
+            // first commit): a Wayland client picks its own
+            // size from an empty configure and is placed at it, instead
+            // of every such window taking the same default rectangle
+            // (#1676). X11 clients keep the stashed rectangle.
+            if std::mem::take(&mut window.restore_unplaced)
+                && matches!(
+                    window.surface.underlying_surface(),
+                    WindowSurface::Wayland(_)
+                )
+            {
+                window.unplaced = true;
+                window.awaits_own_size = true;
+            }
         }
         true
     }
@@ -8490,6 +8576,10 @@ impl WindowManager {
             SessionMode::Gnome
         };
         if scroll {
+            // The columns come back in the order they had when the strip
+            // was left; windows opened since keep their stacking order
+            // after them.
+            self.restore_strip_stacking();
             self.strip_offset = 0.0;
             self.follow_focus(state);
             // Entering the strip lays it out in place: nothing to
@@ -8507,6 +8597,13 @@ impl WindowManager {
                     self.restore_window(id);
                 }
             }
+            // The strip's order is its stacking order and focus never
+            // reorders it; back in floating, the focused window goes on
+            // top as any GNOME activation raises it (#1675).
+            self.strip_stacking = self.stacking.clone();
+            if let Some(focused) = self.model.focused() {
+                self.raise_family(focused);
+            }
         }
         // Greppable end-to-end signal for the CI proof: the mode
         // flipped (strip and floating can look alike with one narrow
@@ -8516,6 +8613,26 @@ impl WindowManager {
             if scroll { "scroll" } else { "gnome" }
         );
         true
+    }
+
+    /// Put the stacking order saved when scroll mode was left back, so
+    /// the strip's columns return in their order. Windows it does not
+    /// list (opened since) follow, in their own stacking order; Always
+    /// on Top windows stay above.
+    fn restore_strip_stacking(&mut self) {
+        let saved = std::mem::take(&mut self.strip_stacking);
+        if saved.is_empty() {
+            return;
+        }
+        let rank: HashMap<u64, usize> = saved
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index))
+            .collect();
+        // A stable sort: unknown windows share the last rank.
+        self.stacking
+            .sort_by_key(|id| rank.get(id).copied().unwrap_or(usize::MAX));
+        self.keep_above_on_top();
     }
 
     /// Maximize a window into the work area, stashing its floating
@@ -8655,6 +8772,16 @@ impl WindowManager {
         layout: WindowLayout,
         only_changes: bool,
     ) -> bool {
+        // A floating window still waiting on its first commit has no
+        // rectangle of its own yet: remember that with the stash when it
+        // becomes a strip column. Only scroll mode: a window born
+        // maximized and unmaximized keeps the stashed rectangle (the
+        // blur proof's maximized stripes window relies on it).
+        let unplaced_floating = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
+            && layout == WindowLayout::Strip;
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
@@ -8688,6 +8815,7 @@ impl WindowManager {
         };
         if window.layout == WindowLayout::Floating {
             window.restore = Some(window.geometry);
+            window.restore_unplaced = unplaced_floating;
         }
         let old = window.geometry;
         let only_changes = only_changes && window.layout == layout;
@@ -12057,6 +12185,16 @@ mod resize_tests {
 pub(crate) fn buffer_size(surface: &WlSurface) -> Option<Size<i32, Logical>> {
     smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.surface_size())
         .flatten()
+}
+
+/// Whether a window's client has acknowledged and committed a configure
+/// with no size, so its buffer is now the size it picked itself.
+fn answered_own_size(window: &ManagedWindow) -> bool {
+    match window.surface.underlying_surface() {
+        WindowSurface::Wayland(toplevel) => toplevel.current_state().size.is_none(),
+        #[cfg(feature = "xwayland")]
+        WindowSurface::X11(_) => true,
+    }
 }
 
 /// The size a client committed for its window: its xdg window geometry,

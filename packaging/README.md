@@ -43,7 +43,14 @@ is optional: the `.deb` recommends `geoclue-2.0` and the PKGBUILD lists
 hides its panel indicator and the session otherwise runs normally. An image
 that runs the helper must install GeoClue itself, because the helper reads
 GeoClue's packaged `/etc/geoclue/geoclue.conf`; the Marlin `Containerfile`
-does so explicitly.
+does so explicitly. The helper checks that file against the pacman, dpkg, rpm
+or portage database. An image built without a package database (a
+BuildStream image such as Ohio) runs it as
+`TUNA_IMAGE_BUILD=1 tuna-geoclue-agent-policy --image-build-vendor --destdir "$DESTDIR"`
+with GeoClue staged: it takes the build's own `geoclue.conf` as the vendor
+default and writes `etc/geoclue/conf.d/00-tuna-desktop-agent.conf` and its
+receipt below `$DESTDIR`. That mode is refused when a package database is
+present.
 
 The release builder uses `dpkg-deb --root-owner-group`. CI verifies original
 archive ownership with `scripts/check-release-package`, then runs

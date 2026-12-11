@@ -129,6 +129,9 @@ and plans under `.spektacular/` are historical records, not current state
 - [dock-and-blur.md](dock-and-blur.md) — the built-in Dash to Dock and
   Blur my Shell: how to turn them on, which of the extensions' keys are
   honoured, and how they work.
+- [color-filters.md](color-filters.md) — Tuna's colour-vision filters
+  (#1643), a Tuna extension beyond GNOME 51: keys, matrices and where the
+  compositor applies them.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.
@@ -298,6 +301,11 @@ Design proposals, not yet decisions:
 - [design/ahead-of-gnome.md](design/ahead-of-gnome.md) — GNOME's
   experimental and backlog shell ideas Tuna could ship first, off by
   default, ranked by value per effort. Proposed.
+- [design/search-result-composition.md](design/search-result-composition.md)
+  — how app results, SearchProvider2 provider sections and Compass
+  compose in the overview: sources, ordering, caps, deduplication,
+  timeout/failure, and which behaviours are emergent rather than chosen
+  (#1758).
 
 ## Releases
 

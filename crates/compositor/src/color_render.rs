@@ -93,12 +93,18 @@ pub(crate) struct ColorFrame {
 fn effect_uniforms(tint: Option<&FrameColor>, brightness: f32) -> Vec<Uniform<'static>> {
     match tint {
         Some(tint) => tint.uniforms(brightness),
-        None => vec![
-            Uniform::new("brightness", brightness),
-            Uniform::new("nl_gains", [1.0f32, 1.0, 1.0]),
-            Uniform::new("desaturation", 0.0f32),
-            Uniform::new("wellbeing_brightness", 1.0f32),
-        ],
+        None => {
+            let mut uniforms = vec![
+                Uniform::new("brightness", brightness),
+                Uniform::new("nl_gains", [1.0f32, 1.0, 1.0]),
+                Uniform::new("desaturation", 0.0f32),
+                Uniform::new("wellbeing_brightness", 1.0f32),
+            ];
+            uniforms.extend(crate::color_filter::uniforms(
+                crate::color_filter::ColorFilter::None,
+            ));
+            uniforms
+        }
     }
 }
 
@@ -369,7 +375,10 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
         ("desaturation", UniformType::_1f),
         ("wellbeing_brightness", UniformType::_1f),
     ]
-    .map(|(name, kind)| UniformName::new(name, kind));
+    .map(|(name, kind)| UniformName::new(name, kind))
+    .into_iter()
+    .chain(crate::color_filter::uniform_names())
+    .collect::<Vec<_>>();
     let result = renderer
         .compile_custom_texture_shader(PROGRAM, &names)
         .map_err(|error| eprintln!("tuna-compositor: colour transform shader unavailable: {error}"))
@@ -663,7 +672,8 @@ where
 /// `alpha`, `v_coords`, the `EXTERNAL`/`NO_ALPHA`/`DEBUG_FLAGS`
 /// variants), Mutter's colour representation and pipeline snippets,
 /// then the tint shaders' effects.
-pub(crate) const PROGRAM: &str = r#"#version 100
+pub(crate) const PROGRAM: &str = concat!(
+    r#"#version 100
 //_DEFINES_
 #if defined(EXTERNAL)
 #extension GL_OES_EGL_image_external : require
@@ -815,6 +825,9 @@ vec3 sample_3d_lut(vec3 color) {
     }
 }
 
+"#,
+    crate::color_filter::filter_glsl!(),
+    r#"
 void main() {
     vec4 color = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
@@ -870,6 +883,7 @@ void main() {
     }
     color = color * alpha;
     color.rgb *= brightness;
+    color = tuna_color_filter(color);
     float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));
     color.rgb = mix(color.rgb, vec3(gray), desaturation) * wellbeing_brightness;
     color.rgb *= nl_gains;
@@ -878,7 +892,8 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+"#
+);
 
 #[cfg(all(test, feature = "drm"))]
 mod tests {
@@ -1121,6 +1136,112 @@ mod tests {
             encode: Encode::Power(1.0 / 2.2),
         };
         check(&mut renderer, "3D LUT", Some(&lut), false, false);
+        drop(renderer);
+    }
+
+    /// Draw `texels` with `program` and `uniforms`, read them back.
+    fn draw_with(
+        renderer: &mut GlesRenderer,
+        texels: &[[u8; 4]],
+        program: GlesTexProgram,
+        uniforms: Vec<Uniform<'static>>,
+    ) -> Vec<[u8; 4]> {
+        let size: Size<i32, Buffer> = (SIDE, SIDE).into();
+        let bytes: Vec<u8> = texels.iter().flatten().copied().collect();
+        let texture = renderer
+            .import_memory(&bytes, Fourcc::Abgr8888, size, false)
+            .unwrap();
+        let mut target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size).unwrap();
+        let mut bound = renderer.bind(&mut target).unwrap();
+        let out = Rectangle::<i32, Physical>::from_size((SIDE, SIDE).into());
+        {
+            let mut frame = renderer
+                .render(&mut bound, out.size, smithay::utils::Transform::Normal)
+                .unwrap();
+            frame.clear(Color32F::TRANSPARENT, &[out]).unwrap();
+            frame.override_default_tex_program(program, uniforms);
+            frame
+                .render_texture_from_to(
+                    &texture,
+                    Rectangle::<f64, Buffer>::from_size((f64::from(SIDE), f64::from(SIDE)).into()),
+                    out,
+                    &[out],
+                    &[],
+                    smithay::utils::Transform::Normal,
+                    1.0,
+                    None,
+                    &[],
+                )
+                .unwrap();
+            frame.clear_tex_program_override();
+            let _ = frame.finish().unwrap();
+        }
+        let mapping = renderer
+            .copy_framebuffer(&bound, Rectangle::from_size(size), Fourcc::Abgr8888)
+            .unwrap();
+        let read = renderer.map_texture(&mapping).unwrap();
+        read.as_chunks::<4>().0.to_vec()
+    }
+
+    /// Colour-vision filters (#1643): both texture programs (the tint
+    /// program for ordinary surfaces, the colour program for
+    /// colour-managed ones) draw [`crate::color_filter::apply`] on the GPU.
+    #[test]
+    fn color_filters_draw_the_cpu_matrices_on_the_gpu() {
+        use crate::color_filter::{apply, ColorFilter};
+        use crate::wellbeing_effects::{FrameColor, Sample};
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("colour filter GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let texels = texels();
+        for filter in ColorFilter::ALL {
+            let sample = Sample {
+                filter,
+                ..Sample::default()
+            };
+            let reference = |texel: [u8; 4]| {
+                apply(filter, texel.map(|v| f32::from(v) / 255.0))
+                    .map(|v| v.clamp(0.0, 1.0) * 255.0)
+            };
+            let tint = FrameColor::new(&mut renderer, sample, None);
+            assert_eq!(tint.is_some(), filter != ColorFilter::None, "{filter:?}");
+            let colour = program(&mut renderer).expect("colour shader compiles");
+            let mut colour_uniforms = uniforms(None, false, false, 0.0);
+            colour_uniforms.extend(effect_uniforms(tint.as_ref(), 1.0));
+            let mut drawn = vec![(
+                "colour program",
+                draw_with(&mut renderer, &texels, colour, colour_uniforms),
+            )];
+            if let Some(tint) = &tint {
+                drawn.push((
+                    "tint program",
+                    draw_with(
+                        &mut renderer,
+                        &texels,
+                        tint.program.clone(),
+                        tint.uniforms(1.0),
+                    ),
+                ));
+            }
+            for (name, pixels) in drawn {
+                for (texel, got) in texels.iter().zip(&pixels) {
+                    let want = reference(*texel);
+                    for k in 0..4 {
+                        assert!(
+                            (f32::from(got[k]) - want[k]).abs() <= 2.0,
+                            "{filter:?} {name}: texel {texel:?} drew {got:?}, CPU {want:?}"
+                        );
+                    }
+                }
+            }
+            // The CPU path for solids is the same function.
+            let solid = tint.map_or(Color32F::new(0.6, 0.2, 0.1, 1.0), |t| {
+                t.color(Color32F::new(0.6, 0.2, 0.1, 1.0))
+            });
+            let want = apply(filter, [0.6, 0.2, 0.1, 1.0]);
+            assert!((solid.r() - want[0]).abs() < 1e-5 && (solid.b() - want[2]).abs() < 1e-5);
+        }
         drop(renderer);
     }
 }

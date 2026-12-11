@@ -3646,6 +3646,25 @@ fn reentering_scroll_resets_strip_offset() {
 }
 
 #[test]
+fn leaving_scroll_raises_focus_and_reentering_keeps_columns() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // Focus in the strip never reorders it: alpha stays the first column.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let (a, b, c) = screen_xs(&f);
+    assert!(a < b && b < c, "columns out of order: {:?}", (a, b, c));
+    // Back in floating, the focused window is on top (#1675).
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.stacking_order().last(), Some(&f.id_a));
+    // Re-entering brings the columns back in their order, not the
+    // floating stack's.
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a2, b2, c2) = screen_xs(&f);
+    assert!(a2 < b2 && b2 < c2, "columns reordered: {:?}", (a2, b2, c2));
+    assert_eq!((b2 - a2, c2 - b2), (b - a, c - b));
+}
+
+#[test]
 fn scroll_maximize_joins_strip_as_column() {
     let mut f = layout_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
