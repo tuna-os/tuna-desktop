@@ -212,6 +212,8 @@ OWNED = [
     ("scripts/lib/tuna-inhibit-portal-client.py", ["gtk-shell"]),
     # Sourced by it: G-OV-CLOSE (#1530), its only-mode slice.
     ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
+    # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
+    ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),

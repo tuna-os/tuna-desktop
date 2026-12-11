@@ -84,7 +84,8 @@
 #   (G-OV-OPEN, G-OV-PICK), locking over the open date menu and quick
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
-#   --extensions-only runs desktop readiness and G-EXTENSIONS alone.
+#   --extensions-only runs desktop readiness, G-EXTENSIONS and the
+#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -674,6 +675,11 @@
 #               subtitle, both devices with battery and connection, every
 #               row reaching Valent's D-Bus API, and the tile stopping it
 #               (docs/extension-ports.md)
+#   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
+#               LocalAPI: the Tailscale logo among the system indicators
+#               while connected, the exit-node icon after it while one
+#               is in use, both gone once Tailscale is off, as
+#               tailscale-gnome-qs shows them (docs/extension-ports.md)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -3513,12 +3519,98 @@ valent_gate() {
     pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
 }
 
+# The Tailscale extension's top-bar icons (docs/extension-ports.md,
+# "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
+# serving the unit tests' fixtures: connected, no exit node.
+tailscale_gate() {
+    TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
+    if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        TS_BIN=/usr/libexec/tuna-extensions/tuna-ext-tailscale
+    fi
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-TAILSCALE-INDICATOR skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
+    TS_DIR="$ARTIFACTS/tailscale-mock"
+    TS_SOCK="$TS_DIR/tailscaled.sock"
+    TS_WRAP="$ARTIFACTS/ext-tailscale-wrapper"
+    TS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Tailscale.toml"
+    TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
+    TS_DUMP="$ARTIFACTS/a11y-tailscale.json"
+    mkdir -p "$TS_DIR" "$XDG_DATA_HOME/tuna/extensions"
+    cp "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" "$TS_DIR/status.json"
+    # This session's user is the operator, so the toggle is live.
+    jq --arg u "$(id -un)" '.OperatorUser = $u' \
+        "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
+    "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
+    TS_PID=$!
+    ts_fail() {
+        # The top bar as it failed, before the extension goes.
+        scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
+        kill "$TS_PID" 2>/dev/null || true
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        fail G-TAILSCALE-INDICATOR "$1"
+    }
+    for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
+    grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
+    # The shell passes extensions no environment of their own: point the
+    # port at the stand-in through its exec.
+    printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
+    chmod +x "$TS_WRAP"
+    sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    # The logo, where an image installs it under its data dir.
+    mkdir -p "$TS_ICONS"
+    cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
+    # Wait (polls come every 5 s) until `$1` (showing|hidden) holds for `$2`.
+    ts_wait() {
+        for _ in $(seq 1 40); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 >/dev/null 2>&1
+            "$1" "$TS_DUMP" "$2" && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    # The icons are images in the System button's indicators, Quick
+    # Settings closed: nothing else named so is showing.
+    ts_icon() {
+        jq -e --arg n "$1" 'any(.[]; .name == $n and .showing and .role == "image")' "$TS_DUMP" >/dev/null
+    }
+    ts_wait showing "Tailscale" || ts_fail "no Tailscale icon in the top bar while connected"
+    ts_icon "Tailscale" || ts_fail "the Tailscale indicator is not a status icon"
+    hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "an exit-node icon showed without an exit node"
+    scrot "$ARTIFACTS/03f-tailscale-indicator.png" >/dev/null
+    # An exit node in use: the VPN icon joins, after the logo.
+    jq '.ExitNodeID = "nHome000000CNTRL"' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait showing "Tailscale exit node" || ts_fail "no exit-node icon while an exit node is in use"
+    ts_icon "Tailscale exit node" || ts_fail "the exit-node indicator is not a status icon"
+    jq -e '[.[] | select(.showing and .role == "image" and .bounds != null)]
+        | (map(select(.name == "Tailscale"))[0].bounds[0]) < (map(select(.name == "Tailscale exit node"))[0].bounds[0])' \
+        "$TS_DUMP" >/dev/null ||
+        ts_fail "the exit-node icon is not after the logo"
+    scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # Turned off: both icons leave the top bar.
+    jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
+    hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "the exit-node icon stayed once Tailscale was off"
+    # Back on, then the extension disabled: the icon goes with it.
+    jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
+    kill "$TS_PID" 2>/dev/null || true
+    rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
     valent_gate
+    tailscale_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3927,6 +4019,7 @@ sleep 1
 
 extensions_gate
 valent_gate
+tailscale_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

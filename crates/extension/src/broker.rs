@@ -15,7 +15,9 @@ use std::time::Instant;
 use crate::capability::Capability;
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
-use crate::protocol::{decode_request, DecodeError, Event, MenuItem, MenuItemKind, Request};
+use crate::protocol::{
+    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, Request,
+};
 use crate::API_VERSION;
 
 /// What the shell draws for one contribution.
@@ -25,6 +27,7 @@ pub enum Contribution {
         icon: String,
         label: String,
         tooltip: String,
+        area: IndicatorArea,
     },
     PanelMenu {
         icon: String,
@@ -285,6 +288,7 @@ impl Session {
                 icon,
                 label,
                 tooltip,
+                area,
             } => self.upsert(
                 kind,
                 key,
@@ -292,6 +296,7 @@ impl Session {
                     icon,
                     label,
                     tooltip,
+                    area,
                 },
             ),
             Request::SetPanelMenu {
@@ -462,6 +467,7 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
             icon,
             label,
             tooltip,
+            ..
         } => {
             check_icon(icon, true)?;
             check_text(label)?;

@@ -70,6 +70,7 @@ fn cell(presses: u32) -> Request {
             format!("Hello ×{presses}")
         },
         tooltip: "Tuna extension sample".into(),
+        area: Default::default(),
     }
 }
 

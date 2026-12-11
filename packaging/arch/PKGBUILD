@@ -154,6 +154,10 @@ package() {
     if [[ -d "$pkgdir/usr/share/tuna/extensions/schemas" ]]; then
         glib-compile-schemas --strict "$pkgdir/usr/share/tuna/extensions/schemas"
     fi
+    # Icons the ports show (a hicolor tree the shell searches after the
+    # theme, docs/extensions.md "Icons").
+    install -d "$pkgdir/usr/share/tuna/extensions/icons"
+    cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.

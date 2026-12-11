@@ -2574,6 +2574,11 @@ fn build(app: &adw::Application) {
     }
     clock.add_css_class("clock-display");
 
+    // Out-of-process extensions (docs/extensions.md): their toggles go
+    // into the grid, their panel indicators left of the tray, and their
+    // Quick Settings indicators among the system indicators below.
+    let extension_host = extensions::Host::new(notify.clone());
+
     // System indicators in GNOME's order (panel.js `_indicators`): each
     // shows only while it means something; the power icon always does.
     let indicators = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2608,6 +2613,10 @@ fn build(app: &adw::Application) {
     let panel_network = status_icon("network-wired-symbolic", false);
     let panel_location = status_icon("location-services-active-symbolic", false);
     panel_location.update_property(&[gtk::accessible::Property::Label("Location in use")]);
+    // Extensions' system indicators (tailscale-gnome-qs's): GNOME's
+    // `addExternalIndicator` puts them after the privacy indicators,
+    // before brightness, which shows no icon here.
+    indicators.append(&extension_host.system_indicators());
     // GNOME's Thunderbolt indicator: shown while boltd probes.
     let panel_thunderbolt = status_icon(thunderbolt::ICON, false);
     let panel_dnd = status_icon("notifications-disabled-symbolic", false);
@@ -2837,9 +2846,6 @@ fn build(app: &adw::Application) {
             }
         });
     }
-    // Out-of-process extensions (docs/extensions.md): their toggles go
-    // into the grid, their indicators left of the tray.
-    let extension_host = extensions::Host::new(notify.clone());
     let qs = quick_settings_popover(
         app,
         &shell,
