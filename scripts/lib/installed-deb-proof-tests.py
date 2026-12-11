@@ -475,6 +475,8 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                 shutil.copyfile(ROOT / name, path)
                 path.chmod(0o644)
             copy_shipped_icons(root / 'share/tuna-desktop/icons')
+            # tuna-release stages the extensions' own icon theme (Tailscale, #1649).
+            shutil.copytree(ROOT / 'share/tuna/extensions/icons', root / 'share/tuna/extensions/icons', symlinks=True)
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
