@@ -250,19 +250,17 @@ listed so a reviewer does not mistake them for agreed design.
 
 ### Default stability
 
-The default is the first result of the first provider **that has
-answered**, in provider order. If a later provider answers first, its
-first row is the default; when an earlier provider answers, the default
-moves to that provider's first row. The accessible SELECTED state and
-the Enter target move with it. The choice of "first app, else first
-provider" is chosen; the movement is emergent.
-
-Chosen direction: the default should not move from one result to another
-while the user is looking at it, and Enter should activate the result
-the user saw as default. This needs a stability rule (for example, keep
-the first answered default until the query changes, or hold the default
-until all in-flight providers settle). The implementation and test gap
-is #1759; this document does not change code.
+Chosen (#1759): the default is the first result of the first provider
+**that has answered**, in provider order, and it then **stays** until the
+query changes (`search_nav::keep_or_first`). A provider that answers
+later, even one earlier in provider order, does not take the default, so
+the highlight, the accessible SELECTED state and the Enter target never
+move under the person typing. A new query drops the old results and the
+default is resolved afresh. The app row is built synchronously before any
+provider answers, so with an app hit the default is always the first app.
+"First app, else first provider" is the chosen order; "hold until every
+provider settles" was rejected because it needs a settle deadline (the
+5 s per-call timeout) and a loading state.
 
 ### Failure visibility
 
