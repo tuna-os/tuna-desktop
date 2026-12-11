@@ -106,6 +106,7 @@ mod audio_selection;
 mod audio_state;
 mod auto_brightness;
 mod background_settings;
+mod battery;
 mod blur;
 mod brightness;
 mod brightness_service;
@@ -1414,6 +1415,7 @@ struct PanelIcons {
     battery: gtk::Box,
     battery_icon: gtk::Image,
     battery_percentage: gtk::Label,
+    shutdown: gtk::Image,
 }
 
 fn quick_settings_popover(
@@ -1431,8 +1433,30 @@ fn quick_settings_popover(
     popover.set_has_arrow(false);
     let col = gtk::Box::new(gtk::Orientation::Vertical, 12);
 
-    // Top row: screenshot and settings left, lock and power right.
+    // Top row (GNOME 51 `SystemItem`): with a battery, its pill leads and
+    // the rest sit at the end; without one, screenshot and settings left,
+    // lock and power right.
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let power_item_icon = gtk::Image::from_icon_name("battery-level-100-symbolic");
+    // The pill is named by its title; its label is not read again (and is
+    // not mistaken for the panel's percentage).
+    let power_item_label = glib::Object::builder::<gtk::Label>()
+        .property("accessible-role", gtk::AccessibleRole::Presentation)
+        .build();
+    power_item_label.add_css_class("qs-title");
+    let power_item_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    power_item_box.append(&power_item_icon);
+    power_item_box.append(&power_item_label);
+    let power_item = gtk::Button::new();
+    power_item.set_child(Some(&power_item_box));
+    power_item.add_css_class("qs-power-item");
+    power_item.set_visible(false);
+    let laptop_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    laptop_spacer.set_hexpand(true);
+    power_item
+        .bind_property("visible", &laptop_spacer, "visible")
+        .sync_create()
+        .build();
     let screenshot = qs_round("screenshooter-symbolic", "Take Screenshot");
     // GNOME shows the Settings app's own icon, in its symbolic form.
     let settings_btn = qs_round("emblem-system-symbolic", "Settings");
@@ -1441,8 +1465,15 @@ fn quick_settings_popover(
     ))));
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
+    power_item
+        .bind_property("visible", &spacer, "visible")
+        .sync_create()
+        .invert_boolean()
+        .build();
     let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
     let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
+    top.append(&power_item);
+    top.append(&laptop_spacer);
     top.append(&screenshot);
     top.append(&settings_btn);
     top.append(&spacer);
@@ -1455,6 +1486,14 @@ fn quick_settings_popover(
         screenshot.connect_clicked(move |_| {
             popover.popdown();
             take_screenshot(false, notify.clone());
+        });
+    }
+    {
+        // GNOME opens Settings' Power panel (gnome-power-panel.desktop).
+        let popover = popover.clone();
+        power_item.connect_clicked(move |_| {
+            popover.popdown();
+            open_settings_panel("power");
         });
     }
     settings_btn.connect_clicked(|_| {
@@ -2097,9 +2136,6 @@ fn quick_settings_popover(
             },
         );
     }
-    let battery_summary = gtk::Label::new(None);
-    battery_summary.set_xalign(0.0);
-    battery_summary.set_visible(false);
     services::attach(&Rc::new(services::Widgets {
         wifi,
         wifi_menu,
@@ -2124,7 +2160,10 @@ fn quick_settings_popover(
         panel_battery: icons.battery,
         battery_icon: icons.battery_icon,
         battery_percentage: icons.battery_percentage,
-        battery_summary: battery_summary.clone(),
+        panel_shutdown: icons.shutdown,
+        power_item,
+        power_item_icon,
+        power_item_label,
         volume: slider,
         mute,
         brightness_row: brightness_row.clone(),
@@ -2183,7 +2222,6 @@ fn quick_settings_popover(
     }
 
     col.append(&top);
-    col.append(&battery_summary);
     col.append(&power_menu);
     col.append(&volume_row);
     col.append(&sound_menu_ui.revealer);
@@ -2631,7 +2669,8 @@ fn build(app: &adw::Application) {
     panel_battery.append(&battery_percentage);
     panel_battery.set_visible(false);
     indicators.append(&panel_battery);
-    status_icon("system-shutdown-symbolic", true);
+    // GNOME's system indicator: the battery, or this without one.
+    let panel_shutdown = status_icon("system-shutdown-symbolic", true);
     let power_ui = {
         let shell = shell.clone();
         power::PowerUi::new(
@@ -2862,6 +2901,7 @@ fn build(app: &adw::Application) {
             battery: panel_battery,
             battery_icon,
             battery_percentage,
+            shutdown: panel_shutdown,
         },
         &extension_host,
     );

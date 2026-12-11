@@ -3991,44 +3991,73 @@ showing "$ARTIFACTS/a11y-qs.json" "Dark Style" ||
     fail G-QS-OPEN "quick settings contents not showing"
 pass G-QS-OPEN "system indicators open quick settings"
 # A desktop has no battery. Hotplug and live UPower/settings changes must
-# update both the panel and the power summary without reopening the menu.
-battery_set() {
-    gdbus call --system --dest org.freedesktop.UPower \
-        --object-path /org/freedesktop/UPower/devices/DisplayDevice \
-        --method org.freedesktop.DBus.Properties.Set \
-        org.freedesktop.UPower.Device "$1" "$2" >/dev/null
-}
-battery_dump() {
-    sleep 1
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-battery.json" 20
-}
-if showing "$ARTIFACTS/a11y-qs.json" "37% · Discharging · 1∶30 remaining"; then
-    fail G-BATTERY "battery is visible on a desktop without one"
+# update both the panel and quick settings' battery pill (GNOME 51
+# PowerToggle: the percentage alone; the state and time left follow it in
+# the panel battery's name) without reopening the menu.
+# The comparison slice runs old binaries that predate the pill.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    battery_set() {
+        gdbus call --system --dest org.freedesktop.UPower \
+            --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+            --method org.freedesktop.DBus.Properties.Set \
+            org.freedesktop.UPower.Device "$1" "$2" >/dev/null
+    }
+    battery_dump() {
+        sleep 1
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-battery.json" 20
+    }
+    # battery_pill FILE TITLE DETAILS: the showing pill named by the
+    # percentage alone, and the panel battery named "TITLE · DETAILS".
+    battery_pill() {
+        button_showing "$1" "$2" && showing "$1" "$2 · $3"
+    }
+    # The panel's percentage label.
+    battery_label_showing() {
+        jq -e --arg n "$2" 'any(.[]; .name == $n and .showing and .role == "label")' "$1" >/dev/null
+    }
+    if button_showing "$ARTIFACTS/a11y-qs.json" '37%'; then
+        fail G-BATTERY "battery is visible on a desktop without one"
+    fi
+    gsettings set org.gnome.desktop.interface show-battery-percentage false
+    battery_set IsPresent '<true>'
+    battery_dump
+    battery_pill "$ARTIFACTS/a11y-battery.json" '37%' '1 hour 30 minutes remaining' ||
+        fail G-BATTERY "UPower discharging battery pill missing"
+    scrot "$ARTIFACTS/03-quick-settings-battery.png" >/dev/null
+    if jq -e 'any(.[]; .showing and .role == "label" and (.name | test("% · ")))' "$ARTIFACTS/a11y-battery.json" >/dev/null; then
+        fail G-BATTERY "the old status line is still showing"
+    fi
+    if battery_label_showing "$ARTIFACTS/a11y-battery.json" '37%'; then
+        fail G-BATTERY "panel percentage ignored disabled setting"
+    fi
+    gsettings set org.gnome.desktop.interface show-battery-percentage true
+    battery_dump
+    battery_label_showing "$ARTIFACTS/a11y-battery.json" '37%' || fail G-BATTERY "percentage setting did not update live"
+    battery_set State '<uint32 1>'
+    battery_set Percentage '<82.0>'
+    battery_dump
+    battery_label_showing "$ARTIFACTS/a11y-battery.json" '82%' || fail G-BATTERY "panel level did not update live"
+    battery_pill "$ARTIFACTS/a11y-battery.json" '82%' '30 minutes until fully charged' ||
+        fail G-BATTERY "charging time did not update live"
+    # A charge threshold holding the battery (an IdeaPad's conservation
+    # mode): plugged in but not charging, never "Charging".
+    battery_set ChargeThresholdEnabled '<true>'
+    battery_set State '<uint32 5>'
+    battery_set Percentage '<60.0>'
+    battery_dump
+    battery_pill "$ARTIFACTS/a11y-battery.json" '60%' 'Not charging' ||
+        fail G-BATTERY "a held charge did not read Not charging"
+    battery_set ChargeThresholdEnabled '<false>'
+    battery_set State '<uint32 2>'
+    battery_set Percentage '<37.0>'
+    gsettings set org.gnome.desktop.interface show-battery-percentage false
+    battery_set IsPresent '<false>'
+    battery_dump
+    if button_showing "$ARTIFACTS/a11y-battery.json" '60%' || button_showing "$ARTIFACTS/a11y-battery.json" '37%'; then
+        fail G-BATTERY "removed battery stayed visible"
+    fi
+    pass G-BATTERY "UPower hotplug, charging/discharging/held charge and percentage setting update live"
 fi
-gsettings set org.gnome.desktop.interface show-battery-percentage false
-battery_set IsPresent '<true>'
-battery_dump
-showing "$ARTIFACTS/a11y-battery.json" "37% · Discharging · 1∶30 remaining" ||
-    fail G-BATTERY "UPower discharging battery summary missing"
-if showing "$ARTIFACTS/a11y-battery.json" '37%'; then
-    fail G-BATTERY "panel percentage ignored disabled setting"
-fi
-gsettings set org.gnome.desktop.interface show-battery-percentage true
-battery_dump
-showing "$ARTIFACTS/a11y-battery.json" '37%' || fail G-BATTERY "percentage setting did not update live"
-battery_set State '<uint32 1>'
-battery_set Percentage '<82.0>'
-battery_dump
-showing "$ARTIFACTS/a11y-battery.json" '82%' || fail G-BATTERY "panel level did not update live"
-showing "$ARTIFACTS/a11y-battery.json" "82% · Charging · 0∶30 until full" ||
-    fail G-BATTERY "charging time did not update live"
-gsettings set org.gnome.desktop.interface show-battery-percentage false
-battery_set IsPresent '<false>'
-battery_dump
-if showing "$ARTIFACTS/a11y-battery.json" '82%'; then
-    fail G-BATTERY "removed battery stayed visible"
-fi
-pass G-BATTERY "UPower hotplug, charging/discharging and percentage setting update live"
 
 for label in "Wired" "Dark Style" "Do Not Disturb" "Volume"; do
     showing "$ARTIFACTS/a11y-qs.json" "$label" ||
