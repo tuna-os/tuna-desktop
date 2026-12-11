@@ -3316,7 +3316,7 @@ dependencies = [
  "js_option",
  "matrix-sdk-common",
  "pbkdf2",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rmp-serde",
  "ruma",
  "serde",
@@ -4834,7 +4834,7 @@ dependencies = [
  "js_int",
  "konst",
  "percent-encoding",
- "rand 0.10.4",
+ "rand 0.10.5",
  "regex",
  "ruma-identifiers-validation",
  "ruma-macros",
@@ -4939,7 +4939,7 @@ dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
  "pkcs8 0.11.0",
- "rand 0.10.4",
+ "rand 0.10.5",
  "ruma-common",
  "ruma-events",
  "serde_json",
@@ -6289,7 +6289,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "947dde63b6d514cc5e044edad4e0ca7261afd1099d16c83d942cb2b2f348689c"
 dependencies = [
- "rand 0.10.4",
+ "rand 0.10.5",
  "web-time",
 ]
 
@@ -6473,7 +6473,7 @@ dependencies = [
  "hpke",
  "matrix-pickle",
  "prost",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_bytes",
  "serde_json",
