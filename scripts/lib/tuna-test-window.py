@@ -9,7 +9,8 @@ list that proves wheel scrolling. Exits when the window closes. With
 TUNA_TEST_POPOVER=1 the popover opens by itself once the window shows
 (parity captures cannot rely on headless input). TUNA_TEST_SIZE=WxH
 replaces the 640x420 default size, and TUNA_TEST_APP_ID the app id
-(tuna-test-<lowercased TITLE>). With TUNA_TEST_DRAG=LOG
+(tuna-test-<lowercased TITLE>). TUNA_TEST_SCROLL_LOG=FILE appends
+"scroll DX DY" for every scroll the window receives. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
 TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
@@ -134,6 +135,19 @@ def build(loop):
         marker.add_css_class("tuna-test")
         box.append(marker)
     win.set_content(box)
+    if scroll_log := os.environ.get("TUNA_TEST_SCROLL_LOG"):
+        # Every scroll the window receives, before its widgets: one line
+        # "scroll DX DY" per event (scroll handling itself is unchanged).
+        scrolls = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scrolls.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def scrolled(_controller, dx, dy):
+            with open(scroll_log, "a") as log:
+                log.write(f"scroll {dx} {dy}\n")
+            return False
+
+        scrolls.connect("scroll", scrolled)
+        win.add_controller(scrolls)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]

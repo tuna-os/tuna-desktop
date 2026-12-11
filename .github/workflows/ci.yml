@@ -1339,6 +1339,19 @@ jobs:
         with:
           name: auto-brightness-proof
           path: ${{ runner.temp }}/auto-brightness/
+      # Ahead of GNOME (#1727, gnome-shell!4353): Super+Shift+scroll zooms
+      # the magnifier, off by default; the shell stores the factor from
+      # the compositor's zoom request file.
+      - name: Prove magnifier scroll zoom
+        run: |
+          /usr/bin/python3 scripts/tuna-magnifier-scroll-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/magnifier-scroll" --display :120
+          mkdir -p gtk-shell-artifacts/magnifier-scroll
+          cp "$RUNNER_TEMP/magnifier-scroll/assertions.txt" "$RUNNER_TEMP/magnifier-scroll/manifest.json" gtk-shell-artifacts/magnifier-scroll/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: magnifier-scroll-proof
+          path: ${{ runner.temp }}/magnifier-scroll/
           retention-days: 14
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
@@ -3121,6 +3134,7 @@ jobs:
           --assertions ledger-in/gtk-shell/a11y/assertions.txt
           --assertions ledger-in/gtk-shell/scale/assertions.txt
           --assertions ledger-in/gtk-shell/magnifier/assertions.txt
+          --assertions ledger-in/gtk-shell/magnifier-scroll/assertions.txt
           --assertions ledger-in/gtk-shell/session-restore/assertions.txt
           --assertions ledger-in/gtk-shell/motion-pairing/assertions.txt
           --assertions ledger-in/gtk-shell/modal-dim/assertions.txt

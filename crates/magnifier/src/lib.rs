@@ -148,6 +148,9 @@ pub struct MagnifierConfig {
     pub brightness: [f64; 3],
     /// `contrast-red`, `-green`, `-blue`: -1.0..=1.0, 0 unchanged.
     pub contrast: [f64; 3],
+    /// Tuna's `org.tuna.shell.magnifier scroll-zoom` (ahead of GNOME,
+    /// #1727, gnome-shell!4353): Super+Shift+scroll zooms while on.
+    pub scroll_zoom: bool,
 }
 
 impl Default for MagnifierConfig {
@@ -171,6 +174,7 @@ impl Default for MagnifierConfig {
             color_saturation: 1.0,
             brightness: [0.0; 3],
             contrast: [0.0; 3],
+            scroll_zoom: false,
         }
     }
 }
@@ -239,6 +243,66 @@ impl MagnifierConfig {
 pub fn zoom_step(current: f64, zoom_in: bool) -> Option<f64> {
     let next = (current + if zoom_in { 1.0 } else { -1.0 }).round();
     (next.is_finite() && (MIN_MAG_FACTOR..=MAX_MAG_FACTOR).contains(&next)).then_some(next)
+}
+
+/// gnome-shell!4353's step per wheel detent.
+pub const SCROLL_ZOOM_DISCRETE_STEP: f64 = 1.125;
+/// gnome-shell!4353's step per smooth scroll unit (a touchpad).
+pub const SCROLL_ZOOM_SMOOTH_STEP: f64 = 1.025;
+
+/// gnome-shell!4353's `_onZoomScroll`: `factor * step^-dy`, never below
+/// 1 (and, here, never above the schema's maximum). `dy` counts wheel
+/// detents for a wheel (`discrete`), else Clutter's smooth scroll units
+/// (10 px each); scrolling up (negative) zooms in. A non-finite input
+/// leaves the factor alone.
+pub fn scroll_zoom_factor(current: f64, dy: f64, discrete: bool) -> f64 {
+    let step = if discrete {
+        SCROLL_ZOOM_DISCRETE_STEP
+    } else {
+        SCROLL_ZOOM_SMOOTH_STEP
+    };
+    let next = current * step.powf(-dy);
+    if !next.is_finite() {
+        return current;
+    }
+    next.clamp(1.0, MAX_MAG_FACTOR)
+}
+
+/// A zoom factor the compositor asks the shell to store in
+/// `mag-factor` (scroll zoom, #1727): the reverse of the snapshot file.
+/// `serial` grows with every request, so a reader acts on each once.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ZoomRequest {
+    pub serial: u64,
+    pub mag_factor: f64,
+}
+
+/// `$XDG_RUNTIME_DIR/tuna-magnifier-zoom.json`, beside [`path`]'s
+/// snapshot: written by the compositor, read by the shell.
+pub fn zoom_request_path() -> Option<PathBuf> {
+    let snapshot = path()?;
+    let name = snapshot
+        .file_name()?
+        .to_str()?
+        .replacen("tuna-magnifier", "tuna-magnifier-zoom", 1);
+    Some(snapshot.with_file_name(name))
+}
+
+/// Write a zoom request atomically (temp file and rename).
+pub fn save_zoom_request(request: &ZoomRequest) -> std::io::Result<PathBuf> {
+    let file = zoom_request_path().ok_or_else(|| std::io::Error::other("no runtime dir"))?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string(request).unwrap_or_default())?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(file)
+}
+
+/// The last zoom request, if any and well formed.
+pub fn load_zoom_request() -> Option<ZoomRequest> {
+    let text = std::fs::read_to_string(zoom_request_path()?).ok()?;
+    serde_json::from_str::<ZoomRequest>(&text)
+        .ok()
+        .filter(|r| r.mag_factor.is_finite())
 }
 
 /// Skip ASCII whitespace, as Cogl's `skip_whitespace`.
@@ -632,7 +696,43 @@ mod tests {
         let back = load();
         assert!(!back.enabled);
         assert_eq!(back.mag_factor, DEFAULT_MAG_FACTOR);
+        // The scroll-zoom request file (#1727) sits beside it; it shares
+        // this test so the two never race on XDG_RUNTIME_DIR.
+        assert_eq!(load_zoom_request(), None);
+        let request = ZoomRequest {
+            serial: 7,
+            mag_factor: 2.85,
+        };
+        let written = save_zoom_request(&request).unwrap();
+        assert!(written.ends_with("tuna-magnifier-zoom.json"));
+        assert_eq!(load_zoom_request(), Some(request));
+        std::fs::write(&written, r#"{"serial":8,"mag_factor":"x"}"#).unwrap();
+        assert_eq!(load_zoom_request(), None);
         std::env::remove_var("XDG_RUNTIME_DIR");
+    }
+
+    #[test]
+    fn scroll_zoom_steps_follow_gnome_shell_4353() {
+        // Three wheel detents up: x1.125 each.
+        let up = scroll_zoom_factor(2.0, -3.0, true);
+        assert!((up - 2.0 * 1.125f64.powi(3)).abs() < 1e-9, "{up}");
+        // Touchpad units: x1.025 each, fractions accumulate.
+        let smooth = scroll_zoom_factor(2.0, -0.5, false);
+        assert!((smooth - 2.0 * 1.025f64.powf(0.5)).abs() < 1e-9);
+        // Never below 1, never above the schema's 32.
+        assert_eq!(scroll_zoom_factor(1.2, 10.0, true), 1.0);
+        assert_eq!(scroll_zoom_factor(30.0, -10.0, true), MAX_MAG_FACTOR);
+        // A factor below 1 (allowed by the schema) jumps to 1, as GNOME.
+        assert_eq!(scroll_zoom_factor(0.5, -1.0, true), 1.0);
+        assert_eq!(scroll_zoom_factor(2.0, f64::NAN, true), 2.0);
+    }
+
+    #[test]
+    fn scroll_zoom_defaults_off_and_reads_from_json() {
+        assert!(!MagnifierConfig::default().scroll_zoom);
+        let config: MagnifierConfig =
+            serde_json::from_str(r#"{"enabled":true,"scroll_zoom":true}"#).unwrap();
+        assert!(config.scroll_zoom);
     }
 
     #[test]

@@ -2857,6 +2857,36 @@ impl Runtime {
         }
     }
 
+    /// gnome-shell!4353's `ZoomScrollController`: a scroll with the
+    /// compositor modifier and Shift held (more may be held) zooms the
+    /// magnifier while `org.tuna.shell.magnifier scroll-zoom` is on.
+    /// Wheel values are value120 (a detent is one step); smooth ones are
+    /// pixels, ten to Clutter's scroll unit.
+    fn magnifier_scroll_zoom(&mut self, input: &ManagerInput) -> bool {
+        use tuna_shell_control::{MOD_LOGO, MOD_SHIFT};
+        let ManagerInput::Axis {
+            vertical, source, ..
+        } = *input
+        else {
+            return false;
+        };
+        // Vertical only (`ScrollControllerFlags.SCROLL_VERTICAL`).
+        if vertical == 0.0
+            || self.manager.modifier_bits() & (MOD_LOGO | MOD_SHIFT) != MOD_LOGO | MOD_SHIFT
+        {
+            return false;
+        }
+        let (dy, discrete) = match source {
+            crate::windows::ScrollSource::Wheel => (vertical / 120.0, true),
+            _ => (vertical / crate::windows::WHEEL_STEP_PX, false),
+        };
+        if self.magnifier.scroll_zoom(dy, discrete).is_none() {
+            return false;
+        }
+        self.active_at = Instant::now();
+        true
+    }
+
     fn route_manager_input(&mut self, input: ManagerInput) {
         if let Some(monitor) = &self.a11y_keyboard {
             monitor.set_locked(self.is_locked());
@@ -3028,6 +3058,12 @@ impl Runtime {
                 self.manager.discard_key_input(&mut self.state, &input);
                 return;
             }
+        }
+        // Ahead of GNOME (#1727, gnome-shell!4353): with the magnifier on
+        // and its scroll-zoom key set, Super+Shift+scroll zooms and never
+        // reaches the client.
+        if self.magnifier_scroll_zoom(&input) {
+            return;
         }
         // Swipes of three or more fingers are the shell's (GNOME 51):
         // consumed here. Other swipes reach the client.
