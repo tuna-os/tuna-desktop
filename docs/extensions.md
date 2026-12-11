@@ -25,7 +25,13 @@ append-only. Nothing is listed in [API stability](api-stability.md) yet.
 - **A manifest**, `<id>.toml`, in `tuna/extensions/` under an XDG data
   dir: `/usr/share` or `/usr/local/share` for the system's own
   extensions, `~/.local/share` for the user's. When an id appears more
-  than once, the system copy wins.
+  than once, the system copy wins. Trust follows the directory, not the
+  variable that named it: a directory under the user's home or
+  `$XDG_DATA_HOME` (the home Flatpak export directory that leads
+  `$XDG_DATA_DIRS` on an installed session), or one that root does not own
+  or that the group or others can write to, is a *user* directory. It is
+  searched after the system ones and `disable-user-extensions` covers it
+  (#1658).
 - **A binary** the manifest names. The shell starts it with one end of a
   socket pair as its standard input. That is the whole connection: there
   is no socket path to find or spoof.
