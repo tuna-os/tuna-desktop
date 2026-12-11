@@ -150,7 +150,7 @@ state records its state observation next to its stills and clips.
 | P-AN-08 | App grid animations | `unproven` | Transition clip required | folder zoom, launch zoom, page switch, page dots and arrows implemented and trace-gated (G-FOLDER-ZOOM, G-LAUNCH-ZOOM, G-GRID-PAGE-ANIM); no capture state or transition clip yet |
 | P-AN-09 | Menu, OSD, banner, switcher transitions | stage:transitions `clip` + stage:notifications `nested` | Transition clip required | switcher-fade clip + banner stills; popover/submenu/OSD/banner/modal transitions unproven |
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
-| P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`); a real-app journey needs installed-image Corral |
+| P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
 | P-WM-11 | "Not responding" dialog | `unproven` | No adequate capture | dialog implemented; no capture state with a hung client yet |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
@@ -168,6 +168,8 @@ state records its state observation next to its stills and clips.
 | P-ST-13 | Camera-in-use indicator in the top bar | `unproven` | No adequate capture | the camera-stream detection is cargo-tested; no capture state has a running camera stream yet |
 | P-IN-08 | Scrolling: touchpad, wheel and high-resolution wheel events | `nonvisual` | No adequate capture | what a client is sent per scroll has no pixels of its own; G-SCROLL-PARITY proves the events in the nested session |
 | P-NT-06 | org.gtk.Notifications: GApplication and portal notifications | stage:notifications `nested` | No adequate capture | the banners and list entries are the P-NT-01/P-NT-02 stills; the org.gtk intake, action routing and buttons are proven by the nested G-GTK-NOTIFY proofs and have no capture state of their own |
+| P-EX-01 | Dash to Dock: the dash as a dock outside the overview | `unproven` | No adequate capture | the dock is proof-gated in the nested session (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-POSITION, G-DOCK-ICON-SIZE) with frames in `gtk-shell-artifacts/dock/dock-*.png`; no visual-capture stage collects them yet |
+| P-EX-02 | Blur my Shell: blur behind the top bar, dash and quick settings | `unproven` | No adequate capture | shell blur is proof-gated in GTK 4.24 (G-SHELL-BLUR-OFF, G-SHELL-BLUR-PANEL, G-SHELL-BLUR-DASH, G-SHELL-BLUR-NEAR, G-SHELL-BLUR-LIVE) and the blur-parity lane compares its pixels; no visual-capture stage collects them yet |
 
 ## Walkthrough states
 
