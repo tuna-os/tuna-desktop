@@ -45,10 +45,17 @@ env:
 jobs:
   select-lanes:
     timeout-minutes: 10
-    # Seconds of Python and git, but every other job waits on it: on the
-    # self-hosted pool it sat queued 35 min on average (26-27 Nov 2026), so
-    # it always runs on a GitHub-hosted runner (docs/ci-runners.md).
-    runs-on: ubuntu-24.04
+    # Runner routing lives in one place: this anchor (&runner-24) and
+    # &runner-26 on the 26.04 lanes. Every job that can run on the karnataka
+    # scale sets uses one of them, so CI_RUNNERS (repository variable) moves
+    # them together; merge groups stay hosted. Only jobs that need something
+    # the runner pods lack stay pinned to a hosted label: /dev/kvm or
+    # /dev/dri (drm-smoke, hotplug, colour-native, gdm51-native-package,
+    # marlin-vm), a job container (arch-package) or a large image build
+    # (marlin-image). See check's comment below for the routing rules.
+    # select-lanes is seconds of Python and git, but every job waits on it:
+    # pinned to hosted it sat behind org-wide hosted queues for hours (Dec 2026).
+    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
       vm_matrix: ${{ steps.lanes.outputs.vm_matrix }}
@@ -75,6 +82,11 @@ jobs:
           STACK_POSITION: ${{ github.event.pull_request.stack.position }}
           STACK_SIZE: ${{ github.event.pull_request.stack.size }}
           STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
+          # Where the proof lanes run (repository variable, docs/ci-runners.md):
+          # unset or `pull_request` keeps them on every pull request push;
+          # `merge_group` runs them once per queued pull request instead.
+          PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -100,6 +112,26 @@ jobs:
               DRAFT=true
             fi
             BASE_SHA=$STACK_BASE_SHA
+          fi
+          # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+          # merge queue's fast battery (check and gtk-shell-smoke), and the
+          # merge group runs the proof lanes that its diff against main
+          # selects, as a pull request would. A pull request is pushed about
+          # four times (Dec 2026: 708 ci runs for 176 branches, half of them
+          # cancelled by the next push after ~95 runner-minutes); the queue
+          # builds each pull request once. The push to main still runs every
+          # lane.
+          if [ "$PROOF_LANES_AT" = merge_group ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
+              echo "CI_PROOF_LANES_AT=merge_group: the merge queue's battery here; proof lanes run in the merge group" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              scripts/ci-select-lanes --event merge_group >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+              git fetch --no-tags --quiet origin "$MERGE_GROUP_BASE_SHA"
+              git diff --name-only "$MERGE_GROUP_BASE_SHA...HEAD" | scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
@@ -135,7 +167,7 @@ jobs:
     # (check, gtk-shell-smoke) always run hosted so the queue never waits
     # for a self-hosted slot. The draft flag and labels are the event's: a
     # label takes effect from the next push.
-    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    runs-on: *runner-24
     permissions:
       contents: read
       actions: read
@@ -468,7 +500,7 @@ jobs:
 
   journey:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
-    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
+    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
     # Runs beside check: runner minutes are free here, and a red check still
     # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
     # behind check: they check out its tested_sha output.)
@@ -1170,19 +1202,16 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      # On GitHub's 16 GB runners `shellcheck -x scripts/tuna-gtk-shell-proof`
-      # (14,800 lines, with what it sources) starved the runner until it shut
-      # down or lost communication, three runs in a row. There, that script
-      # gets the check desktop-proofs already gives it on every run
-      # (`-S warning`, without following sources, which passes in under a
-      # minute); the karnataka pool (opt-in) keeps the full `-x` check.
+      # `shellcheck -x scripts/tuna-gtk-shell-proof` (14,800 lines with the
+      # parts it sources) starved GitHub's 16 GB runners until they lost
+      # communication, and on the karnataka scale set it grew past 24 GB and
+      # was OOM-killed at the pod's 24 GiB limit, taking the runner with it
+      # (Dec 2026). Every pool gives that script the check desktop-proofs
+      # already gives it (`-S warning`, without following sources, which
+      # passes in under a minute).
       - name: Shellcheck the gtk-shell proof scripts
         run: |
-          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
-            shellcheck -S warning scripts/tuna-gtk-shell-proof
-          else
-            shellcheck -x scripts/tuna-gtk-shell-proof
-          fi
+          shellcheck -S warning scripts/tuna-gtk-shell-proof
           shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/lib/tuna-fade-match
       # docs/walkthrough.md must match its manifest (docs/walkthrough.tsv).
       - run: scripts/tuna-walkthrough check
@@ -1461,12 +1490,16 @@ jobs:
       # failed and the full proof was skipped. Without it every slice failed
       # A11Y-PANEL with no shell binary (jobs 136589617134, 136611210918,
       # 136757959409). The full proof's own build is then a no-op.
+      # protocol-probe belongs here for the same reason: the protocols slice
+      # drives every gate through it, and when the full proof was skipped it
+      # died at G-XDG-WM-BASE-7 with the client binary missing (jobs
+      # 147147637176, 147189224391).
       - name: Build the nested proof binaries
         id: proof-binaries
         if: ${{ !cancelled() }}
         run: |
           cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
-          cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client
+          cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example protocol-probe
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
         run: scripts/tuna-gtk-shell-proof --sound-alerts-only --artifacts gtk-shell-artifacts/sound-alerts
@@ -2180,7 +2213,7 @@ jobs:
     runs-on: ubuntu-latest
     # Do not publish a package image before the workspace check succeeds.
     needs: [select-lanes, check, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request'
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     timeout-minutes: 40
     permissions:
       contents: read
@@ -2859,12 +2892,12 @@ jobs:
   native-reference-context:
     # Artifact-only consumer of the two DEV members, not another VM producer.
     timeout-minutes: 10
-    # Artifact-only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact-only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
     # (select-lanes' vm_matrix).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -2898,8 +2931,8 @@ jobs:
     # passed in this run. `needs: marlin-vm` waits for every leg of its
     # matrix, including the primary lifecycle leg whose assertions carry the
     # V-ORCA-* gates the ledger cites.
-    # Artifact and Python only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact and Python only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
     steps:
@@ -3008,8 +3041,8 @@ jobs:
 
   docs-shots:
     timeout-minutes: 20
-    # Artifact and shellcheck only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact and shellcheck only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, journey, desktop-proofs]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'docs-shots')
     steps:
@@ -3046,12 +3079,12 @@ jobs:
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. A superseded run
-    # (cancel-in-progress) needs no gate. It runs on a GitHub-hosted runner:
-    # on the self-hosted pool this seconds-long job waited 80 min on average
-    # for a slot, which held the required check (and the merge queue) open.
+    # (cancel-in-progress) needs no gate. Routed with &runner-24 (see
+    # select-lanes): in a merge group it stays hosted; pinned to hosted on
+    # pull requests it waited hours behind org-wide hosted queues (Dec 2026).
     if: ${{ !cancelled() }}
     needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
-    runs-on: ubuntu-24.04
+    runs-on: *runner-24
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
