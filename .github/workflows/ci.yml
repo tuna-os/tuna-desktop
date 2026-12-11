@@ -245,6 +245,8 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      # The locked wayland-protocols XML stager's integrity checks (#1744).
+      - run: python3 scripts/tests/test_protocol_xml_stage.py
       # Relative links and repo paths in the Markdown this change edits
       # resolve (#1219); a schedule run has no base and checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
