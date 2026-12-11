@@ -444,6 +444,13 @@
 #                  once the curtain has landed (gnome-settings-daemon
 #                  blanks on ActiveChanged(true))
 #                  (these sample TUNA_ANIMATION_CLOCK at exact delays)
+#   G-LOCK-MANUAL-FADE a manual lock (Super+L, ScreenSaver.Lock) takes
+#                  GNOME's 300 ms beat once its curtain lands, then eases
+#                  the lock screen to black over 300 ms (pixels checked
+#                  by scripts/lib/lock-fade-proof.py); the screen saver
+#                  goes active only then; input lights it off; the beat
+#                  stays with animations off and the fade under Reduced
+#                  Motion
 #   G-LOCK-WITH-MENU-OPEN Super+L with the date menu (then quick
 #                  settings) open closes the menu; the very next typed
 #                  password and Return unlock through PAM, and the menu

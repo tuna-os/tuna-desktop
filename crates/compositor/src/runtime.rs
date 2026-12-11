@@ -2351,11 +2351,14 @@ impl Runtime {
         self.blank.alpha(self.lock.idle_ms(self.lock_now_ms()))
     }
 
-    /// Input the login screen's shield sees (`_onUserBecameActive`).
-    fn login_screen_activity(&self) {
+    /// Input the shield sees (`_onUserBecameActive`): the login screen's,
+    /// and a manual lock's short lightbox, which lights off without
+    /// taking the event.
+    fn shield_activity(&mut self) {
         if let Some(saver) = &self.login_screen_saver {
             saver.user_active();
         }
+        self.transitions.user_active();
     }
 
     /// GNOME's ripples out of the hot corner of the monitor under `pos`
@@ -2397,6 +2400,7 @@ impl Runtime {
             if let Some(saver) = &self.login_screen_saver {
                 saver.wake_up_screen();
             }
+            self.transitions.wake_up_screen();
             // Lock is compositor-owned even if the supervised shell died.
             self.engage_lock();
             #[cfg(feature = "drm")]
@@ -2899,7 +2903,7 @@ impl Runtime {
                 self.lock.note_input(input_time(&input));
                 self.idle_since = Instant::now();
                 self.idle_monitor.activity();
-                self.login_screen_activity();
+                self.shield_activity();
                 self.state.protocols.idle_notifier.activity(Instant::now());
                 self.active_at = Instant::now();
                 return;
@@ -2923,7 +2927,7 @@ impl Runtime {
         self.lock.note_input(input_time(&input));
         self.idle_since = Instant::now();
         self.idle_monitor.activity();
-        self.login_screen_activity();
+        self.shield_activity();
         self.state.protocols.idle_notifier.activity(Instant::now());
         self.active_at = Instant::now();
         if self.is_locked() {
@@ -6973,6 +6977,7 @@ impl Runtime {
         // user activity, and the lock stays latched. The lifted fade is
         // drawn: a blanked, locked loop otherwise sleeps (#1122).
         if outcome.wake_up_screen && self.is_locked() {
+            self.transitions.wake_up_screen();
             self.lock.note_input(self.lock_now_ms());
             self.idle_since = Instant::now();
             self.active_at = Instant::now();
@@ -7144,6 +7149,11 @@ impl Runtime {
         // dismiss the overview, and raise the exclusive surface.
         if self.control.is_locked() && !self.lock.is_locked() {
             self.engage_lock();
+            // The user asked for this lock (`screenShield.js` `lock(true)`):
+            // GNOME's beat and short-lightbox fade follow its curtain.
+            if self.is_locked() {
+                self.transitions.lock_manually();
+            }
         }
         // ext-session-lock-v1: only the supervised shell may lock, and
         // locking through the protocol engages the compositor's own
@@ -7626,7 +7636,7 @@ impl Runtime {
             self.lock.note_input(u64::from(time));
             self.idle_since = Instant::now();
             self.idle_monitor.activity();
-            self.login_screen_activity();
+            self.shield_activity();
             self.state.protocols.idle_notifier.activity(Instant::now());
             self.active_at = Instant::now();
         }
@@ -8013,7 +8023,6 @@ impl Runtime {
         if locked {
             self.performance_trace.cancel();
         }
-        let blank_alpha = self.blank_alpha();
         let night_gains = self.night_light_tick();
         let show_content = content_visible(locked);
         let lock_ready = locked
@@ -8037,10 +8046,18 @@ impl Runtime {
         self.wallpaper.set_time(now);
         self.transitions
             .advance(now, locked, lock_ready, shell_ready);
+        // An idle shield gone black over the lock activates the screen
+        // saver, even after input stopped a manual lock's fade.
+        if locked && self.blank_alpha() >= 1.0 {
+            self.transitions.idle_shield_lit();
+        }
         // The shell reports the screen saver active only once the
         // curtain has landed: gnome-settings-daemon blanks on it.
         self.control
             .set_lock_screen_shown(self.transitions.lock_shown());
+        // A manual lock's short lightbox darkens the landed lock screen
+        // with the idle shield's black.
+        let blank_alpha = self.blank_alpha().max(self.transitions.manual_fade_alpha());
         // While locked the curtain carries the lock surface and its
         // background; it never uncovers content (`show_content`).
         let lock_curtain = self.transitions.curtain().filter(|_| locked);
