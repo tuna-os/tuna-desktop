@@ -149,6 +149,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.keybindings" path="/org/tuna/shell/keybindings/">
+    <key name="show-keyboard-shortcuts" type="as">
+      <default>['&lt;Super&gt;question']</default>
+      <summary>Show keyboard shortcuts</summary>
+      <description>
+        Show the desktop's keyboard shortcuts: every binding the shell and
+        the compositor honor, as currently set, with the touch gestures
+        and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
+        free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+  </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
   <schema id="org.tuna.shell.blur-my-shell" path="/org/gnome/shell/extensions/blur-my-shell/">
@@ -778,6 +790,18 @@
         icon: green with a bolt while charging, the foreground colour
         normally, yellow at 20 % or less, red with "!" at 10 % or less,
         and an all-red indicator at 5 % or less. False is GNOME 51.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.app-menu" path="/org/tuna/shell/app-menu/">
+    <key name="flatpak-store-pages" type="b">
+      <default>false</default>
+      <summary>Open Flatpak apps' store pages</summary>
+      <description>
+        For a Flatpak app, App Details in the app menu opens the app's page
+        in the appstream: handler (Bazaar), and an Uninstall… row opens the
+        same page, as the Bazaar Companion extension does. Off by default:
+        GNOME Shell 51's App Details asks GNOME Software.
       </description>
     </key>
   </schema>
