@@ -17,6 +17,9 @@ session-user GTK fixtures it launches from this same file:
   --tray-observe             the shell's own AT-SPI tree, fixed tray labels only
   --a11y-dump PID [FRAMES]   the shell's showing, named AT-SPI nodes in tree
                              order, with role, state and window extents
+  --a11y-client NONCE        an external GTK client outside the shell: prints the
+                             toolkit's gtk-enable-animations now and on every
+                             change, one JSON line each
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
 
@@ -349,6 +352,24 @@ def a11y_dump():
     return {"nodes": nodes, "visited": visited}
 
 
+def a11y_client(key):
+    """A GTK client that is not the shell, reading the animation preference
+    through its own toolkit (Gtk.Settings) and reporting every change."""
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk
+    settings = Gtk.Settings.get_default()
+
+    def report(*_):
+        print(json.dumps({"enable_animations": bool(settings.get_property("gtk-enable-animations")),
+                          "monotonic": time.monotonic()}), flush=True)
+    settings.connect("notify::gtk-enable-animations", report)
+    report()
+    loop = GLib.MainLoop()
+    GLib.timeout_add_seconds(60, loop.quit)  # never outlives a lost probe
+    loop.run()
+
+
 def notify_monitor(key):
     """Session user: append the notification server's closed and action
     signals to a private log, one JSON line each, after a `ready` line."""
@@ -561,6 +582,51 @@ def settings(action, size=None, locate=None):
     elif action != "get":
         raise ValueError("unknown settings action")
     return {name: call_user("gsettings", "get", "org.gnome.desktop.interface", name) for name, _ in keys}
+
+
+def a11y_client_gate(key):
+    """Flip org.gnome.desktop.interface enable-animations false then true as
+    the session user and read, after each flip, what an external GTK client's
+    toolkit reports and what the compositor's snapshot says. Restores the
+    original value; the client is always retired."""
+    schema, name = "org.gnome.desktop.interface", "enable-animations"
+    original = call_user("gsettings", "get", schema, name)
+    if original not in ("true", "false"):
+        raise RuntimeError("enable-animations is not a boolean")
+    log = RUNTIME / f"tuna-vm-a11y-client-{key}.log"
+    pid = spawn_user(sys.executable, SELF, "--a11y-client", key, log=str(log))
+    steps = []
+
+    def reported():
+        rows = []
+        try:
+            lines = log.read_text().splitlines()
+        except OSError:
+            return rows
+        for line in lines:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+        return rows
+    try:
+        wait_for(reported, 20, "the external GTK client never reported its preference")
+        for value in ("false", "true"):
+            call_user("gsettings", "set", schema, name, value)
+            want = value == "true"
+            wait_for(lambda: reported() and reported()[-1]["enable_animations"] is want, 20,
+                     f"the external GTK client did not follow enable-animations={value}")
+            wait_for(lambda: scene().get("animations_enabled") is want, 20,
+                     f"the compositor did not follow enable-animations={value}")
+            steps.append({"set": value, "client": reported()[-1]["enable_animations"],
+                          "compositor": scene().get("animations_enabled")})
+    finally:
+        call_user("gsettings", "set", schema, name, original)
+        # Our own child: reap it, or it stays a zombie in /proc.
+        os.kill(pid, signal.SIGTERM)
+        os.waitpid(pid, 0)
+        log.unlink(missing_ok=True)
+    return {"original": original, "steps": steps}
 
 
 def tray(action, key):
@@ -803,6 +869,9 @@ def main():
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--a11y-dump":
         print(json.dumps(a11y_dump()))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--a11y-client":
+        a11y_client(nonce(sys.argv[2]))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
@@ -821,6 +890,8 @@ def main():
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
         result = a11y(args)
+    elif action == "gates-a11y-client":
+        result = a11y_client_gate(nonce(args[0]))
     elif action == "gates-watch-layer":
         result = watch_layer(args[0], float(args[1]))
     elif action == "gates-apps":

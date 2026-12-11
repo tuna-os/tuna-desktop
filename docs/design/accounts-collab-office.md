@@ -4,6 +4,13 @@ Status: **accepted**, 2026-12-05. The owner's answers to the open
 questions are recorded in [Decisions](#decisions). Phase 0 has code
 behind it; phase 1 is under way.
 
+Single sign-on across mail, Matrix and Nextcloud (one sign-in, one
+"Add account" from an address) extends this plan in
+[accounts-sso.md](accounts-sso.md), as phase 1b. Signing in to the
+computer with Google or a server account is researched in
+[accounts-cloud-login.md](accounts-cloud-login.md). Both are open: the
+owner has not decided them.
+
 The owner asked how to bring
 [tuna-os/gtk-office-suite](https://github.com/tuna-os/gtk-office-suite)
 into Tuna Desktop, together with p2panda and a Matrix ID, and whether to
@@ -699,6 +706,11 @@ and against Synapse+MAS (a test server, never reilly.asia), then:
 - `GetAccessToken` refreshes;
 - removing the account revokes the device;
 - a journey records it.
+
+### Phase 1b: one sign-in for a server
+
+Designed in [accounts-sso.md](accounts-sso.md#phase-1b-one-sign-in-for-a-server-new-3-to-4-weeks).
+It depends on phase 1 only.
 
 ### Phase 2: `tuna-identityd` (3 weeks)
 

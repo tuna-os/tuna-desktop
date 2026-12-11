@@ -131,6 +131,8 @@ int main(int argc, char **argv) {
         for name, body in ((SESSION, DESKTOP), (OLD_SESSION, DESKTOP + 'NoDisplay=true\n'),
                            (PAM, PAM_TEXT), (FP_PAM, FP_PAM_TEXT), (OLD_PAM, PAM_TEXT),
                            ('usr/lib/systemd/user/tuna-session.target', '[Unit]\nDescription=Fixture session\n'),
+                           ('usr/lib/systemd/user/tuna-session-services.target',
+                            '[Unit]\nDescription=Fixture session services\n'),
                            (GREETER_UNIT, (ROOT / 'share/systemd/user/tuna-greeter.service').read_text()),
                            (GREETER_DROP_IN, (ROOT / 'share/greeter/gnome-login.session.conf').read_text()),
                            (INITIAL_SETUP_UNIT, (ROOT / 'share/systemd/user/tuna-initial-setup.service').read_text()),
@@ -466,7 +468,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
-        for name in (*BINS, 'tuna-extensions'):
+        for name in (*BINS, 'tuna-extensions', 'tuna-identityd'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()

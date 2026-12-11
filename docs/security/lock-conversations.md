@@ -155,14 +155,17 @@ the conversation's Slot attempt, so the VM lanes bind it the same way.
 GNOME runs `gdm-smartcard`: `pam_sss` asks for the card's PIN, then the
 service's account stack decides. The compositor runs it on its own PAM
 service, `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`:
-`auth required pam_sss.so`, `account include login`; owner review needed,
+`auth required pam_sss.so require_cert_auth`, `account include login`; owner review needed,
 it is login policy), through the password conversation's relay: the PIN
 prompt reaches the shell as a hidden `Query` and every message as `Info` or
 `Problem`, one at a time. Because it shares that relay, it shares the common
 Slot (`MethodKind::PamConversation`), so it excludes the password service
 while it runs and every ownership rule above applies unchanged. The
 compositor enforces `org.gnome.login-screen enable-smartcard-authentication`
-itself. A failed conversation shows GDM's smart-card message. Test status:
+itself. A failed conversation shows GDM's smart-card message. `require_cert_auth` keeps the service from falling
+back to a password (which would skip `login`'s lockout); sssd must allow the
+service with `pam_p11_allowed_services = +tuna-lock-smartcard` as well as
+`pam_cert_auth = True`, or the service is refused. Test status:
 no `pam_sss` or card runs in CI, and no emulated pam_wrapper test exists yet
 (ADR 0008 item 5 would require its notes to say "emulated"); the lock prompt
 does not begin the service yet.

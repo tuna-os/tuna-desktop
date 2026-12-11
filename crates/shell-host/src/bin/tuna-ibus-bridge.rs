@@ -573,7 +573,9 @@ impl IbusContext {
             incoming,
         };
         context.send("SetCapabilities", Some((CAPABILITIES,).to_variant()));
-        eprintln!("tuna-ibus-bridge: input context {}", context.path);
+        if debug() {
+            eprintln!("tuna-ibus-bridge: input context {}", context.path);
+        }
         Ok(context)
     }
 
@@ -1218,10 +1220,14 @@ impl Bridge {
         self.surrounding = None;
         self.content_type = None;
         self.sent_cursor_rect = None;
-        eprintln!(
-            "tuna-ibus-bridge: text field {}",
-            if active { "focused" } else { "left" }
-        );
+        // Every focus change in every app: a TUNA_IBUS_DEBUG line (G-IME
+        // counts them), not a session log line at GDM's stderr priority.
+        if debug() {
+            eprintln!(
+                "tuna-ibus-bridge: text field {}",
+                if active { "focused" } else { "left" }
+            );
+        }
         if active {
             if self.context.is_none() {
                 self.context =

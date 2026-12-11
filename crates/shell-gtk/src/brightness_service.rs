@@ -1,6 +1,6 @@
 //! The GNOME 51 brightness contract. Positive capability requires an actual
 //! associated backlight; synthetic test roots are never native qualification.
-use crate::brightness::{self, Device, Model, Policy};
+use crate::brightness::{self, Device, Floor, Model, Policy};
 use gio::prelude::*;
 use glib::variant::ToVariant;
 use std::cell::{Cell, RefCell};
@@ -30,6 +30,13 @@ pub struct Controller {
     /// write was in flight; applied when it completes (gsd-power never retries).
     policy_requested: Cell<Option<(Policy, bool)>>,
     settings: RefCell<Option<gio::Settings>>,
+    /// `org.tuna.shell.brightness` `floor`, the user's setting.
+    floor_setting: Cell<Floor>,
+    /// The session is locked: GNOME's floor applies whatever the setting.
+    locked: Cell<bool>,
+    /// The effective floor changed; applied once no write is in flight.
+    floor_requested: Cell<bool>,
+    floor_settings: RefCell<Option<gio::Settings>>,
     /// One `actual_brightness` watch per device the model tracks (#1542):
     /// the kernel's backlight core `sysfs_notify`s that attribute on every
     /// change, logind's writes and firmware hotkeys alike, so an external
@@ -281,6 +288,121 @@ impl Controller {
         });
         *self.settings.borrow_mut() = Some(settings);
     }
+    /// The floor the controls use now: GNOME's while the session is locked
+    /// (a black lock screen cannot be found again), else the setting.
+    pub fn floor(&self) -> Floor {
+        if self.locked.get() {
+            Floor::Gnome
+        } else {
+            self.floor_setting.get()
+        }
+    }
+    /// Follow `org.tuna.shell.brightness` `floor` live.
+    pub fn floor_settings(self: &Rc<Self>, settings: gio::Settings) {
+        let read = |settings: &gio::Settings| {
+            Floor::from_nick(settings.string("floor").as_str()).unwrap_or_default()
+        };
+        self.floor_setting.set(read(&settings));
+        let weak = Rc::downgrade(self);
+        settings.connect_changed(Some("floor"), move |settings, _| {
+            if let Some(service) = weak.upgrade() {
+                service.floor_setting.set(read(settings));
+                service.floor_changed();
+            }
+        });
+        *self.floor_settings.borrow_mut() = Some(settings);
+        self.floor_changed();
+    }
+    /// The session's lock state. Locking with a floor below GNOME's lifts
+    /// the backlight to GNOME's floor, and it stays there after unlock.
+    /// Deferred to the main loop: the caller holds the shell borrowed, and
+    /// the inventory reads the shell's outputs.
+    pub fn set_locked(self: &Rc<Self>, locked: bool) {
+        if self.locked.replace(locked) == locked {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(service) = weak.upgrade() {
+                service.floor_changed();
+                if locked && service.floor_setting.get() != Floor::Gnome {
+                    // An unassociated (legacy) backlight has no model.
+                    crate::services::raise_legacy_backlight(Floor::Gnome);
+                }
+            }
+        });
+    }
+    fn floor_changed(self: &Rc<Self>) {
+        self.floor_requested.set(true);
+        self.drain_idle();
+    }
+    /// Apply the effective floor to the model, then write what it moved.
+    fn drain_floor(self: &Rc<Self>) {
+        let floor = self.floor();
+        self.model.borrow_mut().set_floor(floor);
+        if !self.available.get() {
+            return;
+        }
+        let targets = self.model.borrow().targets();
+        let pending: Vec<_> = match targets {
+            Ok(targets) => targets
+                .into_iter()
+                .filter(|(d, n)| d.current != *n)
+                .map(|(d, n)| (d, n, None))
+                .collect(),
+            Err(e) => {
+                eprintln!("tuna-shell-gtk: brightness floor: {e}");
+                return;
+            }
+        };
+        if pending.is_empty() {
+            return;
+        }
+        self.apply(
+            pending,
+            false,
+            None,
+            Box::new(|result| {
+                if let Err(e) = result {
+                    eprintln!("tuna-shell-gtk: brightness floor: {e}");
+                }
+            }),
+        );
+    }
+    /// Session end with the backlight below GNOME's floor: lift it
+    /// synchronously, so the greeter (GNOME's floor, no brightness
+    /// control) is not left black. Best effort, one second per device.
+    pub fn restore_gnome_floor_sync(&self) {
+        if self.floor_setting.get() == Floor::Gnome {
+            return;
+        }
+        let Some(conn) = self.system.borrow().clone() else {
+            return;
+        };
+        let devices: Vec<Device> = self.model.borrow().devices();
+        for device in devices {
+            let Ok(actual) = brightness::readback(&device) else {
+                continue;
+            };
+            let min = device.minimum();
+            if actual >= min {
+                continue;
+            }
+            if let Err(e) = conn.call_sync(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1/session/auto",
+                "org.freedesktop.login1.Session",
+                "SetBrightness",
+                Some(&("backlight", device.name.as_str(), min).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                1000,
+                gio::Cancellable::NONE,
+            ) {
+                eprintln!("tuna-shell-gtk: brightness floor at exit: {e}");
+            }
+        }
+    }
     /// Live installed idle policy. Coalesce changes during an owned hardware
     /// transaction, then apply the latest value after that actual completion.
     pub fn idle(self: &Rc<Self>, level: f64) {
@@ -294,6 +416,13 @@ impl Controller {
     fn drain_idle(self: &Rc<Self>) {
         if self.busy.get() {
             return;
+        }
+        if self.floor_requested.take() {
+            self.drain_floor();
+            if self.busy.get() {
+                // Its completion drains the rest.
+                return;
+            }
         }
         if let Some((policy, reset)) = self.policy_requested.take() {
             self.policy(
@@ -516,6 +645,10 @@ pub fn start(
         idle_requested: Cell::new(None),
         policy_requested: Cell::new(None),
         settings: RefCell::new(None),
+        floor_setting: Cell::new(Floor::Gnome),
+        locked: Cell::new(false),
+        floor_requested: Cell::new(false),
+        floor_settings: RefCell::new(None),
         watches: RefCell::new(Vec::new()),
         refresh_queued: Cell::new(false),
         inventory_error: RefCell::new(InventoryError::default()),

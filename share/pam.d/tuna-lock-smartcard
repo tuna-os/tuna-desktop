@@ -3,7 +3,10 @@
 # smart card, as GDM's gdm-smartcard service does. pam_sss (sssd) asks for
 # the card's PIN and verifies it against the card's certificate; login's
 # account stack still decides (expired or locked accounts stay locked).
-# Without sssd's smart-card support installed, pam_sss fails and the
-# service is refused; the password service is unaffected.
-auth      required  pam_sss.so
+# require_cert_auth makes the card the only way through: when sssd does not
+# offer the card for this service (smart-card support off, or the service
+# missing from pam_p11_allowed_services) pam_sss returns PAM_AUTHINFO_UNAVAIL
+# and the service is refused instead of falling back to a password, which
+# would skip login's faillock. The password service is unaffected.
+auth      required  pam_sss.so require_cert_auth
 account   include   login

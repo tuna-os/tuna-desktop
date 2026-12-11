@@ -23,8 +23,12 @@ AssertEnvironment=XDG_SESSION_TYPE=wayland
 
 [Service]
 Slice=session.slice
-# simple, not notify: the compositor does not send READY=1 in greeter mode.
-Type=simple
+# notify, as org.gnome.Shell@gdm.service is: the compositor sends READY=1
+# once the greeter maps (runtime.rs greeter_ready_due), by which time it
+# owns org.gnome.ScreenSaver, so the login session's settings daemon
+# plugins (After=gnome-session-initialized.target) find it (#1624).
+Type=notify
+NotifyAccess=main
 ExecStart=/usr/bin/tuna-compositor --greeter
 # The compositor publishes WAYLAND_DISPLAY (and DISPLAY with Xwayland) to the
 # manager; a stopped greeter must not leave them behind.

@@ -388,15 +388,27 @@ impl View {
         if latched_shift || modifier_on {
             button.add_css_class("latched");
         }
+        let long_press = gtk::GestureLongPress::new();
         {
             let weak = Rc::downgrade(self);
+            let long_press = long_press.downgrade();
             button.connect_clicked(move |button| {
+                // The button's click claims the release, so the long-press
+                // gesture beside it never sees it: on the nested Wayland
+                // session it kept the press as a denied point and never
+                // began again, and a later hold of the same key (the
+                // delete key's toggleDelete, G-OSK-IBUS-REPEAT) went
+                // unnoticed until its release. Each click ends the press
+                // for both, as GNOME's Key ends its long-press timeout on
+                // release.
+                if let Some(long_press) = long_press.upgrade() {
+                    long_press.reset();
+                }
                 if let Some(view) = weak.upgrade() {
                     view.release(kref, button.upcast_ref());
                 }
             });
         }
-        let long_press = gtk::GestureLongPress::new();
         {
             let weak = Rc::downgrade(self);
             let button = button.downgrade();

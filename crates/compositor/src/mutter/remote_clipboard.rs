@@ -687,8 +687,10 @@ impl crate::State {
                 session_id,
                 mime_types,
             } => {
-                // A remote selection is not copied (see clipboard_manager).
+                // A remote selection is not copied (see clipboard_manager),
+                // nor kept in the clipboard history.
                 self.clipboard_manager.forget();
+                self.clipboard_history.remote_selection();
                 set_data_device_selection(
                     &self.dh,
                     &self.seat,
@@ -696,13 +698,28 @@ impl crate::State {
                     CompositorSelection::Remote(session_id),
                 )
             }
-            Effect::Clear => clear_data_device_selection(&self.dh, &self.seat),
+            Effect::Clear => {
+                clear_data_device_selection(&self.dh, &self.seat);
+                self.clipboard_history.cleared();
+            }
             Effect::Read {
                 mime_type,
                 fd,
                 reply,
             } => {
                 let current = current_data_device_selection_userdata(&self.seat).map(|data| *data);
+                if let Some(CompositorSelection::History(id)) = current {
+                    // A clipboard history entry the user picked: serve it.
+                    let result = if self.serve_clipboard_history(id, &mime_type, fd) {
+                        Ok(())
+                    } else {
+                        Err(fdo::Error::Failed(
+                            "The selection does not offer this mime type".into(),
+                        ))
+                    };
+                    let _ = reply.send(result);
+                    return;
+                }
                 if let Some(CompositorSelection::Retained(generation)) = current {
                     // The compositor holds a gone client's copy: serve it.
                     let result = if self.clipboard_manager.serve(generation, &mime_type, fd) {

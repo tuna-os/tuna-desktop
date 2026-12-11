@@ -830,7 +830,8 @@ def gsd_plugins():
         tuna[plugin] = {"owner": owner, "unit": unit,
                         "ok": owner is None and unit.get("ActiveState") != "active"}
     targets = {unit: user_unit(unit).get("ActiveState") for unit in (
-        "tuna-session.target", "gnome-session.target", "gnome-session-initialized.target",
+        "tuna-session.target", "tuna-session-services.target", "gnome-session.target",
+        "gnome-session-initialized.target",
         "gnome-session-monitor.service")}
     fds = pathlib.Path(f"/proc/{compositor['pid']}/fd")
     leader = any(os.readlink(fd) == LEADER_FIFO for fd in fds.iterdir())

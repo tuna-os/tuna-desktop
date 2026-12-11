@@ -5,8 +5,9 @@
 //! A Quick Settings toggle starts and stops the Syncthing user unit
 //! (`service-name`, `syncthing.service` by default) with
 //! `systemctl --user`. Its subtitle reports the unit and the REST API's
-//! health (`GET /rest/system/status` on `127.0.0.1:<port>` with the GUI
-//! API key). "Sharing Settings…" opens the web UI. Settings are the
+//! health (`GET /rest/noauth/health` on `127.0.0.1:<port>`, which needs no
+//! API key, so the extension never reads or sends the secret: #1657).
+//! "Sharing Settings…" opens the web UI. Settings are the
 //! upstream schema `org.gnome.shell.extensions.syncthing-toggle`, read
 //! in place.
 //!
@@ -19,7 +20,6 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -127,8 +127,6 @@ impl Phase {
 pub enum Rest {
     Ok,
     Failed,
-    /// No API key found: the unit's state alone decides.
-    NoKey,
 }
 
 /// A start or stop the extension asked for, still settling.
@@ -146,7 +144,7 @@ pub fn phase(load: &str, active: &str, rest: Rest, pending: Option<Pending>) -> 
     }
     match active {
         "active" | "reloading" => match (rest, pending) {
-            (Rest::Ok | Rest::NoKey, _) => Phase::Running,
+            (Rest::Ok, _) => Phase::Running,
             (Rest::Failed, Some(Pending::Start)) => Phase::Starting,
             (Rest::Failed, Some(Pending::Stop)) => Phase::Stopping,
             (Rest::Failed, None) => Phase::Error,
@@ -162,79 +160,26 @@ pub fn phase(load: &str, active: &str, rest: Rest, pending: Option<Pending>) -> 
     }
 }
 
-/// `STGUIAPIKEY=` from the toggle's `container.env`.
-pub fn api_key_from_env(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let value = line.trim().strip_prefix("STGUIAPIKEY=")?.trim();
-        let value = value.trim_matches('"').trim_matches('\'');
-        (!value.is_empty()).then(|| value.to_owned())
-    })
-}
-
-/// `<apikey>` from Syncthing's own `config.xml`.
-pub fn api_key_from_config(xml: &str) -> Option<String> {
-    let start = xml.find("<apikey>")? + "<apikey>".len();
-    let end = start + xml[start..].find("</apikey>")?;
-    let key = xml[start..end].trim();
-    (!key.is_empty()).then(|| key.to_owned())
-}
-
-/// Where the API key may be, in order.
-fn key_files() -> Vec<(PathBuf, bool)> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.as_ref().map(|h| h.join(".local/state")));
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.as_ref().map(|h| h.join(".config")));
-    let mut files = Vec::new();
-    if let Some(state) = state {
-        files.push((state.join("syncthing/container.env"), true));
-        files.push((state.join("syncthing/config.xml"), false));
-    }
-    if let Some(config) = config {
-        files.push((config.join("syncthing/config.xml"), false));
-    }
-    files
-}
-
-pub fn find_api_key(files: &[(PathBuf, bool)]) -> Option<String> {
-    files.iter().find_map(|(path, env)| {
-        let text = read_small(path)?;
-        if *env {
-            api_key_from_env(&text)
-        } else {
-            api_key_from_config(&text)
-        }
-    })
-}
-
-fn read_small(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 1024 * 1024 {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
-}
-
-/// `GET /rest/system/status` answers with this instance's `myID`.
-pub fn rest_check(port: u16, key: Option<&str>) -> Rest {
-    let Some(key) = key else {
-        return Rest::NoKey;
-    };
+/// `GET /rest/noauth/health` answers `{"status": "OK"}` without
+/// authentication, so no API key is read or sent: whatever listens on the
+/// configured loopback port learns nothing it could use (#1657).
+pub fn rest_check(port: u16) -> Rest {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let request = http::Request {
         method: "GET",
-        path: "/rest/system/status",
+        path: "/rest/noauth/health",
         host: "127.0.0.1",
-        headers: vec![("X-API-Key", key.to_owned())],
+        headers: Vec::new(),
         body: None,
     };
     match http::tcp(addr, &request) {
-        Ok(r) if r.ok() && r.json().is_some_and(|j| j.get("myID").is_some()) => Rest::Ok,
+        Ok(r)
+            if r.ok()
+                && r.json()
+                    .is_some_and(|j| j.get("status").and_then(|s| s.as_str()) == Some("OK")) =>
+        {
+            Rest::Ok
+        }
         _ => Rest::Failed,
     }
 }
@@ -299,7 +244,7 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
                 }
                 let (load, active) = unit_state(&config.service_name);
                 let rest = if active == "active" {
-                    rest_check(config.port, find_api_key(&key_files()).as_deref())
+                    rest_check(config.port)
                 } else {
                     Rest::Failed
                 };
@@ -412,7 +357,6 @@ mod tests {
             Phase::Unavailable
         );
         assert_eq!(phase("loaded", "active", Rest::Ok, None), Phase::Running);
-        assert_eq!(phase("loaded", "active", Rest::NoKey, None), Phase::Running);
         assert_eq!(phase("loaded", "active", Rest::Failed, None), Phase::Error);
         assert_eq!(
             phase("loaded", "active", Rest::Failed, Some(Pending::Start)),
@@ -441,21 +385,6 @@ mod tests {
         assert_eq!(Phase::InvalidName.subtitle(), "Invalid service name");
     }
 
-    #[test]
-    fn api_keys_from_both_formats() {
-        let env = "STGUIADDRESS=http://127.0.0.1:8384\nSTGUIAPIKEY=abc123\nBLING_GUI_PASSWORD=x\n";
-        assert_eq!(api_key_from_env(env).as_deref(), Some("abc123"));
-        assert_eq!(api_key_from_env("STGUIAPIKEY=\n"), None);
-        let xml = "<configuration><gui enabled=\"true\">\n  <address>127.0.0.1:8384</address>\n  <apikey>KEY-xyz</apikey>\n</gui></configuration>";
-        assert_eq!(api_key_from_config(xml).as_deref(), Some("KEY-xyz"));
-        assert_eq!(api_key_from_config("<gui></gui>"), None);
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("config.xml");
-        std::fs::write(&cfg, xml).unwrap();
-        let files = vec![(dir.path().join("missing.env"), true), (cfg, false)];
-        assert_eq!(find_api_key(&files).as_deref(), Some("KEY-xyz"));
-    }
-
     /// A fake Syncthing REST API on loopback.
     fn serve(status: &'static str, body: &'static str) -> (u16, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -476,15 +405,21 @@ mod tests {
 
     #[test]
     fn rest_check_against_a_fake_server() {
-        let (port, server) = serve("200 OK", r#"{"myID":"ABCD-1234"}"#);
-        assert_eq!(rest_check(port, Some("secret")), Rest::Ok);
+        let (port, server) = serve("200 OK", r#"{"status":"OK"}"#);
+        assert_eq!(rest_check(port), Rest::Ok);
         let sent = server.join().unwrap();
-        assert!(sent.starts_with("GET /rest/system/status HTTP/1.1"));
-        assert!(sent.contains("X-API-Key: secret"));
-        let (port, server) = serve("403 Forbidden", "CSRF Error");
-        assert_eq!(rest_check(port, Some("wrong")), Rest::Failed);
+        assert!(sent.starts_with("GET /rest/noauth/health HTTP/1.1"));
+        // #1657: the secret is never sent, whoever listens on the port.
+        assert!(
+            !sent.to_ascii_lowercase().contains("x-api-key"),
+            "no API key in the request: {sent}"
+        );
+        let (port, server) = serve("200 OK", r#"{"status":"nope"}"#);
+        assert_eq!(rest_check(port), Rest::Failed);
         server.join().unwrap();
-        assert_eq!(rest_check(1, None), Rest::NoKey);
+        let (port, server) = serve("403 Forbidden", "CSRF Error");
+        assert_eq!(rest_check(port), Rest::Failed);
+        server.join().unwrap();
     }
 
     #[test]
