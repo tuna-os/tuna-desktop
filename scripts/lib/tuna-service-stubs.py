@@ -24,6 +24,10 @@ starts), just enough of each daemon behind GNOME 51's quick settings:
   three devices (paired Headphones, paired and connected Keyboard, an
   unpaired Stranger) whose Device1.Connect and Disconnect flip Connected
   and are appended to $TUNA_STUB_BT_LOG.
+- UPower's keyboard backlight (KbdBacklight): three levels, 0 to 2,
+  off at start; SetBrightness is appended to $TUNA_STUB_KBD_LOG. Only
+  gsd-power reads it (the proof's stand-in for it,
+  tuna-gsd-rfkill-kbd-stub.py), as in a GNOME session.
 - power-profiles-daemon: ActiveProfile (rw), Profiles (power-saver,
   balanced, performance) and PerformanceDegraded, UPower name.
 - logind: session/auto SetBrightness, which writes BACKLIGHT_DIR's
@@ -160,6 +164,12 @@ XML = """
     <property name="TimeToEmpty" type="x" access="readwrite"/>
     <property name="TimeToFull" type="x" access="readwrite"/>
   </interface>
+  <interface name="org.freedesktop.UPower.KbdBacklight">
+    <method name="GetBrightness"><arg type="i" direction="out"/></method>
+    <method name="GetMaxBrightness"><arg type="i" direction="out"/></method>
+    <method name="SetBrightness"><arg type="i" direction="in"/></method>
+    <signal name="BrightnessChanged"><arg type="i"/></signal>
+  </interface>
   <interface name="org.freedesktop.UPower.PowerProfiles">
     <property name="ActiveProfile" type="s" access="readwrite"/>
     <property name="Profiles" type="aa{sv}" access="read"/>
@@ -251,6 +261,10 @@ BT_DEVICES = [
     ("dev_AA_AA_AA_AA_AA_03", "Stranger", "phone", False, False),
 ]
 PPD = "/org/freedesktop/UPower/PowerProfiles"
+# UPower's keyboard backlight: three levels (0..2), off at start.
+KBD = "org.freedesktop.UPower.KbdBacklight"
+KBD_MAX = 2
+KBD_LEVEL = [0]
 SESSION = "/org/freedesktop/login1/session/auto"
 ME = os.environ.get("USER") or __import__("pwd").getpwuid(os.getuid()).pw_name
 OWN_SESSION = os.environ.get("XDG_SESSION_ID") or "c1"
@@ -415,7 +429,25 @@ def proof_request(c, kind, flags, delete=False):
 
 def method_call(c, sender, path, iface, method, params, invocation):
     global second_wired, wwan_present
-    if iface == "org.tuna.Proof.Network":
+    if iface == KBD:
+        if method == "GetBrightness":
+            invocation.return_value(GLib.Variant("(i)", (KBD_LEVEL[0],)))
+        elif method == "GetMaxBrightness":
+            invocation.return_value(GLib.Variant("(i)", (KBD_MAX,)))
+        elif method == "SetBrightness":
+            level = params.unpack()[0]
+            if not 0 <= level <= KBD_MAX:
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", f"level {level}")
+                return
+            KBD_LEVEL[0] = level
+            log = os.environ.get("TUNA_STUB_KBD_LOG")
+            if log:
+                with open(log, "a") as fh:
+                    fh.write(f"{time.time():.3f} SetBrightness {level}\n")
+            invocation.return_value(None)
+        else:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+    elif iface == "org.tuna.Proof.Network":
         if method == "SecondWired":
             second_wired = params.unpack()[0]
             c.emit_signal(None, NM, "org.freedesktop.NetworkManager", "DeviceAdded" if second_wired else "DeviceRemoved", GLib.Variant("(o)", (DEV_ETH2,)))
@@ -701,6 +733,7 @@ SERVICES = {
     ]),
     "upower": (["org.freedesktop.UPower"], [
         ("/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.UPower.Device"),
+        ("/org/freedesktop/UPower/KbdBacklight", KBD),
     ]),
     "ppd": (["org.freedesktop.UPower.PowerProfiles"], [
         (PPD, "org.freedesktop.UPower.PowerProfiles"),
