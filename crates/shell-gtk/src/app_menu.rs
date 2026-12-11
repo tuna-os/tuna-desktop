@@ -567,7 +567,7 @@ pub fn find_store<'a>(store_app_id: &str, apps: &'a [gio::AppInfo]) -> Option<&'
 
 /// The store: `org.tuna.shell.app-menu store-app-id` if that app is
 /// installed; with the key empty, whatever handles `appstream:` URIs.
-fn store_app() -> Option<gio::AppInfo> {
+pub(crate) fn store_app() -> Option<gio::AppInfo> {
     thread_local! {
         static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
     }
