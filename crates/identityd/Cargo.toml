@@ -20,3 +20,24 @@ zeroize = "1"
 # Merging GOA's signal streams; waking WhoAmI once the first state is known.
 futures-lite = "2"
 event-listener = "5"
+# The 4S secret's JSON.
+serde = { version = "1", features = ["derive"] }
+# UseRecoveryKey requests to the task that owns the state.
+async-channel = "2"
+# The identity device's Olm account (its Ed25519 device key, the device
+# keys it uploads) and Matrix secret storage (4S) keys and encryption. Used
+# synchronously: no OlmMachine and no crypto store, so no async runtime
+# runs (see crate docs).
+matrix-sdk-crypto = { version = "0.20", default-features = false }
+# The Matrix types matrix-sdk-crypto takes (IDs, secret names, 4S key
+# descriptions); the same version it uses, so it adds nothing.
+ruma = { version = "0.18", default-features = false, features = ["events"] }
+# Client-server API calls (keys/upload, keys/query, account data), run on a
+# blocking thread: no tokio. TLS is rustls with aws-lc-rs, rustls' default
+# provider and the one with post-quantum key exchange (its ring provider is
+# deprecated for lacking it), and the system trust store through the
+# platform verifier, so no bundled webpki-roots.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "json"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+blocking = "1"
+async-io = "2"

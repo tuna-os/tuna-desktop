@@ -3,18 +3,29 @@
 //!
 //! It is the only process that uses the Online Accounts Matrix account's
 //! identity device. It makes one p2panda Ed25519 identity per person, keeps
-//! it in the Secret Service, binds it to the Matrix ID ([`binding`]) and
-//! answers `org.tunaos.Identity1` on the session bus ([`service`]'s docs
-//! describe the API).
+//! it in the Secret Service, binds it to the Matrix ID ([`binding`]), signs
+//! the binding with the identity device's Matrix key (`device`), backs the
+//! key up in the account's secret storage and restores it on another
+//! machine (`backup`), and answers `org.tunaos.Identity1` on the session
+//! bus (`service`'s docs describe the API).
 //!
-//! Not here yet, each a follow-up on #1547: the Matrix device signature and
-//! cross-signing checks (matrix-sdk-crypto), the 4S backup
-//! `org.tunaos.p2panda.identity`, publishing the MSC4133 profile field, and
-//! resolving peers.
+//! matrix-sdk-crypto is used without its `OlmMachine` and crypto store:
+//! the device's `Account` and the secret storage key are synchronous, so
+//! nothing here starts the tokio runtime that crate's dependencies link.
+//! The few client-server calls go through ureq on blocking threads.
+//!
+//! Not here yet, each a follow-up on #1547: cross-signing checks,
+//! publishing the MSC4133 profile field, SAS verification, and resolving
+//! peers.
 
+mod backup;
 pub mod binding;
+mod device;
 mod goa;
 mod keystore;
+#[cfg(test)]
+mod live_tests;
+mod matrix;
 mod service;
 
 pub use service::{ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};
@@ -23,5 +34,5 @@ pub use service::{ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};
 /// the host's Secret Service, until the connection closes.
 pub async fn run(connection: zbus::Connection) -> Result<(), ServeError> {
     let store = keystore::Oo7Store::new(connection.clone());
-    service::serve(connection, store).await
+    service::serve(connection, store, matrix::HttpApi::new()).await
 }

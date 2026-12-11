@@ -28,6 +28,8 @@ pub(crate) enum KeyError {
     Ambiguous(usize),
     /// The stored item does not hold a key that matches its attributes.
     Corrupt(&'static str),
+    /// Another identity is already stored; it is never replaced.
+    Exists,
 }
 
 impl fmt::Display for KeyError {
@@ -39,6 +41,7 @@ impl fmt::Display for KeyError {
                 "{count} p2panda identities are stored ({SCHEMA}); remove all but one"
             ),
             Self::Corrupt(what) => write!(f, "the stored p2panda identity is corrupt: {what}"),
+            Self::Exists => f.write_str("another p2panda identity is already stored"),
         }
     }
 }
@@ -55,12 +58,29 @@ pub(crate) struct StoredItem {
 /// against memory.
 pub(crate) trait SecretStore {
     async fn search(&self, attributes: &HashMap<&str, &str>) -> Result<Vec<StoredItem>, KeyError>;
+    /// Stores a new item. With `replace`, an item with the same attributes
+    /// is replaced; without, it is kept and a second item is made.
     async fn create(
         &self,
         label: &str,
         attributes: &HashMap<&str, &str>,
         secret: &[u8],
+        replace: bool,
     ) -> Result<(), KeyError>;
+}
+
+/// The one item matching `attributes`: none, or an error if there are
+/// several.
+pub(crate) async fn search_one(
+    store: &impl SecretStore,
+    attributes: &HashMap<&str, &str>,
+) -> Result<Option<StoredItem>, KeyError> {
+    let mut items = store.search(attributes).await?;
+    match items.len() {
+        0 => Ok(None),
+        1 => Ok(items.pop()),
+        many => Err(KeyError::Ambiguous(many)),
+    }
 }
 
 /// The p2panda identity and when it was made.
@@ -77,13 +97,8 @@ impl Identity {
 
 /// The stored identity, if there is exactly one.
 pub(crate) async fn load(store: &impl SecretStore) -> Result<Option<Identity>, KeyError> {
-    let items = store
-        .search(&HashMap::from([("xdg:schema", SCHEMA)]))
-        .await?;
-    let item = match items.as_slice() {
-        [] => return Ok(None),
-        [item] => item,
-        many => return Err(KeyError::Ambiguous(many.len())),
+    let Some(item) = search_one(store, &HashMap::from([("xdg:schema", SCHEMA)])).await? else {
+        return Ok(None);
     };
     let seed: Zeroizing<[u8; SIGNING_KEY_LEN]> = Zeroizing::new(
         item.secret
@@ -119,15 +134,35 @@ pub(crate) async fn load_or_create(
     if let Some(identity) = load(store).await? {
         return Ok(identity);
     }
-    let signing = SigningKey::generate();
+    save(store, SigningKey::generate(), now).await
+}
+
+/// Stores `signing` (a new key, or one restored from the 4S backup) as the
+/// identity, and reads it back. It never replaces a stored identity: if
+/// there is one already, it is returned when it is the same key and is an
+/// error ([`KeyError::Exists`]) when it is another.
+pub(crate) async fn save(
+    store: &impl SecretStore,
+    signing: SigningKey,
+    created: u64,
+) -> Result<Identity, KeyError> {
+    if let Some(existing) = load(store).await? {
+        return if existing.public() == signing.verifying_key() {
+            Ok(existing)
+        } else {
+            Err(KeyError::Exists)
+        };
+    }
     let public = signing.verifying_key().to_hex();
-    let created = now.to_string();
+    let created_text = created.to_string();
     let attributes = HashMap::from([
         ("xdg:schema", SCHEMA),
         (PUBLIC_KEY, public.as_str()),
-        (CREATED, created.as_str()),
+        (CREATED, created_text.as_str()),
     ]);
-    store.create(LABEL, &attributes, signing.as_bytes()).await?;
+    store
+        .create(LABEL, &attributes, signing.as_bytes(), false)
+        .await?;
     match load(store).await? {
         Some(identity) if identity.public() == signing.verifying_key() => Ok(identity),
         Some(_) => Err(KeyError::Corrupt("a different key was stored")),
@@ -188,11 +223,11 @@ impl SecretStore for Oo7Store {
         label: &str,
         attributes: &HashMap<&str, &str>,
         secret: &[u8],
+        replace: bool,
     ) -> Result<(), KeyError> {
-        // `replace: false`: an existing identity is never overwritten.
         self.keyring()
             .await?
-            .create_item(label, attributes, oo7::Secret::blob(secret), false)
+            .create_item(label, attributes, oo7::Secret::blob(secret), replace)
             .await
             .map_err(store_error)
     }
@@ -245,18 +280,20 @@ pub(crate) mod memory {
             _label: &str,
             attributes: &HashMap<&str, &str>,
             secret: &[u8],
+            replace: bool,
         ) -> Result<(), KeyError> {
             if let Some(error) = self.fail.lock().unwrap().clone() {
                 return Err(KeyError::Store(error));
             }
-            let attributes = attributes
+            let attributes: HashMap<String, String> = attributes
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
-            self.items
-                .lock()
-                .unwrap()
-                .push((attributes, secret.to_vec()));
+            let mut items = self.items.lock().unwrap();
+            if replace {
+                items.retain(|(stored, _)| *stored != attributes);
+            }
+            items.push((attributes, secret.to_vec()));
             Ok(())
         }
     }
@@ -356,6 +393,7 @@ mod tests {
                 _: &str,
                 _: &HashMap<&str, &str>,
                 _: &[u8],
+                _: bool,
             ) -> Result<(), KeyError> {
                 Ok(())
             }
