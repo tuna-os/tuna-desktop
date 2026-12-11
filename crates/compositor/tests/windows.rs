@@ -3752,6 +3752,42 @@ fn reentering_scroll_resets_strip_offset() {
     assert_eq!(screen_xs(&f), (-616, 16, 648));
 }
 
+/// #1674: a window on another workspace was laid out at the active
+/// workspace's view offset, so the overview drew it off its own card
+/// (and in the active one). Another workspace's strip is laid out at
+/// the view it shows once active, whatever the active offset is.
+#[test]
+fn another_workspaces_strip_is_laid_out_at_its_own_view() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for id in [f.id_a, f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+    }
+    // Workspace 0 is active and empty: its view offset is 0.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let resting = screen_xs(&f);
+    // Becoming active scrolls to the focused column (gamma, at the end).
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert_eq!(screen_xs(&f), (-616, 16, 648));
+    assert_eq!(
+        resting,
+        (-616, 16, 648),
+        "workspace 1's strip drawn at workspace 0's offset"
+    );
+    // The overview reports the same geometry for its card and thumbnail.
+    let mut overview: Vec<_> = f
+        .manager
+        .overview_windows()
+        .into_iter()
+        .map(|w| (w.workspace, w.geometry.loc.x))
+        .collect();
+    overview.sort_by_key(|(_, x)| *x);
+    assert_eq!(overview, vec![(1, -616), (1, 16), (1, 648)]);
+}
+
 #[test]
 fn leaving_scroll_raises_focus_and_reentering_keeps_columns() {
     let mut f = three_windows();
