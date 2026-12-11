@@ -288,6 +288,11 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/search-result-composition.md](design/search-result-composition.md)
+  — how app results, SearchProvider2 provider sections and Compass
+  compose in the overview: sources, ordering, caps, deduplication,
+  timeout/failure, and which behaviours are emergent rather than chosen
+  (#1758).
 
 ## Releases
 
