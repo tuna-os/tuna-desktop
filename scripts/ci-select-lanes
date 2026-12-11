@@ -196,6 +196,9 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the clipboard history gates (#1556) and their client.
+    ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
     # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
     # they drive.
     ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
