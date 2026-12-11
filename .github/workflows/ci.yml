@@ -1149,7 +1149,17 @@ jobs:
     # GTK4/libadwaita shell (ADR 0006) in the nested session: panel,
     # calendar and quick-settings popovers (xdg popups on a layer
     # surface), and the AT-SPI tree a screen reader sees (#71).
-    runs-on: *runner-24
+    # This job does not use the *runner-24 anchor: it always runs on the
+    # karnataka pool. Its shellcheck of the 15,305-line
+    # scripts/tuna-gtk-shell-proof peaks near 14 GiB even in the light
+    # `-S warning` form, and on 2026-12-08 that starved the GitHub-hosted
+    # runner agent until it died, in every hosted attempt, before any
+    # proof ran; the pool is the documented home of the full `-x` check.
+    # The anchor's safeguards stay: fork pull requests never reach the
+    # pool, merge groups stay hosted (this lane is skipped there anyway),
+    # and CI_RUNNERS=hosted still keeps the job hosted, so the rollback
+    # switch in docs/ci-runners.md covers this job too.
+    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     # Authentication callback admission requires this run's successful check.
     needs: [select-lanes, check]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
