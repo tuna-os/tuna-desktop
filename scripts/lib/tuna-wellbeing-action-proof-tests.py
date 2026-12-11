@@ -22,6 +22,16 @@ from unittest import mock
 sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
+
+def proof_text():
+    # tuna-gtk-shell-proof is split into parts it sources in place;
+    # read the whole logical script.
+    return ''.join(p.read_text() for p in (
+        HERE.parent / 'tuna-gtk-shell-proof',
+        HERE / 'tuna-gtk-shell-proof-part-1.sh',
+        HERE / 'tuna-gtk-shell-proof-part-2.sh',
+        HERE / 'tuna-gtk-shell-proof-part-3.sh',
+        HERE / 'tuna-gtk-shell-proof-part-4.sh'))
 spec = importlib.util.spec_from_file_location(
     'wb_action', HERE / 'tuna-wellbeing-action-proof.py')
 mod = importlib.util.module_from_spec(spec)
@@ -54,7 +64,7 @@ class PinnedBudgets(unittest.TestCase):
 
 class BannerActionWorkflow(unittest.TestCase):
     def test_owned_visible_banner_expands_before_the_actual_action_press(self):
-        source = (HERE.parent / 'tuna-gtk-shell-proof').read_text()
+        source = proof_text()
         helper = 'wb_press_banner() {' + source.split('wb_press_banner() {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
         result = subprocess.run(
             ['bash', '-c', '''

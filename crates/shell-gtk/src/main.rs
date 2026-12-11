@@ -1071,9 +1071,13 @@ fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry)
 }
 
 /// One GNOME 51 quick toggle (`.quick-toggle`): icon, bold title and an
-/// optional subtitle in a 176x48 pill.
+/// optional subtitle in a 12em by 48px pill (176x48 at 11pt), so it
+/// grows with the text scaling factor as GNOME's does (#1707).
 fn qs_tile(icon: &str, title: &str, subtitle: Option<&str>) -> services::Tile {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    // The pill's inner padding lives on its content, so the toggle's
+    // own min-width is GNOME's whole 12em.
+    content.add_css_class("qs-toggle-content");
     let image = gtk::Image::from_icon_name(icon);
     image.set_valign(gtk::Align::Center);
     image.add_css_class("qs-icon");
@@ -1236,8 +1240,8 @@ impl QsMenu {
     }
 }
 
-/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 176px
-/// columns, 12px apart; hidden toggles leave no gap; an open toggle
+/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
+/// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
 struct QsGrid {
     grid: gtk::Grid,

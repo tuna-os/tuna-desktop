@@ -152,8 +152,10 @@ popover.tuna-shell-popover > contents {
 }
 
 /* Quick settings, measured against GNOME Shell 51 (.quick-settings):
-   18px padding, 36px corners, a 364px grid of 176x48 toggles 12px
-   apart, 38px round system buttons. */
+   18px padding, 36px corners, a grid of 12em by 48px toggles (364px
+   of 176x48 at 11pt) 12px apart, 38px round system buttons. The
+   toggles' width is in em, as GNOME's `.quick-toggle { min-width: 12em;
+   max-width: 12em }`, so labels fit at large text scaling (#1707). */
 popover.tuna-qs > contents {
   padding: 18px;
   border-radius: 36px;
@@ -194,10 +196,11 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 .tuna-qs .qs-toggle {
-  /* GTK's min-width excludes padding: 149 + 15 + 12 = GNOME's 176. */
-  min-width: 149px;
+  /* GTK's min-width excludes padding, so the pill's 15px and 12px
+     sides are margins on its content and the toggle is GNOME's 12em. */
+  min-width: 12em;
   min-height: 48px;
-  padding: 0 12px 0 15px;
+  padding: 0;
   border-radius: 999px;
   background-color: #48484b;
   color: #ffffff;
@@ -217,6 +220,10 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: shade(@accent_bg_color, 1.08);
 }
 
+.tuna-qs .qs-toggle > .qs-toggle-content {
+  margin: 0 12px 0 15px;
+}
+
 .tuna-qs .qs-title {
   font-weight: bold;
 }
@@ -229,13 +236,16 @@ popover.tuna-qs.qs-dimmed > contents {
 /* A toggle with a menu: the pill splits into the toggle, a 1px
    separator and a 36px arrow. */
 .tuna-qs .qs-toggle-has-menu {
-  min-width: 176px;
+  min-width: 12em;
 }
 
 .tuna-qs .qs-toggle.has-menu {
   min-width: 0;
-  padding-right: 9px;
   border-radius: 999px 0 0 999px;
+}
+
+.tuna-qs .qs-toggle.has-menu > .qs-toggle-content {
+  margin-right: 9px;
 }
 
 .tuna-qs .qs-separator {
