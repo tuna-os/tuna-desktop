@@ -433,6 +433,17 @@ sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60).
 
+`scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
+window of three bands (red, green, blue) and reads them back from the
+nested framebuffer (`scripts/lib/tuna-color-filter-proof.sh`) against the
+independent reference in `scripts/lib/tuna-color-filter-check.py`, which
+also checks the matrix the compositor publishes in its state:
+G-COLOR-FILTER-OFF (no filter by default), G-COLOR-FILTER-MENU (the
+Accessibility menu's Color Filter turns on deuteranopia correction),
+G-COLOR-FILTER-PIXELS (every other filter, within three levels),
+G-COLOR-FILTER-CAPTURE (a screenshot carries the filter) and
+G-COLOR-FILTER-RESET (off restores the bands).
+
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
 lane's hardware: D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI and
@@ -454,7 +465,9 @@ panel mode), G-DOCK-ICON-SIZE (32 and 64 px icons differ by 32 px of
 thickness), G-DOCK-CLICK (with two windows of one app, `cycle-windows`
 moves the focus between them and `minimize` minimizes both, the next click
 raising one), G-DOCK-SCROLL (`switch-workspace` over the dock),
-G-DOCK-INDICATOR (`DOTS` marks two windows) and G-DOCK-PLACES (Trash, and
+G-DOCK-INDICATOR (`DOTS` marks two windows), G-DOCK-BADGE (an app's Unity
+LauncherEntry count and progress on its icon, named to screen readers, and
+gone once the app leaves the bus) and G-DOCK-PLACES (Trash, and
 Show Apps first) and G-DOCK-ANIMATION (with animations on, a dodging
 window fades the dock out over `animation-time` 0.4 s with intermediate
 frames and back in; off, it hides at once).
@@ -955,7 +968,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `journey` | `scripts/tuna-journey --artifacts journey-artifacts` | `xvfb xdotool x11-apps scrot jq dbus`, Mesa EGL (`libegl1 libgl1-mesa-dri`) | Overview, search, launch from search, Escape, workspace switch, Alt+Tab; writes `assertions.txt` |
 | `journey` | `scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb` | as above | The Debian package builds and passes its checks |
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
-| `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, wheel scrolling, gap geometry; uploaded as `scroll-proof-shots` |
+| `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `gtk-shell` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --artifacts gtk-shell-artifacts` | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
@@ -1488,6 +1501,7 @@ click and key is QEMU input.
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
 | `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, which keeps the top bar (`app-integration/multi-output.json`) |
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
+| `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, GlobalShortcuts frontend identity, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
 
 The artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
 `tuna-*` line), the boot frames, `V-OVERVIEW.png` (the login overview),

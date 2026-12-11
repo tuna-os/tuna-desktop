@@ -747,6 +747,33 @@ pub(crate) fn source_icon(icon: &str) -> Option<gio::Icon> {
     }
 }
 
+/// The installed app info an activation token for `app_id` is minted
+/// with, as GNOME passes `app.get_app_info()`; `None` when no desktop
+/// entry names it (GLib 2.82+ mints a token without one, as the tray
+/// does). Never a `create_from_commandline` info: GLib gives that no key
+/// file, and GDK's Wayland launch context reads `X-Flatpak` from every
+/// desktop app info, logging `g_key_file_get_string: assertion
+/// 'key_file != NULL' failed` (#1623). Installed infos carry their key
+/// file and desktop id, so the token also names the app.
+fn activation_app_info(
+    app_id: &str,
+    installed: impl IntoIterator<Item = gio::AppInfo>,
+) -> Option<gio::AppInfo> {
+    if app_id.is_empty() {
+        return None;
+    }
+    installed
+        .into_iter()
+        .find(|info| info.id().is_some_and(|id| names_app(&id, app_id)))
+}
+
+/// Whether desktop id `desktop_id` (`org.example.App.desktop`) is the
+/// app a notification names as `app_id`, with or without `.desktop`.
+fn names_app(desktop_id: &str, app_id: &str) -> bool {
+    desktop_id.strip_suffix(".desktop").unwrap_or(desktop_id)
+        == app_id.strip_suffix(".desktop").unwrap_or(app_id)
+}
+
 impl NotifyUi {
     /// Build the surfaces and claim the bus.
     pub fn new(app: &gtk::Application) -> Rc<Self> {
@@ -785,18 +812,11 @@ impl NotifyUi {
         // An app a notification activates gets an activation token, as
         // GNOME's `global.create_app_launch_context()` mints one.
         // GNOME's `context.get_startup_notify_id(app.get_app_info(), [])`.
-        // GLib before 2.82 refuses no app info, and gio 0.22 has no
-        // `DesktopAppInfo`: the token needs only some app info.
         bus.activation_tokens(Box::new(|app_id: &str| {
-            let info = gio::AppInfo::create_from_commandline(
-                "true",
-                Some(app_id),
-                gio::AppInfoCreateFlags::NONE,
-            )
-            .ok()?;
+            let info = activation_app_info(app_id, gio::AppInfo::all());
             gtk::gdk::Display::default()?
                 .app_launch_context()
-                .startup_notify_id(Some(&info), &[])
+                .startup_notify_id(info.as_ref(), &[])
                 .map(String::from)
         }));
 
@@ -2382,6 +2402,55 @@ impl NotifyUi {
             group.append(&c);
         }
         group
+    }
+}
+
+#[cfg(test)]
+mod activation_token_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_ids_match_with_or_without_the_suffix() {
+        assert!(names_app("org.example.App.desktop", "org.example.App"));
+        assert!(names_app(
+            "org.example.App.desktop",
+            "org.example.App.desktop"
+        ));
+        assert!(!names_app("org.example.App.desktop", "org.example"));
+        assert!(!names_app("org.example.Apps.desktop", "org.example.App"));
+    }
+
+    /// #1623: a command-line app info has no key file, which GDK's
+    /// Wayland launch context reads; the token must never be minted
+    /// with one, even when it carries the app's name.
+    #[test]
+    fn a_key_file_less_command_line_info_is_never_used() {
+        let fake = gio::AppInfo::create_from_commandline(
+            "true",
+            Some("org.example.App"),
+            gio::AppInfoCreateFlags::NONE,
+        )
+        .expect("command-line app info");
+        assert_eq!(fake.id(), None);
+        assert!(activation_app_info("org.example.App", [fake]).is_none());
+        assert!(activation_app_info("", gio::AppInfo::all()).is_none());
+    }
+
+    /// An installed app is found by its desktop id; skipped on a host
+    /// with no desktop entries.
+    #[test]
+    fn an_installed_app_is_found_by_its_desktop_id() {
+        let installed = gio::AppInfo::all();
+        let Some(id) = installed.iter().find_map(|info| info.id()) else {
+            eprintln!("SKIP: no installed desktop entries");
+            return;
+        };
+        let bare = id.strip_suffix(".desktop").unwrap_or(&id).to_owned();
+        for name in [id.as_str(), bare.as_str()] {
+            let found = activation_app_info(name, installed.clone()).expect("found");
+            assert_eq!(found.id().as_deref(), Some(id.as_str()));
+        }
+        assert!(activation_app_info("org.example.NotInstalled", installed).is_none());
     }
 }
 

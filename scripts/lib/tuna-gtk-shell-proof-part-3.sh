@@ -1,0 +1,2719 @@
+# Sourced by tuna-gtk-shell-proof, in place, as its third part:
+# the sections that follow part 2. Not a standalone script: it
+# runs in the parent script's shell, with its variables, functions
+# and traps.
+# This headed fixture uses a wpctl stand-in; the native VM separately checks
+# actual HDA/PipeWire channel volume. Same live shell and real hardware keys.
+SOUND_SCHEMA=org.gnome.desktop.sound
+media_policy false
+sleep 0.3
+media_baseline 0.98
+media_key XF86AudioRaiseVolume
+media_volume 1.0000 || fail G-MEDIA-AMPLIFICATION "disabled amplification did not cap at 100%"
+media_policy true
+sleep 0.3
+media_baseline 0.98
+media_key XF86AudioRaiseVolume
+media_volume 1.0400 || fail G-MEDIA-AMPLIFICATION "live enabled amplification did not cross 100%"
+media_baseline 1.50
+media_key XF86AudioRaiseVolume
+media_volume 1.5252 || fail G-MEDIA-AMPLIFICATION "amplified key did not obey GNOME's +11dB limit"
+media_policy false
+sleep 0.3
+media_baseline 0.98
+media_key XF86AudioRaiseVolume
+media_volume 1.0000 || fail G-MEDIA-AMPLIFICATION "live disable did not restore the ordinary limit"
+media_mark amplification-reset-before
+gsettings reset "$SOUND_SCHEMA" allow-volume-above-100-percent
+media_mark amplification-reset-after
+media_baseline 0.4200
+media_mark baseline-written
+pass G-MEDIA-AMPLIFICATION "same shell follows live opt-in and reset; native VM qualifies real PipeWire separately"
+
+# Live rebinding and an empty static array must take effect without restart.
+MEDIA_SCHEMA=org.gnome.settings-daemon.plugins.media-keys
+media_mark static-disable-before
+gsettings set "$MEDIA_SCHEMA" volume-up-static '[]'
+media_mark static-disable-after
+sleep 0.7
+media_mark disabled-key-before
+snapshot_state "$CSTATE" "$ARTIFACTS/media-before-disabled-key.json"
+xdotool key XF86AudioRaiseVolume
+media_mark disabled-key-after
+sleep 0.7
+media_mark disabled-check
+snapshot_state "$CSTATE" "$ARTIFACTS/media-after-disabled-key.json"
+[ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-MEDIA-VOLUME "an explicitly disabled hardware key still changed volume"
+gsettings set "$MEDIA_SCHEMA" volume-up "['F8']"
+gsettings set "$MEDIA_SCHEMA" volume-step 10
+sleep 0.7
+MEDIA_SINCE="$("$PY" -c 'import time; print(time.monotonic_ns())')"
+MEDIA_KIND=key
+fkey_tap "" ffc5 || fail G-MEDIA-VOLUME "F8 tap failed"
+media_wait
+media_volume 0.5200 || fail G-MEDIA-VOLUME "live rebound volume key ignored the configured step"
+gsettings reset "$MEDIA_SCHEMA" volume-up
+gsettings reset "$MEDIA_SCHEMA" volume-up-static
+gsettings reset "$MEDIA_SCHEMA" volume-step
+sleep 0.7
+media_baseline 0.4200
+scrot "$ARTIFACTS/media-volume-osd.png" >/dev/null
+rm -f "$TUNA_MEDIA_DIAGNOSTICS"
+pass G-MEDIA-VOLUME "native volume/precise/mute/microphone keys mutate PipeWire state; unmute preserves the level"
+
+# gnome-settings-daemon's real gsd-media-keys against this same shell
+# (G-GSD-*). A hardware session starts it (tuna-session.target); the nested
+# preview does not, which is why the native proofs above remain the
+# fallback. CI runs the distribution's build (Ubuntu's gnome-settings-daemon
+# is older than GNOME 51; gsd-media-keys/version.txt records which): its
+# media-keys plugin speaks the same org.gnome.Shell GrabAccelerators /
+# AcceleratorActivated / ShowOSD contract. gsd changes a real PipeWire
+# through pipewire-pulse (libgvc), while the native path only ever reaches
+# the wpctl stand-in, so a double-handled key shows on either side.
+GSD_DIR="$ARTIFACTS/gsd-media-keys"
+GSD_BIN=""
+for candidate in /usr/libexec/gsd-media-keys /usr/lib/gsd-media-keys; do
+    if [ -x "$candidate" ]; then GSD_BIN="$candidate"; break; fi
+done
+gsd_now() { "$PY" -c 'import time; print(time.monotonic_ns())'; }
+gsd_bus() { "$PY" "$ROOT/scripts/lib/gsd-media-keys-bus.py" "$@"; }
+# Run "$@" until it succeeds, for at most $1 seconds.
+gsd_until() {
+    gsd_end=$(($(date +%s) + $1))
+    shift
+    until "$@"; do
+        [ "$(date +%s)" -lt "$gsd_end" ] || return 1
+        sleep 0.2
+    done
+}
+# "0.40", or "0.40 [MUTED]", from the real wpctl (never the stand-in).
+real_volume() { "$WPCTL_REAL" get-volume "$1" 2>/dev/null | sed -n 's/^Volume: //p'; }
+real_volume_is() { [ "$(real_volume "$1")" = "$2" ]; }
+real_muted() { real_volume "$1" | grep -q '\[MUTED\]'; }
+real_unmuted() {
+    gsd_vol="$(real_volume "$1")"
+    [ -n "$gsd_vol" ] && [ "$gsd_vol" = "${gsd_vol%\[MUTED\]}" ]
+}
+real_moved() {
+    gsd_vol="$(real_volume "$1")"
+    [ -n "$gsd_vol" ] && [ "$gsd_vol" != "$2" ]
+}
+gsd_owner() {
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetNameOwner org.gnome.SettingsDaemon.MediaKeys 2>/dev/null |
+        sed -n "s/^('\(:[0-9.]*\)',)\$/\1/p"
+}
+gsd_released() { [ -z "$(gsd_owner)" ]; }
+gsd_node_id() {
+    "$PW_DUMP_REAL" 2>/dev/null | jq -r --arg n "$1" \
+        '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $n) | .id' | head -1
+}
+gsd_node_ready() { [ -n "$(gsd_node_id "$1")" ]; }
+gsd_default_is() { "$WPCTL_REAL" inspect "$1" 2>/dev/null | grep -qF "node.name = \"$2\""; }
+# gsd's libgvc client has reached pipewire-pulse.
+gsd_audio_client() {
+    "$PW_DUMP_REAL" 2>/dev/null | jq -e --arg pid "$GSD_MEDIA_KEYS_PID" \
+        'any(.[]; .type == "PipeWire:Interface:Client" and
+            (((.info.props["application.process.id"] // "") | tostring) == $pid or
+             .info.props["application.process.binary"] == "gsd-media-keys"))' >/dev/null
+}
+gsd_fixture() { cat "$VOLUME_FILE" "$VOLUME_MUTED_FILE" "$MIC_FILE" "$MIC_MUTED_FILE" | tr '\n' ' '; }
+# The native path left the stand-in alone and logged no media action, and
+# the key fired gsd's grab exactly once ($1 gate, $2 log offset, $3 action,
+# $4 monotonic time of the press, $5 the stand-in's state before).
+gsd_once() {
+    sleep 0.5
+    [ "$(gsd_bus native "$LOG" "$2")" = 0 ] || fail "$1" "the shell's native media path ran while gsd-media-keys owned the keys"
+    [ "$(gsd_fixture)" = "$5" ] || fail "$1" "the native wpctl stand-in changed while gsd-media-keys owned the keys"
+    [ "$(gsd_bus activations "$GSD_DIR/bus.jsonl" "$3" "$4")" = 1 ] ||
+        fail "$1" "the key did not fire gsd's grab $3 exactly once"
+}
+gsd_media_keys_proof() {
+    mkdir -p "$GSD_DIR"
+    {
+        echo "binary: $GSD_BIN"
+        dpkg-query -W gnome-settings-daemon 2>/dev/null || pacman -Q gnome-settings-daemon 2>/dev/null ||
+            echo "package: unknown"
+        echo "parity target: GNOME 51 gnome-settings-daemon; this is the host distribution's build"
+    } >"$GSD_DIR/version.txt"
+    cat "$GSD_DIR/version.txt"
+    # libgvc speaks the PulseAudio protocol: pipewire-pulse on the proof's
+    # private PipeWire, with a null speaker and microphone as the defaults.
+    gsd_pulse="unix:$XDG_RUNTIME_DIR/pulse/native"
+    pipewire-pulse >"$GSD_DIR/pipewire-pulse.log" 2>&1 &
+    PW_PULSE_PID=$!
+    gsd_until 10 test -S "$XDG_RUNTIME_DIR/pulse/native" ||
+        fail G-GSD-MEDIA-OWNER "pipewire-pulse did not open its socket"
+    "$PW_CLI_REAL" create-node adapter '{ factory.name=support.null-audio-sink node.name=tuna-gsd-proof-sink node.description="Tuna Proof Speakers" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' \
+        >"$GSD_DIR/pw-cli-sink.txt" 2>&1 || fail G-GSD-MEDIA-OWNER "could not create the PipeWire sink"
+    "$PW_CLI_REAL" create-node adapter '{ factory.name=support.null-audio-sink node.name=tuna-gsd-proof-source node.description="Tuna Proof Microphone" media.class=Audio/Source object.linger=true audio.position=[FL FR] }' \
+        >"$GSD_DIR/pw-cli-source.txt" 2>&1 || fail G-GSD-MEDIA-OWNER "could not create the PipeWire source"
+    gsd_until 10 gsd_node_ready tuna-gsd-proof-sink || fail G-GSD-MEDIA-OWNER "the PipeWire sink never appeared"
+    gsd_until 10 gsd_node_ready tuna-gsd-proof-source || fail G-GSD-MEDIA-OWNER "the PipeWire source never appeared"
+    gsd_sink="$(gsd_node_id tuna-gsd-proof-sink)"
+    gsd_source="$(gsd_node_id tuna-gsd-proof-source)"
+    "$WPCTL_REAL" set-default "$gsd_sink"
+    "$WPCTL_REAL" set-default "$gsd_source"
+    gsd_until 10 gsd_default_is @DEFAULT_AUDIO_SINK@ tuna-gsd-proof-sink ||
+        fail G-GSD-MEDIA-OWNER "the proof sink did not become the default"
+    gsd_until 10 gsd_default_is @DEFAULT_AUDIO_SOURCE@ tuna-gsd-proof-source ||
+        fail G-GSD-MEDIA-OWNER "the proof source did not become the default"
+    "$WPCTL_REAL" set-volume @DEFAULT_AUDIO_SINK@ 0.40
+    "$WPCTL_REAL" set-mute @DEFAULT_AUDIO_SINK@ 0
+    "$WPCTL_REAL" set-mute @DEFAULT_AUDIO_SOURCE@ 0
+    gsd_until 5 real_volume_is @DEFAULT_AUDIO_SINK@ 0.40 || fail G-GSD-MEDIA-OWNER "could not set the sink baseline"
+    gsd_until 5 real_unmuted @DEFAULT_AUDIO_SOURCE@ || fail G-GSD-MEDIA-OWNER "could not unmute the source"
+    # XF86WWW's handler: a private default x-scheme-handler/http app whose
+    # Exec leaves a marker (gsd's do_url_action launches the default).
+    gsd_www_marker="$GSD_DIR/www-launched"
+    rm -f "$gsd_www_marker"
+    cat >"$ARTIFACTS/bin/tuna-gsd-www-probe" <<WWW_PROBE
+#!/bin/sh
+printf 'launched with %s arguments\n' "\$#" >>"$gsd_www_marker"
+WWW_PROBE
+    chmod +x "$ARTIFACTS/bin/tuna-gsd-www-probe"
+    cat >"$XDG_DATA_HOME/applications/tuna-gsd-www-probe.desktop" <<WWW_DESKTOP
+[Desktop Entry]
+Name=Tuna Proof Browser
+Exec=$ARTIFACTS/bin/tuna-gsd-www-probe %u
+Type=Application
+MimeType=x-scheme-handler/http;
+NoDisplay=true
+WWW_DESKTOP
+    cp "$XDG_CONFIG_HOME/mimeapps.list" "$GSD_DIR/mimeapps.list.before"
+    gio mime x-scheme-handler/http tuna-gsd-www-probe.desktop >"$GSD_DIR/gio-mime.txt" 2>&1 ||
+        fail G-GSD-LAUNCHER "could not make the probe the default http handler"
+    # The very lookup gsd's do_url_action makes.
+    "$PY" -c 'import sys; from gi.repository import Gio; a = Gio.AppInfo.get_default_for_uri_scheme("http"); sys.exit(not a or a.get_id() != sys.argv[1])' \
+        tuna-gsd-www-probe.desktop ||
+        fail G-GSD-LAUNCHER "the probe is not the default http handler"
+    # Witness every org.gnome.Shell call, reply and signal on the bus. Started
+    # directly, not through gsd_bus: a backgrounded function is a subshell,
+    # so $! would name that subshell and killing it would orphan the monitor.
+    "$PY" "$ROOT/scripts/lib/gsd-media-keys-bus.py" monitor "$GSD_DIR/bus.jsonl" "$GSD_DIR/bus-ready" 600 \
+        >"$GSD_DIR/bus-monitor.log" 2>&1 &
+    GSD_BUS_PID=$!
+    gsd_until 10 test -s "$GSD_DIR/bus-ready" || fail G-GSD-MEDIA-OWNER "the session bus monitor did not start"
+    "$PY" "$ROOT/scripts/lib/tuna-mpris-player-stub.py" "$GSD_DIR/mpris-calls" 600 >"$GSD_DIR/mpris.log" 2>&1 &
+    MPRIS_PID=$!
+    gsd_until 10 grep -qsx ready "$GSD_DIR/mpris-calls" || fail G-GSD-MPRIS "the MPRIS player did not own its name"
+    gsd_fixture_before="$(gsd_fixture)"
+    touch "$TUNA_MEDIA_DIAGNOSTICS"
+
+    gsd_off="$(log_mark)"
+    env -u DISPLAY GDK_BACKEND=wayland WAYLAND_DISPLAY="$SOCKET_NAME" PULSE_SERVER="$gsd_pulse" \
+        "$GSD_BIN" --verbose >"$GSD_DIR/gsd-media-keys.log" 2>&1 &
+    GSD_MEDIA_KEYS_PID=$!
+    GSD_OWNER=""
+    gsd_end=$(($(date +%s) + 20))
+    while [ -z "$GSD_OWNER" ]; do
+        kill -0 "$GSD_MEDIA_KEYS_PID" 2>/dev/null || fail G-GSD-MEDIA-OWNER "gsd-media-keys exited during startup"
+        [ "$(date +%s)" -le "$gsd_end" ] ||
+            fail G-GSD-MEDIA-OWNER "gsd-media-keys never owned org.gnome.SettingsDaemon.MediaKeys"
+        sleep 0.3
+        GSD_OWNER="$(gsd_owner)"
+    done
+    gsd_owner_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$GSD_OWNER" | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
+    [ "$gsd_owner_pid" = "$GSD_MEDIA_KEYS_PID" ] ||
+        fail G-GSD-MEDIA-OWNER "org.gnome.SettingsDaemon.MediaKeys is owned by pid $gsd_owner_pid, not gsd-media-keys"
+    log_wait "$gsd_off" "tuna-shell-gtk: media keys: gsd-media-keys owns the media-keys bindings" 10 ||
+        fail G-GSD-MEDIA-OWNER "the shell did not hand the media keys to gsd-media-keys"
+    gsd_grabs="$(gsd_bus grabs "$GSD_DIR/bus.jsonl" "$GSD_OWNER" \
+        XF86AudioMicMute XF86AudioRaiseVolume XF86AudioPlay XF86WWW --timeout 20)" ||
+        fail G-GSD-MEDIA-OWNER "org.gnome.Shell refused gsd-media-keys' grabs"
+    printf '%s\n' "$gsd_grabs" >"$GSD_DIR/grabs.json"
+    gsd_mic="$(printf '%s' "$gsd_grabs" | jq -r .XF86AudioMicMute)"
+    gsd_raise="$(printf '%s' "$gsd_grabs" | jq -r .XF86AudioRaiseVolume)"
+    gsd_play="$(printf '%s' "$gsd_grabs" | jq -r .XF86AudioPlay)"
+    gsd_www="$(printf '%s' "$gsd_grabs" | jq -r .XF86WWW)"
+    # ... and the shell handed exactly those grabs to the compositor.
+    gsd_bus forwarded "$LOG" "$gsd_off" "$gsd_mic" 269025202 --timeout 10 ||
+        fail G-GSD-MEDIA-OWNER "the compositor never received gsd's XF86AudioMicMute grab"
+    gsd_bus forwarded "$LOG" "$gsd_off" "$gsd_raise" 269025043 --timeout 10 ||
+        fail G-GSD-MEDIA-OWNER "the compositor never received gsd's XF86AudioRaiseVolume grab"
+    pass G-GSD-MEDIA-OWNER "gsd-media-keys owns MediaKeys; the shell stands down and gsd's MicMute/RaiseVolume/Play/WWW grabs succeed"
+
+    gsd_until 15 gsd_audio_client || fail G-GSD-MIC-MUTE "gsd-media-keys never connected to pipewire-pulse"
+    # Its mixer learns the defaults, and the last OSD (if any) hides (1.5 s),
+    # so this one fades in.
+    sleep 2
+    gsd_off="$(log_mark)"
+    gsd_since="$(gsd_now)"
+    xdotool key XF86AudioMicMute
+    gsd_until 5 real_muted @DEFAULT_AUDIO_SOURCE@ || fail G-GSD-MIC-MUTE "XF86AudioMicMute did not mute the default source"
+    gsd_bus osd "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" microphone-sensitivity-muted-symbolic --timeout 5 ||
+        fail G-GSD-MIC-MUTE "gsd-media-keys showed no muted-microphone OSD"
+    log_wait "$gsd_off" "tuna-shell-gtk: transient osd " 5 || fail G-GSD-MIC-MUTE "the shell did not show gsd's OSD"
+    scrot "$GSD_DIR/mic-muted-osd.png" >/dev/null
+    [ "$(gsd_bus fired "$LOG" "$gsd_off" "$gsd_mic")" = 1 ] ||
+        fail G-GSD-MIC-MUTE "the compositor did not fire gsd's XF86AudioMicMute grab once"
+    gsd_once G-GSD-MIC-MUTE "$gsd_off" "$gsd_mic" "$gsd_since" "$gsd_fixture_before"
+    gsd_since="$(gsd_now)"
+    xdotool key XF86AudioMicMute
+    gsd_until 5 real_unmuted @DEFAULT_AUDIO_SOURCE@ || fail G-GSD-MIC-MUTE "a second XF86AudioMicMute did not unmute"
+    gsd_bus osd "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" microphone-sensitivity-low-symbolic \
+        microphone-sensitivity-medium-symbolic microphone-sensitivity-high-symbolic --timeout 5 ||
+        fail G-GSD-MIC-MUTE "gsd-media-keys showed no unmuted-microphone OSD"
+    gsd_once G-GSD-MIC-MUTE "$gsd_off" "$gsd_mic" "$gsd_since" "$gsd_fixture_before"
+    pass G-GSD-MIC-MUTE "gsd mutes and unmutes the default PipeWire source and shows its microphone OSD; native path silent"
+
+    gsd_off="$(log_mark)"
+    gsd_since="$(gsd_now)"
+    xdotool key XF86AudioRaiseVolume
+    gsd_until 5 real_moved @DEFAULT_AUDIO_SINK@ 0.40 || fail G-GSD-VOLUME-ONCE "XF86AudioRaiseVolume did not change the sink"
+    gsd_bus osd "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" audio-volume-low-symbolic \
+        audio-volume-medium-symbolic audio-volume-high-symbolic --timeout 5 ||
+        fail G-GSD-VOLUME-ONCE "gsd-media-keys showed no volume OSD"
+    # A second handler of the same press would have landed by now.
+    sleep 1.5
+    gsd_after="$(real_volume @DEFAULT_AUDIO_SINK@)"
+    echo "$gsd_after" >"$GSD_DIR/sink-after-raise.txt"
+    "$PY" -c 'import sys; sys.exit(abs(float(sys.argv[1]) - 0.40 - 0.06) > 0.011)' "$gsd_after" ||
+        fail G-GSD-VOLUME-ONCE "one press moved the sink from 0.40 to $gsd_after, not one 6% step"
+    [ "$(gsd_bus fired "$LOG" "$gsd_off" "$gsd_raise")" = 1 ] ||
+        fail G-GSD-VOLUME-ONCE "the compositor did not fire gsd's XF86AudioRaiseVolume grab once"
+    gsd_once G-GSD-VOLUME-ONCE "$gsd_off" "$gsd_raise" "$gsd_since" "$gsd_fixture_before"
+    pass G-GSD-VOLUME-ONCE "one XF86AudioRaiseVolume moves the sink one 6% gsd step (0.40 to $gsd_after), handled once"
+
+    gsd_until 10 grep -qsxF "properties $GSD_OWNER" "$GSD_DIR/mpris-calls" ||
+        fail G-GSD-MPRIS "gsd-media-keys never loaded the player's properties"
+    sleep 0.5
+    gsd_since="$(gsd_now)"
+    xdotool key XF86AudioPlay
+    gsd_until 5 grep -qsxF "call PlayPause $GSD_OWNER" "$GSD_DIR/mpris-calls" ||
+        fail G-GSD-MPRIS "XF86AudioPlay did not reach the player as PlayPause"
+    [ "$(gsd_bus activations "$GSD_DIR/bus.jsonl" "$gsd_play" "$gsd_since")" = 1 ] ||
+        fail G-GSD-MPRIS "XF86AudioPlay did not fire gsd's grab exactly once"
+    [ "$(grep -c '^call ' "$GSD_DIR/mpris-calls")" = 1 ] || fail G-GSD-MPRIS "the player received other calls"
+    pass G-GSD-MPRIS "XF86AudioPlay reaches the MPRIS player as PlayPause through gsd-media-keys"
+
+    gsd_since="$(gsd_now)"
+    xdotool key XF86WWW
+    gsd_until 10 test -s "$gsd_www_marker" || fail G-GSD-LAUNCHER "XF86WWW did not launch the default http handler"
+    [ "$(gsd_bus activations "$GSD_DIR/bus.jsonl" "$gsd_www" "$gsd_since")" = 1 ] ||
+        fail G-GSD-LAUNCHER "XF86WWW did not fire gsd's grab exactly once"
+    pass G-GSD-LAUNCHER "XF86WWW makes gsd-media-keys launch the default x-scheme-handler/http application"
+
+    # Bluefin and Dakota's custom shortcuts (02-bluefin-keybindings,
+    # 06-dakota-keybindings): Ctrl+Alt+T runs the terminal through
+    # gsd-media-keys' own grab on the shell.
+    gsd_custom_marker="$GSD_DIR/custom-terminal-ran"
+    gsd_custom_path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
+    gsd_custom="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$gsd_custom_path"
+    # gnome-settings-daemon before 49 has its own `terminal` launcher key
+    # on Ctrl+Alt+T, which GNOME 51 dropped; it would take the chord
+    # first. Unbind it where the host's daemon still has it.
+    gsd_old_terminal=""
+    if gsettings range org.gnome.settings-daemon.plugins.media-keys terminal >/dev/null 2>&1; then
+        gsd_old_terminal=1
+        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
+        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
+        sleep 1
+    fi
+    gsettings set "$gsd_custom" name 'Terminal'
+    gsettings set "$gsd_custom" command "touch $gsd_custom_marker"
+    gsettings set "$gsd_custom" binding '<Control><Alt>t'
+    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
+    sleep 2
+    xdotool key ctrl+alt+t
+    gsd_until 10 test -e "$gsd_custom_marker" ||
+        fail G-GSD-CUSTOM "Ctrl+Alt+T did not run the custom shortcut's command"
+    gsettings reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+    if [ -n "$gsd_old_terminal" ]; then
+        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal
+        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
+    fi
+    pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
+
+    gsd_sink_held="$(real_volume @DEFAULT_AUDIO_SINK@)"
+    gsd_off="$(log_mark)"
+    kill "$GSD_MEDIA_KEYS_PID"
+    (sleep 10; kill -9 "$GSD_MEDIA_KEYS_PID" 2>/dev/null) &
+    gsd_watchdog=$!
+    gsd_status=0
+    wait "$GSD_MEDIA_KEYS_PID" || gsd_status=$?
+    kill "$gsd_watchdog" 2>/dev/null || true
+    echo "gsd-media-keys exit status after SIGTERM: $gsd_status" >>"$GSD_DIR/version.txt"
+    GSD_MEDIA_KEYS_PID=""
+    gsd_until 10 gsd_released || fail G-GSD-NATIVE-RESUME "org.gnome.SettingsDaemon.MediaKeys outlived gsd-media-keys"
+    log_wait "$gsd_off" "tuna-shell-gtk: media keys: no gsd-media-keys, native volume and lock bindings" 10 ||
+        fail G-GSD-NATIVE-RESUME "the shell did not take the media keys back"
+    sleep 0.7
+    [ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-GSD-NATIVE-RESUME "unexpected stand-in baseline $(cat "$VOLUME_FILE")"
+    MEDIA_SINCE="$(gsd_now)"
+    MEDIA_KIND=key
+    xdotool key XF86AudioRaiseVolume
+    "$PY" "$ROOT/scripts/lib/media-completion-barrier.py" --log "$LOG" \
+        --pid "$MEDIA_SHELL_PID" --owner "$ARTIFACTS/media-completion-owner.json" \
+        --since "$MEDIA_SINCE" --kind "$MEDIA_KIND" \
+        --policy "$(gsettings get org.gnome.desktop.sound allow-volume-above-100-percent)" \
+        --receipt "$GSD_DIR/native-resume-completion.json" ||
+        fail G-GSD-NATIVE-RESUME "the native volume key's callbacks did not settle"
+    media_volume 0.4800 || fail G-GSD-NATIVE-RESUME "the native volume key did not apply the 6% step"
+    [ "$(gsd_bus native "$LOG" "$gsd_off")" -ge 1 ] || fail G-GSD-NATIVE-RESUME "no native media action ran"
+    [ "$(real_volume @DEFAULT_AUDIO_SINK@)" = "$gsd_sink_held" ] ||
+        fail G-GSD-NATIVE-RESUME "something still drove the PipeWire sink after gsd-media-keys left"
+    echo 0.4200 >"$VOLUME_FILE"
+    scrot "$GSD_DIR/native-resume.png" >/dev/null
+    pass G-GSD-NATIVE-RESUME "with gsd-media-keys gone the shell rebinds and handles the volume key natively"
+
+    rm -f "$TUNA_MEDIA_DIAGNOSTICS"
+    kill "$MPRIS_PID" "$GSD_BUS_PID" 2>/dev/null || true
+    wait "$MPRIS_PID" "$GSD_BUS_PID" 2>/dev/null || true
+    MPRIS_PID=""
+    GSD_BUS_PID=""
+    "$PW_CLI_REAL" destroy "$gsd_sink" >/dev/null 2>&1 || true
+    "$PW_CLI_REAL" destroy "$gsd_source" >/dev/null 2>&1 || true
+    kill "$PW_PULSE_PID" 2>/dev/null || true
+    wait "$PW_PULSE_PID" 2>/dev/null || true
+    PW_PULSE_PID=""
+    cp "$GSD_DIR/mimeapps.list.before" "$XDG_CONFIG_HOME/mimeapps.list"
+    rm -f "$XDG_DATA_HOME/applications/tuna-gsd-www-probe.desktop"
+}
+gsd_missing=""
+if [ -z "$GSD_BIN" ]; then gsd_missing="gsd-media-keys"; fi
+if ! command -v pipewire-pulse >/dev/null 2>&1; then gsd_missing="$gsd_missing pipewire-pulse"; fi
+if [ -z "$PW_PIDS" ]; then gsd_missing="$gsd_missing pipewire/wireplumber"; fi
+if [ -z "$WPCTL_REAL" ] || [ -z "$PW_CLI_REAL" ] || [ -z "$PW_DUMP_REAL" ]; then
+    gsd_missing="$gsd_missing wpctl/pw-cli/pw-dump"
+fi
+if [ -z "$gsd_missing" ]; then
+    gsd_media_keys_proof
+elif [ "${TUNA_REQUIRE_GSD_MEDIA_KEYS:-}" = 1 ]; then
+    fail G-GSD-MEDIA-OWNER "required but missing:$gsd_missing"
+else
+    echo "tuna-gtk-shell-proof: G-GSD-MEDIA-KEYS not run, missing:$gsd_missing" >&2
+fi
+
+# GNOME Shell's own keybindings (org.gnome.shell.keybindings defaults).
+sleep 2
+xdotool key super+s
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-key-qs.json" 20 ||
+    fail G-KEYBINDINGS "accessibility dump failed"
+showing "$ARTIFACTS/a11y-key-qs.json" "Dark Style" ||
+    fail G-KEYBINDINGS "Super+S did not open quick settings"
+xdotool key Escape
+sleep 1
+xdotool key super+v
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-key-tray.json" 20 ||
+    fail G-KEYBINDINGS "accessibility dump failed"
+showing "$ARTIFACTS/a11y-key-tray.json" "Previous month" ||
+    fail G-KEYBINDINGS "Super+V did not open the date menu"
+xdotool key Escape
+sleep 1
+xdotool key super+a
+cstate '.overview_open' "app grid" || fail G-KEYBINDINGS "Super+A did not open the overview"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-key-grid.json" 20 ||
+    fail G-KEYBINDINGS "accessibility dump failed"
+showing "$ARTIFACTS/a11y-key-grid.json" "Probe Tools" ||
+    fail G-KEYBINDINGS "Super+A did not show the app grid"
+xdotool key super+a
+cstate '.overview_open | not' "closed" || fail G-KEYBINDINGS "Super+A again did not leave the app grid"
+# The shell hides its overview surfaces on its next frame: let it.
+sleep 1
+pass G-KEYBINDINGS "Super+S, Super+V and Super+A open GNOME's menus and the app grid"
+# Ctrl+Alt+Tab (switch-panels) moves keyboard focus into the top bar:
+# first control forward, last control backward; Tab walks the strip,
+# Enter opens the focused menu, Escape unwinds, and a final Escape
+# returns focus to the client (NORMAL chords pause while held).
+xdotool key ctrl+alt+Tab
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-focus.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+focused "$ARTIFACTS/a11y-panel-focus.json" "Activities" ||
+    fail G-PANEL-FOCUS "Ctrl+Alt+Tab did not focus Activities"
+scrot "$ARTIFACTS/panel-focus.png" >/dev/null
+xdotool key Tab
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-tab.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+focused "$ARTIFACTS/a11y-panel-tab.json" "Date and Time" ||
+    fail G-PANEL-FOCUS "Tab did not move panel focus to the clock"
+for _ in $(seq 1 6); do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-walk.json" 20 ||
+        fail G-PANEL-FOCUS "accessibility dump failed"
+    focused "$ARTIFACTS/a11y-panel-walk.json" "System" && break
+    xdotool key Tab
+    sleep 1
+done
+focused "$ARTIFACTS/a11y-panel-walk.json" "System" ||
+    fail G-PANEL-FOCUS "Tab did not reach the system menu"
+xdotool key Return
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-open.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+showing "$ARTIFACTS/a11y-panel-open.json" "Dark Style" ||
+    fail G-PANEL-FOCUS "Enter did not open quick settings from the bar"
+xdotool key Escape
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-unwind.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-panel-unwind.json" "Dark Style" ||
+    fail G-PANEL-FOCUS "Escape did not close the keyboard-opened menu"
+focused "$ARTIFACTS/a11y-panel-unwind.json" "System" ||
+    fail G-PANEL-FOCUS "Escape did not keep focus on the system button"
+xdotool key super+s
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-held.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-panel-held.json" "Dark Style" ||
+    fail G-PANEL-FOCUS "a NORMAL chord fired while the bar held the keyboard"
+xdotool key Escape
+sleep 1
+xdotool key shift+ctrl+alt+Tab
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-backward.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+focused "$ARTIFACTS/a11y-panel-backward.json" "Activities" ||
+    fail G-PANEL-FOCUS "the backward chord did not focus the Top Bar's first control"
+xdotool key Escape
+sleep 1
+xdotool key super+v
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-returned.json" 20 ||
+    fail G-PANEL-FOCUS "accessibility dump failed"
+showing "$ARTIFACTS/a11y-panel-returned.json" "Previous month" ||
+    fail G-PANEL-FOCUS "NORMAL chords stayed paused after the final Escape"
+xdotool key Escape
+sleep 1
+pass G-PANEL-FOCUS "Ctrl+Alt+Tab walks the bar, Enter opens menus, Escape unwinds and returns focus"
+keyboard_panel_menu_proof
+keyboard_ctrl_alt_tab_proof
+keyboard_grid_home_end_proof
+# Both directions are rebound, then walk every overview state.
+gsettings set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
+gsettings set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"
+sleep 1.5
+fkey_tap Super_L ffc5 || fail G-OVERVIEW-STATE-KEYS "Super+F8 tap failed"
+cstate '.overview_open and (.overview_app_grid | not)' "picker" || fail G-OVERVIEW-STATE-KEYS "up did not open the picker"
+fkey_tap Super_L ffc5 || fail G-OVERVIEW-STATE-KEYS "Super+F8 tap failed"
+cstate '.overview_open and .overview_app_grid' "apps" || fail G-OVERVIEW-STATE-KEYS "up did not show apps"
+fkey_tap Super_L ffc4 || fail G-OVERVIEW-STATE-KEYS "Super+F7 tap failed"
+cstate '.overview_open and (.overview_app_grid | not)' "picker again" || fail G-OVERVIEW-STATE-KEYS "down did not return to picker"
+fkey_tap Super_L ffc4 || fail G-OVERVIEW-STATE-KEYS "Super+F7 tap failed"
+cstate '(.overview_open | not)' "session" || fail G-OVERVIEW-STATE-KEYS "down did not return to session"
+gsettings reset org.gnome.shell.keybindings shift-overview-up
+gsettings reset org.gnome.shell.keybindings shift-overview-down
+pass G-OVERVIEW-STATE-KEYS "rebound up/down keys walk session, picker, apps and back"
+
+# GNOME's window menu on a header bar's right click: Always on Top, then
+# Hide; the hidden window still shows in the overview, and picking it
+# there brings it back.
+pick_alpha() {
+    xdotool key Super_L
+    cstate '.overview_open and (.previews | length) > 0' "overview" || return 1
+    sleep 1
+    alpha="$(jq -r '.previews[] | select(.app_id == "tuna-test-alpha") | .rect | "\(.[0] + .[2] / 2) \(.[1] + .[3] / 2)"' "$CSTATE")"
+    [ -n "$alpha" ] || return 1
+    # shellcheck disable=SC2086
+    xdotool mousemove --window "$WID" $alpha click 1
+    cstate '(.overview_open | not) and .overview_progress == 0 and .focused_app_id == "tuna-test-alpha"' "alpha"
+}
+window_menu() {
+    header="$(jq -r '.focused_rect | "\(.[0] + 60) \(.[1] + 20)"' "$CSTATE")"
+    # shellcheck disable=SC2086
+    xdotool mousemove --window "$WID" $header click 3
+    sleep 1.5
+}
+pick_alpha || fail G-WINDOW-MENU "could not focus Alpha from the overview"
+alpha_id="$(jq -r .focused "$CSTATE")"
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-menu.json" 20 ||
+    fail G-WINDOW-MENU "accessibility dump failed"
+showing "$ARTIFACTS/a11y-window-menu.json" "Hide" ||
+    fail G-WINDOW-MENU "the right click opened no window menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-menu-press.json" 20 \
+    --press "Always on Top" || fail G-WINDOW-MENU "the window menu has no Always on Top"
+cstate "any(.above[]; . == $alpha_id)" "above" ||
+    fail G-WINDOW-MENU "Always on Top did not keep the window above"
+window_menu
+scrot "$ARTIFACTS/24d-window-menu.png" >/dev/null
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-menu-2.json" 20 \
+    --press "Hide" || fail G-WINDOW-MENU "could not press Hide"
+cstate "any(.minimized[]; . == $alpha_id) and .focused != $alpha_id" "hidden" ||
+    fail G-WINDOW-MENU "Hide did not take the window away"
+pick_alpha || fail G-WINDOW-MENU "the hidden window could not be picked from the overview"
+cstate "any(.minimized[]; . == $alpha_id) | not" "restored" ||
+    fail G-WINDOW-MENU "picking the hidden window did not bring it back"
+pass G-WINDOW-MENU "the header-bar menu keeps a window on top, hides it, and the overview brings it back"
+# Restore the fixture's stacking state so later pointer-driven tests do
+# not hit pinned Alpha through another application's window.
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-menu-unpin.json" 20 \
+    --press "Always on Top" || fail G-WINDOW-MENU "could not restore ordinary stacking"
+cstate "any(.above[]; . == $alpha_id) | not" "Alpha unpinned" || fail G-WINDOW-MENU "Alpha stayed above later test windows"
+
+# GNOME's window-manager keys (org.gnome.desktop.wm.keybindings).
+sleep 1
+xdotool key alt+space
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wm-menu.json" 20 ||
+    fail G-WM-KEYS "accessibility dump failed"
+showing "$ARTIFACTS/a11y-wm-menu.json" "Hide" || fail G-WM-KEYS "Alt+Space opened no window menu"
+keyboard_window_menu_proof "$ARTIFACTS/a11y-wm-menu.json"
+xdotool key Escape
+sleep 1
+before_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
+xdotool key alt+F10
+cstate ".focused_rect[2] == $WIDTH" "maximized" || fail G-WM-KEYS "Alt+F10 did not maximize"
+xdotool key alt+F10
+cstate ".focused_rect[2] == $before_w" "restored" || fail G-WM-KEYS "Alt+F10 again did not restore"
+first_ws="$(jq -r '.active_workspace' "$CSTATE")"
+xdotool key super+End
+cstate ".active_workspace != $first_ws" "last workspace" || fail G-WM-KEYS "Super+End stayed put"
+xdotool key super+Home
+cstate ".active_workspace == $first_ws" "first workspace" || fail G-WM-KEYS "Super+Home did not come back"
+pass G-WM-KEYS "Alt+Space, Alt+F10 and Super+End/Home do what GNOME's window-manager keys do"
+
+# G-EXT-RESTORE: the shell put Tiling Shell's originals back once at
+# start, before grabbing, and left the key the user changed alone.
+grep -qF 'extension settings: tilingshell org.gnome.desktop.wm.keybindings maximize Restored' "$LOG" ||
+    fail G-EXT-RESTORE "maximize was not restored from Tiling Shell's backup"
+grep -qF 'extension settings: tilingshell org.gnome.desktop.wm.keybindings unmaximize Kept' "$LOG" ||
+    fail G-EXT-RESTORE "the user's unmaximize was not kept"
+[ "$(gsettings get org.gnome.desktop.wm.keybindings maximize)" = "['<Super>Up']" ] ||
+    fail G-EXT-RESTORE "maximize is $(gsettings get org.gnome.desktop.wm.keybindings maximize)"
+[ "$(gsettings get org.gnome.mutter.keybindings toggle-tiled-left)" = "['<Super>Left']" ] ||
+    fail G-EXT-RESTORE "toggle-tiled-left is $(gsettings get org.gnome.mutter.keybindings toggle-tiled-left)"
+grep -qx 'tilingshell org.gnome.desktop.wm.keybindings maximize' \
+    "$XDG_STATE_HOME/tuna-desktop/restored-extension-settings" ||
+    fail G-EXT-RESTORE "the restore was not recorded"
+before_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
+xdotool key super+Left
+cstate ".focused_rect[2] == $WIDTH / 2" "tiled left" ||
+    fail G-EXT-RESTORE "the restored Super+Left did not tile"
+xdotool key super+Left
+cstate ".focused_rect[2] == $before_w" "untiled" || fail G-EXT-RESTORE "Super+Left again did not untile"
+pass G-EXT-RESTORE "Tiling Shell's cleared maximize and toggle-tiled-left came back once; the user's unmaximize stayed"
+
+# G-WM-KEYS-PARITY: GNOME 51's other window keys, bound the way Dakota
+# binds show-desktop (Super+D) and as a user binds toggle-fullscreen.
+parity_mark="$(log_mark)"
+gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
+gsettings set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
+log_wait "$parity_mark" "tuna-shell-gtk: keybindings:" 10 ||
+    fail G-WM-KEYS-PARITY "the shell did not regrab after show-desktop and toggle-fullscreen were bound"
+sleep 1
+parity_focus="$(jq -r '.focused' "$CSTATE")"
+xdotool key super+d
+cstate ".focused == null and any(.minimized[]; . == $parity_focus)" "desktop shown" ||
+    fail G-WM-KEYS-PARITY "Super+D (show-desktop) did not hide the windows"
+grep -qF 'showing the desktop on workspace' "$LOG" || fail G-WM-KEYS-PARITY "no show-desktop in the log"
+xdotool key super+d
+cstate ".focused == $parity_focus and (any(.minimized[]; . == $parity_focus) | not)" "desktop hidden" ||
+    fail G-WM-KEYS-PARITY "Super+D again did not bring the windows back"
+fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
+cstate ".focused_rect[2] == $WIDTH and .focused_rect[3] == $HEIGHT and .focused_rect[1] == 0" "fullscreen" ||
+    fail G-WM-KEYS-PARITY "Super+F11 (toggle-fullscreen) did not fullscreen"
+fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
+cstate ".focused_rect[3] != $HEIGHT" "restored" || fail G-WM-KEYS-PARITY "Super+F11 again did not leave fullscreen"
+gsettings reset org.gnome.desktop.wm.keybindings show-desktop
+gsettings reset org.gnome.desktop.wm.keybindings toggle-fullscreen
+sleep 1
+pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound toggle-fullscreen fullscreens and restores"
+
+# The window-manager keys follow org.gnome.desktop.wm.keybindings, the
+# compositor's defaults standing aside: rebinding maximize moves it.
+cstate ".focused_rect[2] != $WIDTH" "not maximized" ||
+    fail G-WM-REBIND "the focused window is maximized before the test"
+gsettings set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
+for _ in $(seq 1 20); do grep -qF 'maximize on ["<Super>F9"]' "$LOG" && break; sleep 0.3; done
+sleep 0.5
+xdotool key super+Up
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "unbound" 3 ||
+    fail G-WM-REBIND "Super+Up still maximized after maximize moved to Super+F9"
+fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
+cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
+xdotool key super+Down
+cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
+gsettings reset org.gnome.desktop.wm.keybindings maximize
+sleep 1
+pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
+
+# GNOME's size-change transition (#496, windowManager.js
+# _sizeChangeWindow): the window stays on its old frame until the client
+# draws the new size, then eases 250 ms (ease-out-quad) to it while a
+# snapshot of the old frame fades over it. The compositor records every
+# frame it draws; each key's record must show intermediate geometry,
+# never new content larger than its final size, and settle in 250 ms
+# plus a frame-timing tolerance. With animations off it is instant.
+SIZE_CHANGE_TOLERANCE_MS=150
+size_change() {
+    # $1 key, $2 label. Leaves the finished record in size-change-$2.json.
+    sc_seq="$(jq -r '.size_changes.last_seq' "$CSTATE")"
+    sc_window="$(jq -r '.focused' "$CSTATE")"
+    xdotool key "$1"
+    cstate "(.size_changes.in_flight | length) == 0 and any(.size_changes.history[]; .seq > $sc_seq and .window == $sc_window)" "$2 settled" 10 ||
+        return 1
+    jq -e "[.size_changes.history[] | select(.seq > $sc_seq and .window == $sc_window)] | last" \
+        "$CSTATE" >"$ARTIFACTS/size-change-$2.json"
+}
+size_change_animated() {
+    # $1 label: the record completed, moved through intermediate
+    # geometry, never stretched past the final size, and settled in time.
+    jq -e --argjson tol "$SIZE_CHANGE_TOLERANCE_MS" '
+        def between(a; b; v): v > ([a, b] | min) and v < ([a, b] | max);
+        . as $r
+        | .outcome == "completed"
+        and (.samples | length) >= 2
+        and any(.samples[]; . as $s | any(range(0; 4); between($r.from[.]; $r.last[.]; $s.live[.])))
+        and all(.samples[]; .live[2] <= $r.last[2] and .live[3] <= $r.last[3])
+        and .samples[0].alpha > .samples[-1].alpha
+        and .settle_ms >= 200 and .settle_ms <= 250 + $tol
+        and .waited_ms <= 500
+    ' "$ARTIFACTS/size-change-$1.json" >/dev/null
+}
+size_change super+Up maximize || fail G-SIZE-CHANGE-ANIM "Super+Up left no settled size-change record"
+size_change_animated maximize ||
+    fail G-SIZE-CHANGE-ANIM "maximize did not ease from the old frame to the new size in 250 ms: $(cat "$ARTIFACTS/size-change-maximize.json")"
+cstate ".focused_rect[2] == $WIDTH" "maximized" || fail G-SIZE-CHANGE-ANIM "Super+Up did not maximize"
+size_change super+Down unmaximize || fail G-SIZE-CHANGE-ANIM "Super+Down left no settled size-change record"
+size_change_animated unmaximize ||
+    fail G-SIZE-CHANGE-ANIM "unmaximize did not ease back to the floating frame: $(cat "$ARTIFACTS/size-change-unmaximize.json")"
+size_change super+Left tile-left || fail G-SIZE-CHANGE-ANIM "Super+Left left no settled size-change record"
+size_change_animated tile-left ||
+    fail G-SIZE-CHANGE-ANIM "half-tiling left did not ease into the left half: $(cat "$ARTIFACTS/size-change-tile-left.json")"
+cstate ".focused_rect == [0, 32, $((WIDTH / 2)), $((HEIGHT - 32))]" "tiled left" ||
+    fail G-SIZE-CHANGE-ANIM "Super+Left did not tile the left half"
+# Exact frames on the proof clock (G-ANIMATION-CLOCK): frozen at 0 ms
+# the transition sits on its first frame, the old-frame snapshot fully
+# over the window, so the screen must still show the old frame upright;
+# 125 ms is exactly half way (ease-out-quad 0.75, snapshot alpha 0.25).
+scrot "$ARTIFACTS/size-change-before.png" >/dev/null
+anim_clock 0
+cstate '.animation_clock_manual' "size change clock frozen" ||
+    fail G-SIZE-CHANGE-ANIM "the proof clock did not freeze"
+seq_mid="$(jq -r '.size_changes.last_seq' "$CSTATE")"
+xdotool key super+Left
+cstate ".size_changes.in_flight | any(.seq > $seq_mid and .phase == \"animating\" and .snapshot_alpha == 1)" "first frame" 10 ||
+    fail G-SIZE-CHANGE-ANIM "untiling did not start on the frozen clock"
+sleep 0.3
+scrot "$ARTIFACTS/size-change-0ms.png" >/dev/null
+snapshot_state "$CSTATE" "$ARTIFACTS/size-change-0ms.json"
+"$PY" - "$ARTIFACTS/size-change-before.png" "$ARTIFACTS/size-change-0ms.png" "$((WIDTH / 2))" "$HEIGHT" <<'PYSNAP' ||
+from PIL import Image, ImageChops
+import sys
+before, first = (Image.open(p).convert("RGB") for p in sys.argv[1:3])
+w, h = int(sys.argv[3]), int(sys.argv[4])
+# The tiled frame, inside its edges: the snapshot must reproduce it.
+box = (8, 40, w - 8, h - 8)
+diff = ImageChops.difference(before.crop(box), first.crop(box)).convert("L")
+mean = sum(diff.getdata()) / (diff.width * diff.height)
+print(f"size-change snapshot mean difference {mean:.2f}")
+raise SystemExit(0 if mean < 6 else 1)
+PYSNAP
+    fail G-SIZE-CHANGE-ANIM "the first frame does not show the old frame as it was (snapshot misdrawn)"
+anim_clock 125
+cstate ".size_changes.in_flight | any(.seq > $seq_mid and .snapshot_alpha == 0.25 and .live_visible)" "125 ms" ||
+    fail G-SIZE-CHANGE-ANIM "the transition was not exactly half way 125 ms in"
+sleep 0.3
+scrot "$ARTIFACTS/size-change-mid-flight.png" >/dev/null
+snapshot_state "$CSTATE" "$ARTIFACTS/size-change-125ms.json"
+anim_clock 250
+cstate "(.size_changes.in_flight | length) == 0 and any(.size_changes.history[]; .seq > $seq_mid and .outcome == \"completed\" and .settle_ms == 250)" "250 ms" ||
+    fail G-SIZE-CHANGE-ANIM "the transition had not settled exactly 250 ms in"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' "size change clock released" ||
+    fail G-SIZE-CHANGE-ANIM "removing the clock file did not resume real time"
+# Reduced motion (fade-only): the window is in place at once and only
+# the old frame fades, still 250 ms.
+gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+cstate '.motion_policy == "fade-only"' "size change fade-only" ||
+    fail G-SIZE-CHANGE-ANIM "Reduced Motion did not reach the compositor"
+size_change_faded() {
+    jq -e '. as $r | .outcome == "completed" and (.samples | length) >= 2
+        and all(.samples[]; .live == $r.last)
+        and .samples[0].alpha > .samples[-1].alpha' "$ARTIFACTS/size-change-$1.json" >/dev/null
+}
+size_change super+Up maximize-fade || fail G-SIZE-CHANGE-ANIM "Super+Up under Reduced Motion left no record"
+size_change_faded maximize-fade ||
+    fail G-SIZE-CHANGE-ANIM "Reduced Motion maximize moved instead of fading: $(cat "$ARTIFACTS/size-change-maximize-fade.json")"
+size_change super+Down unmaximize-fade || fail G-SIZE-CHANGE-ANIM "Super+Down under Reduced Motion left no record"
+size_change_faded unmaximize-fade ||
+    fail G-SIZE-CHANGE-ANIM "Reduced Motion unmaximize moved instead of fading: $(cat "$ARTIFACTS/size-change-unmaximize-fade.json")"
+gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+cstate '.motion_policy == "full"' "size change full motion" ||
+    fail G-SIZE-CHANGE-ANIM "resetting Reduced Motion did not restore full motion"
+# Animations off: the layout lands at once and the change is skipped.
+gsettings set org.gnome.desktop.interface enable-animations false
+cstate '(.animations_enabled | not)' "size change animations off" ||
+    fail G-SIZE-CHANGE-ANIM "enable-animations false did not reach the compositor"
+size_change super+Up maximize-off || fail G-SIZE-CHANGE-ANIM "Super+Up with animations off left no record"
+jq -e '.outcome == "skipped" and .reason == "animations-off" and (.samples | length) == 0' \
+    "$ARTIFACTS/size-change-maximize-off.json" >/dev/null ||
+    fail G-SIZE-CHANGE-ANIM "with animations off the maximize was not instant: $(cat "$ARTIFACTS/size-change-maximize-off.json")"
+size_change super+Down unmaximize-off || fail G-SIZE-CHANGE-ANIM "Super+Down with animations off left no record"
+jq -e '.outcome == "skipped" and .reason == "animations-off"' \
+    "$ARTIFACTS/size-change-unmaximize-off.json" >/dev/null ||
+    fail G-SIZE-CHANGE-ANIM "with animations off the unmaximize was not instant"
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.animations_enabled' "size change animations on" ||
+    fail G-SIZE-CHANGE-ANIM "enable-animations true did not reach the compositor"
+snapshot_state "$CSTATE" "$ARTIFACTS/size-change.json"
+pass G-SIZE-CHANGE-ANIM "maximize, unmaximize and half-tiling ease 250 ms from the old frame (exact on the proof clock), never stretch new content, only fade under Reduced Motion, and are instant with animations off"
+
+# The switcher's keys rebind too: switch-applications on Ctrl+J steps
+# and commits on Control's release, and Alt+Tab is left to apps.
+gsettings set org.gnome.desktop.wm.keybindings switch-applications "['<Control>j']"
+sleep 1.5
+steps="$(grep -c 'switcher Step' "$LOG")"
+xdotool key alt+Tab
+sleep 1
+[ "$(grep -c 'switcher Step' "$LOG")" = "$steps" ] ||
+    fail G-SWITCHER-REBIND "Alt+Tab still stepped the switcher after switch-applications moved"
+commits="$(grep -c 'switcher Commit' "$LOG")"
+xdotool keydown Control_L
+xdotool key j
+sleep 0.5
+xdotool keyup Control_L
+sleep 1
+[ "$(grep -c 'switcher Step' "$LOG")" -gt "$steps" ] ||
+    fail G-SWITCHER-REBIND "Ctrl+J did not step the switcher"
+[ "$(grep -c 'switcher Commit' "$LOG")" -gt "$commits" ] ||
+    fail G-SWITCHER-REBIND "releasing Control did not commit the switcher"
+gsettings reset org.gnome.desktop.wm.keybindings switch-applications
+sleep 1
+pass G-SWITCHER-REBIND "GNOME's switch-applications rebinds: Ctrl+J steps and commits, Alt+Tab goes to apps"
+
+# GNOME's focus policy (org.gnome.desktop.wm.preferences, P-WM-09), which
+# the compositor reads live as Mutter does: sloppy focus follows the
+# pointer into a window without raising it and keeps focus over the
+# desktop; auto-raise lifts the entered window after auto-raise-delay;
+# mouse focus drops focus over the desktop; raise-on-click off focuses
+# without raising; mouse-button-modifier moves the window drag from Super
+# to Alt and resize-with-right-button swaps the resize and menu buttons.
+# Two dedicated windows keep the earlier fixtures' stacking untouched.
+FOCUS_POINTS="$ROOT/scripts/lib/tuna-focus-points.py"
+fp_pids=""
+for fp_title in "Focus One" "Focus Two"; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+        "$fp_title" '#613583' >"$ARTIFACTS/window-$fp_title.log" 2>&1 &
+    fp_pids="$fp_pids $!"
+    fp_app="tuna-test-$(echo "$fp_title" | tr '[:upper:]' '[:lower:]')"
+    cstate ".focused_app_id == \"$fp_app\"" "$fp_title mapped" ||
+        fail G-FOCUS-SLOPPY "the $fp_title window never mapped focused"
+done
+fp_ids="$(jq -r '[.windows[] | select(.app_id // "" | startswith("tuna-test-focus ")) | .id] | join(" ")' "$CSTATE")"
+[ "$(echo "$fp_ids" | wc -w)" = 2 ] || fail G-FOCUS-SLOPPY "expected the two focus-policy windows, got '$fp_ids'"
+fp_policy() {
+    # $1 jq on .focus_policy, $2 label, $3 gate, $4 failure message
+    cstate ".focus_policy | $1" "$2" || fail "$3" "$4"
+}
+fp_beneath() {
+    # shellcheck disable=SC2086 # the window id list
+    "$PY" "$FOCUS_POINTS" "$CSTATE" beneath $fp_ids
+}
+fp_desktop() {
+    read -r fp_dx fp_dy <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" desktop "$WIDTH" "$HEIGHT")
+EOF
+    [ -n "$fp_dy" ] || fail "$1" "no bare desktop point to move the pointer to"
+    xdotool mousemove --window "$WID" "$fp_dx" "$fp_dy"
+}
+gsettings set org.gnome.desktop.wm.preferences focus-mode sloppy
+fp_policy '.focus_mode == "sloppy"' "sloppy" G-FOCUS-SLOPPY "focus-mode sloppy never reached the compositor"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-SLOPPY "no unfocused window lies beneath another with a visible point"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+cstate ".focused == $fp_id" "sloppy enter" ||
+    fail G-FOCUS-SLOPPY "sloppy focus did not focus the window the pointer entered"
+sleep 1
+cstate ".focused == $fp_id and .stacking[-1] != $fp_id" "sloppy not raised" 2 ||
+    fail G-FOCUS-SLOPPY "sloppy focus raised the entered window"
+fp_desktop G-FOCUS-SLOPPY
+sleep 1
+cstate ".focused == $fp_id" "sloppy desktop" 2 ||
+    fail G-FOCUS-SLOPPY "sloppy focus dropped focus over the desktop"
+pass G-FOCUS-SLOPPY "sloppy focus follows the pointer into a window without raising it and keeps it over the desktop"
+
+# Back onto the top window (focus without raise), so the lower one can be
+# entered again for auto-raise.
+fp_top="$(jq -r '.stacking[-1]' "$CSTATE")"
+read -r fp_x fp_y <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_top")
+EOF
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+cstate ".focused == $fp_top" "top focused" || fail G-FOCUS-AUTORAISE "sloppy focus did not return to the top window"
+gsettings set org.gnome.desktop.wm.preferences auto-raise-delay 600
+gsettings set org.gnome.desktop.wm.preferences auto-raise true
+fp_policy '.auto_raise and .auto_raise_delay_ms == 600' "auto-raise" G-FOCUS-AUTORAISE "auto-raise never reached the compositor"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-AUTORAISE "no lower window to enter"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+fp_t0="$(date +%s%N)"
+cstate ".stacking[-1] == $fp_id and .focused == $fp_id" "auto-raised" 5 ||
+    fail G-FOCUS-AUTORAISE "the entered window was not raised after auto-raise-delay"
+fp_ms=$((($(date +%s%N) - fp_t0) / 1000000))
+# Observed by polling, so never earlier than the raise itself; the 100 ms
+# margin covers the enter preceding the clock read.
+[ "$fp_ms" -ge 500 ] || fail G-FOCUS-AUTORAISE "raised after ${fp_ms} ms, before the 600 ms auto-raise-delay"
+gsettings reset org.gnome.desktop.wm.preferences auto-raise
+gsettings reset org.gnome.desktop.wm.preferences auto-raise-delay
+pass G-FOCUS-AUTORAISE "auto-raise lifts the sloppily focused window after auto-raise-delay (${fp_ms} ms observed)"
+
+gsettings set org.gnome.desktop.wm.preferences focus-mode mouse
+fp_policy '.focus_mode == "mouse" and (.auto_raise | not)' "mouse" G-FOCUS-MOUSE "focus-mode mouse never reached the compositor"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-MOUSE "no lower window to enter"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+cstate ".focused == $fp_id" "mouse enter" || fail G-FOCUS-MOUSE "mouse focus did not focus the entered window"
+fp_desktop G-FOCUS-MOUSE
+cstate '.focused == null' "mouse desktop" || fail G-FOCUS-MOUSE "mouse focus kept focus over the desktop"
+pass G-FOCUS-MOUSE "mouse focus focuses the entered window and drops focus over the desktop"
+
+gsettings set org.gnome.desktop.wm.preferences focus-mode click
+gsettings set org.gnome.desktop.wm.preferences raise-on-click false
+fp_policy '.focus_mode == "click" and (.raise_on_click | not)' "no raise" G-FOCUS-RAISE-ON-CLICK "raise-on-click false never reached the compositor"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-RAISE-ON-CLICK "no lower window to click"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+sleep 1
+cstate '.focused == null' "click hover" 2 || fail G-FOCUS-RAISE-ON-CLICK "click focus followed the pointer"
+xdotool click 1
+cstate ".focused == $fp_id" "clicked" || fail G-FOCUS-RAISE-ON-CLICK "the click did not focus the window"
+sleep 1
+cstate ".focused == $fp_id and .stacking[-1] != $fp_id" "clicked beneath" 2 ||
+    fail G-FOCUS-RAISE-ON-CLICK "raise-on-click false still raised the clicked window"
+gsettings reset org.gnome.desktop.wm.preferences raise-on-click
+fp_policy '.raise_on_click' "raise" G-FOCUS-RAISE-ON-CLICK "raise-on-click true never reached the compositor"
+xdotool click 1
+cstate ".stacking[-1] == $fp_id" "click raised" ||
+    fail G-FOCUS-RAISE-ON-CLICK "with raise-on-click back on, clicking the focused window did not raise it"
+pass G-FOCUS-RAISE-ON-CLICK "raise-on-click false focuses the clicked window beneath; true raises it"
+
+# mouse-button-modifier '<Alt>': Super+drag is an ordinary client drag,
+# Alt+drag moves the window; resize-with-right-button: Alt+right resizes
+# from the pressed third and Alt+middle opens the window menu.
+gsettings set org.gnome.desktop.wm.preferences mouse-button-modifier '<Alt>'
+fp_policy '.modifier == 8' "alt modifier" G-FOCUS-MODIFIER "mouse-button-modifier <Alt> never reached the compositor"
+fp_rect() {
+    jq -r ".windows[] | select(.id == $fp_id) | .rect | \"\(.[0]) \(.[1]) \(.[2]) \(.[3])\"" "$CSTATE"
+}
+read -r fp_rx fp_ry fp_rw fp_rh <<EOF
+$(fp_rect)
+EOF
+read -r fp_x fp_y <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_id")
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-MODIFIER "no visible point on the raised window"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y" keydown Super_L mousedown 1
+xdotool mousemove_relative -- 40 30
+xdotool mouseup 1 keyup Super_L
+sleep 1
+cstate ".windows | any(.id == $fp_id and .rect[0] == $fp_rx and .rect[1] == $fp_ry)" "super is a click" 2 ||
+    fail G-FOCUS-MODIFIER "Super+drag still moved the window after the modifier became Alt"
+cstate '.overview_open | not' "no overview" 2 || fail G-FOCUS-MODIFIER "Super+click opened the overview"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y" keydown Alt_L mousedown 1
+xdotool mousemove_relative -- 40 30
+xdotool mouseup 1 keyup Alt_L
+cstate ".windows | any(.id == $fp_id and .rect[0] == $((fp_rx + 40)) and .rect[1] == $((fp_ry + 30)))" "alt drag" ||
+    fail G-FOCUS-MODIFIER "Alt+drag did not move the window by the drag distance"
+gsettings set org.gnome.desktop.wm.preferences resize-with-right-button true
+fp_policy '.resize_with_right_button' "right resize" G-FOCUS-MODIFIER "resize-with-right-button never reached the compositor"
+read -r fp_x fp_y <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_id" br)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-MODIFIER "no visible point in the window's bottom-right third"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y" keydown Alt_L mousedown 3
+xdotool mousemove_relative -- 30 20
+xdotool mouseup 3 keyup Alt_L
+cstate ".windows | any(.id == $fp_id and .rect[2] == $((fp_rw + 30)) and .rect[3] == $((fp_rh + 20)))" "alt right resize" ||
+    fail G-FOCUS-MODIFIER "Alt+right did not resize the window from its bottom-right third"
+xdotool keydown Alt_L click 2 keyup Alt_L
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-focus-modifier-menu.json" 20 ||
+    fail G-FOCUS-MODIFIER "accessibility dump failed"
+showing "$ARTIFACTS/a11y-focus-modifier-menu.json" "Hide" ||
+    fail G-FOCUS-MODIFIER "Alt+middle opened no window menu with resize-with-right-button"
+xdotool key Escape
+sleep 1
+pass G-FOCUS-MODIFIER "mouse-button-modifier <Alt> moves windows (Super no longer does); resize-with-right-button resizes on the right button and shows the menu on the middle one"
+for fp_key in focus-mode auto-raise auto-raise-delay raise-on-click mouse-button-modifier resize-with-right-button; do
+    gsettings reset org.gnome.desktop.wm.preferences "$fp_key"
+done
+fp_policy '.focus_mode == "click" and .raise_on_click and .modifier == 64 and (.resize_with_right_button | not) and (.auto_raise | not)' \
+    "defaults" G-FOCUS-MODIFIER "the focus policy did not return to GNOME's defaults"
+# shellcheck disable=SC2086 # the fixture pid list
+kill $fp_pids 2>/dev/null || true
+cstate '.windows | all(.app_id // "" | startswith("tuna-test-focus ") | not)' "focus windows closed" ||
+    fail G-FOCUS-MODIFIER "the focus-policy windows did not close"
+sleep 1
+
+# GNOME's input methods: IBus composes in a GTK app, with
+# tuna-ibus-bridge as IBus's client (GNOME Shell's part). A test engine
+# turns pinyin into hanzi: the pinyin stays in preedit, Space commits.
+if command -v ibus-daemon >/dev/null 2>&1 &&
+    "$PY" -c "import gi; gi.require_version('IBus', '1.0')" 2>/dev/null; then
+    for _ in $(seq 1 40); do grep -q "tuna-ibus-bridge: ready" "$LOG" && break; sleep 0.5; done
+    grep -q "tuna-ibus-bridge: ready" "$LOG" || fail G-IME "the IBus bridge never came up"
+    # The engine belongs to the same private bus as the native bridge,
+    # rather than the outer display used to drive this nested proof.
+    env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+        "$PY" -u "$ROOT/scripts/lib/tuna-ibus-test-engine.py" >"$ARTIFACTS/ibus-engine.log" 2>&1 &
+    IME_PIDS="$!"
+    for _ in $(seq 1 30); do grep -q ready "$ARTIFACTS/ibus-engine.log" && break; sleep 0.5; done
+    grep -q ready "$ARTIFACTS/ibus-engine.log" || fail G-IME "the test engine did not register with IBus"
+    IME_OUT="$ARTIFACTS/ime.txt"
+    rm -f "$IME_OUT"
+    focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" \
+        >"$ARTIFACTS/ime-window.log" 2>&1 &
+    IME_WINDOW="$!"
+    IME_PIDS="$IME_PIDS $IME_WINDOW"
+    cstate '.windows | any(.app_id == "tuna-ime")' "ime window" || fail G-IME "the IME window never mapped"
+    for _ in $(seq 1 20); do
+        [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt "$focused_before" ] && break
+        sleep 0.3
+    done
+    sleep 0.5
+    xdotool type --delay 100 nihao
+    sleep 0.8
+    scrot "$ARTIFACTS/24i-ime-preedit.png" >/dev/null
+    [ ! -s "$IME_OUT" ] || fail G-IME "pinyin reached the field before a commit: $(cat "$IME_OUT")"
+    xdotool key space
+    for _ in $(seq 1 20); do [ "$(cat "$IME_OUT" 2>/dev/null)" = "你好" ] && break; sleep 0.3; done
+    [ "$(cat "$IME_OUT" 2>/dev/null)" = "你好" ] ||
+        fail G-IME "the field holds '$(cat "$IME_OUT" 2>/dev/null)', not 你好"
+    pass G-IME "IBus composes in a GTK app: pinyin in preedit, Space commits 你好"
+    # Surrounding text, as GNOME Shell sends it: the engine sees "你好"
+    # with the cursor 2 characters in (6 bytes on the wire); F2 makes it
+    # delete the character before the cursor and commit what it saw.
+    ENGINE_LOG="$ARTIFACTS/ibus-engine.log"
+    for _ in $(seq 1 20); do grep -q "surrounding 你好 2 2" "$ENGINE_LOG" && break; sleep 0.3; done
+    grep -q "surrounding 你好 2 2" "$ENGINE_LOG" ||
+        fail G-IME-SURROUNDING "the engine never saw '你好' with the cursor at 2: $(grep surrounding "$ENGINE_LOG" | tail -3)"
+    fkey_tap "" ffbf || fail G-IME-SURROUNDING "F2 tap failed"
+    for _ in $(seq 1 20); do [ "$(cat "$IME_OUT" 2>/dev/null)" = "你|你好|2" ] && break; sleep 0.3; done
+    [ "$(cat "$IME_OUT" 2>/dev/null)" = "你|你好|2" ] ||
+        fail G-IME-SURROUNDING "the field holds '$(cat "$IME_OUT" 2>/dev/null)', not 你|你好|2"
+    pass G-IME-SURROUNDING "the engine reads the field's surrounding text and deletes around the cursor"
+    # Wait for the asynchronous edit and its final caret layout before
+    # recording the baseline used by the exact movement gate.
+    for _ in $(seq 1 20); do grep -q "surrounding 你|你好|2 6 6" "$ENGINE_LOG" && break; sleep 0.1; done
+    grep -q "surrounding 你|你好|2 6 6" "$ENGINE_LOG" || fail G-IME-CURSOR "IBus did not hear the edited field"
+    sleep 0.5
+    # The candidate window's anchor: SetCursorLocation inside the
+    # field's window, in global (screen) coordinates.
+    cursor="$(sed -n 's/^tuna-ibus-test-engine: cursor //p' "$ENGINE_LOG" | tail -1)"
+    [ -n "$cursor" ] || fail G-IME-CURSOR "IBus never heard a cursor location"
+    # shellcheck disable=SC2086 # four numbers
+    set -- $cursor
+    rect="$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")"
+    inside="$(echo "$rect" | awk -v x="$1" -v y="$2" -v h="$4" \
+        '{ print (x >= $1 && x < $1 + $3 && y >= $2 && y < $2 + $4 && h > 0) ? "yes" : "no" }')"
+    [ "$inside" = yes ] ||
+        fail G-IME-CURSOR "cursor location ($cursor) is not inside the IME window ($rect)"
+    pass G-IME-CURSOR "IBus hears the text cursor at ($cursor), inside the field's window ($rect)"
+    # Moving only the parent must update the global caret, without typing.
+    cstate '.focused_app_id == "tuna-ime"' "IME focused for movement" || fail G-IME-CURSOR-MOVE "another window owns keyboard focus"
+    # shellcheck disable=SC2086
+    set -- $cursor
+    expected_cursor="$(($1 + 65)) $(($2 + 45)) $3 $4"
+    # shellcheck disable=SC2086
+    set -- $rect
+    ime_x=$1 ime_y=$2
+    xdotool mousemove --window "$WID" $(($1 + 200)) $(($2 + 30)) keydown Super_L mousedown 1
+    xdotool mousemove_relative -- 65 45
+    xdotool mouseup 1 keyup Super_L
+    cstate ".windows | any(.app_id == \"tuna-ime\" and .rect[0] == $((ime_x + 65)) and .rect[1] == $((ime_y + 45)))" "IME window moved exactly" || fail G-IME-CURSOR-MOVE "drag moved another window or used the wrong displacement"
+    end=$(($(date +%s) + 5))
+    until [ "$(sed -n 's/^tuna-ibus-test-engine: cursor //p' "$ENGINE_LOG" | tail -1)" = "$expected_cursor" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    cursor="$(sed -n 's/^tuna-ibus-test-engine: cursor //p' "$ENGINE_LOG" | tail -1)"
+    [ "$cursor" = "$expected_cursor" ] || fail G-IME-CURSOR-MOVE "caret did not follow the exact window displacement: $cursor expected $expected_cursor"
+    pass G-IME-CURSOR-MOVE "moving the focused window refreshes IBus's global cursor without typing"
+    # A field inside a real xdg popup keeps the IM keyboard grab active.
+    # Escape must survive the IBus virtual-key return with its keymap intact.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ime-open.json" 20 --press "IME Popover" || fail G-IME-ESCAPE "could not open field popover"
+    sleep 0.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ime-qs-open.json" 20 || fail G-IME-ESCAPE "popover dump failed"
+    showing "$ARTIFACTS/a11y-ime-qs-open.json" "IME Popover Field" || fail G-IME-ESCAPE "field popover did not open"
+    xdotool key Escape
+    sleep 0.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ime-qs-closed.json" 20 || fail G-IME-ESCAPE "post-Escape dump failed"
+    if showing "$ARTIFACTS/a11y-ime-qs-closed.json" "IME Popover Field"; then fail G-IME-ESCAPE "Escape did not close the popover with the composing engine enabled"; fi
+    pass G-IME-ESCAPE "Escape closes the GTK popover while the composing engine is enabled"
+    cstate '.focused_app_id == "tuna-ime"' "IME focus after Escape" || fail G-IME-ESCAPE "Escape transferred focus to another application"
+    # Cover the original layer-shell regression too, after the focused
+    # application's keys have passed through the composing engine.
+    open_qs
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ime-shell-open.json" 20 || fail G-IME-SHELL-ESCAPE "shell popover dump failed"
+    showing "$ARTIFACTS/a11y-ime-shell-open.json" "Dark Style" || fail G-IME-SHELL-ESCAPE "shell quick settings did not open"
+    xdotool key Escape
+    sleep 0.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ime-shell-closed.json" 20 || fail G-IME-SHELL-ESCAPE "post-Escape shell dump failed"
+    if showing "$ARTIFACTS/a11y-ime-shell-closed.json" "Dark Style"; then fail G-IME-SHELL-ESCAPE "Escape did not close the layer-shell popover with the composing engine enabled"; fi
+    cstate '.focused_app_id == "tuna-ime"' "IME focus after shell Escape" || fail G-IME-SHELL-ESCAPE "shell Escape did not return to the text field"
+    pass G-IME-SHELL-ESCAPE "Escape closes shell quick settings with the composing engine enabled and returns to the field"
+    # GTK selects existing Entry text when focus returns from a popover.
+    # Restore the end caret explicitly so the candidate appends to the
+    # surrounding-text fixture rather than replacing that selection.
+    [ "$(cat "$IME_OUT")" = "你|你好|2" ] || fail G-IME-CANDIDATES "popover focus changed the surrounding-text fixture"
+    # In-client focus after the popover checks is not the entry: dumps show
+    # it parked on the menu toggle, so IM is inactive and the bridge would
+    # bypass typed keys past IBus (#566). Click the entry the way a user
+    # would; the engine surrounding check below proves the IM path.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ime-field.json" 20 ||
+        fail G-IME-CANDIDATES "entry dump failed"
+    # shellcheck disable=SC2046 # four numbers
+    set -- $(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")
+    ime_x=$1 ime_y=$2
+    # shellcheck disable=SC2046 # four numbers
+    set -- $(jq -r '[.[] | select(.name == "IME Field") | .bounds] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ime-field.json")
+    { [ "$1" = null ] || [ -z "$1" ]; } && fail G-IME-CANDIDATES "no IME Field bounds to click"
+    ex=$1 ey=$2 ew=$3 eh=$4
+    xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    end=$(($(date +%s) + 10))
+    until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
+            "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] || \
+          [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    # Bridge focus edges are advisory, not the assertion: a GTK client can
+    # compose through its direct IBus connection with no protocol-level
+    # activation at all (no edges in the log), while the engine's
+    # surrounding-text report below proves the live IM path end to end.
+    # Warn and let that authoritative check decide.
+    [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
+      "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
+        echo "tuna-gtk-shell-proof: G-IME-CANDIDATES note: no fresh bridge focus edge after the click; continuing to the engine check"
+    xdotool key End
+    end=$(($(date +%s) + 5))
+    until [ "$(grep '^tuna-ibus-test-engine: surrounding ' "$ENGINE_LOG" | tail -1)" = "tuna-ibus-test-engine: surrounding 你|你好|2 6 6" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
+    [ "$(grep '^tuna-ibus-test-engine: surrounding ' "$ENGINE_LOG" | tail -1)" = "tuna-ibus-test-engine: surrounding 你|你好|2 6 6" ] ||
+        fail G-IME-CANDIDATES "the field's end caret/selection was not restored after the popover"
+    # GNOME Shell is IBus's panel and draws its candidates
+    # (ibusCandidatePopup.js): the shell owns org.freedesktop.IBus.Panel
+    # on IBus's bus, "ni" brings up 你 尼 泥 under the text cursor with
+    # the first highlighted, and a click on 尼 commits it (the panel's
+    # CandidateClicked) without taking the keyboard from the field.
+    for _ in $(seq 1 20); do grep -q "IBus panel: owns org.freedesktop.IBus.Panel" "$LOG" && break; sleep 0.5; done
+    grep -q "IBus panel: owns org.freedesktop.IBus.Panel" "$LOG" ||
+        fail G-IME-CANDIDATES "the shell never became IBus's panel"
+    # The popover, quick-settings, and drag checks above park and restore
+    # focus around the field: the window being focused again does not imply
+    # the field is IM-active yet, and typing while it is not reaches the
+    # bridge as plain keys that bypass IBus (#566). Watch the bridge's own
+    # focus report, but only advisory: the candidate window below is the
+    # hard assertion.
+    end=$(($(date +%s) + 10))
+    until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
+            "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] || \
+          [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    # Same advisory bridge signal as above: the engine surrounding flow and
+    # the shell-drawn candidate window below are the hard assertions.
+    [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
+      "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
+        echo "tuna-gtk-shell-proof: G-IME-CANDIDATES note: no fresh bridge focus edge after the popover checks; continuing to the candidate check"
+    shown_before="$(grep -c 'ibus candidate 1 尼 at' "$LOG" || true)"
+    xdotool type --delay 100 ni
+    cstate '.layers | any(.namespace == "tuna-ibus-candidates")' "candidate window" 10 ||
+        fail G-IME-CANDIDATES "typing 'ni' showed no candidate window"
+    for _ in $(seq 1 20); do
+        [ "$(grep -c 'ibus candidate 1 尼 at' "$LOG")" -gt "$shown_before" ] && break
+        sleep 0.3
+    done
+    [ "$(grep -c 'ibus candidate 1 尼 at' "$LOG")" -gt "$shown_before" ] ||
+        fail G-IME-CANDIDATES "the candidate window never laid out 尼"
+    sleep 1
+    scrot "$ARTIFACTS/24j-ime-candidates.png" >/dev/null
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ime-candidates.json" 20 ||
+        fail G-IME-CANDIDATES "no accessibility dump of the shell"
+    for hanzi in 你 尼 泥; do
+        jq -e --arg n "$hanzi" 'any(.[]; .name == $n and .showing)' \
+            "$ARTIFACTS/a11y-ime-candidates.json" >/dev/null ||
+            fail G-IME-CANDIDATES "candidate $hanzi is not shown"
+    done
+    cursor="$(sed -n 's/^tuna-ibus-test-engine: cursor //p' "$ENGINE_LOG" | tail -1)"
+    popup="$(jq -r '.layers[] | select(.namespace == "tuna-ibus-candidates") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE" | head -1)"
+    [ -n "$popup" ] || fail G-IME-CANDIDATES "the candidate window closed before it was checked"
+    # shellcheck disable=SC2086 # four and four numbers
+    set -- $cursor $popup
+    # The content (6px inside the surface: its shadow's room) starts at
+    # the cursor's left edge, 6px (the boxpointer's rise) under it.
+    near="$(awk -v cx="$1" -v cy="$2" -v ch="$4" -v px="$5" -v py="$6" 'BEGIN {
+        dx = px + 6 - cx; dy = py + 6 - (cy + ch + 6)
+        print (dx >= -4 && dx <= 4 && dy >= -4 && dy <= 4) ? "yes" : "no" }')"
+    [ "$near" = yes ] ||
+        fail G-IME-CANDIDATES "the candidate window ($popup) is not under the text cursor ($cursor)"
+    # GNOME's popup surface (#36363a) in its top padding, and the
+    # highlighted first row in the session accent.
+    # shellcheck disable=SC2046
+    set -- $(px "$ARTIFACTS/24j-ime-candidates.png" $(($5 + 30)) $(($6 + 9))) "$5" "$6"
+    if [ "${1:-0}" -lt 46 ] || [ "${1:-0}" -gt 62 ] || [ "${3:-0}" -lt 50 ] || [ "${3:-0}" -gt 66 ]; then
+        fail G-IME-CANDIDATES "no #36363a popup surface at the candidate window's top (pixel ${1:-?} ${2:-?} ${3:-?})"
+    fi
+    surface="$1 $2 $3"
+    # Take exactly the four integers the shell logs (x y width height):
+    # another process's output can land on the same log line without a
+    # newline, and anything past the numbers must not reach arithmetic.
+    row0="$(grep -oE 'ibus candidate 0 你 at -?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+' "$LOG" | tail -1 | sed 's/.* at //')"
+    [ -n "$row0" ] || fail G-IME-CANDIDATES "the first row was never laid out"
+    # shellcheck disable=SC2086 # four numbers
+    set -- $row0
+    # shellcheck disable=SC2046
+    set -- $(px "$ARTIFACTS/24j-ime-candidates.png" $(($1 + 3)) $(($2 + $4 / 2)))
+    r0=$1 g0=$2 b0=$3
+    # The selected row follows the session accent (blue on dev hosts,
+    # orange under Ubuntu's default), so assert a vivid highlight rather
+    # than one hue: outside the bare surface box. The sampled hue stays
+    # in the log for the ledger.
+    hl="$(awk -v r0="$r0" -v g0="$g0" -v b0="$b0" 'BEGIN {
+        mx0 = (r0>g0 ? (r0>b0 ? r0 : b0) : (g0>b0 ? g0 : b0))
+        mn0 = (r0<g0 ? (r0<b0 ? r0 : b0) : (g0<b0 ? g0 : b0))
+        bare = (r0>=46 && r0<=62 && b0>=50 && b0<=66)
+        print (!bare && (mx0-mn0)>100 && mx0>150) ? "yes" : "no" }')"
+    [ "$hl" = yes ] ||
+        fail G-IME-CANDIDATES "the first candidate is not highlighted (pixel $r0 $g0 $b0)"
+    row1="$(grep 'ibus candidate 1 尼 at' "$LOG" | tail -1 | sed 's/.* at //')"
+    # shellcheck disable=SC2086 # four numbers
+    set -- $row1
+    xdotool mousemove --window "$WID" $(($1 + $3 / 2)) $(($2 + $4 / 2))
+    sleep 0.3
+    xdotool click 1
+    for _ in $(seq 1 20); do [ "$(cat "$IME_OUT" 2>/dev/null)" = "你|你好|2尼" ] && break; sleep 0.3; done
+    [ "$(cat "$IME_OUT" 2>/dev/null)" = "你|你好|2尼" ] ||
+        fail G-IME-CANDIDATES "clicking 尼 left the field holding '$(cat "$IME_OUT" 2>/dev/null)', not 你|你好|2尼 ($(grep 'candidate clicked' "$ENGINE_LOG" | tail -1))"
+    grep -q "candidate clicked 1 1 " "$ENGINE_LOG" ||
+        fail G-IME-CANDIDATES "the engine never heard CandidateClicked(1, 1, ...)"
+    cstate '.layers | any(.namespace == "tuna-ibus-candidates") | not' "candidate window closed" 10 ||
+        fail G-IME-CANDIDATES "the candidate window stayed after the commit"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT - 40))
+    pass G-IME-CANDIDATES "the shell draws IBus's candidates (你 尼 泥) under the cursor, the first highlighted (surface $surface), and clicking 尼 commits it"
+    # The active engine's real properties travel through ibus-daemon, not a
+    # synthetic GTK model. This helper binds the exact live shell PID and uses
+    # its private accessibility bus. External timeout also bounds blocked AT-SPI.
+    property_shell_pid="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)" ||
+        fail G-IME-PROPERTIES "shell owner absent"
+    case "$property_shell_pid" in *[!0-9]*|"") fail G-IME-PROPERTIES "shell owner not unique";; esac
+    env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+        TUNA_PROOF_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)" timeout --kill-after=2s 40s "$PY" "$ROOT/scripts/lib/tuna-ibus-properties-proof.py" \
+        "$property_shell_pid" "$ENGINE_LOG" "$ARTIFACTS/ibus-properties-receipt.json" \
+        "$privacy_expected_shell" "${IME_PIDS%% *}" \
+        >"$ARTIFACTS/ibus-properties-proof.log" 2>&1 || fail G-IME-PROPERTIES "live properties proof failed"
+    scrot "$ARTIFACTS/24p-ime-properties.png" >/dev/null
+    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; hidden/disabled and forged-peer denials"
+    # Separate lifecycle proof: preserve the original 40s property gate above.
+    # Two real nested lock cycles use the existing private PAM fixture. No
+    # password enters the observer, phase file, trace, or receipt.
+    [ -n "$PAM_ON" ] || fail G-IME-PROPERTIES-LIFECYCLE "private PAM fixture absent"
+    property_engine_pid="${IME_PIDS%% *}"
+    property_phase="$ARTIFACTS/ibus-properties-lifecycle-phase.json"
+    rm -f "$property_phase"
+    env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+        TUNA_PROOF_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)" timeout --kill-after=2s 160s \
+        "$PY" "$ROOT/scripts/lib/tuna-ibus-properties-proof.py" "$property_shell_pid" "$ENGINE_LOG" \
+        "$ARTIFACTS/ibus-properties-lifecycle-receipt.json" "$privacy_expected_shell" \
+        "$property_engine_pid" "$property_phase" "$LOG" \
+        >"$ARTIFACTS/ibus-properties-lifecycle.log" 2>&1 &
+    property_driver_pid=$!
+    IME_PIDS="$IME_PIDS $property_driver_pid"
+    for property_case in normal other-panel; do
+        end=$(($(date +%s) + 35))
+        until [ -f "$property_phase" ] && jq -e --arg phase "locked-$property_case" \
+            --argjson gtk "$property_shell_pid" '.phase == $phase and .gtk.pid == $gtk' \
+            "$property_phase" >/dev/null; do
+            kill -0 "$property_driver_pid" 2>/dev/null || fail G-IME-PROPERTIES-LIFECYCLE "observer exited before lock phase"
+            [ "$(date +%s)" -le "$end" ] || fail G-IME-PROPERTIES-LIFECYCLE "lock phase deadline"
+            sleep 0.1
+        done
+        "$PY" - "$property_phase" "$property_driver_pid" "$ROOT/scripts/lib/tuna-ibus-properties-proof.py" <<'PY_IBUS_PHASE'
+import json, pathlib, sys
+phase = json.loads(pathlib.Path(sys.argv[1]).read_text())
+pid = int(phase["pid"])
+fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+if int(fields[1]) != int(sys.argv[2]):
+    raise SystemExit("observer is not the owned timeout child")
+if sys.argv[3].encode() not in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+    raise SystemExit("observer source path differs")
+PY_IBUS_PHASE
+        cstate '.locked' "IBus lifecycle locked" 5 || fail G-IME-PROPERTIES-LIFECYCLE "observer phase disagrees with runtime lock"
+        # Same real lock UI wake/submission path as G-UNLOCK below.
+        sleep 1
+        xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+        sleep 1
+        xdotool type --delay 30 "$UNLOCK_PASSWORD"
+        xdotool key Return
+        cstate '(.locked | not)' "IBus lifecycle authenticated unlock" 15 || \
+            fail G-IME-PROPERTIES-LIFECYCLE "private PAM fixture did not unlock"
+    done
+    wait "$property_driver_pid" || fail G-IME-PROPERTIES-LIFECYCLE "context/owner/lock property proof failed"
+    # The observer leaves the property menu open; close it with real Escape
+    # (the G-IME-ESCAPE path) and require it gone before XIM.
+    property_menu_closed=
+    for _ in 1 2 3; do
+        xdotool key Escape
+        sleep 0.5
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ime-properties-closed.json" 20 ||
+            fail G-IME-PROPERTIES-LIFECYCLE "post-Escape shell dump failed"
+        if ! showing "$ARTIFACTS/a11y-ime-properties-closed.json" "Input Mode"; then property_menu_closed=1; break; fi
+    done
+    [ -n "$property_menu_closed" ] || fail G-IME-PROPERTIES-LIFECYCLE "Escape did not close the property menu"
+    pass G-IME-PROPERTIES-LIFECYCLE "fresh unchanged-engine unlock; old context/lock actions have no effect; other panel is not replaced"
+    # XIM talks to the session's XWayland, never the outer Xvfb display.
+    x11_display="$(jq -r .x11_display "$CSTATE")"
+    [ "$x11_display" != null ] || fail G-IME-XIM "XWayland display missing"
+    for _ in $(seq 1 30); do grep -q "XIM started on $x11_display" "$LOG" && break; sleep 0.2; done
+    grep -q "XIM started on $x11_display" "$LOG" || fail G-IME-XIM "private XIM server never started"
+    XIM_OUT="$ARTIFACTS/xim.txt"
+    DISPLAY="$x11_display" GDK_BACKEND=x11 GTK_IM_MODULE=xim XMODIFIERS=@im=ibus "$PY" "$ROOT/scripts/lib/tuna-xim-window.py" "$XIM_OUT" >"$ARTIFACTS/xim-window.log" 2>&1 &
+    XIM_WINDOW=$!
+    IME_PIDS="$IME_PIDS $XIM_WINDOW"
+    cstate '.focused_app_id == "tuna-xim" and .focused_rect[2] >= 300' "XIM client focus" ||
+        fail G-IME-XIM "private X11 field never received focus at its requested size"
+    sleep 1.5
+    if grep -q 'No IM module matching GTK_IM_MODULE=xim' "$ARTIFACTS/xim-window.log"; then
+        fail G-IME-XIM "the client has no XIM module"
+    fi
+    # Focus can drift between the check above and typing, leaving the
+    # keystrokes with no surface (#566 family). Click the field the way a
+    # user would, then re-verify focus immediately before typing.
+    xim_rect="$(jq -r '.windows[] | select(.app_id == "tuna-xim") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")"
+    # shellcheck disable=SC2086 # four numbers
+    set -- $xim_rect
+    { [ "$1" = null ] || [ -z "$1" ]; } && fail G-IME-XIM "the X11 field vanished before typing"
+    xrx=$1 xry=$2 xrw=$3 xrh=$4
+    xdotool mousemove --window "$WID" $((xrx + xrw / 2)) $((xry + xrh / 2)) click 1
+    sleep 0.5
+    cstate '.focused_app_id == "tuna-xim"' "XIM focus before typing" ||
+        fail G-IME-XIM "the X11 field lost focus before typing"
+    xdotool type --delay 100 nihao
+    xdotool key space
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$XIM_OUT" 2>/dev/null)" = 你好 ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$XIM_OUT" 2>/dev/null)" = 你好 ] || fail G-IME-XIM "X11 field did not compose through XIM: $(cat "$XIM_OUT" 2>/dev/null)"
+    kill "$XIM_WINDOW" 2>/dev/null || true
+    pass G-IME-XIM "the X11 field composes through XIM on the private XWayland display"
+    # shellcheck disable=SC2086 # two pids
+    kill $IME_PIDS 2>/dev/null || true
+    IME_PIDS=""
+    # Back to a plain layout: later stages type straight to the apps.
+    env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+        ibus engine xkb:us::eng >/dev/null 2>&1 || true
+    cstate '.windows | any(.app_id == "tuna-ime") | not' "ime window gone" ||
+        fail G-IME "the IME window did not close"
+elif [ "${TUNA_REQUIRE_IBUS:-0}" = 1 ]; then
+    fail G-IME "IBus is required (TUNA_REQUIRE_IBUS=1) but ibus-daemon or its GObject bindings are missing"
+else
+    echo "tuna-gtk-shell-proof: G-IME skipped (IBus not installed)"
+fi
+
+# niri's scrollable tiling (Super+Shift+T): the windows become a strip of
+# columns with 16px gaps on every side, the view follows the focused
+# column (whole on screen), niri's focus ring (4px of #7fc8ff) marks it,
+# Super+R steps its width and Super+Left moves focus along the strip.
+strip_whole() {
+    cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "scroll view settled" 5 || return 1
+    cstate ".focused_rect[1] == 48 and .focused_rect[3] == $((HEIGHT - 32 - 32)) and
+        .focused_rect[0] >= 16 and .focused_rect[0] + .focused_rect[2] <= $((WIDTH - 16))" "$1"
+}
+xdotool key super+shift+t
+cstate '.session_mode == "scroll"' "scroll mode" || fail G-SCROLL "Super+Shift+T did not enter scroll mode"
+sleep 1
+strip_whole "focused column whole" || fail G-SCROLL "the focused column is not whole with gaps: $(jq -c .focused_rect "$CSTATE")"
+scrot "$ARTIFACTS/24j-scroll-strip.png" >/dev/null
+fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
+fy="$(jq -r '.focused_rect[1]' "$CSTATE")"
+fw="$(jq -r '.focused_rect[2]' "$CSTATE")"
+# The focused column's mark (#1497), compared against no mark at all in
+# the same settled frame: PaperWM's selection (the default) changes the
+# gap above and left of the column, never the window itself, and niri's
+# ring (focus-indicator 'ring') changes the 4px beside it.
+cstate '.focus_indicator == "paperwm" and .selection_rect == .focused_rect' "selection on the focused column" ||
+    fail G-SCROLL-SELECTION "the PaperWM selection does not frame the focused column: $(jq -c '{focus_indicator, selection_rect, focused_rect}' "$CSTATE")"
+gsettings set org.tuna.shell.strip focus-indicator none
+cstate '.focus_indicator == "none" and .selection_rect == null' "no indicator" ||
+    fail G-SCROLL-SELECTION "focus-indicator 'none' was not applied live"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-none.png" >/dev/null
+gsettings set org.tuna.shell.strip focus-indicator ring
+cstate '.focus_indicator == "ring"' "ring indicator" ||
+    fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
+gsettings set org.tuna.shell.strip focus-indicator paperwm
+cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
+    fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
+# Summed |RGB| difference between pixel $3,$4 of frame $1 and $5,$6 of $2.
+px_delta() {
+    read -r pd_r1 pd_g1 pd_b1 pd_r2 pd_g2 pd_b2 <<PIXELS
+$(px "$1" "$3" "$4") $(px "$2" "$5" "$6")
+PIXELS
+    pd_abs() { if [ "$1" -gt "$2" ]; then echo $(($1 - $2)); else echo $(($2 - $1)); fi; }
+    echo $(($(pd_abs "${pd_r1:-0}" "${pd_r2:-0}") + $(pd_abs "${pd_g1:-0}" "${pd_g2:-0}") + $(pd_abs "${pd_b1:-0}" "${pd_b2:-0}")))
+}
+strip_png="$ARTIFACTS/24j-scroll-strip.png"
+none_png="$ARTIFACTS/24j-scroll-none.png"
+sel_top="$(px_delta "$strip_png" "$none_png" $((fx + fw / 2)) $((fy - 5)) $((fx + fw / 2)) $((fy - 5)))"
+sel_left="$(px_delta "$strip_png" "$none_png" $((fx - 5)) $((fy + 200)) $((fx - 5)) $((fy + 200)))"
+sel_out="$(px_delta "$strip_png" "$none_png" $((fx - 14)) $((fy + 200)) $((fx - 14)) $((fy + 200)))"
+sel_in="$(px_delta "$strip_png" "$none_png" $((fx + fw / 2)) $((fy + 200)) $((fx + fw / 2)) $((fy + 200)))"
+ring_left="$(px_delta "$ARTIFACTS/24j-scroll-ring.png" "$none_png" $((fx - 2)) $((fy + 200)) $((fx - 2)) $((fy + 200)))"
+echo "tuna-gtk-shell-proof: selection deltas top $sel_top left $sel_left beyond $sel_out inside $sel_in, ring $ring_left"
+{ [ "$sel_top" -ge 24 ] && [ "$sel_left" -ge 24 ]; } ||
+    fail G-SCROLL-SELECTION "the PaperWM selection does not show in the gap above and left of the column (deltas $sel_top, $sel_left)"
+[ "$sel_out" -le 6 ] ||
+    fail G-SCROLL-SELECTION "the selection reaches more than 10px past the column (delta $sel_out at 14px)"
+[ "$sel_in" -eq 0 ] ||
+    fail G-SCROLL-SELECTION "the selection tints the focused window itself (delta $sel_in)"
+[ "$ring_left" -ge 24 ] ||
+    fail G-SCROLL-SELECTION "focus-indicator 'ring' drew no ring beside the column (delta $ring_left)"
+pass G-SCROLL-SELECTION "PaperWM's accent selection frames the focused column 10px out, behind it; 'ring' and 'none' apply live"
+# Strip columns carry no tiled state (#1497), so libadwaita keeps its
+# rounded corners: just inside the column's top-left corner is what lies
+# behind the window, 40px along the same row is the header bar.
+round="$(px_delta "$none_png" "$none_png" $((fx + 1)) $((fy + 2)) $((fx + 40)) $((fy + 2)))"
+[ "$round" -ge 30 ] ||
+    fail G-SCROLL-ROUNDED "the strip column's corner is square (corner and header differ by only $round)"
+pass G-SCROLL-ROUNDED "strip columns keep libadwaita's rounded corners"
+before_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
+before_id="$(jq -r '.focused' "$CSTATE")"
+xdotool key super+r
+cstate ".focused_rect[2] != $before_w" "preset" || fail G-SCROLL "Super+R did not change the column width"
+strip_whole "widened column whole" || fail G-SCROLL "the widened column is not whole on screen"
+# The walkthrough's column-widths frame: the widened column, before focus moves.
+scrot "$ARTIFACTS/24k-scroll-preset.png" >/dev/null
+xdotool key super+Left
+cstate ".focused != $before_id" "focus moved" || fail G-SCROLL "Super+Left did not move focus along the strip"
+strip_whole "newly focused column whole" || fail G-SCROLL "the view did not follow focus"
+scrot "$ARTIFACTS/24k-scroll-follow.png" >/dev/null
+# Insert at the focused column, move it, and close it through the GTK client.
+scroll_parent="$(jq -r .focused "$CSTATE")"
+scroll_parent_x="$(jq -r --argjson id "$scroll_parent" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
+scroll_parent_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
+scroll_count="$(jq '.windows | length' "$CSTATE")"
+SCROLL_REQUESTS="$ARTIFACTS/scroll-requests.json"
+rm -f "$SCROLL_REQUESTS" "$SCROLL_REQUESTS.ack"
+WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_REQUESTS="$SCROLL_REQUESTS" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Scroll Probe" '#00a040' >"$ARTIFACTS/scroll-probe.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate ".windows | length == $((scroll_count + 1))" "new scroll column" || fail G-SCROLL-COLUMNS "new column did not map"
+scroll_probe="$(jq -r .focused "$CSTATE")"
+sleep 1
+probe_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
+[ "$probe_x" -eq $((scroll_parent_x + scroll_parent_w + 16)) ] || fail G-SCROLL-COLUMNS "new column not right of focus"
+strip_whole "new column whole" || fail G-SCROLL-COLUMNS "new column outside view"
+# Tuna Desktop's current policy keeps these client requests in the strip. This
+# differs from niri fullscreen and is recorded explicitly in docs/niri-parity.md.
+scroll_request() {
+    printf '{"generation":%s,"request":"%s"}\n' "$1" "$2" >"$SCROLL_REQUESTS"
+    end=$(($(date +%s) + 5))
+    until [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
+    [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || fail G-SCROLL-LAYOUTS "client request not acknowledged"
+    sleep 0.3
+    strip_whole "$2 kept a column" || fail G-SCROLL-LAYOUTS "$2 escaped the strip"
+    cstate '.focused_rect[2] == 616' "request kept width" || fail G-SCROLL-LAYOUTS "$2 changed the preset"
+}
+scroll_request 1 fullscreen
+scroll_request 2 unfullscreen
+scroll_request 3 maximize
+scroll_request 4 unmaximize
+fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
+drag $((fx + 200)) 70 2 100
+strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
+pass G-SCROLL-LAYOUTS "fullscreen, maximize and edge tiling requests retain Tuna Desktop's strip membership"
+xdotool key super+shift+Left
+sleep 1
+moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
+[ "$moved_x" -lt "$probe_x" ] || fail G-SCROLL-COLUMNS "Super+Shift+Left did not move the column"
+# Plain scrolling is the client's in scroll mode, as in niri: the strip
+# and focus stay put. Only niri's Super wheel binds act on the strip.
+wheel_before="$(jq .strip_offset "$CSTATE")"
+wheel_focus="$(jq .focused "$CSTATE")"
+wheel_count="$(jq '.windows | length' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400 click 5 click 5 click 4
+sleep 0.5
+cstate ".strip_offset == $wheel_before and .focused == $wheel_focus" "plain wheel left the strip" ||
+    fail G-SCROLL-WHEEL "a plain wheel moved the strip or focus instead of reaching the client"
+# Super+Shift+wheel up focuses the column to the left (niri
+# focus-column-left); Super+Shift+wheel down returns.
+xdotool keydown super keydown shift click 4 keyup shift keyup super
+cstate ".focused != $wheel_focus and (.windows | length) == $wheel_count" "Super+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel up did not focus the column to the left"
+strip_whole "wheel-focused column whole" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus"
+xdotool keydown super keydown shift click 5 keyup shift keyup super
+cstate ".focused == $wheel_focus" "Super+Shift+wheel down" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus the column back"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel focuses columns without changing membership"
+xdotool key Super_L
+cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
+sleep 1
+scrot "$ARTIFACTS/24l-scroll-overview.png" >/dev/null
+xdotool key Escape
+cstate '.overview_open == false' "scroll overview closed" || fail G-SCROLL-OVERVIEW "overview did not close"
+scroll_workspace="$(jq .active_workspace "$CSTATE")"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $scroll_workspace and .session_mode == \"scroll\"" "scroll workspace" || fail G-SCROLL-WORKSPACES "workspace switch failed"
+xdotool key Super_L
+cstate ".overview_open and any(.workspace_cards[]; .active and .workspace != $scroll_workspace) and any(.workspace_cards[]; (.active | not) and .workspace == $scroll_workspace and .rect[2] > 0 and .rect[3] > 0)" "scroll workspace cards" || fail G-SCROLL-WORKSPACES "active and occupied neighbor workspace cards missing"
+sleep 1
+scrot "$ARTIFACTS/24m-scroll-workspaces.png" >/dev/null
+xdotool key Escape
+cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
+pass G-SCROLL-OVERVIEW "overview previews coexist with the strip"
+xdotool keydown Alt_L key Tab
+cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
+sleep 1
+scrot "$ARTIFACTS/24n-scroll-switcher.png" >/dev/null
+xdotool keyup Alt_L
+cstate 'all(.layers[]; .namespace != "tuna-shell-switcher")' "scroll switcher closed" || fail G-SCROLL-SWITCHER "switcher did not close"
+strip_whole "switcher selected column whole" || fail G-SCROLL-SWITCHER "switcher did not follow focus"
+pass G-SCROLL-SWITCHER "Alt+Tab selects a column and follows it"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
+pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+xdotool key super+shift+t
+cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
+pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
+sleep 1
+
+# The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
+# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# and Quick Settings' "Scrolling" toggle shows it and sets it.
+strip_key() {
+    end=$(($(date +%s) + 5))
+    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2
+    done
+}
+strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
+gsettings set org.tuna.shell.strip enabled true
+cstate '.session_mode == "scroll"' "scroll from the key" ||
+    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
+gsettings set org.tuna.shell.strip enabled false
+cstate '.session_mode == "gnome"' "floating from the key" ||
+    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
+    fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
+cstate '.session_mode == "scroll"' "scroll from quick settings" ||
+    fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
+strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+sleep 1
+scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
+xdotool key Escape
+sleep 0.5
+xdotool key super+shift+t
+cstate '.session_mode == "gnome"' "floating after the toggle" ||
+    fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
+strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+sleep 1
+
+# GNOME's workspace switcher popup: a dark pill above the bottom edge
+# right after a workspace key.
+xdotool key super+Page_Down
+sleep 0.3
+scrot "$ARTIFACTS/24f-workspace-popup.png" >/dev/null
+# shellcheck disable=SC2046
+# Sample the pill body between its page dots; sampling the left dot's
+# antialiased edge made a visible pill fail the dark-surface threshold.
+set -- $(px "$ARTIFACTS/24f-workspace-popup.png" $((WIDTH / 2)) $((HEIGHT - 59 - 28)))
+xdotool key super+Page_Up
+if [ "${1:-0}" -ge 70 ] || [ "${2:-0}" -ge 70 ] || [ "${3:-0}" -ge 75 ]; then
+    fail G-WS-POPUP "no switcher pill above the bottom edge (pixel ${1:-?} ${2:-?} ${3:-?})"
+fi
+pass G-WS-POPUP "a workspace key shows GNOME's workspace switcher popup"
+sleep 1
+
+# The popup and the Activities dots on the frozen animation clock (#596).
+# workspaceSwitcherPopup.js:10-11,93-121: only a hidden popup fades in
+# (ANIMATION_TIME 100 ms ease-out-quad); a key while it shows is opaque at
+# once and restarts DISPLAY_TIMEOUT (600 ms); then it fades out over 100 ms.
+# panel.js:178-195: the dots' expansion follows the workspace animation's
+# 250 ms ease-out-cubic. The shell traces each frame (TUNA_TRANSIENT_TRACE);
+# scripts/lib/ws-anim-proof.py recomputes GNOME's values independently.
+ws_here() { ws_from=$(($(wc -l <"$LOG") + 1)); }
+ws_check() {
+    ws_command=$1
+    shift
+    "$PY" "$ROOT/scripts/lib/ws-anim-proof.py" "$ws_command" "$LOG" "$ws_from" "$@"
+}
+# Before freezing the clock, the dots must have finished any scale-in or
+# scale-out on the real clock (panel.js:101-127, 500 ms): a removal that
+# is still running when time jumps to the frozen base never completes,
+# and its dot stays drawn beside the live ones.
+ws_settle() {
+    ws_from=1
+    ws_check settled || fail "$1" "the Activities dots were still scaling in or out before the clock froze"
+}
+# The pill body's pixel ("r g b") in a fresh capture named $1. Windows
+# slide behind the pill on the same clock, so only the opaque pill is
+# compared with a threshold; the other captures are evidence.
+ws_pixel() {
+    sleep 0.3
+    scrot -o "$ARTIFACTS/$1.png" >/dev/null 2>&1 || true
+    px "$ARTIFACTS/$1.png" $((WIDTH / 2)) $((HEIGHT - 59 - 28))
+}
+ws_home="$(jq -r '.active_workspace' "$CSTATE")"
+[ "$ws_home" = 0 ] || fail G-WS-POPUP-CLOCK "expected to start on the first workspace, not $ws_home"
+ws_settle G-WS-DOTS-CLOCK
+anim_clock 0
+cstate '.animation_clock_manual and .motion_policy == "full"' "popup clock frozen" ||
+    fail G-WS-POPUP-CLOCK "the animation clock did not freeze"
+ws_here
+xdotool key super+Page_Down
+ws_check line "ws-popup display index=1 count=2 visible=false clock=manual" ||
+    fail G-WS-POPUP-CLOCK "Super+Page_Down did not display the hidden popup for workspace 2 of 2"
+ws_check line "ws-popup fade to=1 from=0.0000 duration=100 clock=manual" ||
+    fail G-WS-POPUP-CLOCK "the hidden popup did not start a 100 ms fade-in on the frozen clock"
+ws_check popup 0 || fail G-WS-POPUP-CLOCK "the popup was not transparent 0 ms in"
+ws_check line "ws-dots set count=2 active=1 from=0.0000 motion=true clock=manual" ||
+    fail G-WS-DOTS-CLOCK "the dots did not start moving to workspace 2 on the frozen clock"
+ws_check dots 0 || fail G-WS-DOTS-CLOCK "the dots moved while the clock was frozen"
+anim_clock 50
+ws_check popup 0.75 || fail G-WS-POPUP-CLOCK "the popup was not 75% opaque 50 ms in (ease-out-quad)"
+ws_half="$(ws_pixel 24f2-workspace-popup-50ms)"
+anim_clock 100
+ws_check popup 1 || fail G-WS-POPUP-CLOCK "the popup was not opaque 100 ms in"
+# shellcheck disable=SC2046
+set -- $(ws_pixel 24f3-workspace-popup-100ms)
+if [ "${1:-0}" -ge 70 ] || [ "${2:-0}" -ge 70 ] || [ "${3:-0}" -ge 75 ]; then
+    fail G-WS-POPUP-CLOCK "no opaque switcher pill drawn 100 ms in (pixel ${1:-?} ${2:-?} ${3:-?}; 50 ms: $ws_half)"
+fi
+anim_clock 125
+# Ease-out-cubic is 87.5% of the way at half time.
+ws_check dots 0.875 || fail G-WS-DOTS-CLOCK "the dots were not 87.5% of the way to workspace 2 at 125 ms"
+scrot -o "$ARTIFACTS/24f4-workspace-dots-125ms.png" >/dev/null 2>&1 || true
+anim_clock 250
+ws_check dots 1 || fail G-WS-DOTS-CLOCK "the dots had not settled on workspace 2 at 250 ms"
+anim_clock 599
+ws_check absent "ws-popup fade to=0" --timeout 1.5 ||
+    fail G-WS-POPUP-CLOCK "the popup began fading out before DISPLAY_TIMEOUT (600 ms)"
+anim_clock 650
+ws_check line "ws-popup fade to=0 from=1.0000 duration=100 clock=manual" ||
+    fail G-WS-POPUP-CLOCK "the popup did not fade out 600 ms after the key"
+ws_check popup 0.25 || fail G-WS-POPUP-CLOCK "the popup was not 25% opaque 50 ms into its fade-out"
+scrot -o "$ARTIFACTS/24f5-workspace-popup-650ms.png" >/dev/null 2>&1 || true
+anim_clock 700
+ws_check line "ws-popup hidden" || fail G-WS-POPUP-CLOCK "the popup was not hidden 100 ms into its fade-out"
+# Back, then a key on the first workspace while the popup fades in: GNOME
+# goes nowhere but redisplays it opaque at once and restarts the timeout.
+ws_here
+xdotool key super+Page_Up
+ws_check line "ws-popup fade to=1 from=0.0000 duration=100 clock=manual" ||
+    fail G-WS-POPUP-CLOCK "Super+Page_Up did not fade the hidden popup in"
+ws_check line "ws-dots set count=2 active=0 from=1.0000 motion=true clock=manual" ||
+    fail G-WS-DOTS-CLOCK "the dots did not start back to workspace 1"
+anim_clock 750
+ws_check popup 0.75 || fail G-WS-POPUP-CLOCK "the popup was not 75% opaque 50 ms into the second fade-in"
+ws_here
+xdotool key super+Page_Up
+ws_check line "ws-popup display index=0 count=2 visible=true clock=manual" ||
+    fail G-WS-POPUP-CLOCK "Super+Page_Up on the first workspace did not redisplay the popup"
+ws_check popup 1 || fail G-WS-POPUP-CLOCK "a key while the popup faded in did not make it opaque at once"
+cstate '.active_workspace == 0' "first workspace kept" ||
+    fail G-WS-POPUP-CLOCK "Super+Page_Up left the first workspace"
+anim_clock 825
+ws_check dots 0.125 || fail G-WS-DOTS-CLOCK "the dots were not 87.5% of the way back 125 ms in"
+anim_clock 950
+ws_check dots 0 || fail G-WS-DOTS-CLOCK "the dots had not settled back 250 ms in"
+anim_clock 1349
+ws_check absent "ws-popup fade to=0" --timeout 1.5 ||
+    fail G-WS-POPUP-CLOCK "the repeated key did not restart the 600 ms timeout"
+anim_clock 1400
+ws_check popup 0.25 || fail G-WS-POPUP-CLOCK "the popup was not 25% opaque 650 ms after the repeated key"
+anim_clock 1450
+ws_check line "ws-popup hidden" || fail G-WS-POPUP-CLOCK "the popup did not hide after the repeated key"
+pass G-WS-POPUP-CLOCK "the switcher popup fades in over 100 ms ease-out-quad (0/0.75/1 at 0/50/100 ms, drawn pill darkening), holds 600 ms, fades out (0.25 at 650 ms, hidden at 700 ms); a key on the first workspace redisplays it opaque at once and restarts the timeout"
+pass G-WS-DOTS-CLOCK "the Activities dots match panel.js 51 at 0/125/250 ms of a key switch each way (ease-out-cubic, 87.5% half way)"
+# Reduced Motion keeps the popup's fade and snaps the dots; animations off
+# snap both.
+ws_clock=2000
+for ws_policy in reduce off; do
+    if [ "$ws_policy" = reduce ]; then
+        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        cstate '.motion_policy == "fade-only"' "reduced popup" ||
+            fail G-WS-POPUP-POLICY "Reduced Motion did not reach the session"
+        ws_fade=100
+    else
+        gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+        gsettings set org.gnome.desktop.interface enable-animations false
+        cstate '.motion_policy == "off"' "popup animations off" ||
+            fail G-WS-POPUP-POLICY "enable-animations false did not reach the session"
+        ws_fade=0
+    fi
+    anim_clock "$ws_clock"
+    ws_here
+    xdotool key super+Page_Down
+    ws_check line "ws-popup fade to=1 from=0.0000 duration=$ws_fade clock=manual" ||
+        fail G-WS-POPUP-POLICY "$ws_policy: the popup's fade-in was not ${ws_fade} ms"
+    ws_check line "ws-dots set count=2 active=1 from=0.0000 motion=false clock=manual" ||
+        fail G-WS-DOTS-POLICY "$ws_policy: the dots did not take the switch without motion"
+    ws_check dots 1 || fail G-WS-DOTS-POLICY "$ws_policy: the dots did not land on workspace 2 at once"
+    if [ "$ws_policy" = reduce ]; then
+        anim_clock $((ws_clock + 50))
+        ws_check popup 0.75 || fail G-WS-POPUP-POLICY "Reduced Motion dropped the popup's fade"
+    else
+        ws_check popup 1 || fail G-WS-POPUP-POLICY "animations off did not show the popup at once"
+    fi
+    anim_clock $((ws_clock + 600 + ws_fade))
+    ws_check line "ws-popup hidden" || fail G-WS-POPUP-POLICY "$ws_policy: the popup did not hide"
+    ws_here
+    xdotool key super+Page_Up
+    cstate '.active_workspace == 0' "$ws_policy home" || fail G-WS-POPUP-POLICY "$ws_policy: could not return"
+    ws_clock=$((ws_clock + 2000))
+    anim_clock "$ws_clock"
+    ws_check line "ws-popup hidden" || fail G-WS-POPUP-POLICY "$ws_policy: the second popup did not hide"
+done
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.motion_policy == "full"' "popup motion restored" || fail G-WS-POPUP-POLICY "could not restore motion"
+real_clock || fail G-WS-POPUP-CLOCK "removing the clock file did not resume real time"
+pass G-WS-POPUP-POLICY "Reduced Motion keeps the popup's 100 ms fade, animations off show and hide it at once"
+pass G-WS-DOTS-POLICY "Reduced Motion and animations off move the dots to the new workspace at once"
+sleep 1
+
+# GNOME's keyboard workspace switch (workspaceAnimation.js): both
+# workspaces slide 250 ms ease-out-cubic as a render offset, a second
+# press retargets from where the strip is drawn, fade-only motion
+# crossfades in place and with animations off the switch is instant. The
+# animation clock freezes time so each frame is sampled exactly; the
+# compositor records each switch's timing.
+slide_last() { jq -c '.workspace_slide.history[-1]' "$CSTATE"; }
+slide_settled() {
+    cstate ".active_workspace == $1 and .workspace_slide.in_flight == null and (.workspace_slide.history | length) > 0 and .workspace_slide.history[-1].to == $1" "$2"
+}
+# A key switches the model on input, but the slide starts at the frame
+# that observes it: wait for that frame before moving the frozen clock,
+# or the slide starts at the later time and never reaches its end.
+slide_began() {
+    cstate ".active_workspace == $1 and .workspace_slide.in_flight.record.to == $1" "$2"
+}
+slide_home="$(jq -r '.active_workspace' "$CSTATE")"
+anim_clock 10000
+cstate '.animation_clock_manual and .motion_policy == "full"' "slide clock frozen" ||
+    fail G-WORKSPACE-SLIDE "the animation clock did not freeze"
+xdotool key super+Page_Down
+# Frozen at the start: the model switched, the old workspace still fills the screen.
+cstate ".active_workspace == $slide_home + 1 and (.workspace_slide.in_flight | .position == .from_slot and .to_slot == .from_slot + 1 and .record.motion == \"slide\")" "slide started" ||
+    fail G-WORKSPACE-SLIDE "Super+Page_Down did not start a slide from the current workspace"
+anim_clock 10125
+# Ease-out-cubic is 87.5% of the way at half time.
+cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
+    fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
+snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
+scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+anim_clock 10250
+slide_settled $((slide_home + 1)) "slide settled" || fail G-WORKSPACE-SLIDE "the slide had not settled at 250 ms"
+slide_last >"$ARTIFACTS/workspace-slide-key.json"
+jq -e --argjson home "$slide_home" \
+    '.motion == "slide" and (.gesture | not) and .from == $home and .to == $home + 1
+     and .duration_ms == 250 and .elapsed_ms == 250 and .frames >= 2 and (.reversed | not)' \
+    "$ARTIFACTS/workspace-slide-key.json" >/dev/null ||
+    fail G-WORKSPACE-SLIDE "the key switch did not slide 250 ms: $(cat "$ARTIFACTS/workspace-slide-key.json")"
+xdotool key super+Page_Up
+slide_began "$slide_home" "sliding back" || fail G-WORKSPACE-SLIDE "Super+Page_Up did not start a slide back"
+anim_clock 10600
+if ! slide_settled "$slide_home" "slid back"; then
+    # Same late-start hazard as the crossfades below: a loaded runner can
+    # process the key after the tick above, starting the slide at 10600
+    # against the frozen manual clock. Cover it with one more advance
+    # (still below the next section's 11000 base) and re-check.
+    anim_clock 10900
+    slide_settled "$slide_home" "slid back" || fail G-WORKSPACE-SLIDE "Super+Page_Up did not slide back"
+fi
+# Twice in quick succession: the second press carries on from the drawn
+# offset and ends two workspaces over, never moving backwards. Dynamic
+# workspaces end at one empty workspace and Right there stays put (mutter
+# clamps, workspace.c:1312-1321), so hold enough fixed workspaces for two
+# steps over (G-WS-FIXED proves the fixed count itself).
+slide_dynamic="$(gsettings get org.gnome.mutter dynamic-workspaces)"
+slide_num="$(gsettings get org.gnome.desktop.wm.preferences num-workspaces)"
+slide_count="$(jq '.workspaces | length' "$CSTATE")"
+gsettings set org.gnome.desktop.wm.preferences num-workspaces $((slide_home + 3))
+gsettings set org.gnome.mutter dynamic-workspaces false
+cstate ".multitasking.dynamic_workspaces == false and (.workspaces | length) == $((slide_home + 3)) and .active_workspace == $slide_home" "fixed slide workspaces" ||
+    fail G-WORKSPACE-SLIDE "could not hold $((slide_home + 3)) fixed workspaces for the double press"
+anim_clock 11000
+xdotool key super+Page_Down
+slide_began $((slide_home + 1)) "first press" ||
+    fail G-WORKSPACE-SLIDE "the first press did not start a slide"
+anim_clock 11060
+cstate '.workspace_slide.in_flight.position > .workspace_slide.in_flight.from_slot' "first press moving" ||
+    fail G-WORKSPACE-SLIDE "the first slide did not move"
+first_position="$(jq '.workspace_slide.in_flight.position' "$CSTATE")"
+xdotool key super+Page_Down
+slide_began $((slide_home + 2)) "retargeted" ||
+    fail G-WORKSPACE-SLIDE "the second press did not start a slide toward the next workspace"
+cstate ".active_workspace == $slide_home + 2 and (.workspace_slide.in_flight | .record.retargets == 1 and ((.position - $first_position) | . < 0.001 and . > -0.001))" "retargeted" ||
+    fail G-WORKSPACE-SLIDE "the second press jumped instead of retargeting from the drawn offset"
+snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-retarget-in-flight.json"
+anim_clock 11310
+slide_settled $((slide_home + 2)) "double press settled" ||
+    fail G-WORKSPACE-SLIDE "two rapid Super+Page_Down did not end two workspaces over"
+slide_last >"$ARTIFACTS/workspace-slide-retarget.json"
+jq -e --argjson home "$slide_home" \
+    '.motion == "slide" and .from == $home and .to == $home + 2 and .retargets == 1
+     and (.reversed | not) and .elapsed_ms == 310' "$ARTIFACTS/workspace-slide-retarget.json" >/dev/null ||
+    fail G-WORKSPACE-SLIDE "the second press did not retarget forwards: $(cat "$ARTIFACTS/workspace-slide-retarget.json")"
+# Page_Up steps back through the workspaces the double press passed.
+slide_clock=11400
+while [ "$(jq -r '.active_workspace' "$CSTATE")" != "$slide_home" ]; do
+    [ "$slide_clock" -lt 13000 ] || fail G-WORKSPACE-SLIDE "could not return home"
+    slide_from="$(jq -r '.active_workspace' "$CSTATE")"
+    xdotool key super+Page_Up
+    cstate ".active_workspace != $slide_from and .workspace_slide.in_flight.record.to == .active_workspace" "stepping home" ||
+        fail G-WORKSPACE-SLIDE "Super+Page_Up did not start a slide back"
+    slide_clock=$((slide_clock + 400))
+    anim_clock "$slide_clock"
+    cstate '.workspace_slide.in_flight == null' "stepped home" || fail G-WORKSPACE-SLIDE "the slide back did not settle"
+done
+gsettings set org.gnome.mutter dynamic-workspaces "$slide_dynamic"
+gsettings set org.gnome.desktop.wm.preferences num-workspaces "$slide_num"
+cstate ".multitasking.dynamic_workspaces == $slide_dynamic and (.workspaces | length) == $slide_count and .active_workspace == $slide_home" "slide workspaces restored" ||
+    fail G-WORKSPACE-SLIDE "could not restore the workspaces after the double press"
+# Reduced motion keeps fades: the workspaces crossfade in place.
+gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+cstate '.motion_policy == "fade-only"' "fade-only slide" ||
+    fail G-WORKSPACE-SLIDE "reduced motion did not reach the compositor"
+anim_clock 14000
+xdotool key super+Page_Down
+slide_began $((slide_home + 1)) "crossfade started" || fail G-WORKSPACE-SLIDE "fade-only motion did not start a switch"
+anim_clock 14125
+cstate ".active_workspace == $slide_home + 1 and .workspace_slide.in_flight.record.motion == \"fade\"" "crossfading" ||
+    fail G-WORKSPACE-SLIDE "fade-only motion did not crossfade"
+anim_clock 14250
+if ! slide_settled $((slide_home + 1)) "crossfade settled"; then
+    # A loaded runner can process the keypress after the tick above, so the
+    # fade starts late against the frozen manual clock and never settles.
+    # Advance past any such late start and re-check before failing.
+    anim_clock 14750
+    slide_settled $((slide_home + 1)) "crossfade settled" || fail G-WORKSPACE-SLIDE "the crossfade did not settle in 250 ms"
+fi
+xdotool key super+Page_Up
+slide_began "$slide_home" "crossfading back" || fail G-WORKSPACE-SLIDE "fade-only motion did not start the switch back"
+anim_clock 14600
+if ! slide_settled "$slide_home" "crossfade back"; then
+    # Same late-start hazard as above: the fade back can start at the final
+    # tick and freeze at elapsed zero. Cover it with one more advance.
+    anim_clock 15100
+    slide_settled "$slide_home" "crossfade back" || fail G-WORKSPACE-SLIDE "could not crossfade back"
+fi
+gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+gsettings set org.gnome.desktop.interface enable-animations false
+cstate '(.animations_enabled | not)' "slide animations off" ||
+    fail G-WORKSPACE-SLIDE "enable-animations false did not reach the compositor"
+xdotool key super+Page_Down
+slide_settled $((slide_home + 1)) "instant switch" || fail G-WORKSPACE-SLIDE "the switch failed with animations off"
+slide_last >"$ARTIFACTS/workspace-slide-off.json"
+jq -e '.motion == "off" and .frames == 0 and .elapsed_ms == 0' "$ARTIFACTS/workspace-slide-off.json" >/dev/null ||
+    fail G-WORKSPACE-SLIDE "the switch animated with animations off: $(cat "$ARTIFACTS/workspace-slide-off.json")"
+xdotool key super+Page_Up
+slide_settled "$slide_home" "instant back" || fail G-WORKSPACE-SLIDE "could not return home with animations off"
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.animations_enabled and .motion_policy == "full"' "slide animations restored" ||
+    fail G-WORKSPACE-SLIDE "could not restore animations"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '(.animation_clock_manual | not)' "slide clock resumed" || fail G-WORKSPACE-SLIDE "the animation clock did not resume"
+pass G-WORKSPACE-SLIDE "Super+Page_Down slides 250 ms (87.5% at 125 ms), a second press retargets from the drawn offset, fade-only crossfades and animations off switches instantly"
+sleep 1
+
+# Exercise the normal three-finger handler with nested synthetic phases.
+# Physical touchpad/libinput qualification remains a separate hardware gate.
+swipe_sequence=100
+# The input file is a single slot the compositor polls each tick: wait
+# until it has read a phase before writing the next one, so a slow tick
+# can never drop a begin (a lost begin leaves the whole swipe ignored).
+swipe_consumed() {
+    cstate ".proof_swipe_sequence == $1" "swipe phase $1 consumed" 5 ||
+        fail G-SWIPE-INPUT "the compositor never read synthetic swipe phase $1"
+}
+swipe_phase() {
+    swipe_sequence=$((swipe_sequence + 1))
+    printf '{"phase":"%s","dx":%s,"dy":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+    swipe_consumed "$swipe_sequence"
+    sleep 0.2
+}
+gesture_home="$(jq -r '.active_workspace' "$CSTATE")"
+# GNOME commits a slow release past half a workspace (400px of travel).
+swipe_phase begin 0 0
+swipe_phase update -240 0
+swipe_phase end 0 0
+cstate ".active_workspace == $gesture_home + 1 and (.overview_open | not)" "left swipe" ||
+    fail G-SWIPE-DIRECTIONS "three-finger left did not select the next workspace"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-next-workspace.json"
+swipe_phase begin 0 0
+swipe_phase update 240 0
+swipe_phase end 0 0
+cstate ".active_workspace == $gesture_home and (.overview_open | not)" "right swipe" ||
+    fail G-SWIPE-DIRECTIONS "three-finger right did not restore the previous workspace"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-previous-workspace.json"
+pass G-SWIPE-DIRECTIONS "nested three-finger left/right switch and restore the exact workspace"
+
+# The strip follows the fingers while they are down (1 workspace per
+# 400px), and a slow release short of half way goes back.
+slide_settled "$gesture_home" "swipe start" || fail G-SWIPE-FOLLOW "the restore swipe did not settle"
+swipe_at() {
+    swipe_sequence=$((swipe_sequence + 1))
+    printf '{"phase":"%s","dx":%s,"dy":0,"time":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+    swipe_consumed "$swipe_sequence"
+    sleep 0.2
+}
+held_at() {
+    cstate "(.workspace_slide.in_flight | .following and ((.position - (.strip | index($gesture_home)) - $1) | . < 0.001 and . > -0.001)) and .active_workspace == $gesture_home" "$2"
+}
+# Event times are explicit so the release velocity never depends on how
+# quickly the runner delivers the phases.
+swipe_at begin 0 30000
+swipe_at update -100 30010
+held_at 0.25 "a quarter over" || fail G-SWIPE-FOLLOW "100px of travel did not hold the strip a quarter over"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-follow-quarter.json"
+swipe_at update -60 30020
+held_at 0.4 "0.4 over" || fail G-SWIPE-FOLLOW "the strip did not keep following the fingers"
+# Lifted 400 ms after the last movement: no velocity, so it snaps back.
+swipe_at end 0 30420
+slide_settled "$gesture_home" "cancelled swipe" || fail G-SWIPE-FOLLOW "a slow release under half way did not go back"
+jq -e '.workspace_slide.history[-1] | .gesture and .motion == "slide"' "$CSTATE" >/dev/null ||
+    fail G-SWIPE-FOLLOW "the cancelled swipe was not animated back"
+pass G-SWIPE-FOLLOW "a held three-finger swipe drags the workspace strip and a slow short release slides back"
+
+# Release velocity decides the landing and the duration (swipeTracker.js):
+# a fast short flick still switches, sooner than a slow drag finishes.
+# Phases carry event times so the velocity is deterministic.
+swipe_at begin 0 10000
+swipe_at update -40 10008
+swipe_at update -40 10016
+swipe_at end 0 10024
+slide_settled $((gesture_home + 1)) "flick" || fail G-SWIPE-VELOCITY "a fast 80px flick did not switch"
+slide_last >"$ARTIFACTS/swipe-velocity-flick.json"
+swipe_at begin 0 20000
+swipe_at update 240 20010
+swipe_at end 0 20500
+slide_settled "$gesture_home" "slow drag" || fail G-SWIPE-VELOCITY "a slow drag past half way did not switch back"
+slide_last >"$ARTIFACTS/swipe-velocity-drag.json"
+flick_ms="$(jq '.duration_ms' "$ARTIFACTS/swipe-velocity-flick.json")"
+drag_ms="$(jq '.duration_ms' "$ARTIFACTS/swipe-velocity-drag.json")"
+if ! jq -e '.gesture and .velocity >= 0.6 and .duration_ms >= 100 and .duration_ms < 400' \
+    "$ARTIFACTS/swipe-velocity-flick.json" >/dev/null ||
+    ! jq -e '.gesture and .velocity == 0 and .duration_ms == 400' "$ARTIFACTS/swipe-velocity-drag.json" >/dev/null; then
+    fail G-SWIPE-VELOCITY "release durations ignore velocity (flick ${flick_ms}ms, drag ${drag_ms}ms)"
+fi
+pass G-SWIPE-VELOCITY "a fast flick lands in ${flick_ms}ms, a slow drag in ${drag_ms}ms"
+
+# The Activities dots follow a held three-finger swipe and settle on its
+# release (#596): GNOME binds the primary monitor's swipe progress to the
+# workspaces adjustment the dots read (workspaceAnimation.js:255-268,
+# panel.js:144-145,178-195), so they track the fingers and then ease
+# (out-cubic) over the swipe tracker's release time. The compositor sends
+# each phase (WorkspaceProgress); the frozen clock samples the release.
+# The held strip slides under every motion policy: GNOME's swipe paths
+# never consult Reduced Motion, and animations off only zero the release
+# (animationUtils.js:23-33).
+slide_settled "$gesture_home" "dots swipe start" || fail G-WS-DOTS-SWIPE "the previous swipe did not settle"
+[ "$gesture_home" = 0 ] || fail G-WS-DOTS-SWIPE "expected to start on the first workspace, not $gesture_home"
+ws_settle G-WS-DOTS-SWIPE
+ws_clock=0
+anim_clock "$ws_clock"
+cstate '.animation_clock_manual and .motion_policy == "full"' "swipe dots clock frozen" ||
+    fail G-WS-DOTS-SWIPE "the animation clock did not freeze"
+# One release: $1 the expected landing position, $2 the swipe's start time.
+ws_release() {
+    # shellcheck disable=SC2046
+    set -- "$1" $(ws_check release)
+    [ "$2" = "$1" ] || fail G-WS-DOTS-SWIPE "the release sent the dots to $2, not $1"
+    ws_ms="$3"
+    cstate "(.workspace_slide.in_flight.record.duration_ms - $ws_ms) | fabs <= 0.5" "strip release $ws_ms ms" 5 ||
+        fail G-WS-DOTS-SWIPE "the dots' release time ${ws_ms} ms is not the strip's: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+    ws_whole=${ws_ms%.*}
+    anim_clock $((ws_clock + ws_whole / 2))
+    ws_check eased $((ws_whole / 2)) >/dev/null ||
+        fail G-WS-DOTS-SWIPE "half way through the ${ws_ms} ms release the dots were not on GNOME's ease-out-cubic"
+    scrot -o "$ARTIFACTS/24p-workspace-dots-release-$1.png" >/dev/null 2>&1 || true
+    ws_clock=$((ws_clock + ws_whole + 1))
+    anim_clock "$ws_clock"
+    ws_check dots "$1" || fail G-WS-DOTS-SWIPE "the dots did not settle at $1 when the release ended"
+}
+ws_here
+swipe_at begin 0 60000
+swipe_at update -100 60010
+held_at 0.25 "dots: a quarter over" || fail G-WS-DOTS-SWIPE "the strip was not held a quarter over"
+ws_check line "ws-dots follow position=0.2500 duration=0.000 motion=true clock=manual" ||
+    fail G-WS-DOTS-SWIPE "100px of travel did not tell the shell the strip is a quarter over"
+ws_check dots 0.25 || fail G-WS-DOTS-SWIPE "the dots did not follow the fingers a quarter over"
+scrot -o "$ARTIFACTS/24o-workspace-dots-swipe-quarter.png" >/dev/null 2>&1 || true
+swipe_at update -60 60020
+ws_check dots 0.4 || fail G-WS-DOTS-SWIPE "the dots did not keep following the fingers to 0.4"
+# Lifted 400 ms after the last movement: no velocity, back to the start.
+swipe_at end 0 60420
+ws_release 0.0000
+slide_settled "$gesture_home" "dots swipe back" || fail G-WS-DOTS-SWIPE "the slow release did not settle back"
+# A fast short flick lands one workspace over, sooner.
+ws_here
+swipe_at begin 0 70000
+swipe_at update -40 70008
+swipe_at update -40 70016
+swipe_at end 0 70024
+ws_release 1.0000
+ws_check absent "ws-popup display" --timeout 0 ||
+    fail G-WS-DOTS-SWIPE "a swipe showed the switcher popup (GNOME's swipes never do)"
+slide_settled $((gesture_home + 1)) "dots flick" || fail G-WS-DOTS-SWIPE "the flick did not switch"
+xdotool key super+Page_Up
+cstate ".active_workspace == $gesture_home" "dots swipe home" || fail G-WS-DOTS-SWIPE "could not return"
+ws_clock=$((ws_clock + 1000))
+anim_clock "$ws_clock"
+pass G-WS-DOTS-SWIPE "the Activities dots follow a held swipe (0.25, 0.4 of a workspace) and settle on its release with the strip's own ease-out-cubic time, back on a slow lift and over on a flick"
+for ws_policy in reduce off; do
+    if [ "$ws_policy" = reduce ]; then
+        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        cstate '.motion_policy == "fade-only"' "reduced swipe dots" ||
+            fail G-WS-DOTS-SWIPE-POLICY "Reduced Motion did not reach the session"
+    else
+        gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+        gsettings set org.gnome.desktop.interface enable-animations false
+        cstate '.motion_policy == "off"' "swipe dots animations off" ||
+            fail G-WS-DOTS-SWIPE-POLICY "enable-animations false did not reach the session"
+    fi
+    ws_here
+    swipe_at begin 0 $((80000 + ws_clock))
+    swipe_at update -100 $((80010 + ws_clock))
+    held_at 0.25 "$ws_policy: held" || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the strip did not follow the fingers"
+    cstate '.workspace_slide.in_flight.record.motion == "slide"' "$ws_policy: held slide" ||
+        fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the held strip did not slide with the fingers"
+    ws_check dots 0.25 || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the dots did not follow the fingers"
+    swipe_at end 0 $((80500 + ws_clock))
+    ws_check line "ws-dots follow position=0.0000 " || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: no release reached the dots"
+    # Without motion the dots land at once, on the frozen clock.
+    ws_check dots 0 || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the dots did not snap home on release"
+    if [ "$ws_policy" = off ]; then
+        cstate '.workspace_slide.in_flight == null' "off: released at once" ||
+            fail G-WS-DOTS-SWIPE-POLICY "animations off: the release still animated"
+    fi
+    ws_clock=$((ws_clock + 1000))
+    anim_clock "$ws_clock"
+    slide_settled "$gesture_home" "$ws_policy: settled" || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the swipe did not settle"
+done
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.motion_policy == "full"' "swipe dots motion restored" || fail G-WS-DOTS-SWIPE-POLICY "could not restore motion"
+real_clock || fail G-WS-DOTS-SWIPE "removing the clock file did not resume real time"
+pass G-WS-DOTS-SWIPE-POLICY "under Reduced Motion and animations off a held swipe still slides the strip and moves the dots with the fingers; the release snaps the dots (and, with animations off, the strip)"
+
+# GNOME sets the overview's state adjustment straight from a held swipe
+# (overview.js:359-380), so it follows the fingers with animations off
+# too; only the release's ease drops to 0 ms (animationUtils.js:23-33).
+gsettings set org.gnome.desktop.interface enable-animations false
+cstate '(.animations_enabled | not) and .overview_progress == 0' "animations-off swipe ready" ||
+    fail G-SWIPE-REDUCED-MOTION "live animations setting did not arrive"
+swipe_phase begin 0 0
+swipe_phase update 0 -180
+cstate '.overview_progress > 0.55 and .overview_progress < 0.65 and (.overview_open | not)' "animations-off held up" ||
+    fail G-SWIPE-REDUCED-MOTION "held upward swipe did not follow the fingers"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-reduced-motion-held-up.json"
+swipe_phase end 0 0
+cstate '.overview_open and .overview_progress == 1 and .overview_motion.release.duration_ms == 0' "animations-off up released" ||
+    fail G-SWIPE-REDUCED-MOTION "upward release did not open the overview at once"
+swipe_phase begin 0 0
+swipe_phase update 0 180
+cstate '.overview_progress > 0.35 and .overview_progress < 0.45 and .overview_open' "animations-off held down" ||
+    fail G-SWIPE-REDUCED-MOTION "held downward swipe did not follow the fingers"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-reduced-motion-held-down.json"
+swipe_phase end 0 0
+cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.release.duration_ms == 0' "animations-off down released" ||
+    fail G-SWIPE-REDUCED-MOTION "downward release did not close the overview at once"
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.animations_enabled' "gesture animations restored" ||
+    fail G-SWIPE-REDUCED-MOTION "could not restore animation setting"
+pass G-SWIPE-REDUCED-MOTION "with animations off up/down gestures follow the fingers while held and land at once"
+
+# GNOME 51 eases the overview open with EASE_OUT_SINE and closed with
+# EASE_OUT_QUAD over 250 ms (#499). The compositor records the progress
+# of every frame it drew; each must sit on its own direction's curve,
+# with at least one sample strictly mid-transition each way. Leave a bounded
+# settled idle interval before each input; elapsed time before the request
+# must not be charged to the newly started transition (adaptive repaint).
+sleep 1
+xdotool key Super_L
+cstate '.overview_open and .overview_progress == 1' "eased open" ||
+    fail G-OVERVIEW-EASING "the overview did not open"
+sleep 1
+xdotool key Escape
+cstate '(.overview_open | not) and .overview_progress == 0' "eased close" ||
+    fail G-OVERVIEW-EASING "the overview did not close"
+snapshot_state "$CSTATE" "$ARTIFACTS/overview-easing.json"
+jq -e '
+    def abs: if . < 0 then -. else . end;
+    def frac: (.[0] / 250) | if . > 1 then 1 else . end;
+    .overview_motion.open as $o | .overview_motion.close as $c |
+    $o.curve == "ease-out-sine" and $o.duration_ms == 250 and $o.from == 0 and $o.to == 1 and
+    $o.samples[0] == [0, 0] and $c.samples[0] == [0, 1] and
+    $c.curve == "ease-out-quad" and $c.duration_ms == 250 and $c.from == 1 and $c.to == 0 and
+    ([$o.samples[] | select(.[0] > 0 and .[0] < 250 and .[1] > 0 and .[1] < 1)] | length) > 0 and
+    ([$c.samples[] | select(.[0] > 0 and .[0] < 250 and .[1] > 0 and .[1] < 1)] | length) > 0 and
+    all($o.samples[]; (.[1] - (frac * 1.5707963267948966 | sin)) | abs < 0.001) and
+    all($c.samples[]; (.[1] - (1 - (1 - (1 - frac) * (1 - frac)))) | abs < 0.001) and
+    all($c.samples[] | select(.[0] > 0 and .[0] < 250); .[1] < 1 - .[0] / 250)
+' "$CSTATE" >/dev/null ||
+    fail G-OVERVIEW-EASING "drawn progress did not follow out-sine opening and out-quad closing"
+pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition"
+
+# A quick upward flick opens the overview from a quarter of the way,
+# as GNOME's swipe tracker projects it, and the fingers' 3.75 px/ms (75
+# px over the 20 ms after the still sample the tracker starts with,
+# swipeTracker.js:509-513) set an out-cubic finish of 180 ms rather than
+# a fixed rate. The first update crosses the 16 px drag threshold.
+swipe_timed() {
+    swipe_sequence=$((swipe_sequence + 1))
+    printf '{"phase":"%s","dy":%s,"time":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+    swipe_consumed "$swipe_sequence"
+    sleep 0.2
+}
+swipe_timed begin 0 5000
+swipe_timed update -30 5010
+swipe_timed update -30 5020
+swipe_timed update -15 5030
+swipe_timed end 0 5040
+cstate '.overview_open and .overview_motion.release.target == 1 and .overview_motion.release.from == 0.25 and .overview_motion.release.curve == "ease-out-cubic" and (.overview_motion.release.duration_ms - 180 | if . < 0 then -. else . end) < 0.01' "flick release" ||
+    fail G-SWIPE-MOMENTUM "a quarter-way flick did not carry its velocity into the finish"
+cstate '.overview_progress == 1' "flick settled" ||
+    fail G-SWIPE-MOMENTUM "the flick did not settle open"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-momentum.json"
+xdotool key Escape
+cstate '(.overview_open | not) and .overview_progress == 0' "flick closed" ||
+    fail G-SWIPE-MOMENTUM "the overview did not close after the flick"
+pass G-SWIPE-MOMENTUM "a released swipe keeps its momentum: projected target and velocity-derived out-cubic duration"
+
+# GNOME 51's overview swipe spans the desktop, the window picker and the
+# app grid (ControlsState 0-2, overviewControls.js:757-797). From the
+# window picker fingers held up draw the app grid part way (the shell's
+# grid surface maps and follows, `_updateAppDisplayVisibility`), and the
+# release lands on the app grid with Show Apps checked (`gestureEnd`),
+# the grid easing over the swipe's own settle time; down comes back to
+# the window picker. A swipe from the desktop stops at the window picker
+# (swipeTracker.js:547-565: the overview tracker has no long swipes).
+swipe_timed begin 0 39000
+swipe_timed update -300 39010
+swipe_timed update -300 39020
+swipe_timed end 0 39400
+cstate '.overview_open and .overview_state == 1 and (.overview_app_grid | not) and .overview_motion.release.from == 1 and .overview_motion.release.target == 1' "desktop swipe stops at the picker" ||
+    fail G-SWIPE-APPGRID "a long swipe from the desktop did not stop at the window picker"
+grid_swipe_mark="$(log_mark)"
+swipe_timed begin 0 40000
+swipe_timed update -90 40010
+cstate '.touchpad_swipe.active and .overview_open and .overview_progress == 1 and .overview_state > 1.299 and .overview_state < 1.301 and (.layers | any(.namespace == "tuna-shell-appgrid"))' "app grid held part way" ||
+    fail G-SWIPE-APPGRID "a held swipe up from the window picker did not draw the app grid part way"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-held.json"
+swipe_timed update -60 40020
+cstate '.touchpad_swipe.active and .overview_state > 1.499 and .overview_state < 1.501' "app grid follows" ||
+    fail G-SWIPE-APPGRID "the app grid stopped following the fingers"
+scrot "$ARTIFACTS/24-appgrid-swipe-held.png" >/dev/null
+swipe_timed end 0 40030
+cstate '.overview_motion.release.from > 1.499 and .overview_motion.release.from < 1.501 and .overview_motion.release.target == 2 and .overview_motion.release.duration_ms > 0' "app grid release" ||
+    fail G-SWIPE-APPGRID "the release did not project onto the app grid"
+cstate '.overview_open and .overview_state == 2 and .overview_app_grid and (.layers | any(.namespace == "tuna-shell-appgrid"))' "app grid settled" ||
+    fail G-SWIPE-APPGRID "the swipe did not settle on the app grid"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-in settle" ||
+    fail G-SWIPE-APPGRID "the shell's grid did not ease in on the swipe's release"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-settled.json"
+grid_swipe_mark="$(log_mark)"
+swipe_timed begin 0 41000
+swipe_timed update 90 41010
+cstate '.touchpad_swipe.active and .overview_state > 1.699 and .overview_state < 1.701' "app grid held down" ||
+    fail G-SWIPE-APPGRID "a held swipe down from the app grid did not follow"
+swipe_timed update 600 41020
+cstate '.touchpad_swipe.active and .overview_state == 1 and .overview_open' "app grid bound" ||
+    fail G-SWIPE-APPGRID "a swipe down from the app grid went past the window picker"
+swipe_timed end 0 41030
+cstate '.overview_open and .overview_state == 1 and (.overview_app_grid | not)' "back to the picker" ||
+    fail G-SWIPE-APPGRID "the swipe down did not come back to the window picker"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-out" ||
+    fail G-SWIPE-APPGRID "the shell's grid did not leave on the swipe's release"
+cstate '(.layers | any(.namespace == "tuna-shell-appgrid")) | not' "grid hidden" ||
+    fail G-SWIPE-APPGRID "the app grid surface stayed mapped on the window picker"
+xdotool key Escape
+cstate '(.overview_open | not) and .overview_progress == 0' "appgrid swipe closed" ||
+    fail G-SWIPE-APPGRID "the overview did not close after the app grid swipes"
+pass G-SWIPE-APPGRID "the overview swipe stops at the picker from the desktop, follows into the app grid from it and lands there, and comes back"
+
+# GNOME's workspace thumbnails: a window moved one workspace right makes
+# three (the trailing empty one included), so the overview shows the
+# strip; a thumbnail click switches there with the overview still open.
+# Swipes restore the previous focus, which can legitimately be XEyes.
+# Select the owned native header fixture before the single menu attempt.
+pick_alpha || fail G-WS-THUMBS "could not focus the original native Alpha fixture"
+snapshot_state "$CSTATE" "$ARTIFACTS/ws-thumbs-native-before.json"
+menu_target="$("$PY" "$ROOT/scripts/lib/tuna_window_menu_fixture.py" target "$ARTIFACTS/ws-thumbs-native-before.json" "$ARTIFACTS/alpha-window-owner.json")" ||
+    fail G-WS-THUMBS "original native Alpha identity/focus/geometry is not ready"
+read -r moved home_ws menu_x menu_y <<EOF
+$menu_target
+EOF
+xdotool mousemove --window "$WID" "$menu_x" "$menu_y" click 3
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ws-right.json" 20 \
+    --press "Move to Workspace Right" || fail G-WS-THUMBS "the window menu has no Move to Workspace Right"
+cstate ".active_workspace == $home_ws and any(.windows[]; .id == $moved and .workspace == $home_ws + 1)" \
+    "moved" || fail G-WS-THUMBS "the original native Alpha did not move one workspace right"
+snapshot_state "$CSTATE" "$ARTIFACTS/ws-thumbs-native-after.json"
+sleep 1
+# Hold a synthetic three-finger swipe at half progress. The event enters the
+# compositor's normal gesture handler; the held frame lets CI sample it.
+printf '{"phase":"begin","sequence":1}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+swipe_consumed 1
+sleep 0.2
+printf '{"phase":"update","dy":-150,"sequence":2}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+swipe_consumed 2
+cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and any(.workspace_cards[]; (.active | not) and .alpha > 0 and .alpha < 1)' "half swipe" ||
+    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing mid-gesture"
+sleep 0.2
+scrot "$ARTIFACTS/24f-mid-swipe-workspaces.png" >/dev/null
+snapshot_state "$CSTATE" "$ARTIFACTS/mid-swipe-state.json"
+pass G-SWIPE-PROGRESS "neighbour workspaces and thumbnails slide and fade during a held three-finger swipe"
+printf '{"phase":"end","sequence":3}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+swipe_consumed 3
+cstate '.overview_open and (.thumbnails | length) == 3' "strip" ||
+    fail G-WS-THUMBS "the overview shows no three-thumbnail strip"
+sleep 1.5
+scrot "$ARTIFACTS/24g-workspace-thumbnails.png" >/dev/null
+ring="$(jq -r '.thumbnails[] | select(.active) | .rect | "\(.[0] - 2) \(.[1] + .[3] / 2)"' "$CSTATE")"
+# shellcheck disable=SC2046,SC2086
+set -- $(px "$ARTIFACTS/24g-workspace-thumbnails.png" $ring)
+# The ring follows the session accent (blue on dev hosts, orange under
+# Ubuntu's default): assert a vivid indicator rather than one hue.
+ring_vivid="$(awk -v r="$1" -v g="$2" -v b="$3" 'BEGIN {
+    mx = (r>g ? (r>b ? r : b) : (g>b ? g : b))
+    mn = (r<g ? (r<b ? r : b) : (g<b ? g : b))
+    print ((mx-mn)>100 && mx>150) ? "yes" : "no" }')"
+if [ "$ring_vivid" != yes ]; then
+    fail G-WS-THUMBS "no accent indicator around the active thumbnail (pixel ${1:-?} ${2:-?} ${3:-?})"
+fi
+# GNOME's overview workspaces follow a sideways swipe (WorkspacesView's
+# scroll adjustment, workspacesView.js:960-1002): held, the strip sits
+# between workspaces and the active one stays; the overview tracker allows
+# long swipes (workspacesView.js:876), so one release can settle two
+# workspaces on, easing out-cubic over the projected duration.
+ov_scrolled() { echo "(.overview_motion.scroll | .position - (.workspaces | index($home_ws)))"; }
+swipe_at begin 0 50000
+swipe_at update -200 50010
+cstate ".overview_open and .overview_motion.scroll.held and ($(ov_scrolled) | . > 0.499 and . < 0.501) and .active_workspace == $home_ws" "overview strip held" ||
+    fail G-SWIPE-OVERVIEW-SCROLL "a held sideways swipe did not hold the overview's workspaces half way"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-overview-scroll-held.json"
+swipe_at update -500 50020
+cstate ".overview_motion.scroll.held and ($(ov_scrolled) | . > 1.749 and . < 1.751) and .active_workspace == $home_ws" "overview strip follows" ||
+    fail G-SWIPE-OVERVIEW-SCROLL "the overview's workspaces stopped following past the next one"
+scrot "$ARTIFACTS/24g-overview-scroll-held.png" >/dev/null
+swipe_at end 0 50030
+cstate '.overview_motion.scroll_release | .target - .from > 0 and .curve == "ease-out-cubic" and .duration_ms > 0' "overview strip release" ||
+    fail G-SWIPE-OVERVIEW-SCROLL "the release did not ease on toward the last workspace"
+cstate ".overview_open and .active_workspace == $home_ws + 2 and .overview_motion.scroll == null" "two workspaces on" ||
+    fail G-SWIPE-OVERVIEW-SCROLL "the release did not settle two workspaces on"
+snapshot_state "$CSTATE" "$ARTIFACTS/swipe-overview-scroll-settled.json"
+swipe_at begin 0 51000
+swipe_at update 500 51010
+swipe_at update 300 51020
+swipe_at end 0 51030
+cstate ".overview_open and .active_workspace == $home_ws and .overview_motion.scroll == null" "overview strip home" ||
+    fail G-SWIPE-OVERVIEW-SCROLL "a long swipe back did not return two workspaces"
+pass G-SWIPE-OVERVIEW-SCROLL "the overview's workspaces follow a held sideways swipe across workspaces and a release settles two on and back"
+target="$(jq -r ".thumbnails[] | select(.workspace == $home_ws + 1) | .rect | \"\(.[0] + .[2] / 2) \(.[1] + .[3] / 2)\"" "$CSTATE")"
+# shellcheck disable=SC2086
+xdotool mousemove --window "$WID" $target click 1
+cstate ".overview_open and .active_workspace == $home_ws + 1" "switched" ||
+    fail G-WS-THUMBS "a thumbnail click did not switch workspace"
+xdotool key Escape
+cstate "(.overview_open | not) and .focused == $moved" "closed" ||
+    fail G-WS-THUMBS "closing the overview did not focus the moved window"
+pass G-WS-THUMBS "three workspaces show GNOME's thumbnails strip and a thumbnail click switches"
+# Put the window back where the journey expects it.
+sleep 1
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ws-left.json" 20 \
+    --press "Move to Workspace Left" || fail G-WS-THUMBS "the window menu has no Move to Workspace Left"
+xdotool key super+Page_Up
+cstate ".active_workspace == $home_ws and .focused == $moved" "home" ||
+    fail G-WS-THUMBS "could not return the window home"
+sleep 1
+
+# GNOME's window drag in the overview: a preview dropped on the right
+# neighbor's card moves that window one workspace right.
+xdotool key Super_L
+cstate ".overview_open and any(.previews[]; .id == $moved)" "overview" ||
+    fail G-OV-DND "the overview shows no preview of the window"
+sleep 1
+read -r px0 py0 <<EOF2
+$(jq -r ".previews[] | select(.id == $moved) | .rect | \"\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)\"" "$CSTATE")
+EOF2
+xdotool mousemove --window "$WID" "$px0" "$py0"
+xdotool mousedown 1
+for step in $(seq 1 12); do
+    xdotool mousemove --window "$WID" $((px0 + (WIDTH - 50 - px0) * step / 12)) $((py0 + (HEIGHT / 2 - py0) * step / 12))
+    sleep 0.05
+done
+sleep 0.5
+scrot "$ARTIFACTS/24h-overview-drag.png" >/dev/null
+xdotool mouseup 1
+cstate ".overview_open and any(.windows[]; .id == $moved and .workspace == $home_ws + 1)" "dropped" ||
+    fail G-OV-DND "dropping the preview on the next card did not move the window there"
+pass G-OV-DND "dragging a preview onto the next workspace's card moves the window there"
+xdotool key Escape
+sleep 1
+xdotool key super+Page_Down
+cstate ".focused == $moved" "on the next workspace" || fail G-OV-DND "could not reach the moved window"
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-left.json" 20 \
+    --press "Move to Workspace Left" || fail G-OV-DND "the window menu has no Move to Workspace Left"
+xdotool key super+Page_Up
+cstate ".active_workspace == $home_ws and .focused == $moved" "home" ||
+    fail G-OV-DND "could not return the window home"
+sleep 1
+
+# GNOME's XDND handling of the overview (#1189): real GTK drags open it from
+# the hot corner and the Activities button, activate a window preview after
+# 750 ms, and return to the starting workspace on cancel and drop.
+dnd_overview_proof
+sleep 1
+
+# Direct callers may not bypass capture consent by calling Shell interfaces.
+reply="$(gdbus call --session --dest org.gnome.Shell.Screenshot \
+    --object-path /org/gnome/Shell/Screenshot \
+    --method org.gnome.Shell.Screenshot.Screenshot false false "$ARTIFACTS/untrusted.png" 2>&1)" &&
+    fail G-SCREENSHOT-DENY "untrusted Screenshot accepted: $reply"
+case "$reply" in *AccessDenied*) ;; *) fail G-SCREENSHOT-DENY "unexpected denial: $reply" ;; esac
+[ ! -f "$ARTIFACTS/untrusted.png" ] || fail G-SCREENSHOT-DENY "denied capture wrote a file"
+# ScreenshotWindows (ADR 0011 L8) stands in for GNOME Shell's in-process
+# window selector: the shell alone may call it, even for the one private
+# directory it writes to.
+windows_dir="$XDG_RUNTIME_DIR/tuna-screenshot-windows"
+windows_before="$(find "$windows_dir" -type f 2>/dev/null | wc -l)"
+reply="$(gdbus call --session --dest org.gnome.Shell.Screenshot \
+    --object-path /org/gnome/Shell/Screenshot \
+    --method org.tuna.Screenshot.ScreenshotWindows "$windows_dir" 2>&1)" &&
+    fail G-SCREENSHOT-DENY "untrusted ScreenshotWindows accepted: $reply"
+case "$reply" in *AccessDenied*) ;; *) fail G-SCREENSHOT-DENY "unexpected ScreenshotWindows denial: $reply" ;; esac
+pass G-SCREENSHOT-DENY "direct Screenshot and ScreenshotWindows require trusted desktop identity"
+
+# G-SCREENSHOT-WINDOWS-DENY (ADR 0011 L8, #1169): the installed portal
+# backend, a trusted capture identity, may not take window screenshots
+# either. Code inside the genuine xdg-desktop-portal-gnome executable owning
+# the portal's bus name (ADR 0010 F1) is what the compositor authenticates
+# as the portal: the control shows that identity passes Screenshot, so the
+# refusal is ScreenshotWindows's own.
+PORTAL_BACKEND=/usr/libexec/xdg-desktop-portal-gnome
+[ -x "$PORTAL_BACKEND" ] || PORTAL_BACKEND=/usr/lib/xdg-desktop-portal-gnome
+[ -x "$PORTAL_BACKEND" ] || fail G-SCREENSHOT-WINDOWS-DENY "installed GNOME portal backend missing"
+probe_gio_flags="$(pkg-config --cflags --libs gio-2.0)" || fail G-SCREENSHOT-WINDOWS-DENY "gio-2.0 development files are required"
+# pkg-config returns separate compiler arguments. This script is POSIX sh
+# (no arrays), so xargs splits them onto the compiler command line.
+printf '%s\n' "$probe_gio_flags" | xargs cc -Wall -Wextra -Werror -shared -fPIC -o "$ARTIFACTS/identity-probe.so" \
+    "$ROOT/scripts/lib/tuna-service-identity-probe.c" ||
+    fail G-SCREENSHOT-WINDOWS-DENY "could not build the identity probe"
+portal_probe() {
+    rm -f "$ARTIFACTS/portal-probe-$1.txt"
+    TUNA_PROBE_OUT="$ARTIFACTS/portal-probe-$1.txt" TUNA_PROBE_NAME=org.freedesktop.impl.portal.desktop.gnome \
+        TUNA_PROBE_DEST=org.gnome.Shell.Screenshot TUNA_PROBE_PATH=/org/gnome/Shell/Screenshot \
+        TUNA_PROBE_METHOD="$2" TUNA_PROBE_ARGS="$3" LD_PRELOAD="$ARTIFACTS/identity-probe.so" \
+        "$PORTAL_BACKEND" >"$ARTIFACTS/portal-probe-$1.log" 2>&1 ||
+        fail G-SCREENSHOT-WINDOWS-DENY "the probe did not run inside $PORTAL_BACKEND: $(tail -3 "$ARTIFACTS/portal-probe-$1.log")"
+}
+portal_probe control org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-control.png')"
+if ! { grep -q '^accepted (true, ' "$ARTIFACTS/portal-probe-control.txt" && [ -s "$ARTIFACTS/portal-probe-control.png" ]; }; then
+    fail G-SCREENSHOT-WINDOWS-DENY "the portal identity was not admitted to Screenshot: $(cat "$ARTIFACTS/portal-probe-control.txt")"
+fi
+portal_probe windows org.tuna.Screenshot.ScreenshotWindows "('$windows_dir',)"
+grep -q '^error org.freedesktop.DBus.Error.AccessDenied ' "$ARTIFACTS/portal-probe-windows.txt" ||
+    fail G-SCREENSHOT-WINDOWS-DENY "the portal identity took window screenshots: $(cat "$ARTIFACTS/portal-probe-windows.txt")"
+[ "$(find "$windows_dir" -type f 2>/dev/null | wc -l)" = "$windows_before" ] ||
+    fail G-SCREENSHOT-WINDOWS-DENY "a refused ScreenshotWindows wrote window pictures"
+pass G-SCREENSHOT-WINDOWS-DENY "the installed portal's identity takes a Screenshot but is refused ScreenshotWindows ($(cut -d' ' -f3- "$ARTIFACTS/portal-probe-windows.txt"))"
+
+open_qs
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \
+    --press "Take Screenshot" || fail G-SCREENSHOT-BUTTON "could not press Take Screenshot"
+end=$(($(date +%s) + 15))
+until [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null)" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+[ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null)" ] ||
+    fail G-SCREENSHOT-BUTTON "no Pictures/Screenshots/Screenshot From *.png"
+sleep 1
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+sleep 2
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-list.json" 20 ||
+    fail G-SCREENSHOT-BUTTON "accessibility dump failed"
+showing "$ARTIFACTS/a11y-shot-list.json" "Screenshot captured" ||
+    fail G-SCREENSHOT-BUTTON "no 'Screenshot captured' notification"
+xdotool key Escape
+sleep 1
+pass G-SCREENSHOT-BUTTON "the button saves to Pictures/Screenshots and notifies"
+
+# GNOME's screenshot UI on Print: Screen, then Capture saves the whole
+# screen where GNOME does.
+before="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null | wc -l)"
+xdotool key Print
+end=$(($(date +%s) + 20))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-ui.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-shot-ui.json" "Capture" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+showing "$ARTIFACTS/a11y-shot-ui.json" "Capture" || fail G-SCREENSHOT-UI "Print did not open the screenshot UI"
+scrot "$ARTIFACTS/24e-screenshot-ui.png" >/dev/null
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-ui-screen.json" 20 \
+    --press "Screen" || fail G-SCREENSHOT-UI "could not choose Screen"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-ui-capture.json" 20 \
+    --press "Capture" || fail G-SCREENSHOT-UI "could not press Capture"
+end=$(($(date +%s) + 15))
+until [ "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null | wc -l)" -gt "$before" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+newest="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' -newer "$ARTIFACTS/24e-screenshot-ui.png" 2>/dev/null | head -1)"
+[ -n "$newest" ] || fail G-SCREENSHOT-UI "Capture saved nothing"
+dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$newest")"
+[ "$dims" = "$WIDTH,$HEIGHT" ] || fail G-SCREENSHOT-UI "the Screen capture is $dims, not $WIDTH,$HEIGHT"
+pass G-SCREENSHOT-UI "Print opens GNOME's screenshot UI; Screen and Capture save the whole screen"
+
+screenshot_keys_proof
+keyboard_screenshot_proof
+
+# GNOME's window selector: Window lays the windows out as previews with
+# the focused one chosen; choosing another test window and Capture saves
+# that window alone, at its own size.
+focused_app="$(jq -r '.focused_app_id' "$CSTATE")"
+target=""
+for t in Alpha Beta Gamma; do
+    [ "tuna-test-$(echo "$t" | tr '[:upper:]' '[:lower:]')" = "$focused_app" ] && continue
+    target="$t"
+    break
+done
+want="$(jq -r ".windows[] | select(.app_id == \"tuna-test-$(echo "$target" | tr '[:upper:]' '[:lower:]')\") | .rect | \"\(.[2]),\(.[3])\"" "$CSTATE" | head -1)"
+[ -n "$want" ] || fail G-SCREENSHOT-UI-WINDOW "no $target window to choose"
+sleep 1
+xdotool key Print
+end=$(($(date +%s) + 20))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-win-open.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-shot-win-open.json" "Capture" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+showing "$ARTIFACTS/a11y-shot-win-open.json" "Capture" ||
+    fail G-SCREENSHOT-UI-WINDOW "Print did not open the screenshot UI"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-ui-window.json" 20 \
+    --press "Window" || fail G-SCREENSHOT-UI-WINDOW "could not choose Window"
+for t in Alpha Beta Gamma; do
+    showing "$ARTIFACTS/a11y-shot-ui-window.json" "$t" ||
+        fail G-SCREENSHOT-UI-WINDOW "the window selector shows no $t window"
+done
+focused_title="$(jq -rn --arg a "$focused_app" '$a | sub("^tuna-test-"; "") | (.[0:1] | ascii_upcase) + .[1:]')"
+jq -e --arg n "$focused_title" 'any(.[]; .name == $n and .showing and .checked)' \
+    "$ARTIFACTS/a11y-shot-ui-window.json" >/dev/null ||
+    fail G-SCREENSHOT-UI-WINDOW "the focused window ($focused_title) is not the one chosen"
+scrot "$ARTIFACTS/24e-screenshot-window-selector.png" >/dev/null
+# The selector covers the screen in GNOME's dark system background
+# (#222226).
+# shellcheck disable=SC2046
+set -- $(px "$ARTIFACTS/24e-screenshot-window-selector.png" 20 $((HEIGHT / 2)))
+if [ "${1:-0}" -lt 30 ] || [ "${1:-0}" -gt 38 ] || [ "${3:-0}" -lt 34 ] || [ "${3:-0}" -gt 42 ]; then
+    fail G-SCREENSHOT-UI-WINDOW "no window selector background (pixel ${1:-?} ${2:-?} ${3:-?})"
+fi
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-ui-window-pick.json" 20 \
+    --press "$target" || fail G-SCREENSHOT-UI-WINDOW "could not choose the $target window"
+jq -e --arg n "$target" 'any(.[]; .name == $n and .showing and .checked)' \
+    "$ARTIFACTS/a11y-shot-ui-window-pick.json" >/dev/null ||
+    fail G-SCREENSHOT-UI-WINDOW "choosing $target did not select it"
+scrot "$ARTIFACTS/24e-screenshot-window-chosen.png" >/dev/null
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot-ui-window-capture.json" 20 \
+    --press "Capture" || fail G-SCREENSHOT-UI-WINDOW "could not press Capture"
+end=$(($(date +%s) + 15))
+until [ -n "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' -newer "$ARTIFACTS/24e-screenshot-window-chosen.png" 2>/dev/null)" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+newest="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' -newer "$ARTIFACTS/24e-screenshot-window-chosen.png" 2>/dev/null | head -1)"
+[ -n "$newest" ] || fail G-SCREENSHOT-UI-WINDOW "Capture saved nothing"
+cp "$newest" "$ARTIFACTS/screenshot-ui-window.png"
+dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$newest")"
+[ "$dims" = "$want" ] ||
+    fail G-SCREENSHOT-UI-WINDOW "the Window capture is $dims, the $target window is $want"
+pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims)"
+sleep 1
+
+# Screen sharing (#61): the portal's calls, a frame over PipeWire.
+if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
+    "$PY" "$ROOT/scripts/lib/tuna-capture-security-client.py" >"$ARTIFACTS/capture-denial.log" 2>&1 ||
+        fail G-CAPTURE-DENY "capture admission failed: $(tail -3 "$ARTIFACTS/capture-denial.log")"
+    pass G-CAPTURE-DENY "untrusted callers and forged portal name denied screenshots, screencasts and shell recorder"
+
+    portal_start
+    for decision in cancel grant; do
+        "$PY" "$ROOT/scripts/lib/tuna-portal-capture-client.py" "$ARTIFACTS/portal-$decision.png" "$decision" >"$ARTIFACTS/portal-$decision.log" 2>&1 &
+        PORTAL_CLIENT=$!
+        "$PY" "$ROOT/scripts/lib/tuna-portal-consent.py" "$ARTIFACTS/a11y-portal-$decision.json" "$decision" ||
+            fail G-PORTAL-CONSENT "actual picker could not $decision"
+        wait "$PORTAL_CLIENT" || fail G-PORTAL-CONSENT "frontend $decision failed: $(tail -3 "$ARTIFACTS/portal-$decision.log")"
+    done
+    [ -s "$ARTIFACTS/portal-grant.png" ] || fail G-PORTAL-CONSENT "granted frontend returned no consumed frame"
+    [ ! -f "$ARTIFACTS/portal-cancel.png" ] || fail G-PORTAL-CONSENT "cancel produced frame"
+    pass G-PORTAL-CONSENT "actual GNOME picker Cancel denies; Share grants and streams; owner Close removes node"
+    remote_access_indicator_gate
+
+    # GNOME's screen recorder: the screenshot UI's video switch records
+    # the selection (GNOME's first one, a centred quarter) as VP8 WebM in
+    # Videos/Screencasts; the panel's red indicator stops it.
+    sleep 1
+    xdotool key Print
+    end=$(($(date +%s) + 20))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-open.json" 5 >/dev/null 2>&1 &&
+        showing "$ARTIFACTS/a11y-cast-open.json" "Capture" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+    showing "$ARTIFACTS/a11y-cast-open.json" "Capture" || fail G-SCREENCAST-UI "Print did not open the screenshot UI"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-switch.json" 20 \
+        --press "Record Screen" || fail G-SCREENCAST-UI "could not switch to screencast"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-selection.json" 20 \
+        --press "Selection" || fail G-SCREENCAST-UI "could not choose Selection"
+    scrot "$ARTIFACTS/24i-screencast-ui.png" >/dev/null
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-capture.json" 20 \
+        --press "Capture" || fail G-SCREENCAST-UI "could not press Capture"
+    end=$(($(date +%s) + 20))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-recording.json" 5 >/dev/null 2>&1 &&
+        showing "$ARTIFACTS/a11y-cast-recording.json" "Stop Screencast" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+    showing "$ARTIFACTS/a11y-cast-recording.json" "Stop Screencast" ||
+        fail G-SCREENCAST-UI "no recording indicator in the panel"
+    pw-dump >"$ARTIFACTS/pipewire-granted.json"
+    jq -e 'any(.[]; .type == "PipeWire:Interface:Node" and ((.info.props["node.name"] // "" | contains("tuna-screen-cast")) or (.info.props["media.name"] // "" | contains("tuna-screen-cast"))))' "$ARTIFACTS/pipewire-granted.json" >/dev/null ||
+        fail G-CAPTURE-GRANT "consented UI recording has no PipeWire capture node"
+    sleep 3
+    scrot "$ARTIFACTS/24j-recording-indicator.png" >/dev/null
+    # The indicator is GNOME's red ($red_4) panel button.
+    ffmpeg -loglevel error -i "$ARTIFACTS/24j-recording-indicator.png" -vf "crop=$WIDTH:1:0:16" \
+        -f rawvideo -pix_fmt rgb24 - | od -An -tu1 -v | tr -s ' ' '\n' | awk 'NF' | paste - - - |
+        awk '$1 > 150 && $2 < 70 && $3 < 80 { found = 1 } END { exit !found }' ||
+        fail G-SCREENCAST-UI "no red recording indicator in the panel"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-stop.json" 20 \
+        --press "Stop Screencast" || fail G-SCREENCAST-UI "could not press Stop Screencast"
+    end=$(($(date +%s) + 20))
+    until [ -n "$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' 2>/dev/null)" ] &&
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cast-stopped.json" 5 >/dev/null 2>&1 &&
+        ! showing "$ARTIFACTS/a11y-cast-stopped.json" "Stop Screencast" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+    if showing "$ARTIFACTS/a11y-cast-stopped.json" "Stop Screencast"; then
+        fail G-SCREENCAST-UI "the indicator stayed after Stop"
+    fi
+    pw-dump >"$ARTIFACTS/pipewire-revoked.json"
+    jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or ((.info.props["node.name"] // "" | contains("tuna-screen-cast") | not) and (.info.props["media.name"] // "" | contains("tuna-screen-cast") | not)))' "$ARTIFACTS/pipewire-revoked.json" >/dev/null ||
+        fail G-CAPTURE-REVOKE "Stop Screencast left a PipeWire capture node"
+    pass G-CAPTURE-REVOKE "UI grant creates PipeWire node; explicit Stop removes it"
+    video="$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' 2>/dev/null | head -1)"
+    [ -n "$video" ] || fail G-SCREENCAST-UI "no Videos/Screencasts/Screencast From *.webm"
+    cp "$video" "$ARTIFACTS/screencast-ui.webm"
+    info="$(ffprobe -v error -count_frames -select_streams v:0 \
+        -show_entries stream=codec_name,width,height,nb_read_frames -of csv=p=0 "$video")"
+    want_w=$((WIDTH / 4))
+    want_h=$((HEIGHT / 4))
+    case "$info" in
+        "vp8,$want_w,$want_h,"*) ;;
+        *) fail G-SCREENCAST-UI "the recording is '$info', not a ${want_w}x${want_h} VP8 video" ;;
+    esac
+    frames="${info##*,}"
+    [ "${frames:-0}" -ge 2 ] 2>/dev/null || fail G-SCREENCAST-UI "the recording has ${frames:-no} frames"
+    pass G-SCREENCAST-UI "the video switch records the selection ($info) to $(basename "$video") with GNOME's indicator"
+
+    # External D-Bus callers cannot borrow the shell's capture identity.
+    reply="$(gdbus call --session --dest org.gnome.Shell.Screencast \
+        --object-path /org/gnome/Shell/Screencast \
+        --method org.gnome.Shell.Screencast.Screencast "Screencasts/D-Bus %d %t" "@a{sv} {}" 2>&1)" &&
+        fail G-SCREENCAST-DBUS "untrusted recording unexpectedly accepted: $reply"
+    case "$reply" in *AccessDenied*) ;; *) fail G-SCREENCAST-DBUS "unexpected denial: $reply" ;; esac
+    pass G-SCREENCAST-DBUS "external D-Bus recorder cannot bypass screenshot UI consent"
+
+else
+    echo "tuna-gtk-shell-proof: G-SCREENCAST skipped (no pipewire, wireplumber or gstreamer)"
+fi
+
+# Display settings (#59, #340): what GNOME Settings' Displays panel
+# sends, against Mutter 51's DisplayConfig semantics.
+DISPLAY_LOG="$ARTIFACTS/display-settings.log"
+display_state() {
+    gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig \
+        --method org.gnome.Mutter.DisplayConfig.GetCurrentState
+}
+display_serial() {
+    display_state | sed -n 's/^(uint32 \([0-9]*\),.*/\1/p'
+}
+# apply_display METHOD SCALE [MODE] [SERIAL]: the configuration serial
+# comes from GetCurrentState, as GNOME Settings reads it.
+apply_display() {
+    serial="${4:-$(display_serial)}"
+    [ -n "$serial" ] || return 1
+    gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig \
+        --method org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig \
+        "$serial" "$1" "[(0, 0, $2, uint32 0, true, [('tuna-0', '${3:-${WIDTH}x${HEIGHT}@60.000}', {'color-mode': <uint32 0>, 'underscanning': <false>})])]" \
+        "@a{sv} {}" >>"$DISPLAY_LOG" 2>&1
+}
+# GNOME Shell's "Keep these display settings?" dialog: wait until it
+# shows its countdown, then press NAME as a screen-reader user would.
+display_dialog_press() {
+    end=$(($(date +%s) + 10))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-display-change-$2.json" 5 >/dev/null 2>&1 &&
+        showing "$ARTIFACTS/a11y-display-change-$2.json" "$1"; do
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.3
+    done
+    jq -e 'any(.[]; .showing and (.name | test("^Settings changes will revert in [0-9]+ seconds?$")))' \
+        "$ARTIFACTS/a11y-display-change-$2.json" >/dev/null || return 1
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-display-change-$2-pressed.json" 5 \
+        --press "$1" >/dev/null 2>&1
+}
+# GetCurrentState lists the nested monitor's mode with Mutter's flags
+# and the scales Mutter 51 computes for 1280x800.
+display_state >"$ARTIFACTS/display-state.txt" 2>&1 ||
+    fail G-DISPLAY-SETTINGS "GetCurrentState failed: $(tail -2 "$ARTIFACTS/display-state.txt")"
+if ! { grep -qF "('${WIDTH}x${HEIGHT}@60.000', ${WIDTH}, ${HEIGHT}, 60.0, 1.0, [1.0, 1.25, 1.3333333730697632, 1.6666666269302368]" "$ARTIFACTS/display-state.txt" &&
+    grep -qF "'is-current': <true>" "$ARTIFACTS/display-state.txt" &&
+    grep -qF "'is-preferred': <true>" "$ARTIFACTS/display-state.txt" &&
+    grep -qF "{'layout-mode': <uint32 1>}" "$ARTIFACTS/display-state.txt"; }; then
+    fail G-DISPLAY-SETTINGS "GetCurrentState is not Mutter's: $(cat "$ARTIFACTS/display-state.txt")"
+fi
+serial=$(display_serial)
+[ -n "$serial" ] || fail G-DISPLAY-SETTINGS "no configuration serial"
+# Verify (method 0) checks without changing anything; Mutter's errors.
+apply_display 0 1 "640x480@60.000" &&
+    fail G-DISPLAY-SETTINGS "an unknown mode verified"
+tail -2 "$DISPLAY_LOG" | grep -q "InvalidArgs.*Invalid mode '640x480@60.000' specified" ||
+    fail G-DISPLAY-SETTINGS "an unknown mode was not refused as Mutter does: $(tail -2 "$DISPLAY_LOG")"
+apply_display 0 1.5 &&
+    fail G-DISPLAY-SETTINGS "an unsupported scale verified"
+tail -2 "$DISPLAY_LOG" | grep -q "Scale 1.5 not valid for resolution ${WIDTH}x${HEIGHT}" ||
+    fail G-DISPLAY-SETTINGS "scale 1.5 was not refused as Mutter does: $(tail -2 "$DISPLAY_LOG")"
+apply_display 1 1 "" "$((serial + 1))" &&
+    fail G-DISPLAY-SETTINGS "a stale serial was accepted"
+tail -2 "$DISPLAY_LOG" | grep -q "AccessDenied.*stale information" ||
+    fail G-DISPLAY-SETTINGS "a stale serial was not AccessDenied: $(tail -2 "$DISPLAY_LOG")"
+apply_display 0 1.25 || fail G-DISPLAY-SETTINGS "a valid configuration did not verify: $(tail -2 "$DISPLAY_LOG")"
+if ! { [ "$(display_serial)" = "$serial" ] && [ ! -e "$XDG_CONFIG_HOME/tuna/monitors.xml" ] &&
+    cstate ".layers | any(.namespace == \"tuna-panel\" and .rect[2] == $WIDTH)" "verify changes nothing" 5; }; then
+    fail G-DISPLAY-SETTINGS "verifying changed the configuration"
+fi
+# The observer must subscribe before the actual display configuration changes.
+python3 "$ROOT/scripts/lib/tuna-introspect-size-client.py" \
+    "$ARTIFACTS/introspect-size.json" "$WIDTH" "$HEIGHT" \
+    >"$ARTIFACTS/introspect-size.log" 2>&1 &
+SIZE_CLIENT=$!
+wait_size_marker() {
+    for _ in $(seq 1 100); do
+        [ ! -f "$ARTIFACTS/introspect-size.json.$1" ] || return 0
+        kill -0 "$SIZE_CLIENT" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+wait_size_marker ready || fail G-INTROSPECT-SIZE "D-Bus desktop-size observer did not subscribe"
+screen_started=$(tval monitor_change started)
+screen_frames=$(tval monitor_change animated_frames)
+anim_clock 0
+cstate '.animation_clock_manual' "frozen monitor clock" ||
+    fail G-MONITOR-TRANSITION "the clock file did not freeze animation time"
+# Persistent (method 2), as GNOME Settings' Apply sends it: applied at
+# once, saved only once GNOME Shell's dialog keeps it.
+apply_display 2 1.25 || fail G-DISPLAY-SETTINGS "ApplyMonitorsConfig failed: $(tail -2 "$DISPLAY_LOG")"
+cstate '.layers | any(.namespace == "tuna-panel" and .rect[2] == 1024)' "125 percent" ||
+    fail G-DISPLAY-SETTINGS "the layout did not follow scale 1.25"
+cstate '.display_config.awaiting_confirmation' "awaiting confirmation" 5 ||
+    fail G-DISPLAY-SETTINGS "a persistent change did not await confirmation"
+[ ! -e "$XDG_CONFIG_HOME/tuna/monitors.xml" ] ||
+    fail G-DISPLAY-SETTINGS "a persistent change was saved before GNOME Shell's dialog kept it"
+display_dialog_press "Keep Changes" keep ||
+    fail G-DISPLAY-SETTINGS "GNOME Shell's Keep these display settings? dialog did not offer Keep Changes"
+cstate '(.display_config.awaiting_confirmation | not)' "kept" 5 ||
+    fail G-DISPLAY-SETTINGS "Keep Changes did not confirm the change"
+# GNOME's ScreenTransition: the old screen holds 250 ms, then fades out
+# over the new one for 500 ms.
+cstate ".transitions.monitor_change.started > $screen_started" "monitor transition began" ||
+    fail G-MONITOR-TRANSITION "the monitor change did not picture the old screen"
+tvalue monitor_change 1 || fail G-MONITOR-TRANSITION "the old screen was not held at first"
+anim_clock 500
+tvalue monitor_change 0.25 || fail G-MONITOR-TRANSITION "the old screen was not at ease-out-quad 25% 250 ms into its fade"
+scrot "$ARTIFACTS/24a-monitor-transition-500ms.png" >/dev/null
+anim_clock 750
+tsettled monitor_change "$screen_started" "$screen_frames" ||
+    fail G-MONITOR-TRANSITION "the monitor change did not fade the old screen out and settle"
+real_clock || fail G-MONITOR-TRANSITION "removing the clock file did not resume real time"
+grep -q '<scale>1.25</scale>' "$XDG_CONFIG_HOME/tuna/monitors.xml" 2>/dev/null ||
+    fail G-DISPLAY-SETTINGS "the arrangement was not saved to tuna/monitors.xml"
+# Mutter's monitors.xml: layout mode, full monitor spec, the mode.
+for element in '<layoutmode>logical</layoutmode>' '<connector>tuna-0</connector>' \
+    '<vendor>Tuna Desktop</vendor>' "<width>${WIDTH}</width>" "<height>${HEIGHT}</height>" \
+    '<rate>60.000</rate>' '<primary>yes</primary>'; do
+    grep -qF "$element" "$XDG_CONFIG_HOME/tuna/monitors.xml" ||
+        fail G-DISPLAY-SETTINGS "tuna/monitors.xml lacks Mutter's $element"
+done
+cp "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml"
+scrot "$ARTIFACTS/24-scale-125.png" >/dev/null
+wait_size_marker scaled || fail G-INTROSPECT-SIZE "scaled property and notification did not reach the real client"
+gsettings set org.gnome.desktop.interface enable-animations false
+cstate '(.animations_enabled | not)' "still monitors" ||
+    fail G-MONITOR-TRANSITION "enable-animations false did not reach the compositor"
+screen_started=$(tval monitor_change started)
+# Temporary (method 1): applied, never confirmed nor saved.
+apply_display 1 1 || fail G-DISPLAY-SETTINGS "restoring scale 1 failed"
+cstate ".layers | any(.namespace == \"tuna-panel\" and .rect[2] == $WIDTH)" "100 percent" ||
+    fail G-DISPLAY-SETTINGS "the layout did not return to scale 1"
+cstate ".transitions.monitor_change.started == $screen_started and (.transitions.monitor_change.active | not)" "instant monitor change" 5 ||
+    fail G-MONITOR-TRANSITION "the monitor change faded with animations off"
+if ! { cstate '(.display_config.awaiting_confirmation | not)' "temporary" 5 &&
+    cmp -s "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml"; }; then
+    fail G-DISPLAY-SETTINGS "a temporary change asked for confirmation or was saved"
+fi
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.animations_enabled' "monitor motion restored" ||
+    fail G-MONITOR-TRANSITION "enable-animations true did not reach the compositor"
+pass G-MONITOR-TRANSITION "a monitor change fades the old screen out over 750 ms, then nothing animates; none with animations off"
+wait "$SIZE_CLIENT" || fail G-INTROSPECT-SIZE "restored desktop size did not reach the D-Bus client"
+pass G-INTROSPECT-SIZE "initial desktop size and two actual scale-change notifications agree"
+# Revert Settings returns the configuration before the change at once.
+apply_display 2 1.25 || fail G-DISPLAY-SETTINGS "the second persistent change failed: $(tail -2 "$DISPLAY_LOG")"
+cstate '.layers | any(.namespace == "tuna-panel" and .rect[2] == 1024)' "125 percent again" ||
+    fail G-DISPLAY-SETTINGS "the layout did not follow scale 1.25 again"
+display_dialog_press "Revert Settings" revert ||
+    fail G-DISPLAY-SETTINGS "GNOME Shell's dialog did not offer Revert Settings"
+cstate "(.layers | any(.namespace == \"tuna-panel\" and .rect[2] == $WIDTH)) and (.display_config.awaiting_confirmation | not)" "reverted" 5 ||
+    fail G-DISPLAY-SETTINGS "Revert Settings did not restore scale 1"
+cmp -s "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml" ||
+    fail G-DISPLAY-SETTINGS "a reverted change was saved"
+# Unanswered, Mutter reverts after its 20 second timeout and the
+# dialog's countdown closes it.
+apply_display 2 1.25 || fail G-DISPLAY-SETTINGS "the third persistent change failed: $(tail -2 "$DISPLAY_LOG")"
+cstate '(.layers | any(.namespace == "tuna-panel" and .rect[2] == 1024)) and .display_config.awaiting_confirmation' "awaiting the timeout" ||
+    fail G-DISPLAY-SETTINGS "the third persistent change did not apply"
+changed_at=$(date +%s)
+cstate "(.layers | any(.namespace == \"tuna-panel\" and .rect[2] == $WIDTH)) and (.display_config.awaiting_confirmation | not)" "timed out" 30 ||
+    fail G-DISPLAY-SETTINGS "an unanswered change did not revert"
+elapsed=$(($(date +%s) - changed_at))
+[ "$elapsed" -ge 18 ] || fail G-DISPLAY-SETTINGS "the change reverted after ${elapsed}s, before Mutter's 20 second timeout"
+# The dialog's own one-second countdown started just after the change.
+end=$(($(date +%s) + 5))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-display-change-expired.json" 5 >/dev/null 2>&1 &&
+    hidden "$ARTIFACTS/a11y-display-change-expired.json" "Keep Changes"; do
+    [ "$(date +%s)" -le "$end" ] || fail G-DISPLAY-SETTINGS "the confirmation dialog outlived its countdown"
+    sleep 0.5
+done
+cmp -s "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml" ||
+    fail G-DISPLAY-SETTINGS "a timed-out change was saved"
+pass G-DISPLAY-SETTINGS "GetCurrentState lists Mutter's modes and scales; verify, stale serials and bad modes answer like Mutter; temporary applies unsaved; persistent applies, awaits GNOME Shell's dialog, saves Mutter's monitors.xml on Keep Changes and reverts on Revert Settings or after 20 s"
+
+# The 125% cursor and ripple gates run here, after every gate that reads
+# the shell's GDK monitor. GTK before 4.20 keeps the ceiled factor of a
+# fractional scale (2 for 1.25) once the output returns to 1, and halves
+# the monitor to 640x400: G-IME-CANDIDATES' popup then flips above the
+# cursor (run 43561022552). G-DISPLAY-SETTINGS above leaves scale 1.
+cursor_windows="$(jq '.windows | length' "$CSTATE")"
+gsettings set org.gnome.desktop.interface locate-pointer true
+cstate '.cursor.locate_pointer.enabled' "locate-pointer on at 125%" ||
+    fail G-LOCATE-RIPPLE-PIXELS "locate-pointer true did not reach the compositor"
+# Mutter 51's legacy cursor renderer at 125%: the sprite loads at the
+# ceiled output scale (48px for size 24) and draws 24 logical = 30 physical
+# px. SVG instead rasterizes at ceil(24 * 1.25) = 30px, with a scaled hotspot.
+gsettings set org.gnome.desktop.interface cursor-theme 'TunaProof'
+gsettings set org.gnome.desktop.interface cursor-size 24
+cursor_probe shape default G-CURSOR-SCALE
+cursor_scale 1.25 1024

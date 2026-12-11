@@ -187,6 +187,9 @@ PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
 
 OWNED = [
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
+    # Sourced by it, in place: the proof's later sections, split into
+    # parts so no single file outgrows what CI's shellcheck can analyse.
+    ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
     # Sourced by it (journey's installed run included): the sound-alert
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
@@ -295,10 +298,17 @@ OWNED = [
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --dock-only slice (Dash to Dock, G-DOCK-*).
     ("scripts/lib/tuna-dock-proof.sh", ["gtk-shell", "journey"]),
+    # Its G-DOCK-BADGE app with a Unity launcher entry.
+    ("scripts/lib/tuna-launcher-entry.py", ["gtk-shell"]),
     ("scripts/tuna-dock-monitors-proof", ["hotplug"]),
     # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
     ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-blur-app-window.py", ["gtk-shell"]),
+    # Sourced by it: the --color-filter-only slice (G-COLOR-FILTER-*), its
+    # window and its independent reference.
+    ("scripts/lib/tuna-color-filter-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-color-filter-window.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),

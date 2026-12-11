@@ -92,6 +92,9 @@ install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_data
 install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
+# The early tray watcher (P-TR-01): items started before the shell
+# activate org.kde.StatusNotifierWatcher; the shell adopts them.
+install -Dpm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service %{buildroot}%{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 install -Dpm0644 share/xdg-desktop-portal/portals/tuna.portal %{buildroot}%{_datadir}/xdg-desktop-portal/portals/tuna.portal
 install -Dpm0644 packaging/marlin/tuna-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/tuna-portals.conf
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
@@ -121,6 +124,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 # tuna-rename: keep-end
 %{_userunitdir}/tuna-session.target
 %{_userunitdir}/tuna-greeter.service
+%{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf

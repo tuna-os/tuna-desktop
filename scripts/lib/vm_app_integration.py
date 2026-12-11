@@ -567,7 +567,37 @@ class Lane:
         return failures
 
 
-GATES = ("V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX")
+GATES = ("V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX",
+         "V-SERVICE-BOUNDARY")
+
+
+def boundary_problems(report):
+    """Failures in one tuna-vm-service-boundary report. A forged name that the
+    bus refused or that was already owned never ran its capture controls; it is
+    recorded as such and is not a pass for that name's acquired case."""
+    problems = []
+    expected = {"org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
+                "org.gnome.Nautilus"}
+    if not report.get("uid"):
+        problems.append("the boundary client ran as root")
+    baseline = report.get("baseline") or []
+    if len(baseline) != 7:
+        problems.append(f"{len(baseline)} of 7 baseline denial controls ran")
+    problems.extend(f"{row.get('call')} was not denied: {row.get('error')}" for row in baseline if not row.get("denied"))
+    if not (report.get("ordinary") or {}).get("ok"):
+        problems.append(f"two ordinary tagged displays did not complete wl_display.sync: {report.get('ordinary')}")
+    forged = {row.get("name"): row for row in report.get("forged") or []}
+    if set(forged) != expected:
+        problems.append(f"forged-name cases {sorted(forged)} are not exactly {sorted(expected)}")
+    for name, row in forged.items():
+        if "outcome" not in row:
+            problems.append(f"{name}: no recorded acquisition outcome")
+        for control in row.get("controls_while_owned") or []:
+            if not control.get("denied"):
+                problems.append(f"{name}: owning it let {control.get('call')} through")
+        if row.get("acquired") and len(row.get("controls_while_owned") or []) != 7:
+            problems.append(f"{name}: acquired but its controls did not all run")
+    return problems
 
 
 def run(qmp, connect, out, record, display_bus):
@@ -608,5 +638,19 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "
                "unsandboxed client claiming its app ID, and drops it on exit (app-integration/introspect-sandbox.json)")
+        try:
+            report = lane.app("app-service-boundary", timeout=120)
+            lane.save("service-boundary.json", report)
+            boundary = boundary_problems(report)
+            acquired = sorted(r["name"] for r in report.get("forged", []) if r.get("acquired"))
+            outcomes = ", ".join(f"{r['name']}={r.get('outcome')}" for r in report.get("forged", []))
+        except AppError as error:
+            boundary, acquired, outcomes = [str(error)], [], ""
+        record("V-SERVICE-BOUNDARY", not boundary,
+               "; ".join(boundary)[:900] if boundary else
+               "the session user's ordinary app is denied typed ServiceChannel bootstrap (roles 1-3) and "
+               "Introspect, ScreenCast, Screenshot and Screencast; two ordinary tagged displays complete "
+               f"wl_display.sync; forged-name outcomes recorded: {outcomes}; names actually acquired "
+               f"{acquired or 'none'}, each re-run against all capture controls (app-integration/service-boundary.json)")
     finally:
         lane.close()

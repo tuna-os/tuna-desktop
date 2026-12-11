@@ -71,6 +71,7 @@ COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-v
 COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
 COPY packaging/marlin/vm-lane/tuna-vm-introspect-watch /usr/libexec/tuna-vm-introspect-watch
 COPY packaging/marlin/vm-lane/tuna-vm-app-integration /usr/libexec/tuna-vm-app-integration
+COPY packaging/marlin/vm-lane/tuna-vm-service-boundary /usr/libexec/tuna-vm-service-boundary
 
 COPY packaging/marlin/vm-lane/tunaos /tmp/tunaos
 COPY packaging/marlin/vm-lane/tuna-vm-lifecycle /usr/libexec/tuna-vm-lifecycle
@@ -152,7 +153,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && useradd -M -d /home/tuna-test -s /bin/bash -U -G wheel tuna-test \
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-fresh-accounts /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
-         /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration \
+         /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \

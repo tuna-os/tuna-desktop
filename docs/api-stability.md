@@ -196,6 +196,5 @@ if it works. A crate promoted to the unstable or stable tier must declare
   `third-party/` (`[patch.crates-io]` in `Cargo.toml`). Renovate is disabled
   for `third-party/**` (`renovate.json`), so those move only through an
   explicit upstream review.
-- Renovate (`renovate.json`) and Dependabot (`.github/dependabot.yml`,
-  weekly Cargo updates) open update PRs. Each must pass the same CI gates
+- Renovate (`renovate.json`) opens update PRs, including Cargo updates. Each must pass the same CI gates
   as any other change.

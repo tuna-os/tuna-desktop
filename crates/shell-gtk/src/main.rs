@@ -112,6 +112,7 @@ mod bt_menu;
 mod caffeine;
 mod calendar;
 mod captive_portal;
+mod cli;
 mod close_dialog;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -137,6 +138,7 @@ mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
+mod launcher_entry;
 mod live_apps;
 mod location;
 mod lock;
@@ -1070,9 +1072,13 @@ fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry)
 }
 
 /// One GNOME 51 quick toggle (`.quick-toggle`): icon, bold title and an
-/// optional subtitle in a 176x48 pill.
+/// optional subtitle in a 12em by 48px pill (176x48 at 11pt), so it
+/// grows with the text scaling factor as GNOME's does (#1707).
 fn qs_tile(icon: &str, title: &str, subtitle: Option<&str>) -> services::Tile {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    // The pill's inner padding lives on its content, so the toggle's
+    // own min-width is GNOME's whole 12em.
+    content.add_css_class("qs-toggle-content");
     let image = gtk::Image::from_icon_name(icon);
     image.set_valign(gtk::Align::Center);
     image.add_css_class("qs-icon");
@@ -1235,8 +1241,8 @@ impl QsMenu {
     }
 }
 
-/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 176px
-/// columns, 12px apart; hidden toggles leave no gap; an open toggle
+/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
+/// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
 struct QsGrid {
     grid: gtk::Grid,
@@ -4190,8 +4196,14 @@ fn build(app: &adw::Application) {
     // hot corner, sent now and on every change.
     {
         let all = Rc::new(tuna_shell_control::gsettings::input_schemas());
+        // Tuna's colour-vision filter (#1643) rides along; the greeter
+        // does not read it.
+        let color_filter = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
+            let color_filter = color_filter.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4201,6 +4213,8 @@ fn build(app: &adw::Application) {
                 if let Some(mutter) = all[8].as_ref() {
                     read_auto_maximize_and_overlay_key(mutter, &mut out);
                 }
+                out.color_filter =
+                    tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4215,11 +4229,12 @@ fn build(app: &adw::Application) {
             })
         };
         send();
-        for settings in all.iter().flatten() {
+        for settings in all.iter().chain(std::iter::once(&*color_filter)).flatten() {
             let send = send.clone();
             settings.connect_changed(None, move |_, _| send());
         }
         std::mem::forget(all);
+        std::mem::forget(color_filter);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock
@@ -5059,18 +5074,38 @@ fn usable_window_icon(icon: &str) -> bool {
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("tuna-shell-gtk {}", release_version());
-        return glib::ExitCode::SUCCESS;
+    // Before GTK: these must work with no display (#1622).
+    match cli::parse(std::env::args().skip(1)) {
+        cli::Invocation::Run => {}
+        cli::Invocation::Help => {
+            print!("{}", cli::usage());
+            return glib::ExitCode::SUCCESS;
+        }
+        cli::Invocation::Version => {
+            println!("tuna-shell-gtk {}", release_version());
+            return glib::ExitCode::SUCCESS;
+        }
+        cli::Invocation::Unknown(arg) => {
+            eprintln!("tuna-shell-gtk: unknown option {arg:?}; see tuna-shell-gtk --help");
+            return glib::ExitCode::from(2);
+        }
     }
     glib::set_prgname(Some("tuna-shell-gtk"));
     // GTK and libadwaita must not block startup on portal activation.
     portal_opt_out::disable();
     // Before any window is realized, so GSK's first renderer follows it.
-    if gtk::init().is_ok() {
-        if let Some(display) = gtk::gdk::Display::default() {
-            renderer::prefer_cairo_on_software_gl(&display);
-        }
+    // Without a display every widget `build` makes would crash in GTK's
+    // style code (#1622): stop here instead.
+    if gtk::init().is_err() {
+        let var = |name| std::env::var(name).ok();
+        eprintln!(
+            "{}",
+            cli::no_display_message(var("WAYLAND_DISPLAY").as_deref(), var("DISPLAY").as_deref())
+        );
+        return glib::ExitCode::FAILURE;
+    }
+    if let Some(display) = gtk::gdk::Display::default() {
+        renderer::prefer_cairo_on_software_gl(&display);
     }
     let app = adw::Application::builder()
         .application_id("org.tuna.Shell")

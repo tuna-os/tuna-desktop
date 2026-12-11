@@ -80,6 +80,41 @@ Every key applies live.
 | `show-mounts`, `show-mounts-network` | Mounted volumes the user can unmount or eject, live; network ones only with `show-mounts-network`. They open in the file manager |
 | `show-mounts-only-mounted` | Read; volumes that are not mounted are never shown yet |
 
+### Badges and progress
+
+Apps' unread counts and progress show on their icons in the dock, the
+docks on other monitors and the overview's dash, as Dash to Dock draws
+them (`crates/shell-gtk/src/launcher_entry.rs`, after the extension's
+`launcherAPI.js` and `appIconIndicators.js`). Apps send them over the
+Unity LauncherEntry API, which Thunderbird, Telegram, Electron apps
+(`app.setBadgeCount`, `setProgressBar`), Chromium's downloads and
+libunity apps use:
+
+- The shell listens for `com.canonical.Unity.LauncherEntry.Update(s
+  app_uri, a{sv} properties)` from any sender. `app_uri` is
+  `application://<desktop-id>`, with or without `.desktop`. It reads `count`, `count-visible`, `progress`,
+  `progress-visible` and `urgent`. Each sender keeps its own entry per
+  app, and the icon shows the entry of the sender that sent last.
+- The first update from an object makes the shell call that object's
+  `Query()` for its full state. Query fills in only the properties that
+  updates have not already set, so a shell that started after the app
+  still learns them. Many emitters export no object; for those, the call
+  fails silently.
+- An app that leaves the bus (`NameOwnerChanged`) takes its entries with
+  it.
+- The shell owns `com.canonical.Unity`, as Dash to Dock does, for apps
+  that look for a Unity launcher before they send updates.
+
+A visible count above 0 is a red pill at the icon's top-right, in Dash to
+Dock's format (`9999`, `12.3k`, `123k`, `1.2M`). Its font scales with the
+icon size, and the item's accessible name becomes "App, N unread
+notifications". A visible progress is Dash to Dock's track and bar along
+the icon's bottom, filling from the right in right-to-left locales.
+`urgent` puts a ring around the icon, where Dash to Dock wiggles it
+instead. Not read: `quicklist` (dbusmenu) and `updating`. Dash to Dock's
+`show-icons-notifications-counter`, which adds the shell's notification
+count, is not read either.
+
 Keys not listed are not read yet; the follow-up work is tracked in
 [parity-ledger.md](parity-ledger.md) row P-EX-01.
 
@@ -125,8 +160,9 @@ back.
 "Dash to Dock dock"; frames in `gtk-shell-artifacts/dock/dock-*.png`):
 G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT,
 G-DOCK-POSITION, G-DOCK-ICON-SIZE, G-DOCK-CLICK, G-DOCK-SCROLL,
-G-DOCK-INDICATOR, G-DOCK-PLACES, G-DOCK-ANIMATION
-(`scripts/lib/tuna-dock-proof.sh`).
+G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION
+(`scripts/lib/tuna-dock-proof.sh`). G-DOCK-BADGE runs
+`scripts/lib/tuna-launcher-entry.py` as the app that sends the update.
 
 ## Blur
 

@@ -8,7 +8,9 @@
 # the nested compositor with its supervised shell, then opens three
 # headed-Chromium windows via Playwright as Wayland clients. Super+Shift+T
 # flips the session into scroll mode; Super+R cycles the focused column
-# wider; wheel clicks scroll the strip; Super+Shift+T flips back.
+# wider; Super+Shift+wheel focuses the next column and the view follows
+# (niri's default bind; a plain wheel is the client's); Super+Shift+T
+# flips back.
 # Screenshots plus logs land in the artifacts dir. Exits nonzero on any
 # failure (dead process, panic in logs, missing/identical screenshots,
 # no mode lines in the nested log, or missing strip gap geometry).
@@ -256,12 +258,14 @@ sleep 2
 scrot "$ARTIFACTS/03-preset.png" >/dev/null
 echo "tuna-scroll-proof: shot 03-preset.png"
 
-# Wheel the strip right (buttons 4/5 are wheel up/down on X). If the
-# nested backend yields no axis events the frame stays identical and
-# the keys-only fallback stands (recorded, still green).
+# Super+Shift+wheel down focuses the next column and the view follows
+# it (buttons 4/5 are wheel up/down on X); a plain wheel would reach
+# Chromium instead. If the nested backend yields no axis events the frame
+# stays identical and the keys-only fallback stands (recorded, still
+# green).
 xdotool mousemove 640 400
-for _ in $(seq 1 6); do
-    xdotool click 5
+for _ in 1 2; do
+    xdotool keydown super keydown shift click 5 keyup shift keyup super
     sleep 1
 done
 scrot "$ARTIFACTS/04-wheel.png" >/dev/null

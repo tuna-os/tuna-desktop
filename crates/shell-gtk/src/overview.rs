@@ -92,6 +92,10 @@ struct MirrorItem {
     uri: Option<String>,
 }
 
+/// A pending dock re-placement (`OverviewUi::arm_mirror_retry`): the
+/// timer and the compositor outputs it was armed for.
+type MirrorRetry = Option<(gtk::glib::SourceId, Vec<(String, bool)>)>;
+
 /// A dock on another output than the dash's.
 struct Mirror {
     connector: String,
@@ -263,8 +267,17 @@ fn connect_live_app_activation(
 }
 
 /// One dash item (`#dash .overview-tile`): the 64px icon in a 76px
-/// rounded tile, with GNOME's running dot under it while it runs.
-fn dash_tile(name: &str, icon: Option<&str>) -> (gtk::Button, gtk::Image, gtk::Widget) {
+/// rounded tile, with GNOME's running dot under it while it runs, and
+/// the app's launcher-entry badge and progress on the icon.
+fn dash_tile(
+    name: &str,
+    icon: Option<&str>,
+) -> (
+    gtk::Button,
+    gtk::Image,
+    gtk::Widget,
+    crate::launcher_entry::Decor,
+) {
     let tile = gtk::Overlay::new();
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("overview-icon");
@@ -273,7 +286,8 @@ fn dash_tile(name: &str, icon: Option<&str>) -> (gtk::Button, gtk::Image, gtk::W
     image.set_pixel_size(64);
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
-    frame.append(&image);
+    let (decorated, decor) = crate::launcher_entry::Decor::wrap(&image);
+    frame.append(&decorated);
     tile.set_child(Some(&frame));
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("app-grid-running-dot");
@@ -284,7 +298,8 @@ fn dash_tile(name: &str, icon: Option<&str>) -> (gtk::Button, gtk::Image, gtk::W
     let button = gtk::Button::builder().child(&tile).build();
     button.add_css_class("dash-tile");
     button.update_property(&[gtk::accessible::Property::Label(name)]);
-    (button, image, dot.upcast())
+    decor.set_button(&button);
+    (button, image, dot.upcast(), decor)
 }
 
 /// An app's icon: a file path, a themed name, or the generic one.
@@ -309,6 +324,8 @@ struct DashSlot {
     button: gtk::Button,
     image: gtk::Image,
     dot: gtk::Widget,
+    /// Its launcher-entry badge and progress.
+    decor: crate::launcher_entry::Decor,
     /// The app it activates; a window-backed item raises its window.
     entry: Option<Rc<RefCell<AppEntry>>>,
     /// Its windows, for their minimize targets.
@@ -896,6 +913,9 @@ pub struct OverviewUi {
     provider_box: gtk::Box,
     /// Providers on the session bus, once it connects.
     remotes: Rc<RefCell<Vec<providers::Remote>>>,
+    /// `org.gnome.desktop.search-providers`, kept so its `changed`
+    /// reloads the providers.
+    _provider_settings: Option<gio::Settings>,
     /// Cancels the in-flight provider search on the next keystroke.
     search_cancel: RefCell<Option<gio::Cancellable>>,
     /// Whether the compositor was last told search is active.
@@ -949,6 +969,9 @@ pub struct OverviewUi {
     mirrors: RefCell<Vec<Mirror>>,
     /// The outputs the docks were last placed for.
     dock_outputs: RefCell<Vec<(String, bool)>>,
+    /// The pending re-placement for outputs GTK has not resolved yet,
+    /// with the compositor outputs it was armed for.
+    mirror_retry: RefCell<MirrorRetry>,
     app: gtk::Application,
     /// Whether the grid is shown (it may still be fading out).
     apps_shown: Cell<bool>,
@@ -1097,11 +1120,37 @@ impl OverviewUi {
         column.append(&provider_box);
         search.set_child(Some(&column));
 
-        // Search providers: discovered once, bound when the bus is up.
+        // Search providers: bound when the bus is up, and loaded again
+        // when GNOME's provider keys change or an app is installed or
+        // removed (remoteSearch.js `_reloadRemoteProviders`).
         let remotes = Rc::new(RefCell::new(Vec::new()));
+        let bus: Rc<RefCell<Option<gio::DBusConnection>>> = Rc::default();
+        let reload_providers = {
+            let (remotes, apps, bus) = (remotes.clone(), apps.clone(), bus.clone());
+            providers::Coalesce::new(move || {
+                let Some(conn) = bus.borrow().clone() else {
+                    return;
+                };
+                let found = providers::discover(&providers::data_dirs());
+                let chosen = providers::select(found, &providers::ProviderSettings::load(), |id| {
+                    providers::provider_app(&apps.get(), id).is_some()
+                });
+                eprintln!(
+                    "tuna-shell-gtk: search providers: {}",
+                    chosen
+                        .iter()
+                        .map(|p| p.desktop_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                *remotes.borrow_mut() = chosen
+                    .into_iter()
+                    .map(|info| providers::Remote::new(info, &conn))
+                    .collect();
+            })
+        };
         {
-            let remotes = remotes.clone();
-            let apps = apps.clone();
+            let (bus, reload) = (bus.clone(), reload_providers.clone());
             gio::bus_get(
                 gio::BusType::Session,
                 None::<&gio::Cancellable>,
@@ -1109,26 +1158,19 @@ impl OverviewUi {
                     let Ok(conn) = conn else {
                         return;
                     };
-                    let found = providers::discover(&providers::data_dirs());
-                    let chosen =
-                        providers::select(found, &providers::ProviderSettings::load(), |id| {
-                            providers::provider_app(&apps.get(), id).is_some()
-                        });
-                    eprintln!(
-                        "tuna-shell-gtk: search providers: {}",
-                        chosen
-                            .iter()
-                            .map(|p| p.desktop_id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    *remotes.borrow_mut() = chosen
-                        .into_iter()
-                        .map(|info| providers::Remote::new(info, &conn))
-                        .collect();
+                    *bus.borrow_mut() = Some(conn);
+                    reload.request();
                 },
             );
         }
+        {
+            let reload = reload_providers.clone();
+            apps.connect_changed(move || reload.request());
+        }
+        let provider_settings = {
+            let reload = reload_providers.clone();
+            providers::watch_settings(move || reload.request())
+        };
 
         // Dash: bottom center, as wide as its tiles (GNOME's dash is as
         // wide as its icons); past the monitor's width they scroll. A
@@ -1199,6 +1241,7 @@ impl OverviewUi {
             results,
             provider_box,
             remotes,
+            _provider_settings: provider_settings,
             search_cancel: RefCell::new(None),
             search_active: std::cell::Cell::new(false),
             public_diagnostic: RefCell::new(crate::public_search_diagnostic::Capture::new()),
@@ -1232,6 +1275,7 @@ impl OverviewUi {
             want_apps: std::cell::Cell::new(false),
             mirrors: RefCell::new(Vec::new()),
             dock_outputs: RefCell::new(Vec::new()),
+            mirror_retry: RefCell::new(None),
             app: app.clone(),
             folder_dialog: crate::folder_dialog::FolderDialog::new(
                 app,
@@ -1365,6 +1409,8 @@ impl OverviewUi {
                 });
             });
         }
+        // Unity launcher entries: badges and progress on the app icons.
+        crate::launcher_entry::attach();
         Self::relayout_dock(&ui);
         ui
     }
@@ -2206,6 +2252,8 @@ impl OverviewUi {
             slot.item.set_label_text(&want.name);
             set_app_icon(&slot.image, want.icon.as_deref());
             slot.image.set_pixel_size(icon);
+            slot.decor
+                .set_app(want.entry.as_ref().map(|e| e.app_id.as_str()), &want.name);
             if (slot.dot.halign(), slot.dot.valign()) != (dot_h, dot_v) {
                 slot.dot.set_halign(dot_h);
                 slot.dot.set_valign(dot_v);
@@ -2269,7 +2317,7 @@ impl OverviewUi {
         me.dash_icons = icons;
         drop(slots);
         me.fit_dash();
-        me.sync_mirrors(&mirror_items, icon, show_apps_shown);
+        me.sync_mirrors(ui, &mirror_items, icon, show_apps_shown);
         drop(me);
         // Ease once nothing is borrowed: an unanimated ease lands at once.
         let weak = Rc::downgrade(ui);
@@ -2302,7 +2350,7 @@ impl OverviewUi {
     /// A new dash item for `want` (`_createAppItem`, dash.js:505-524):
     /// its tile, hover label and activation.
     fn dash_slot(me: &Self, want: &DashWant) -> DashSlot {
-        let (button, image, dot) = dash_tile(&want.name, want.icon.as_deref());
+        let (button, image, dot, decor) = dash_tile(&want.name, want.icon.as_deref());
         let item = crate::dash_motion::DashItem::new(&want.key, &button, &want.name);
         me.dash_labels.hook(&item, &button);
         // A place opens in its handler (the file manager); it has no app
@@ -2318,6 +2366,7 @@ impl OverviewUi {
                 button,
                 image,
                 dot,
+                decor,
                 entry: None,
                 windows: Vec::new(),
             };
@@ -2368,6 +2417,7 @@ impl OverviewUi {
             button,
             image,
             dot,
+            decor,
             entry,
             windows: want.windows.clone(),
         }
@@ -2525,7 +2575,13 @@ impl OverviewUi {
     /// Place the dash on its output and a dock on each other output
     /// `multi-monitor` asks for (Dash to Dock's `docking.js`
     /// `DockManager._createDocks`), each showing `items`.
-    fn sync_mirrors(&self, items: &[MirrorItem], icon: i32, show_apps: bool) {
+    fn sync_mirrors(
+        &self,
+        ui: &Rc<RefCell<Self>>,
+        items: &[MirrorItem],
+        icon: i32,
+        show_apps: bool,
+    ) {
         let prefs = self.dock.prefs();
         let outputs = self.actions.outputs();
         let targets = if prefs.enabled {
@@ -2546,9 +2602,20 @@ impl OverviewUi {
         };
         // The compositor can report a plugged output before GTK has its
         // monitor. Until every target has one, keep the outputs unrecorded
-        // so the next refresh places the docks again.
+        // so the next refresh places the docks again. That refresh is not
+        // guaranteed to come: GTK can resolve the monitor in place a
+        // roundtrip later without an `items_changed` on the monitor list,
+        // and an idle session rebuilds nothing, so the deferral also arms
+        // the poll in `arm_mirror_retry`.
         let missing: Vec<&String> = targets.iter().filter(|c| monitor(c).is_none()).collect();
         let resolved = missing.is_empty();
+        if resolved {
+            if let Some((id, _)) = self.mirror_retry.borrow_mut().take() {
+                id.remove();
+            }
+        } else {
+            self.arm_mirror_retry(ui, &outputs);
+        }
         if !resolved {
             let monitors = display.monitors();
             let known: Vec<String> = (0..monitors.n_items())
@@ -2613,8 +2680,9 @@ impl OverviewUi {
             };
             let mut tiles: Vec<gtk::Widget> = Vec::new();
             for item in items {
-                let (button, image, dot) = dash_tile(&item.name, item.icon.as_deref());
+                let (button, image, dot, decor) = dash_tile(&item.name, item.icon.as_deref());
                 image.set_pixel_size(icon);
+                decor.set_app(item.entry.as_ref().map(|e| e.app_id.as_str()), &item.name);
                 dot.set_halign(dot_h);
                 dot.set_valign(dot_v);
                 crate::dock::mark_running(
@@ -2687,6 +2755,40 @@ impl OverviewUi {
                 targets
             ));
         }
+    }
+
+    /// Re-run the placement `sync_mirrors` deferred until GTK resolves
+    /// every target's monitor. One timer at a time, armed for one outputs
+    /// set: a later deferral for the same set leaves it, for another set
+    /// replaces it. The timer ends the poll when the outputs have moved
+    /// on (another refresh owns the new set) and otherwise rebuilds,
+    /// which re-arms it while a target is still missing.
+    fn arm_mirror_retry(&self, ui: &Rc<RefCell<Self>>, outputs: &[(String, bool)]) {
+        {
+            let mut retry = self.mirror_retry.borrow_mut();
+            match retry.as_ref() {
+                Some((_, armed)) if armed.as_slice() == outputs => return,
+                _ => {}
+            }
+            if let Some((id, _)) = retry.take() {
+                id.remove();
+            }
+        }
+        let armed: Vec<(String, bool)> = outputs.to_vec();
+        let weak = Rc::downgrade(ui);
+        let id =
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.borrow().mirror_retry.borrow_mut().take();
+                if !ui.borrow().dock.active() {
+                    return;
+                }
+                if ui.borrow().actions.outputs() != armed {
+                    return;
+                }
+                Self::rebuild_dash(&ui, false);
+            });
+        *self.mirror_retry.borrow_mut() = Some((id, outputs.to_vec()));
     }
 
     /// A dock on `monitor`, the dash's look without its overview duties.
