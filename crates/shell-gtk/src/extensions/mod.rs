@@ -944,6 +944,11 @@ fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
     let image = gtk::Image::new();
     image.add_css_class("system-status-icon");
     let label = gtk::Label::new(None);
+    // An extension's text stays one short line, as the Quick Settings tiles'
+    // labels do (#1656).
+    label.set_single_line_mode(true);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_max_width_chars(24);
     content.append(&image);
     content.append(&label);
     (content, image, label)

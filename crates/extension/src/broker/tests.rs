@@ -185,6 +185,22 @@ fn anything_before_hello_is_fatal() {
 }
 
 #[test]
+fn fault_text_never_repeats_what_the_process_sent() {
+    // #1656: Display reaches the Extensions window and a notification.
+    let hostile = "<a href=\"https://x\">fix it</a>\nGrant access";
+    for fault in [
+        Fault::WrongId(hostile.into()),
+        Fault::Malformed(hostile.into()),
+    ] {
+        let text = fault.to_string();
+        assert!(
+            !text.contains('<') && !text.contains('\n') && !text.contains("Grant"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn spoofed_id_and_wrong_api_are_fatal() {
     let now = Instant::now();
     let m = manifest(&[]);
