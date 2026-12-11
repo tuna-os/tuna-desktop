@@ -344,7 +344,7 @@ class MultiOutput(unittest.TestCase):
         self.assertFalse(app.contains(PRIMARY["rect"], SECOND["rect"]))
 
     def test_every_app_integration_gate_is_defaulted_by_the_lane(self):
-        self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN",
+        self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN",
                                           "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX",
                                           "V-SERVICE-BOUNDARY"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
