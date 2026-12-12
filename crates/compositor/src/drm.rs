@@ -1666,6 +1666,16 @@ impl DrmBackend {
             if !out.enabled {
                 continue;
             }
+            // BT.2100 outputs scan out PQ; Night Light applies in linear light
+            // inside HdrBuffer::present_with_night_light rather than via CRTC
+            // GAMMA_LUT/CTM (which would scale PQ code values nonlinearly).
+            if out.color_mode == crate::display_config::ColorMode::Bt2100 {
+                if out.white_point.take_hdr_reset() {
+                    out.color.reset(&self.drm);
+                }
+                out.tint_fallback = true;
+                continue;
+            }
             let device = share.device(&out.name);
             let session = share.calibration_for(&out.name);
             let update = out.white_point.update(

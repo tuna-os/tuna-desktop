@@ -171,7 +171,10 @@ incomplete asset-conversion path. HDR requires the intersection of checked CTA
 BT.2020 RGB/PQ/type-1 capabilities, atomic connector properties and discovered enum
 values, usable ≥10-bpc scanout, and successful FP16/ten-bit renderer probes.
 The complete scene blends in extended-range sRGB/gamma 2.2 FP16, then converts
-once to BT.2020/PQ. Output metadata, colorspace and bpc are staged with the
+once to BT.2020/PQ. On BT.2100 outputs, Night Light applies in linear light
+during that final output conversion (ahead of the BT.2020/PQ encode) rather
+than via CRTC `GAMMA_LUT`/`CTM` or gamma-2.2 blending, while screenshots and
+HDR/SDR screencasts remain untinted. Output metadata, colorspace and bpc are staged with the
 atomic framebuffer transaction; SDR clears HDR metadata. Failed admission or
 commit retains/reverts the working configuration, and persistent confirmation
 waits for an actual hardware commit. Resume restores connector signaling.
