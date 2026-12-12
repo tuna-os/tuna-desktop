@@ -163,6 +163,68 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     admission(package, altered, *args, fixture='autotz')
 
+    def test_explicit_sync_admission_binds_protocol_xml_and_client(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            expected = {'/usr/bin/tuna-compositor': 'a' * 64}
+            for name in ('tuna-vm-input', 'tuna-vm-lifecycle', 'tuna-vm-shell-focus'):
+                path = root / 'packaging/marlin/vm-lane' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+                expected['/usr/libexec/' + name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            for installed, source in fixture_members('explicit-sync').items():
+                if source == 'native-protocol-build.json':
+                    continue
+                path = root / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(installed.encode())
+                expected[installed] = hashlib.sha256(path.read_bytes()).hexdigest()
+            sources = {}
+            for src in ('scripts/tuna-explicit-sync-build', 'scripts/lib/tuna-explicit-sync-client.c'):
+                path = root / src
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(src.encode())
+                sources[src] = hashlib.sha256(path.read_bytes()).hexdigest()
+            staged_source = root / 'protocol-xml/wayland-protocols/source.json'
+            staged_source.parent.mkdir(parents=True, exist_ok=True)
+            staged_source.write_text('{"package":"wayland-protocols"}\n')
+            client_digest = hashlib.sha256(b'client-elf').hexdigest()
+            xml_list_digest = hashlib.sha256(b'xml-hashes').hexdigest()
+            source_digest = hashlib.sha256(staged_source.read_bytes()).hexdigest()
+            members = {
+                '/usr/libexec/tuna-explicit-sync-client': client_digest,
+                '/usr/share/tuna-explicit-sync/protocol-xml.sha256': xml_list_digest,
+                '/usr/share/tuna-explicit-sync/protocol-source.json': source_digest,
+            }
+            build_receipt = {'schema': 1, 'source_sha256': sources, 'member_sha256': members}
+            (root / 'native-protocol-build.json').write_text(json.dumps(build_receipt))
+            expected['/usr/share/tuna-explicit-sync/native-build.json'] = hashlib.sha256(
+                (root / 'native-protocol-build.json').read_bytes()).hexdigest()
+            expected.update(members)
+            inventory = root / 'scripts/lib/maintained-media.tsv'
+            inventory.parent.mkdir(parents=True, exist_ok=True)
+            inventory.write_bytes(INVENTORY.read_bytes())
+            def git(*arguments):
+                return subprocess.check_output(['git', '-C', str(root), *arguments],
+                                               text=True, stderr=subprocess.PIPE).strip()
+            git('init', '-q')
+            git('config', 'user.name', 'Controlled immutable image admission')
+            git('config', 'user.email', 'controlled@example.invalid')
+            git('add', '.')
+            git('commit', '-qm', 'Actual explicit-sync snapshot')
+            commit = git('rev-parse', 'HEAD')
+            package = {'package': {'sha256': 'b' * 64}, 'required_members':
+                       {'usr/bin/tuna-compositor': {'sha256': 'a' * 64}}}
+            observed = {'schema': 1, 'image_id': 'sha256:' + 'c' * 64, 'member_sha256': expected}
+            args = (root, commit, observed['image_id'],
+                    'ghcr.io/tuna-os/marlin:gnome@sha256:' + 'e' * 64)
+            self.assertEqual(
+                admission(package, observed, *args, fixture='explicit-sync')['member_sha256'],
+                expected)
+            (root / 'scripts/lib/tuna-explicit-sync-client.c').write_bytes(b'modified')
+            with self.assertRaisesRegex(ValueError, 'protocol build inputs'):
+                admission(package, observed, *args, fixture='explicit-sync')
+
     def test_unknown_privileged_fixture_is_rejected(self):
         with self.assertRaises(ValueError):
             fixture_members('arbitrary-path')

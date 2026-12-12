@@ -106,17 +106,20 @@ NEEDS = {
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
-# required native automatic-timezone leg and the required native DEV virgl
-# colour leg (P-DS-03). The primary lifecycle leg runs the V-ORCA-* gates
+# required native automatic-timezone leg, the required native DEV virgl
+# colour leg (P-DS-03), and the required explicit-sync dual-GPU virgl leg
+# (P-SY-09). The primary lifecycle leg runs the V-ORCA-* gates
 # against the image's own Arch Orca 51, and the ledger reads them from
 # `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
-# `marlin-vm-autotz/assertions.txt`. The paired GNOME/Tuna references run
+# `marlin-vm-autotz/assertions.txt` and V-SYNCOBJ from
+# `native-explicit-sync/assertions.txt`. The paired GNOME/Tuna references run
 # off pull requests only (each leg rebuilds the image and boots a VM for ~30
 # hosted minutes).
 VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
     {"profile": "colour", "artifact": "native-colour"},
+    {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
 ]
 VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
@@ -174,6 +177,9 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
+    # proven only by marlin-vm's explicit-sync leg.
+    ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -462,6 +468,10 @@ OWNED = [
     ("scripts/lib/vm_native_desktop.py", ["marlin-vm"]),
     ("scripts/lib/vm_gnome_reference.py", ["marlin-vm"]),
     ("scripts/lib/vm_strip_*", ["marlin-vm"]),
+    ("scripts/tuna-explicit-sync-*", ["marlin-vm"]),
+    ("scripts/tuna-protocol-xml-stage", ["marlin-vm"]),
+    ("scripts/lib/tuna-explicit-sync-*", ["marlin-vm"]),
+    ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),

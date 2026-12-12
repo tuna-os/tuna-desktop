@@ -1,0 +1,419 @@
+#!/usr/bin/python3
+"""Unit tests for the dual-GPU second-compositor explicit-sync VM proof."""
+import base64
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts/lib'))
+import explicit_sync_vm as host
+
+spec = importlib.util.spec_from_file_location(
+    'explicit_sync_guest', ROOT / 'scripts/lib/tuna-explicit-sync-guest.py')
+guest = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guest)
+
+ADMITTED_PROOF_FILES = (
+    ('client_sha256', '/usr/libexec/tuna-explicit-sync-client'),
+    ('protocol_xml_hash_list_sha256', '/usr/share/tuna-explicit-sync/protocol-xml.sha256'),
+    ('protocol_source_sha256', '/usr/share/tuna-explicit-sync/protocol-source.json'),
+)
+
+
+def make_ppm(rgb):
+    return f'P6\n64 64\n255\n'.encode() + bytes(rgb) * (64 * 64)
+
+
+def make_image():
+    image = {
+        'schema': 1,
+        'commit': 'a' * 40,
+        'image_id': 'sha256:' + 'b' * 64,
+        'package_sha256': 'c' * 64,
+        'member_sha256': {
+            '/usr/bin/tuna-compositor': 'd' * 64,
+            '/usr/bin/tuna-shell-host': 'e' * 64,
+        },
+    }
+    image['member_sha256'].update({
+        path: hashlib.sha256(path.encode()).hexdigest() for _, path in ADMITTED_PROOF_FILES
+    })
+    return image
+
+
+def make_guest_state(nonce, image, owner, proof_pid=234, seatd_pid=233):
+    lock_bytes = (ROOT / 'Cargo.lock').read_bytes()
+    package = next(row for row in tomllib.loads(lock_bytes.decode())['package']
+                   if row['name'] == 'wayland-protocols')
+    guest_helper_sha = hashlib.sha256((ROOT / 'scripts/lib/tuna-explicit-sync-guest.py').read_bytes()).hexdigest()
+    state = {
+        'schema': 1,
+        'nonce': nonce,
+        'compositor': {
+            'pid': owner['pid'],
+            'start_ticks': owner['start_ticks'],
+            'uid': owner['uid'],
+            'executable': '/usr/bin/tuna-compositor',
+            'executable_identity': [1, 2, 3, 4, 5],
+            'sha256': image['member_sha256']['/usr/bin/tuna-compositor'],
+        },
+        'backend': 'drm',
+        'shell_host_sha256': image['member_sha256']['/usr/bin/tuna-shell-host'],
+        'guest_helper_sha256': guest_helper_sha,
+        'protocol_source': {
+            'cargo_lock_sha256': hashlib.sha256(lock_bytes).hexdigest(),
+            'package': package['name'],
+            'version': package['version'],
+            'registry_package_sha256': package['checksum'],
+            'verified_registry_archive_sha256': package['checksum'],
+        },
+        'system': {
+            'kernel_release': '7.0.0-arch1-1',
+            'machine': 'x86_64',
+            'packages': {
+                'mesa': '1:25.0-1',
+                'libdrm': '2.4.124-1',
+                'wayland': '1.23.0-1',
+                'tuna-desktop': '1.0.0-1',
+                'seatd': '0.9.1-1',
+            },
+        },
+        'display_instance': {
+            'compositor': {
+                'pid': owner['pid'],
+                'start_ticks': owner['start_ticks'],
+                'uid': owner['uid'],
+                'executable': '/usr/bin/tuna-compositor',
+                'sha256': image['member_sha256']['/usr/bin/tuna-compositor'],
+            },
+            'backend': 'drm',
+            'gpu': {
+                'card': '/dev/dri/card0',
+                'driver': 'bochs-drm',
+                'boot_vga': '1',
+                'held_drm_fds': ['/dev/dri/card0'],
+            },
+            'kms_state': [{'connector': 'card0-Virtual-1', 'status': 'connected', 'enabled': 'enabled'}],
+            'socket': {'path': '/run/user/1000/tuna-nested-123', 'inode': 11, 'uid': 1000},
+            'client': {'role': 'display-session', 'session_uid': 1000},
+        },
+        'proof_instance': {
+            'compositor': {
+                'pid': proof_pid,
+                'start_ticks': 999,
+                'uid': owner['uid'],
+                'executable': '/usr/bin/tuna-compositor',
+                'sha256': image['member_sha256']['/usr/bin/tuna-compositor'],
+            },
+            'seatd': {'pid': seatd_pid, 'start_ticks': 998, 'uid': 0, 'executable': '/usr/bin/seatd'},
+            'backend': 'drm',
+            'drm_device_env': '/dev/dri/card1',
+            'socket_name': 'tuna-syncobj-proof',
+            'runtime_dir': '/run/tuna-explicit-sync-proof/nonce/proof-compositor/runtime',
+            'shell_bin': '/usr/bin/tuna-shell-host',
+            'gpu': {
+                'card': '/dev/dri/card1',
+                'driver': 'virtio_gpu',
+                'render_node': '/dev/dri/renderD128',
+                'render_driver': 'virtio_gpu',
+                'held_drm_fds': ['/dev/dri/card1', '/dev/dri/renderD128'],
+            },
+            'kms_state_before': [{'connector': 'card1-Virtual-1', 'status': 'connected', 'enabled': 'disabled'}],
+            'kms_state': [{'connector': 'card1-Virtual-1', 'status': 'connected', 'enabled': 'enabled'}],
+            'drm_output_log': 'tuna-compositor: drm: output Virtual-1 1280x800 at 0,0 scale 1 transform Normal',
+            'explicit_sync_log': 'tuna-compositor: explicit sync (linux-drm-syncobj v1) on /dev/dri/renderD128',
+            'socket': {'path': '/run/tuna-explicit-sync-proof/nonce/proof-compositor/runtime/tuna-syncobj-proof',
+                       'inode': 22, 'uid': 1000},
+            'ready': True,
+        },
+        'cases': {},
+        'active': None,
+        'complete': False,
+    }
+    for key, path in ADMITTED_PROOF_FILES:
+        state[key] = image['member_sha256'][path]
+    return state
+
+
+class HostTransportBoundaries(unittest.TestCase):
+    def exercise(self, uncertain):
+        with tempfile.TemporaryDirectory() as directory:
+            calls = []
+            acquisitions = []
+
+            class Agent:
+                guest_exec_state = 'none'
+                closed = False
+
+                def run(self, action, operation, raw, *, timeout):
+                    calls.append((action, operation, json.loads(raw), timeout))
+                    if operation == 'init':
+                        self.guest_exec_state = 'unknown' if uncertain else 'none'
+                        raise TimeoutError('test finite request failure')
+                    return {'active': None, 'cases': {}, 'proof_instance_cleanup': {'compositor_reaped': True, 'seatd_reaped': True}}
+
+                def close(self):
+                    self.closed = True
+
+            agents = []
+
+            def factory(*, deadline):
+                acquisitions.append(deadline)
+                agent = Agent()
+                agents.append(agent)
+                return agent
+
+            class Vm:
+                def poll(self):
+                    return None
+
+            image = make_image()
+            inventory = {'session_uid': 1000, 'processes': [
+                {'pid': 123, 'uid': 1000, 'start_ticks': 456, 'executable': 'tuna-compositor'}]}
+            before = time.monotonic()
+            with self.assertRaises((RuntimeError, TimeoutError)):
+                host.run(None, factory, directory, image, inventory, Vm())
+            receipt = json.loads((Path(directory) / 'explicit-sync/receipt.json').read_text())
+            self.assertFalse(receipt['complete'])
+            self.assertEqual(receipt['image_admission'], image)
+            self.assertTrue(all(agent.closed for agent in agents))
+            self.assertTrue(all(0 < call[3] <= 7 for call in calls))
+            self.assertTrue(all(before < end <= time.monotonic() + 7 for end in acquisitions))
+            self.assertTrue(all(call[0] == 'explicit-sync' for call in calls))
+            self.assertEqual(set(calls[0][2]), {'nonce', 'pid', 'uid', 'start_ticks', 'sha256'})
+            return calls, receipt
+
+    def test_unknown_action_departure_never_opens_a_cleanup_stream(self):
+        calls, receipt = self.exercise(True)
+        self.assertEqual([call[1] for call in calls], ['init'])
+        self.assertIn('departure unconfirmed', receipt['cleanup_failure'])
+
+    def test_known_terminal_failure_still_runs_finite_cleanup(self):
+        calls, receipt = self.exercise(False)
+        self.assertEqual([call[1] for call in calls], ['init', 'cleanup'])
+        self.assertNotIn('cleanup_failure', receipt)
+
+
+class SecondCompositorDisambiguation(unittest.TestCase):
+    def run_mocked(self, mutate_state=None, mutate_file=None):
+        image = make_image()
+        owner = {'pid': 123, 'uid': 1000, 'start_ticks': 456, 'executable': 'tuna-compositor'}
+        inventory = {'session_uid': 1000, 'processes': [owner]}
+        state_box = {}
+        files = {
+            ('_proof', 'proof-compositor.log'): b'tuna-compositor: explicit sync (linux-drm-syncobj v1) on /dev/dri/renderD128\n',
+            ('_proof', 'seatd.log'): b'',
+        }
+
+        def case_events(case, peer_pid):
+            rows = [
+                {'event': 'wayland-peer', 'pid': peer_pid, 'uid': 1000},
+                {'event': 'device', 'path': '/dev/dri/renderD128', 'driver': 'virtio_gpu', 'timeline': True, 'eventfd': True},
+                {'event': 'graphics', 'egl_vendor': 'Mesa Project', 'egl_version': '1.5',
+                 'gl_vendor': 'Mesa', 'gl_renderer': 'virgl (llvmpipe)', 'gl_version': 'OpenGL ES 3.2', 'client_compiler': 'gcc'},
+            ]
+            if case == 'ordering':
+                for name in host.CHECKPOINTS:
+                    rows.append({'event': 'checkpoint', 'name': name, 'rgb': [0, 0, 0]})
+                for name in ('red', 'green', 'blue'):
+                    rows.append({'event': 'presented', 'name': name})
+                for point in (2, 2, 4):
+                    rows.append({'event': 'release', 'point': point})
+            rows.append({'event': 'case-pass', 'case': case})
+            return ''.join(json.dumps(row) + '\n' for row in rows).encode()
+
+        class Agent:
+            guest_exec_state = 'none'
+
+            def run(self, action, operation, raw, *, timeout):
+                args = json.loads(raw)
+                if operation == 'init':
+                    state = make_guest_state(args['nonce'], image, owner)
+                    if mutate_state:
+                        mutate_state(state)
+                    state_box['state'] = state
+                    return copy.deepcopy(state)
+                state = state_box['state']
+                if operation == 'state':
+                    return copy.deepcopy(state)
+                if operation == 'start':
+                    case = args['case']
+                    attempt = hashlib.md5(case.encode()).hexdigest()
+                    state['active'] = {'case': case, 'attempt': attempt}
+                    peer_pid = state['proof_instance']['compositor']['pid']
+                    files[(case, 'events.jsonl')] = case_events(case, peer_pid)
+                    files[(case, 'stderr.log')] = b''
+                    if case == 'ordering':
+                        files[(case, 'producer-red.ppm')] = make_ppm((240, 16, 16))
+                        files[(case, 'producer-green.ppm')] = make_ppm((16, 240, 16))
+                        files[(case, 'producer-blue.ppm')] = make_ppm((16, 16, 240))
+                    elif case == 'legacy-v3':
+                        files[(case, 'producer-legacy-v3-red.ppm')] = make_ppm((240, 16, 16))
+                    state['cases'][case] = {
+                        'attempt': attempt,
+                        'finished': True,
+                        'client_reaped': True,
+                        'exit_code': 0,
+                        'client': {'pid': 500, 'uid': 1000, 'executable': '/usr/libexec/tuna-explicit-sync-client'},
+                        'wayland_peer': {'event': 'wayland-peer', 'pid': peer_pid, 'uid': 1000},
+                        'device': {'driver': 'virtio_gpu'},
+                        'graphics': {'gl_renderer': 'virgl (llvmpipe)'},
+                    }
+                    return copy.deepcopy(state)
+                if operation == 'finish':
+                    case = state['active']['case']
+                    state['cases'][case]['worker_departed'] = True
+                    state['active'] = None
+                    if len(state['cases']) == len(host.CASES):
+                        state['complete'] = True
+                    return copy.deepcopy(state)
+                if operation == 'cleanup':
+                    state['active'] = None
+                    state['proof_instance_cleanup'] = {
+                        'compositor_reaped': True,
+                        'seatd_reaped': True,
+                        'seatd_socket_present': False,
+                    }
+                    return copy.deepcopy(state)
+                if operation == 'file':
+                    key = (args['case'], args['name'])
+                    if key not in files:
+                        return {'missing': True}
+                    blob = mutate_file(key, files[key]) if mutate_file else files[key]
+                    chunk = blob[args['offset']:args['offset'] + 32768]
+                    return {'data': base64.b64encode(chunk).decode(), 'size': len(blob)}
+                raise AssertionError('unexpected operation ' + operation)
+
+            def close(self):
+                pass
+
+        class Vm:
+            def poll(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as directory:
+            host.run(None, lambda *, deadline: Agent(), directory, image, inventory, Vm())
+            return json.loads((Path(directory) / 'explicit-sync/receipt.json').read_text())
+
+    def test_dual_instance_receipt_disambiguates_display_and_proof_compositors(self):
+        receipt = self.run_mocked()
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(receipt['gpu_profile'], 'std-vga-plus-virtio-gl-render-v4')
+        self.assertNotEqual(receipt['display_instance']['compositor']['pid'],
+                            receipt['proof_instance']['compositor']['pid'])
+        self.assertEqual(receipt['display_instance']['gpu']['driver'], 'bochs-drm')
+        self.assertEqual(receipt['proof_instance']['gpu']['driver'], 'virtio_gpu')
+        self.assertNotEqual(receipt['display_instance']['socket']['path'],
+                            receipt['proof_instance']['socket']['path'])
+        self.assertEqual(set(receipt['cases']), set(host.CASES))
+        self.assertTrue(all(row['wayland_peer']['pid'] == receipt['proof_instance']['compositor']['pid']
+                            for row in receipt['cases'].values()))
+
+    def test_rejects_proof_sharing_display_pid_card_or_socket(self):
+        for mutator in (
+            lambda s: s['proof_instance']['compositor'].update(pid=123),
+            lambda s: s['proof_instance']['gpu'].update(card='/dev/dri/card0'),
+            lambda s: s['proof_instance']['socket'].update(path=s['display_instance']['socket']['path']),
+            lambda s: s['proof_instance']['kms_state'][0].update(enabled='disabled'),
+        ):
+            with self.subTest(mutator=mutator), self.assertRaises(RuntimeError):
+                self.run_mocked(mutate_state=mutator)
+
+
+class CompositorBackendResolution(unittest.TestCase):
+    """The installed session launches tuna-compositor without --backend, so
+    the default auto resolves to DRM exactly when no host display is set."""
+
+    def backend(self, arguments, **environment):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('WAYLAND_DISPLAY', 'DISPLAY')}
+        env.update(environment)
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', *arguments],
+                                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if b'time.sleep' in Path('/proc', str(child.pid), 'cmdline').read_bytes():
+                    break
+                time.sleep(0.01)
+            return guest.backend(child.pid)
+        finally:
+            child.kill()
+            child.wait()
+
+    def test_default_auto_is_drm_without_a_host_display(self):
+        self.assertTrue(self.backend([]))
+        self.assertTrue(self.backend(['--backend', 'auto']))
+        self.assertTrue(self.backend(['--backend=auto'], WAYLAND_DISPLAY=''))
+
+    def test_a_host_display_makes_auto_nested(self):
+        self.assertFalse(self.backend([], WAYLAND_DISPLAY='wayland-0'))
+        self.assertFalse(self.backend(['--backend', 'auto'], DISPLAY=':0'))
+
+    def test_explicit_choices_are_honoured(self):
+        self.assertTrue(self.backend(['--backend', 'drm'], WAYLAND_DISPLAY='wayland-0'))
+        self.assertTrue(self.backend(['--backend=kms'], DISPLAY=':0'))
+        self.assertFalse(self.backend(['--backend', 'winit']))
+        self.assertFalse(self.backend(['--backend=nested']))
+
+
+class DrmInventoryAndSchemas(unittest.TestCase):
+    def test_drm_inventory_disambiguates_bochs_and_virtio_devices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bochs_dev = root / 'devices/pci0/drm_bochs'
+            virtio_dev = root / 'devices/virtio0'
+            (root / 'drivers/bochs-drm').mkdir(parents=True)
+            (root / 'drivers/virtio_gpu').mkdir(parents=True)
+            bochs_dev.mkdir(parents=True)
+            virtio_dev.mkdir(parents=True)
+            (bochs_dev / 'boot_vga').write_text('1\n')
+            (bochs_dev / 'driver').symlink_to(root / 'drivers/bochs-drm')
+            (virtio_dev / 'driver').symlink_to(root / 'drivers/virtio_gpu')
+
+            sysfs = root / 'class_drm'
+            sysfs.mkdir()
+            (sysfs / 'card0/device').parent.mkdir()
+            (sysfs / 'card0/device').symlink_to(bochs_dev)
+            (sysfs / 'card0-Virtual-1').mkdir()
+            (sysfs / 'card0-Virtual-1/status').write_text('connected\n')
+            (sysfs / 'card0-Virtual-1/enabled').write_text('enabled\n')
+
+            (sysfs / 'card1/device').parent.mkdir()
+            (sysfs / 'card1/device').symlink_to(virtio_dev)
+            (sysfs / 'card1-Virtual-1').mkdir()
+            (sysfs / 'card1-Virtual-1/status').write_text('connected\n')
+            (sysfs / 'card1-Virtual-1/enabled').write_text('disabled\n')
+
+            (sysfs / 'renderD128/device').parent.mkdir()
+            (sysfs / 'renderD128/device').symlink_to(virtio_dev)
+
+            inventory = guest.drm_inventory(sysfs)
+            self.assertEqual(inventory['virtio_card']['dev_path'], '/dev/dri/card1')
+            self.assertEqual(inventory['virtio_render']['dev_path'], '/dev/dri/renderD128')
+            self.assertEqual([c['driver'] for c in inventory['cards']], ['bochs-drm', 'virtio_gpu'])
+
+    def test_guest_request_validates_strict_schemas(self):
+        nonce = 'a' * 32
+        self.assertEqual(guest.request('state', json.dumps({'nonce': nonce})), {'nonce': nonce})
+        self.assertEqual(guest.request('file', json.dumps(
+            {'nonce': nonce, 'case': '_proof', 'name': 'proof-compositor.log', 'offset': 0}))['case'], '_proof')
+        with self.assertRaises(ValueError):
+            guest.request('file', json.dumps(
+                {'nonce': nonce, 'case': '_proof', 'name': 'state.json', 'offset': 0}))
+        with self.assertRaises(ValueError):
+            guest.request('ack', json.dumps({'nonce': nonce}))
+
+
+if __name__ == '__main__':
+    unittest.main()

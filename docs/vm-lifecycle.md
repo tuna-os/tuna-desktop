@@ -301,6 +301,30 @@ Failure or missing evidence fails the matrix, parity ledger and aggregate
 gate. These are DEV virgl receipts, not physical-HDR or signed-release
 qualification.
 
+## Required explicit-sync dual-GPU consumer (`V-SYNCOBJ`)
+
+Whenever `marlin-vm` runs, its `native-explicit-sync` matrix leg
+(`--profile explicit-sync --require-kvm --strip-image ...`, wrapper
+`scripts/tuna-explicit-sync-vm`, image layer
+`packaging/marlin/vm-lane/Containerfile.explicit-sync`) boots the dual-GPU
+`std-vga-plus-virtio-gl-render-v4` topology under `-display egl-headless`:
+default std VGA (`bochs-drm`) carries boot, QMP `screendump` captures and the
+admitted display session, while `virtio-gpu-gl-pci` serves as a render-capable
+second GPU.
+
+After `V-PANEL` and session ownership admission pass on the display instance,
+the guest helper (`scripts/lib/tuna-explicit-sync-guest.py`, launched through
+`packaging/marlin/vm-lane/tuna-vm-lifecycle`) starts a private `seatd` and a
+second shipped `/usr/bin/tuna-compositor` with `TUNA_DRM_DEVICE` bound to the
+`virtio_gpu` card, lets it modeset unwatched without depending on a virtio QMP
+surface, verifies `wp_linux_drm_syncobj_manager_v1` advertisement, and drives
+all 19 native DRM/GBM/EGL cases of `scripts/lib/tuna-explicit-sync-client.c`
+(built from the locked `wayland-protocols` XML staged by
+`scripts/tuna-protocol-xml-stage`) against the second compositor's isolated
+Wayland socket. `scripts/lib/explicit_sync_vm.py` verifies and records both
+disambiguated instances (compositor PID/hash, GPU, KMS state, socket, client)
+in `explicit-sync/receipt.json` and emits `V-SYNCOBJ`.
+
 ## Pristine release-disk qualification is separate
 
 The signed release-disk consumer and its native observer live in
