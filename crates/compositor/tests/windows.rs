@@ -8917,9 +8917,10 @@ fn scroll_dialog_floats_over_its_parent_and_takes_no_column() {
     assert_eq!(f.manager.geometry(dialog).unwrap().loc.x, 0);
     assert_eq!(f.manager.render_entries().last().unwrap().0, dialog);
 
-    // It follows its parent as the strip scrolls.
+    // It follows its parent as the strip scrolls. A plain wheel event
+    // would go to the client, so pan the view directly.
     f.manager.set_motion_allowed(false);
-    axis(&mut f.manager, &mut f.comp, 100.0, 0.0);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
     f.manager.reconcile(&mut f.comp.state);
     assert_ne!(f.manager.geometry(f.id_a).unwrap(), columns[0]);
     assert_centered_on(&f.manager, dialog, f.id_a);
