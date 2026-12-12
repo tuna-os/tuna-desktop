@@ -207,6 +207,7 @@ mod state_snapshot;
 pub mod strip_swipe;
 pub mod supervise;
 mod suspend;
+pub mod tab_indicator;
 pub mod tablet;
 pub mod tablet_actions;
 pub(crate) mod tablet_settings;

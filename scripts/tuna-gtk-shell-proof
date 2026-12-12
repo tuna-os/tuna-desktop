@@ -754,6 +754,10 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-TABBED  Super+W toggles tabbed column display (#1667): active
+#                    tab fills the column, inactive tabs are hidden with
+#                    no frame callbacks, the compositor-drawn tab
+#                    indicator is clickable, and Super+Shift+T keeps it
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -1108,6 +1112,7 @@ PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
+TAB_PROBE_PIDS=""
 SET_FONTS_PID=""
 HOT_CORNER_PID=""
 OCCLUSION_PIDS=""
@@ -1133,6 +1138,8 @@ cleanup() {
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
+    # shellcheck disable=SC2086
+    if [ -n "$TAB_PROBE_PIDS" ]; then kill $TAB_PROBE_PIDS 2>/dev/null || true; fi
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi
