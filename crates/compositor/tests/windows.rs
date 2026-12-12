@@ -8887,12 +8887,60 @@ fn mosaic_arranges_floating_windows_without_overlap() {
     assert_eq!(summary["tiled"], serde_json::json!([first, second]));
     assert_eq!(summary["work_area"], serde_json::json!([0, 32, 1280, 768]));
 
-    // Too wide to fit: the newest window floats centred, the other is
-    // laid out alone.
+    // Too wide to fit at its own size: both shrink together toward
+    // their minimum (360x240 here, capped at their own size) and nothing
+    // overflows (#1720).
     assert!(f.manager.resize_window(second, 1300, 200));
     f.manager.reconcile(&mut f.comp.state);
     let summary = f.manager.mosaic_summary();
-    assert_eq!(summary["overflow"], serde_json::json!([second]));
+    assert_eq!(summary["overflow"], serde_json::json!([]));
+    let shrink = summary["shrink"].as_u64().unwrap();
+    assert!(shrink < 1000, "{summary}");
+    let (_, _, w2, h2) = rect(&f.manager, second);
+    let (_, _, w1, h1) = rect(&f.manager, first);
+    assert!((360..1300).contains(&w2) && h2 == 200, "{w2}x{h2}");
+    assert!(
+        (360..=500).contains(&w1) && (240..=400).contains(&h1),
+        "{w1}x{h1}"
+    );
+    let (g1, g2) = (
+        f.manager.geometry(first).unwrap(),
+        f.manager.geometry(second).unwrap(),
+    );
+    let work = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
+        (0, 32).into(),
+        (1280, 768).into(),
+    );
+    assert!(!g1.overlaps(g2), "{g1:?} overlaps {g2:?}");
+    assert!(
+        work.contains_rect(g1) && work.contains_rect(g2),
+        "{g1:?} {g2:?}"
+    );
+    assert_eq!(
+        summary["own_sizes"][second.to_string()],
+        serde_json::json!([1300, 200]),
+        "Mosaic's request is not the window's own size"
+    );
+
+    // A fixed-size window (minimum = maximum) that is too wide cannot
+    // shrink: it floats centred at its own size, and the other window
+    // grows back to its own size alone.
+    assert_eq!(second, f.id_b);
+    {
+        let toplevel = f.client_b.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        f.client_b.surface.as_ref().unwrap().commit();
+    }
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(
+        summary["overflow"],
+        serde_json::json!([second]),
+        "{summary}"
+    );
+    assert_eq!(summary["shrink"], serde_json::json!(1000));
     assert_eq!(rect(&f.manager, second), (0, 316, 1300, 200));
     let alone = f.manager.geometry(first).unwrap();
     assert_eq!(

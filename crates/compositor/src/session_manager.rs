@@ -60,7 +60,12 @@
 //! `_gsm_manager_set_active_session`): GNOME Settings then hides its
 //! "Reopen Windows After Login" switch, and window restoration is what
 //! clients opt into through `xdg_session_manager_v1`
-//! ([`crate::xdg_session`]). The `org.gnome.SessionManager.Client`
+//! ([`crate::xdg_session`]). Tuna's off-by-default switch
+//! `org.tuna.desktop.session app-restore` turns on app relaunch
+//! ([`crate::app_restore`], #1634): `RestoreSupported` is then true and
+//! gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and
+//! `DeletedInstanceIds` are served; while it is off they answer
+//! `UnknownMethod`, as before. The `org.gnome.SessionManager.Client`
 //! interface gnome-session 51 no longer exports stays for older callers.
 //! The logout and suspend flags also hold gnome-session's weak logind
 //! inhibitor ([`crate::session_system_inhibitor`]). Not provided:
@@ -69,8 +74,7 @@
 //! initialization helpers call them), `CanShutdown`/`CanReboot`/
 //! `CanSuspend`/`*RebootToFirmwareSetup` (the shell asks logind
 //! directly), the `SessionName`/`Renderer`/`SessionIsLocked`/
-//! `SessionClass` properties, and the `RegisterRestore` family that only
-//! a session supporting restore is asked.
+//! `SessionClass` properties.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -365,8 +369,164 @@ enum InhibitorError {
     NotSet(String),
 }
 
+/// App relaunch (#1634): the switch, the relaunch store and what it
+/// reads (tests pin the desktop-file lookup and `save-restore`).
+#[derive(Clone)]
+struct Restore {
+    state: Arc<Mutex<RestoreState>>,
+    has_desktop_file: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    save_restore: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+struct RestoreState {
+    enabled: bool,
+    store: crate::app_restore::AppStore,
+    /// Where the store is written; none until the manager owns its name.
+    path: Option<std::path::PathBuf>,
+}
+
+impl Restore {
+    /// Off: `RestoreSupported` false, the methods unknown.
+    #[cfg(test)]
+    fn disabled() -> Self {
+        Self::new(false)
+    }
+
+    fn new(enabled: bool) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(RestoreState {
+                enabled,
+                store: Default::default(),
+                path: None,
+            })),
+            has_desktop_file: Arc::new(|app_id| crate::app_restore::desktop_file(app_id).is_some()),
+            save_restore: Arc::new(|| {
+                read_setting(
+                    crate::app_restore::DESKTOP_SESSION_SCHEMA,
+                    crate::app_restore::KEY_SAVE_RESTORE,
+                )
+                .unwrap_or(true)
+            }),
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.state.lock().map(|s| s.enabled).unwrap_or(false)
+    }
+
+    /// Read the store at `path` and log in (relaunch or recover what the
+    /// last session left); returns the instances to relaunch.
+    fn attach(&self, path: std::path::PathBuf) -> Vec<(String, String)> {
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let mut store = crate::app_restore::AppStore::load(&path);
+        let relaunch = store.login(state.enabled);
+        if let Err(e) = store.save(&path) {
+            eprintln!("tuna-compositor: app sessions: {}: {e}", path.display());
+        }
+        state.store = store;
+        state.path = Some(path);
+        relaunch
+    }
+
+    /// Apply `change` to the store when the switch is on; write it when
+    /// the change says it changed something.
+    fn change<T>(
+        &self,
+        change: impl FnOnce(&mut crate::app_restore::AppStore) -> (T, bool),
+    ) -> Option<T> {
+        let mut state = self.state.lock().ok()?;
+        if !state.enabled {
+            return None;
+        }
+        let (value, changed) = change(&mut state.store);
+        if changed {
+            if let Some(path) = &state.path {
+                if let Err(e) = state.store.save(path) {
+                    eprintln!("tuna-compositor: app sessions: {}: {e}", path.display());
+                }
+            }
+        }
+        Some(value)
+    }
+
+    /// The end of the session was asked for.
+    fn seal(&self) {
+        self.change(|store| {
+            store.seal();
+            ((), true)
+        });
+    }
+
+    /// It was cancelled.
+    fn unseal(&self) {
+        self.change(|store| {
+            store.unseal();
+            ((), true)
+        });
+    }
+
+    /// It was confirmed: with `save-restore` false nothing comes back.
+    async fn confirm(&self) {
+        if !self.enabled() {
+            return;
+        }
+        let save_restore = self.save_restore.clone();
+        if off_executor(move || save_restore()).await.unwrap_or(true) {
+            return;
+        }
+        eprintln!("tuna-compositor: session manager: save-restore is off: saved apps discarded");
+        self.change(|store| {
+            store.discard();
+            ((), true)
+        });
+    }
+}
+
+/// What the `RegisterRestore` family answers when it does not succeed.
+#[derive(Debug)]
+enum RestoreError {
+    /// The switch is off: the methods do not exist, as before #1634, and
+    /// GTK carries on without a session manager.
+    Unsupported(&'static str),
+    /// `GSM_MANAGER_ERROR_GENERAL`.
+    General(String),
+}
+
+impl zbus::DBusError for RestoreError {
+    fn create_reply(&self, call: &zbus::message::Header<'_>) -> zbus::Result<zbus::Message> {
+        zbus::Message::error(call, self.name()).build(&(self.description().unwrap_or(""),))
+    }
+
+    fn name(&self) -> zbus::names::ErrorName<'_> {
+        zbus::names::ErrorName::from_static_str_unchecked(match self {
+            RestoreError::Unsupported(_) => "org.freedesktop.DBus.Error.UnknownMethod",
+            RestoreError::General(_) => "org.gnome.SessionManager.GeneralError",
+        })
+    }
+
+    fn description(&self) -> Option<&str> {
+        Some(match self {
+            RestoreError::Unsupported(method) => method,
+            RestoreError::General(message) => message,
+        })
+    }
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use zbus::DBusError;
+        write!(f, "{}: {}", self.name(), self.description().unwrap_or(""))
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
 struct Manager {
     registry: Arc<Mutex<Registry>>,
+    /// App relaunch (#1634).
+    restore: Restore,
     share: Share,
     /// Atomic so the logind follower never waits for the interface's
     /// write lock behind an end-session request awaiting its dialog.
@@ -451,6 +611,7 @@ impl Manager {
             end_timeout: self.end_timeout,
             ends: self.ends.clone(),
             perform: self.perform.clone(),
+            restore: self.restore.clone(),
         }
     }
 
@@ -550,6 +711,9 @@ impl Manager {
             .await
             .unwrap_or((false, true));
         let mut route = route(mode, locked_down, prompt, logout_inhibited)?;
+        // gnome-session seals its relaunch store as the end of the session
+        // is asked for: apps quitting from here on are saved as running.
+        self.restore.seal();
         // A forced logout never asks; otherwise each registered client is
         // asked first, and an objection shows the dialog.
         let flags = if mode == LOGOUT_MODE_FORCE {
@@ -570,6 +734,7 @@ impl Manager {
         // The nested preview's logind session is the host's: there the
         // session only ends through the dialog.
         if route == Route::Now && logind_session_is_ours() {
+            self.restore.confirm().await;
             self.clients_handle(conn.clone())
                 .end_and_perform(kind, flags)
                 .await;
@@ -601,6 +766,7 @@ impl Manager {
                 return Err(EndSessionError::Cancelled);
             };
             eprintln!("tuna-compositor: session manager: {confirmed:?} confirmed");
+            this.restore.confirm().await;
             // handle_end_session_dialog_confirmation: the confirmed end is
             // forced (`logout_mode = FORCE`).
             this.end_and_perform(confirmed, END_FLAG_FORCEFUL).await;
@@ -851,11 +1017,93 @@ impl Manager {
         self.share.inhibited.load(Ordering::Acquire)
     }
 
-    /// gnome-session 51 reports no app save and restore; GNOME Settings
-    /// reads this before showing "Reopen Windows After Login".
+    /// gnome-session 51 reports no app save and restore (false); GNOME
+    /// Settings reads this before showing "Reopen Windows After Login".
+    /// True only with Tuna's `app-restore` switch on (#1634).
     #[zbus(property)]
     fn restore_supported(&self) -> bool {
-        false
+        self.restore.enabled()
+    }
+
+    /// gnome-session 51 `gsm_manager_register_restore`: an app that saves
+    /// its state asks which instance it is and why it starts (reason,
+    /// instance id, ids whose state it should delete). GTK passes an empty
+    /// bus name: the caller's own is watched then.
+    async fn register_restore(
+        &self,
+        app_id: &str,
+        dbus_name: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> Result<(u32, String, Vec<String>), RestoreError> {
+        let sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
+        let name = if dbus_name.is_empty() {
+            sender
+        } else {
+            dbus_name.to_owned()
+        };
+        let has_desktop_file = (self.restore.has_desktop_file)(app_id);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_micros() as i64)
+            .unwrap_or(0);
+        let answer = self
+            .restore
+            .change(|store| {
+                let answer = store.register(
+                    app_id,
+                    &name,
+                    has_desktop_file,
+                    now,
+                    &mut crate::app_restore::fresh_instance_id,
+                );
+                let changed = answer.is_ok();
+                (answer, changed)
+            })
+            .ok_or(RestoreError::Unsupported(
+                "No such method “RegisterRestore”",
+            ))?;
+        match answer {
+            Ok((reason, id, cleanup)) => {
+                eprintln!(
+                    "tuna-compositor: session manager: {app_id} registered for restore as {id} (reason {reason})"
+                );
+                Ok((reason, id, cleanup))
+            }
+            Err(crate::app_restore::Refusal::NoDesktopFile) => Err(RestoreError::General(format!(
+                "No desktop file for {app_id}: it could not be relaunched"
+            ))),
+            Err(crate::app_restore::Refusal::BadAppId) => Err(RestoreError::General(format!(
+                "Invalid application id {app_id:?}"
+            ))),
+        }
+    }
+
+    /// gnome-session 51 `UnregisterRestore`: the app quit cleanly; its
+    /// id is its next launch's. Ignored while the session ends.
+    async fn unregister_restore(
+        &self,
+        app_id: &str,
+        instance_id: &str,
+    ) -> Result<(), RestoreError> {
+        self.restore
+            .change(|store| ((), store.unregister(app_id, instance_id)))
+            .ok_or(RestoreError::Unsupported(
+                "No such method “UnregisterRestore”",
+            ))
+    }
+
+    /// gnome-session 51 `DeletedInstanceIds`: the app deleted the state of
+    /// the ids it was asked to clean up.
+    async fn deleted_instance_ids(
+        &self,
+        app_id: &str,
+        ids: Vec<String>,
+    ) -> Result<(), RestoreError> {
+        self.restore
+            .change(|store| ((), store.deleted(app_id, &ids)))
+            .ok_or(RestoreError::Unsupported(
+                "No such method “DeletedInstanceIds”",
+            ))
     }
 
     /// Sent when `Initialized` starts the session.
@@ -1250,6 +1498,7 @@ struct ClientsHandle {
     end_timeout: Duration,
     ends: Ends,
     perform: Performer,
+    restore: Restore,
 }
 
 impl ClientsHandle {
@@ -1299,6 +1548,7 @@ impl ClientsHandle {
                 .await;
         }
         if !confirmed {
+            self.restore.unseal();
             self.notify("CancelEndSession", flags).await;
         }
     }
@@ -1489,6 +1739,7 @@ fn serve_on(
     registry: Arc<Mutex<Registry>>,
     share: Share,
     active: bool,
+    restore: Restore,
 ) -> zbus::Result<std::thread::JoinHandle<()>> {
     serve_timed(
         conn,
@@ -1500,6 +1751,7 @@ fn serve_on(
             perform: Arc::new(perform),
             ends: Arc::new(really_ends),
             end_timeout: END_SESSION_TIMEOUT,
+            restore,
         },
     )
 }
@@ -1512,6 +1764,7 @@ struct Hooks {
     perform: Performer,
     ends: Ends,
     end_timeout: Duration,
+    restore: Restore,
 }
 
 /// [`serve_on`] with the end-session policy reader and the performer
@@ -1535,6 +1788,7 @@ fn serve_with(
             perform,
             ends: Arc::new(really_ends),
             end_timeout: END_SESSION_TIMEOUT,
+            restore: Restore::disabled(),
         },
     )
 }
@@ -1552,6 +1806,7 @@ fn serve_timed(
         perform,
         ends,
         end_timeout,
+        restore,
     } = hooks;
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
@@ -1568,6 +1823,7 @@ fn serve_timed(
                 PATH,
                 Manager {
                     registry: registry.clone(),
+                    restore: restore.clone(),
                     share: share.clone(),
                     active: AtomicBool::new(active),
                     policy,
@@ -1599,6 +1855,10 @@ fn serve_timed(
                     if !new.is_empty() || !name.starts_with(':') {
                         continue;
                     }
+                    // An app registered for restore that leaves without
+                    // UnregisterRestore crashed (gnome-session watches its
+                    // bus name the same way).
+                    restore.change(|store| ((), store.vanished(&name)));
                     let (gone, gone_clients, changed) = {
                         let Ok(mut registry) = registry.lock() else {
                             return;
@@ -1685,10 +1945,51 @@ fn follow_logind_session(session: zbus::Connection) -> bool {
     active
 }
 
+/// How long after the manager takes its name the first saved app is
+/// relaunched, and the pause between two (the shell and the XDG autostart
+/// apps start meanwhile; a relaunch storm would compete with them).
+const RELAUNCH_DELAY: Duration = Duration::from_secs(2);
+const RELAUNCH_SPACING: Duration = Duration::from_millis(500);
+
+/// Relaunch the instances the last session saved (#1634): each app once
+/// per saved instance, through its desktop file with GLib's own launcher
+/// (`gio launch`, `GDesktopAppInfo`, as gnome-session relaunches through
+/// `g_desktop_app_info_launch_uris_as_manager`), on this compositor's
+/// display. The app registers again and gets reason `restore`.
+fn relaunch(instances: Vec<(String, String)>, wayland_display: String) {
+    let _ = std::thread::Builder::new()
+        .name("tuna-app-relaunch".into())
+        .spawn(move || {
+            std::thread::sleep(RELAUNCH_DELAY);
+            for (app_id, instance) in instances {
+                let Some(desktop) = crate::app_restore::desktop_file(&app_id) else {
+                    eprintln!(
+                        "tuna-compositor: session manager: {app_id} ({instance}) has no desktop file any more; not relaunched"
+                    );
+                    continue;
+                };
+                eprintln!("tuna-compositor: session manager: relaunching {app_id} ({instance})");
+                let status = std::process::Command::new("gio")
+                    .arg("launch")
+                    .arg(&desktop)
+                    .env("WAYLAND_DISPLAY", &wayland_display)
+                    .stdin(std::process::Stdio::null())
+                    .status();
+                if !status.as_ref().is_ok_and(|s| s.success()) {
+                    eprintln!("tuna-compositor: session manager: relaunching {app_id} failed: {status:?}");
+                }
+                std::thread::sleep(RELAUNCH_SPACING);
+            }
+        });
+}
+
 /// Serve `org.gnome.SessionManager` from a thread. When a real session
 /// manager already owns the name (a nested run inside GNOME) the service
-/// stays off and nothing is ever inhibited here.
-pub fn start() -> Share {
+/// stays off and nothing is ever inhibited here. Apps the last session
+/// saved are relaunched on `wayland_display` when the `app-restore`
+/// switch is on.
+pub fn start(wayland_display: &str) -> Share {
+    let wayland_display = wayland_display.to_owned();
     let share = Share::default();
     let served = share.clone();
     let _ = std::thread::Builder::new()
@@ -1706,7 +2007,13 @@ pub fn start() -> Share {
                 let _ = served.system.set(system);
             }
             let registry = Arc::new(Mutex::new(Registry::default()));
-            let watcher = match serve_on(&conn, registry, served, active) {
+            let enabled = read_setting(
+                crate::app_restore::SCHEMA,
+                crate::app_restore::KEY_APP_RESTORE,
+            )
+            .unwrap_or(false);
+            let restore = Restore::new(enabled);
+            let watcher = match serve_on(&conn, registry, served, active, restore.clone()) {
                 Ok(watcher) => watcher,
                 Err(e) => {
                     eprintln!("tuna-compositor: session manager: not served: {e}");
@@ -1717,6 +2024,20 @@ pub fn start() -> Share {
             match zbus::block_on(conn.request_name_with_flags(NAME, flags)) {
                 Ok(zbus::fdo::RequestNameReply::PrimaryOwner) => {
                     eprintln!("tuna-compositor: serving {NAME} (inhibitors, session activity)");
+                    // The store is this session manager's only once it
+                    // owns the name.
+                    if let Some(path) = crate::app_restore::default_store_path() {
+                        let instances = restore.attach(path);
+                        if enabled {
+                            eprintln!(
+                                "tuna-compositor: session manager: app restore on; {} saved instance(s) to relaunch",
+                                instances.len()
+                            );
+                            if !instances.is_empty() {
+                                relaunch(instances, wayland_display);
+                            }
+                        }
+                    }
                     let _ = watcher.join();
                 }
                 _ => eprintln!("tuna-compositor: {NAME} is taken"),
@@ -1911,7 +2232,8 @@ mod tests {
         let service = bus.connect();
         let share = Share::default();
         let registry = Arc::new(Mutex::new(Registry::default()));
-        let _watcher = serve_on(&service, registry, share.clone(), true).unwrap();
+        let _watcher =
+            serve_on(&service, registry, share.clone(), true, Restore::disabled()).unwrap();
         zbus::block_on(service.request_name(NAME)).unwrap();
 
         let observer = bus.connect();
@@ -2460,6 +2782,7 @@ mod tests {
                 perform,
                 ends: Arc::new(really_ends),
                 end_timeout: timeout,
+                restore: Restore::disabled(),
             },
         )
         .unwrap();
@@ -2714,5 +3037,194 @@ mod tests {
         assert_eq!(opened.lock().unwrap().len(), 5);
         // Nothing but the confirmed Shutdown was ever carried out.
         assert_eq!(*performed.lock().unwrap(), [Act::End(EndSession::Shutdown)]);
+    }
+
+    /// App relaunch on (#1634), its store at `path`: every app id but
+    /// `org.example.Gone` has a desktop file, and `save-restore` reads
+    /// `keep`.
+    fn restore_on(path: &std::path::Path, keep: Arc<AtomicBool>) -> Restore {
+        let restore = Restore {
+            has_desktop_file: Arc::new(|app_id| app_id != "org.example.Gone"),
+            save_restore: Arc::new(move || keep.load(Ordering::Acquire)),
+            ..Restore::new(true)
+        };
+        assert!(restore.attach(path.to_path_buf()).is_empty());
+        restore
+    }
+
+    fn stored(path: &std::path::Path) -> crate::app_restore::AppStore {
+        crate::app_restore::AppStore::load(path)
+    }
+
+    #[test]
+    fn apps_register_for_restore_and_the_end_of_the_session_seals_them() {
+        use crate::app_restore::{InstanceState, REASON_LAUNCH, REASON_RESTORE};
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tuna/app-sessions.json");
+        let keep = Arc::new(AtomicBool::new(true));
+        let restore = restore_on(&path, keep.clone());
+        let (perform, performed) = recorder();
+        let _watcher = serve_timed(
+            &service,
+            Arc::new(Mutex::new(Registry::default())),
+            Share::default(),
+            true,
+            Hooks {
+                policy: Arc::new(|| (false, true)),
+                perform,
+                // Only the store is under test: no END_SESSION phase.
+                ends: Arc::new(|_| false),
+                end_timeout: END_SESSION_TIMEOUT,
+                restore,
+            },
+        )
+        .unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+        let (shell, opened) = fake_shell(&bus);
+
+        // GTK's request_restore: RegisterRestore(app_id, "").
+        let app = bus.connect();
+        let manager = proxy(&app, PATH, "org.gnome.SessionManager");
+        assert!(zbus::block_on(manager.get_property::<bool>("RestoreSupported")).unwrap());
+        let (reason, id, cleanup): (u32, String, Vec<String>) =
+            zbus::block_on(manager.call("RegisterRestore", &("org.example.Notes", ""))).unwrap();
+        assert_eq!(reason, REASON_LAUNCH);
+        assert!(
+            id.starts_with("tuna-") && cleanup.is_empty(),
+            "{id} {cleanup:?}"
+        );
+        let refused = zbus::block_on(manager.call::<_, _, (u32, String, Vec<String>)>(
+            "RegisterRestore",
+            &("org.example.Gone", ""),
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(&refused, zbus::Error::MethodError(name, _, _)
+                if name.as_str() == "org.gnome.SessionManager.GeneralError"),
+            "{refused:?}"
+        );
+        let saved = stored(&path);
+        assert_eq!(saved.apps["org.example.Notes"].instances[0].id, id);
+        assert!(!saved.sealed);
+
+        // Log Out… then Cancel: sealed while the dialog shows, unsealed after.
+        call_in_thread(&bus, "Logout", Some(LOGOUT_MODE_NORMAL))
+            .join()
+            .unwrap()
+            .unwrap();
+        wait_until("the logout dialog", || opened.lock().unwrap().len() == 1);
+        assert!(stored(&path).sealed, "sealed as the end is asked for");
+        answer(&shell, "Canceled");
+        wait_until("the store to unseal", || !stored(&path).sealed);
+
+        // Log Out… confirmed: the app quitting with the session stays saved.
+        call_in_thread(&bus, "Logout", Some(LOGOUT_MODE_NORMAL))
+            .join()
+            .unwrap()
+            .unwrap();
+        wait_until("the second dialog", || opened.lock().unwrap().len() == 2);
+        answer(&shell, "ConfirmedLogout");
+        wait_until("the logout", || {
+            performed
+                .lock()
+                .unwrap()
+                .contains(&Act::End(EndSession::Logout))
+        });
+        drop(manager);
+        drop(app);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut saved = stored(&path);
+        assert!(saved.sealed);
+        assert_eq!(
+            saved.apps["org.example.Notes"].instances[0].state,
+            InstanceState::Running
+        );
+        // The next login relaunches it, and it registers with reason restore.
+        assert_eq!(
+            saved.login(true),
+            vec![("org.example.Notes".to_owned(), id.clone())]
+        );
+        let (reason, again, _) = saved
+            .register("org.example.Notes", ":1.99", true, 2, &mut || {
+                "unused".into()
+            })
+            .unwrap();
+        assert_eq!((reason, again), (REASON_RESTORE, id.clone()));
+
+        // With save-restore false a confirmed logout discards it all.
+        keep.store(false, Ordering::Release);
+        let app = bus.connect();
+        let manager = proxy(&app, PATH, "org.gnome.SessionManager");
+        let (_, second, _): (u32, String, Vec<String>) =
+            zbus::block_on(manager.call("RegisterRestore", &("org.example.Mail", ""))).unwrap();
+        call_in_thread(&bus, "Logout", Some(LOGOUT_MODE_NORMAL))
+            .join()
+            .unwrap()
+            .unwrap();
+        wait_until("the third dialog", || opened.lock().unwrap().len() == 3);
+        answer(&shell, "ConfirmedLogout");
+        wait_until("the saved apps to be discarded", || {
+            stored(&path)
+                .apps
+                .get("org.example.Mail")
+                .is_some_and(|record| {
+                    record.instances.is_empty() && record.discarded.contains(&second)
+                })
+        });
+        let mut saved = stored(&path);
+        assert!(saved.sealed);
+        assert!(saved.login(true).is_empty(), "nothing is relaunched");
+    }
+
+    #[test]
+    fn with_app_restore_off_the_restore_methods_do_not_exist() {
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let _watcher = serve_on(
+            &service,
+            registry,
+            Share::default(),
+            true,
+            Restore::disabled(),
+        )
+        .unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+        let app = bus.connect();
+        let manager = proxy(&app, PATH, "org.gnome.SessionManager");
+        assert!(!zbus::block_on(manager.get_property::<bool>("RestoreSupported")).unwrap());
+        // GTK matches G_DBUS_ERROR_UNKNOWN_METHOD and carries on without a
+        // session manager, as against gnome-session 51 in GNOME 51.
+        for (method, result) in [
+            (
+                "RegisterRestore",
+                zbus::block_on(manager.call::<_, _, (u32, String, Vec<String>)>(
+                    "RegisterRestore",
+                    &("org.example.Notes", ""),
+                ))
+                .map(drop),
+            ),
+            (
+                "UnregisterRestore",
+                zbus::block_on(
+                    manager.call::<_, _, ()>("UnregisterRestore", &("org.example.Notes", "tuna-1")),
+                ),
+            ),
+            (
+                "DeletedInstanceIds",
+                zbus::block_on(manager.call::<_, _, ()>(
+                    "DeletedInstanceIds",
+                    &("org.example.Notes", vec!["tuna-1"]),
+                )),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(zbus::Error::FDO(ref e))
+                    if matches!(**e, zbus::fdo::Error::UnknownMethod(_))),
+                "{method}: {result:?}"
+            );
+        }
     }
 }

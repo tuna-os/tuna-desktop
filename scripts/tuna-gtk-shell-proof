@@ -21,6 +21,8 @@
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
 #   G-GRID-ON-DEMAND and G-SHELL-STABLE only.
+#   --shortcuts-overlay-only runs panel readiness and G-SHORTCUTS-OVERLAY
+#   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
 #   G-WELCOME-TOUR, G-WELCOME-NO-TOUR and G-SHELL-STABLE only (#1196).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
@@ -809,6 +811,7 @@ PROTOCOLS_ONLY=0
 SUBSURFACE_ONLY=0
 GRID_HOVER_ONLY=0
 KEYBOARD_ROUTES_ONLY=0
+SHORTCUTS_OVERLAY_ONLY=0
 X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
 QS_DIM_ONLY=0
@@ -876,6 +879,7 @@ while [ $# -gt 0 ]; do
         --tray-only) TRAY_ONLY=1; only_mode "$1"; shift ;;
         --grid-hover-only) GRID_HOVER_ONLY=1; only_mode "$1" no-examples; shift ;;
         --keyboard-routes-only) KEYBOARD_ROUTES_ONLY=1; only_mode "$1" no-media-source; shift ;;
+        --shortcuts-overlay-only) SHORTCUTS_OVERLAY_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --x11-frames-only) X11_FRAMES_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1414,6 +1418,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-a11y-focus-proof.sh"
 . "$ROOT/scripts/lib/tuna-notify-lock-proof.sh"
 . "$ROOT/scripts/lib/tuna-keyboard-routes-proof.sh"
+. "$ROOT/scripts/lib/tuna-shortcuts-overlay-proof.sh"
 . "$ROOT/scripts/lib/tuna-x11-frames-proof.sh"
 . "$ROOT/scripts/lib/tuna-x11-unmanaged-proof.sh"
 . "$ROOT/scripts/lib/tuna-resize-border-proof.sh"
@@ -1705,6 +1710,7 @@ def key(name, kind, default):
     ET.SubElement(ET.SubElement(schema, 'key', name=name, type=kind), 'default').text = default
 key('screensaver', 'as', "['<Super>l']")
 key('volume-step', 'i', '6')
+key('custom-keybindings', 'as', '[]')
 for name, defaults in {
     'volume-up': ['XF86AudioRaiseVolume', '<Ctrl>XF86AudioRaiseVolume'],
     'volume-down': ['XF86AudioLowerVolume', '<Ctrl>XF86AudioLowerVolume'],
@@ -1754,6 +1760,27 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.settings-daemon.plu
   </schema>
 </schemalist>
 COLOR_SCHEMA
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
+# The shortcuts overlay's own key (org.tuna.shell.keybindings) and the
+# custom shortcuts it lists, on hosts without gsd's relocatable schema.
+if [ "$SHORTCUTS_OVERLAY_ONLY" = 1 ]; then
+    mkdir -p "$ARTIFACTS/schemas"
+    cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
+    if ! gsettings list-relocatable-schemas 2>/dev/null |
+        grep -qx org.gnome.settings-daemon.plugins.media-keys.custom-keybinding; then
+        cat >"$ARTIFACTS/schemas/org.tuna.fixture-custom-keybinding.gschema.xml" <<'CUSTOM_SCHEMA'
+<schemalist>
+  <schema id="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding">
+    <key name="name" type="s"><default>''</default></key>
+    <key name="binding" type="s"><default>''</default></key>
+    <key name="command" type="s"><default>''</default></key>
+  </schema>
+</schemalist>
+CUSTOM_SCHEMA
+    fi
     glib-compile-schemas "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
@@ -3177,6 +3204,14 @@ if [ "$SUBSURFACE_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     subsurface_stacking_gate
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    exit 0
+fi
+if [ "$SHORTCUTS_OVERLAY_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "shortcuts overlay desktop ready" ||
+        fail G-SHORTCUTS-OVERLAY "desktop never became ready"
+    sleep 2
+    shortcuts_overlay_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     exit 0
 fi

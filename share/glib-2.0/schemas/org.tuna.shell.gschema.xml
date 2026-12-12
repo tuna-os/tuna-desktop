@@ -163,6 +163,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.keybindings" path="/org/tuna/shell/keybindings/">
+    <key name="show-keyboard-shortcuts" type="as">
+      <default>['&lt;Super&gt;question']</default>
+      <summary>Show keyboard shortcuts</summary>
+      <description>
+        Show the desktop's keyboard shortcuts: every binding the shell and
+        the compositor honor, as currently set, with the touch gestures
+        and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
+        free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+  </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
   <schema id="org.tuna.shell.blur-my-shell" path="/org/gnome/shell/extensions/blur-my-shell/">
@@ -406,6 +418,21 @@
         DEFAULT and DOT draw GNOME's one dot; DOTS, SQUARES and DASHES one
         mark per window (up to four); SEGMENTED a bar split per window;
         SOLID one bar. CILIORA, METRO and BINARY draw as DOTS.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.desktop.session" path="/org/tuna/desktop/session/">
+    <key name="app-restore" type="b">
+      <default>false</default>
+      <summary>Reopen apps after login</summary>
+      <description>
+        Relaunch the apps that were open at logout, through gnome-session
+        51's private RegisterRestore API that GTK apps with session saving
+        call. While on, the session manager reports RestoreSupported, so
+        GNOME Settings shows "Reopen Windows After Login" (the
+        org.gnome.desktop.session save-restore key). Read when the session
+        starts. Off by default: gnome-session 51 has this feature switched
+        off, so GNOME 51 reopens no apps.
       </description>
     </key>
   </schema>

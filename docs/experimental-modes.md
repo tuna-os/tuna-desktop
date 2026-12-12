@@ -77,16 +77,25 @@ depends on those inputs alone.
    - Each shelf is centred along its axis.
    - The block of shelves is centred across.
    - Each window is centred within its shelf's depth.
-   - Windows keep their own size. Mosaic moves windows but never resizes
-     them.
+   - Windows are placed at their size for the current *shrink* (below).
 5. **Choice.** The fitting candidate with the smallest *spread* wins.
    Spread is the largest distance between two window centres, with each
    axis measured as a fraction of the work area. This is MosaicWM's
    density score. On a tie, the first candidate found wins: rows come
    before columns, and fewer shelves before more.
-6. **Overflow.** Windows join in order, oldest first. A window that does
-   not fit with the windows already in overflows, and the next one is
-   tried. So the newest window overflows first, and one large window never
+6. **Shrink before overflowing** (#1720). When a joining window does not
+   fit at everyone's own size, all windows shrink together toward their
+   minimum. Each size is `min + (own - min) × shrink / 1000`, and the
+   largest `shrink` in steps of 50 that fits wins (a binary search:
+   fitting only gets easier as windows shrink). The minimum is the
+   client's, but at least 360×240 (GNOME's HIG treats 360 px as the
+   narrowest useful width) and never above the window's own size.
+   Fixed-size windows (xdg minimum equal to maximum) never shrink. When a
+   window closes, the layout starts again from 1000, so the rest grow
+   back.
+7. **Overflow.** Windows join in order, oldest first. A window that does
+   not fit with the windows already in, even with everyone at their
+   minimum, overflows, and the next one is tried. So the newest window overflows first, and one large window never
    pushes out a newer, smaller one that fits.
    - The windows that stay land exactly where they would be without the
      overflowing windows.
@@ -150,7 +159,7 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 17 tests,
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: 22 tests,
     covering the algorithm, overflow, re-layout and determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
@@ -158,10 +167,13 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
     their parent, and a window on a second output stays there.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
-  opens four libadwaita windows of different sizes, then a fifth that is
-  too large. It drags a tiled window and the overflowing one, then closes
-  two. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
-  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG` and `G-MOSAIC-RELAYOUT` in
+  opens four libadwaita windows of different sizes, then a fifth,
+  fixed-size one that is too large. It drags a tiled window and the
+  overflowing one, then closes two. Then it opens the evaluation's eight
+  windows (one fixed-size), which all tile shrunk, and closes five so the
+  rest grow back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-SHRINK` and `G-MOSAIC-GROW` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
 
@@ -177,7 +189,9 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
   open centred on top of one another.
 - The order is the open order. No other order is tried, so the same
   windows can tile or overflow depending on which opened first.
-- Windows are never shrunk toward their minimum size to make them fit.
+- Shrinking is uniform: every window moves the same fraction toward its
+  minimum. MosaicWM shrinks the least recently used windows first;
+  that, and mutter!5520's preferred widths, are later refinements.
 
 ### Next slices
 
@@ -189,9 +203,9 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
    for the moves.
 4. **Overflow policy.** Add the 2023 rule as an option: a window that does
    not fit opens a new workspace. Maximize a lone oversized window.
-5. **Shrink before overflowing.** Shrink windows toward their minimum
-   size, and later toward the app's preferred size (mutter!5520, once
-   reviewed), before a window overflows.
+5. **Smarter shrinking.** Shrink the least recently used windows first,
+   and use the app's preferred width range (mutter!5520) once it
+   settles.
 6. **Per-output layouts.** Lay out each output separately. This pairs with
    workspaces per monitor.
 7. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
