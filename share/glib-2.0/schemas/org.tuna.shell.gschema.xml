@@ -752,6 +752,62 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.app-menu" path="/org/tuna/shell/app-menu/">
+    <key name="flatpak-store-pages" type="b">
+      <default>false</default>
+      <summary>Open Flatpak apps' store pages</summary>
+      <description>
+        For a Flatpak app, App Details in the app menu opens the app's page
+        in the store (store-app-id, else the appstream: handler: Bazaar),
+        and an Uninstall… row asks Keep Data or Delete Data and removes the
+        app with flatpak uninstall, as the Bazaar Companion extension does.
+        Off by default: GNOME Shell 51's App Details asks GNOME Software.
+      </description>
+    </key>
+    <key name="store-app-id" type="s">
+      <default>''</default>
+      <summary>The store Flatpak apps' App Details and Uninstall use</summary>
+      <description>
+        The desktop id of the app store (for example
+        'io.github.kolunmi.Bazaar') that App Details opens with an
+        appstream: URI and whose name the Uninstall… dialog and
+        notifications carry. Empty: whatever handles appstream: URIs.
+        Without that store installed, Flatpak apps get neither row.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.updates" path="/org/tuna/shell/updates/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Show waiting updates</summary>
+      <description>
+        Check for Flatpak and system image updates and, while any wait,
+        show an icon in the top bar and an Updates tile in Quick Settings
+        that opens the app store. Off by default: GNOME Shell 51 has no
+        update indicator.
+      </description>
+    </key>
+    <key name="check-interval" type="u">
+      <range min="15" max="10080"/>
+      <default>360</default>
+      <summary>Minutes between update checks</summary>
+      <description>
+        How often to look for updates. The first check comes a minute
+        after the session starts, and another a few seconds after any
+        Flatpak install, update or removal. Checks are skipped on a
+        metered network.
+      </description>
+    </key>
+    <key name="sources" type="as">
+      <default>['flatpak', 'image']</default>
+      <summary>Where to look for updates</summary>
+      <description>
+        'flatpak': every Flatpak installation (flatpak remote-ls
+        --updates). 'image': the system image on an image-based system
+        (bootc status, else rpm-ostree status); ignored elsewhere.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.brightness" path="/org/tuna/shell/brightness/">
     <key name="floor" enum="org.tuna.shell.brightness.Floor">
       <default>"gnome"</default>
@@ -819,18 +875,6 @@
         icon: green with a bolt while charging, the foreground colour
         normally, yellow at 20 % or less, red with "!" at 10 % or less,
         and an all-red indicator at 5 % or less. False is GNOME 51.
-      </description>
-    </key>
-  </schema>
-  <schema id="org.tuna.shell.app-menu" path="/org/tuna/shell/app-menu/">
-    <key name="flatpak-store-pages" type="b">
-      <default>false</default>
-      <summary>Open Flatpak apps' store pages</summary>
-      <description>
-        For a Flatpak app, App Details in the app menu opens the app's page
-        in the appstream: handler (Bazaar), and an Uninstall… row opens the
-        same page, as the Bazaar Companion extension does. Off by default:
-        GNOME Shell 51's App Details asks GNOME Software.
       </description>
     </key>
   </schema>

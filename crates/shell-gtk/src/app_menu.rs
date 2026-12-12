@@ -13,12 +13,19 @@
 //! two visible entries (`_updateSeparatorVisibility`).
 //!
 //! Flatpak apps follow Bazaar Companion
-//! (`bazaar-integration@kolunmi.github.io`, GPL-3.0-or-later), which
-//! Dakota enables by default (docs/extension-ports.md): their App Details
-//! opens `appstream:<app id>` with its default handler (Bazaar) and is
-//! offered whenever such a handler exists, even without GNOME Software,
-//! and an Uninstall… row opens the same page, where the store removes
-//! the app. The shell itself never runs `flatpak uninstall`.
+//! (`bazaar-integration@kolunmi.github.io`,
+//! github.com/bazaar-org/bazaar-companion `src/extension.js`, copyright
+//! 2025 Alexander Vanhee, GPL-3.0-or-later), the extension Bazaar's
+//! authors publish and Dakota enables by default
+//! (docs/extension-ports.md). With `org.tuna.shell.app-menu
+//! flatpak-store-pages` on and the store installed (`store-app-id`, else
+//! whatever handles `appstream:`):
+//!
+//! - App Details launches the store with `appstream:<app id>`, as the
+//!   extension launches Bazaar's desktop file with that URI, even
+//!   without GNOME Software;
+//! - Uninstall… follows the extension's remove dialog (`app_remove`):
+//!   Keep Data or Delete Data, then `flatpak uninstall` run by the shell.
 //!
 //! [`rows`] is that list; [`AppMenus`] gathers what it depends on, draws
 //! it as a popover in the panel menus' style and carries out the row
@@ -51,11 +58,11 @@ pub enum Command {
     LaunchOnGpu { discrete: bool },
     /// Pin to Dash / Unpin.
     TogglePin,
-    /// The app's details page: `appstream:<id>` for a Flatpak app with
-    /// an `appstream` handler, else GNOME Software's.
+    /// The app's details page: the store's `appstream:<id>` for a
+    /// Flatpak app, else GNOME Software's.
     Details,
-    /// Bazaar's Uninstall: the same store page, where the app is
-    /// removed.
+    /// Bazaar Companion's Uninstall: its remove dialog, then
+    /// `flatpak uninstall` (`app_remove`).
     Uninstall,
     /// `app.request_quit()`.
     Quit,
@@ -98,14 +105,15 @@ pub struct Facts {
     pub software: bool,
     /// The desktop file is a Flatpak export.
     pub flatpak: bool,
-    /// Something handles `appstream:` URIs (Bazaar, GNOME Software).
-    pub appstream_handler: bool,
+    /// The store is installed: `store-app-id`, else the `appstream:`
+    /// handler (Bazaar). False while `flatpak-store-pages` is off.
+    pub store: bool,
 }
 
 impl Facts {
     /// Whether App Details opens the `appstream:` page.
     fn store_page(&self) -> bool {
-        self.flatpak && self.appstream_handler
+        self.flatpak && self.store
     }
 }
 
@@ -364,8 +372,7 @@ impl AppMenus {
                     .find(|path| path.is_file())
                     .is_some_and(|path| is_flatpak_export(&path.to_string_lossy()))
             }),
-            appstream_handler: store_pages_enabled()
-                && gio::AppInfo::default_for_uri_scheme("appstream").is_some(),
+            store: store_pages_enabled() && store_app().is_some(),
         }
     }
 
@@ -501,7 +508,7 @@ impl AppMenus {
                     self.favorites.add_at(&id, None);
                 }
             }
-            (Command::Details | Command::Uninstall, Some(entry)) => {
+            (Command::Details, Some(entry)) => {
                 let id = desktop_id(&entry.app_id);
                 if self.facts(subject).store_page() {
                     open_store_page(&id);
@@ -509,6 +516,25 @@ impl AppMenus {
                     open_details(&id);
                 }
                 self.actions.close_overview();
+            }
+            (Command::Uninstall, Some(entry)) => {
+                let (Some(store), Some(app)) = (
+                    store_app(),
+                    tile.root()
+                        .and_downcast::<gtk::Window>()
+                        .and_then(|w| w.application()),
+                ) else {
+                    return;
+                };
+                crate::app_remove::start(
+                    &app,
+                    crate::app_remove::Request {
+                        desktop_id: desktop_id(&entry.app_id),
+                        name: entry.name.clone(),
+                        store: crate::app_remove::Store::from_app_info(&store),
+                        tile: Some(tile.clone().upcast()),
+                    },
+                );
             }
             (Command::Quit, _) => {
                 // `shell_app_request_quit`: close every window.
@@ -521,12 +547,37 @@ impl AppMenus {
     }
 }
 
-/// A Flatpak app's store page (Bazaar Companion's App Details and
-/// Uninstall): `appstream:<id>` with its default handler.
+/// A Flatpak app's store page (Bazaar Companion's `_openInBazaar`): the
+/// store launched with `appstream:<id>`.
 fn open_store_page(id: &str) {
+    let Some(store) = store_app() else { return };
     let context = tuna_shell_host::apps::application_launch_context();
-    if let Err(e) = gio::AppInfo::launch_default_for_uri(&appstream_uri(id), Some(&context)) {
+    if let Err(e) = store.launch_uris(&[&appstream_uri(id)], Some(&context)) {
         eprintln!("tuna-shell-gtk: App Details: {e}");
+    }
+}
+
+/// The installed app among `apps` whose desktop id is `store_app_id`
+/// (with or without `.desktop`).
+pub fn find_store<'a>(store_app_id: &str, apps: &'a [gio::AppInfo]) -> Option<&'a gio::AppInfo> {
+    let wanted = desktop_id(store_app_id);
+    apps.iter()
+        .find(|info| info.id().is_some_and(|id| id == wanted))
+}
+
+/// The store: `org.tuna.shell.app-menu store-app-id` if that app is
+/// installed; with the key empty, whatever handles `appstream:` URIs.
+pub(crate) fn store_app() -> Option<gio::AppInfo> {
+    thread_local! {
+        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
+    }
+    let id = SETTINGS
+        .with(|s| s.as_ref().map(|s| s.string("store-app-id").to_string()))
+        .unwrap_or_default();
+    if id.is_empty() {
+        gio::AppInfo::default_for_uri_scheme("appstream")
+    } else {
+        find_store(&id, &gio::AppInfo::all()).cloned()
     }
 }
 
@@ -686,7 +737,7 @@ mod tests {
         let flatpak = Facts {
             software: false,
             flatpak: true,
-            appstream_handler: true,
+            store: true,
             ..app()
         };
         assert_eq!(
@@ -700,15 +751,15 @@ mod tests {
                 "Uninstall…"
             ]
         );
-        // No appstream handler and no GNOME Software: no details at all.
+        // No store and no GNOME Software: no details at all.
         let bare = Facts {
-            appstream_handler: false,
+            store: false,
             ..flatpak.clone()
         };
         assert_eq!(labels(&bare), ["New Window", "---", "Pin to Dash"]);
         // A system package keeps GNOME's App Details only.
         let system = Facts {
-            appstream_handler: true,
+            store: true,
             ..app()
         };
         assert_eq!(

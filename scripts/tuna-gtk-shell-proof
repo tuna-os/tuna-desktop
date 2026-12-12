@@ -1659,6 +1659,8 @@ export GSETTINGS_SCHEMA_DIR
 if [ "$APP_MENU_ONLY" = 1 ]; then
     # G-FAVORITES-IMPORT: the key stays unset and the old pins are seeded.
     am_seed_legacy_favorites
+    # G-APP-MENU-FLATPAK: a Flatpak installation and a recording flatpak.
+    am_seed_flatpak
 else
     gsettings set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
 fi
@@ -3395,6 +3397,8 @@ if [ "$APP_MENU_ONLY" = 1 ]; then
     sleep 3
     favorites_import_proof
     app_menu_proof
+    app_menu_flatpak_proof
+    updates_indicator_proof
     dash_pin_dnd_proof
     favorites_live_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
