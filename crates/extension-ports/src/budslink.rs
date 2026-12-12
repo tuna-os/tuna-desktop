@@ -313,6 +313,7 @@ pub fn menu(
             alias
         },
         items,
+        placement: None,
     })
 }
 

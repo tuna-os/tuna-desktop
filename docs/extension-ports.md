@@ -125,7 +125,7 @@ installed. Ports therefore:
 | `…quicksettings-audio-devices-renamer`: `output-names-map`, `input-names-map` | `org.tuna.shell.audio-devices`, same keys, imported once |
 | `org.gnome.shell.extensions.appindicator`: `legacy-tray-enabled`, `icon-*`, `tray-pos`, `custom-icons` | Not carried. XEmbed tray icons are not hosted (P-TR-01), and icon effects are theming |
 | `org.gnome.shell.extensions.custom-command-list`: `command1`…`command99` `(sssb)`, `command-order`, `menuoptions-setting`, `menutitle-setting`, `menuicon-setting` | Read in place by the port |
-| custom-command-list: `menulocation-setting`, `menuposition-setting` | v1 places extension menus left of the tray. Left-box placement needs a placement hint in a later API minor |
+| custom-command-list: `menulocation-setting`, `menuposition-setting` | Read in place; they become the menu's `set-panel-menu` placement, as upstream's `addToStatusArea` call |
 | `org.gnome.Shell.Extensions.GSConnect` and its `.Device` / `.Plugin.*` relocatable schemas | Not carried: Valent replaces GSConnect and keeps its own settings (`ca.andyholmes.Valent.*`). Devices are re-paired ([Valent](#valent-tuna-extension)) |
 | `org.gnome.shell.extensions.BudsLink-Companion`: `indicator-type`, `level-indicator-color`, `enable-battery-indicator-text`, `default-selected-path` | Read in place. Mode 0 (system tray) and mode 1 (panel button) both become one `add-panel-menu` |
 | BudsLink: `level-indicator-type`, `level-bar-position`, `*-custom-colors`, `indicator-size`, `on-hover-*` | Not representable in declarative v1 (custom drawing) |
@@ -353,11 +353,24 @@ the extension's label grammar:
 
 Rows stop at 32, and a final "…" marks any cut.
 
+The menu goes where the upstream extension's `enable()` adds it with
+`Main.panel.addToStatusArea`, from `menulocation-setting` and
+`menuposition-setting` (a `set-panel-menu` placement):
+
+- 0 (the default): the left box right after Activities; the position is
+  ignored.
+- 1: the left box at the position. projectbluefin/common's
+  `04-bluefin-custom-command-menu` sets 1 and 0, so Bluefin's logo menu
+  is first in the bar, ahead of Activities, on Dakota and on Ohio.
+- 2: the right box at the position, counting the bar's own items there.
+
+Changing either key moves the menu within the 2 s poll. Presses on a menu
+ahead of Activities are the menu's: the shell reports where it drew
+Activities (control `SetActivitiesBounds`) and only that span toggles the
+overview (G-PANEL-EXT-PLACEMENT).
+
 Known gaps:
 
-- Bluefin's logo menu sits at the left of the bar, but v1 puts the menu
-  left of the tray. `menulocation-setting` and `menuposition-setting` are
-  ignored until a placement hint exists.
 - `##showapplications` calls `org.gnome.Shell.ShowApplications`. Tuna's
   shell answers that only for allowlisted callers, so it does nothing.
 - With `menuoptions-setting` 0 or 1, the button shows

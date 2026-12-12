@@ -6,9 +6,10 @@ name: bench-vs-gnome
 #
 # A full run (3 interleaved runs of Dakota with default extensions, Dakota
 # with extensions disabled, and Ohio; about four hours) happens for every
-# published release, on dispatch, and on a pull request labelled bench-full.
-# Other pull requests that touch the benchmark run one short pass of each
-# variant to show the wiring works; those figures are not results.
+# published release, on dispatch, and on a pull request labelled bench-full
+# (through ci.yml, on its next push). Other pull requests that touch the
+# benchmark run one short pass of each variant to show the wiring works;
+# those figures are not results.
 on:
   release:
     types: [published]
@@ -30,15 +31,9 @@ on:
         description: Short phases (a wiring check, not results)
         type: boolean
         default: false
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
-    paths:
-      - .github/workflows/bench-vs-gnome.yml
-      - scripts/bench-vs-gnome
-      - scripts/himachal-bench.sh
-      - scripts/lib/bench_workload.py
-      - scripts/lib/bench_report.py
-      - scripts/lib/bench-vs-gnome-tests.py
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
 
 permissions: {}
 

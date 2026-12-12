@@ -32,7 +32,7 @@ md-5 = "0.11"
 # ICC image descriptions without a matrix/TRC model (wp_color_manager_v1,
 # P-DS-03): the profile's transform sampled into a 3D LUT, as Mutter does
 # with lcms2. Already built for `image`.
-moxcms = "=0.9.2"
+moxcms = "=0.9.3"
 # PNP vendor names from the udev hwdb, as gnome-desktop looks them up.
 udev = { version = "0.9", features = ["hwdb"], optional = true }
 # Raw KMS property blobs for GAMMA_LUT/CTM (the drm crate takes sized values only).

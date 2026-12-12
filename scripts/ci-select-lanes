@@ -188,6 +188,9 @@ FULL = [
 # This script: check runs its tests (scripts/lib/ci-select-lanes-tests.py),
 # so an edit to it selects no lane of its own.
 SELF = "scripts/ci-select-lanes"
+# The reusable-workflow selector: check runs its tests too, and the
+# workflows it picks are no proof lane.
+WORKFLOW_SELECTOR = "scripts/ci-select-workflows"
 
 PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
                      "niri-parity", "marlin-image", "marlin-vm"]
@@ -206,6 +209,9 @@ OWNED = [
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
+    # Sourced by it: G-CLIPBOARD-PERSIST (#1207), real GTK apps whose
+    # copied text and image outlive them.
+    ("scripts/lib/tuna-clipboard-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
     # they drive.
     ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
@@ -272,6 +278,8 @@ OWNED = [
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),
     ("scripts/tuna-window-lifecycle-proof", ["gtk-shell"]),
     ("scripts/tuna-x11-icon-geometry-proof", ["gtk-shell"]),
+    # G-MOSAIC-* (#1685): the Mosaic experiment beside window-lifecycle.
+    ("scripts/tuna-mosaic-proof", ["gtk-shell"]),
     # G-AUTOBRIGHT-* (#1723): Quick Settings' Automatic Screen Brightness.
     ("scripts/tuna-auto-brightness-proof", ["gtk-shell"]),
     # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
@@ -593,8 +601,13 @@ def workflow_lanes(base_text, head_text):
         return None
     jobs = {**base_jobs, **head_jobs}
     consumers = artifact_consumers(jobs)
+    # Jobs that call a reusable workflow (scripts/ci-select-workflows picks
+    # them) are no proof lane: editing one selects nothing here.
+    called = {name for name, job in jobs.items() if isinstance(job, dict) and "uses" in job}
     affected, pending = set(), []
     for name in jobs:
+        if name in called:
+            continue
         if base_jobs.get(name) != head_jobs.get(name):
             if name == "select-lanes" or (name not in WORKFLOW_JOB_LANE
                                           and name not in WORKFLOW_ALWAYS_ON_JOBS):
@@ -640,6 +653,9 @@ def select(event, run_number, size, changed, wf_lanes=None):
             continue
         if path == SELF:
             reasons.append(f"{path}: selector edit; check runs its tests, main runs every lane")
+            continue
+        if path == WORKFLOW_SELECTOR:
+            reasons.append(f"{path}: reusable-workflow selector; check runs its tests")
             continue
         if matches(path, FULL):
             return list(LANES), f"{path} is shared CI input: every lane"

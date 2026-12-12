@@ -42,6 +42,9 @@ const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
 pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const KEY_STRIP_ENABLED: &str = "enabled";
 const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
+/// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
+/// `enabled` key shares the strip's name, so the watch filter covers it.
+pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -69,6 +72,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) strip: Option<RawStripSettings>,
     /// `high-contrast`; `None` when the schema lacks it.
     pub(crate) high_contrast: Option<bool>,
+    /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
+    pub(crate) mosaic: Option<bool>,
 }
 
 /// `org.tuna.shell.strip` as read.
@@ -465,6 +470,8 @@ struct GioReader {
     touchpad_swipe: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
+    /// `org.tuna.shell.mosaic`, when installed with `enabled`.
+    mosaic: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
 impl GioReader {
@@ -482,9 +489,25 @@ impl GioReader {
             source.lookup(STRIP_SCHEMA, true).as_ref(),
             source.lookup(A11Y_SCHEMA, true).as_ref(),
             None,
-            shared,
+            shared.clone(),
         );
+        reader.add_mosaic_schema(source.lookup(MOSAIC_SCHEMA, true).as_ref(), None, shared);
         Ok(reader)
+    }
+    /// Watch the optional Mosaic key too.
+    fn add_mosaic_schema(
+        &mut self,
+        mosaic: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.mosaic = mosaic
+            .filter(|schema| schema_matches(schema, &[(KEY_STRIP_ENABLED, "b")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.mosaic {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
     }
     /// Watch the optional scroll-mode and high-contrast keys too.
     fn add_strip_schemas(
@@ -547,6 +570,7 @@ impl GioReader {
             strip: None,
             touchpad_swipe: false,
             a11y: None,
+            mosaic: None,
             handlers,
         })
     }
@@ -630,11 +654,21 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let mosaic = match &self.mosaic {
+            Some(mosaic) => Some(
+                mosaic
+                    .value(KEY_STRIP_ENABLED)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
             strip,
             high_contrast,
+            mosaic,
         })
     }
     fn write_strip_enabled(&mut self, enabled: bool) {
