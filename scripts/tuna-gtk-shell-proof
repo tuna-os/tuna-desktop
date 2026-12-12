@@ -205,6 +205,14 @@
 #                  stands) and hover labels fade in over 150 ms after
 #                  300 ms and out over 100 ms; Reduced Motion only
 #                  fades, animations off are instant (frozen proof clock)
+#   G-DASH-DRAG-FADE a window preview drag dims the dash to opacity
+#                  128/255 and restores it over 125 ms ease-out-quad
+#                  (frozen proof clock; Reduced Motion keeps fade, off
+#                  is instant)
+#   G-PANEL-TRANSITION the top panel fades between #000000 and
+#                  transparent over 250 ms ease-out-quad on overview
+#                  open/close (frozen proof clock, pixel-checked; Reduced
+#                  Motion keeps fade, off is instant)
 #   G-GRID-FADE    Show Apps fades the grid in over 400 ms after 100 ms
 #   G-APP-FOLDERS  GNOME's app-folders settings group the app grid: the
 #                  folder replaces its apps and opens to show them

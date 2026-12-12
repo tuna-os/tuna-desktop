@@ -160,7 +160,9 @@ pub struct DragFade {
     tween: Cell<Option<Tween>>,
     /// The opacity drawn, exactly (GTK keeps a widget's in 1/255 steps).
     drawn: Cell<Option<f64>>,
+    target: Cell<Option<bool>>,
     ticking: Rc<Cell<bool>>,
+    unrealize_hooked: Cell<bool>,
 }
 
 impl DragFade {
@@ -168,22 +170,45 @@ impl DragFade {
     /// from the opacity drawn now.
     pub fn set(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, dragging: bool) {
         let widget = widget.as_ref();
+        if !self.unrealize_hooked.replace(true) {
+            let ticking = self.ticking.clone();
+            widget.connect_unrealize(move |_| ticking.set(false));
+        }
+        if self.target.replace(Some(dragging)) == Some(dragging) {
+            return;
+        }
         let drawn = self.drawn.get().unwrap_or_else(|| widget.opacity());
+        let to = if dragging { DRAG_OPACITY } else { 1.0 };
+        if (drawn - to).abs() < 1e-6 && self.tween.get().is_none() {
+            self.drawn.set(Some(to));
+            widget.set_opacity(to);
+            return;
+        }
         let animate = widget.is_mapped();
-        let start = if animate {
+        let policy = crate::motion::current();
+        let start = if animate && policy.allows_fades() {
             crate::anim_clock::now()
         } else {
             Duration::ZERO
         };
-        let mut tween = drag_fade_tween(drawn, dragging, start, crate::motion::current());
+        let mut tween = drag_fade_tween(drawn, dragging, start, policy);
         if !animate {
             tween.duration_ms = 0.0;
         }
-        trace(format_args!(
-            "drag fade {} from={drawn:.4} ms={:.0}",
-            if dragging { "dim" } else { "restore" },
-            tween.duration_ms
-        ));
+        let way = if dragging { "dim" } else { "restore" };
+        if tween.duration_ms <= 0.0 {
+            trace(format_args!(
+                "drag-fade {way} instant opacity={to:.4} motion={}",
+                policy.level.as_str()
+            ));
+        } else {
+            trace(format_args!(
+                "drag-fade {way} start from={drawn:.4} ms={:.0} motion={} clock={}",
+                tween.duration_ms,
+                policy.level.as_str(),
+                clock_name(policy)
+            ));
+        }
         self.tween.set(Some(tween));
         if self.step(widget) && !self.ticking.replace(true) {
             let me = self.clone();
@@ -204,10 +229,16 @@ impl DragFade {
             return false;
         };
         let (value, done) = tween.at(crate::anim_clock::now());
-        self.drawn.set(Some(value));
+        let prev = self.drawn.replace(Some(value));
+        if tween.duration_ms > 0.0 && prev != Some(value) {
+            trace(format_args!("drag-fade frame opacity={value:.4}"));
+        }
         widget.set_opacity(value);
         if done {
             self.tween.set(None);
+            if tween.duration_ms > 0.0 {
+                trace(format_args!("drag-fade settle opacity={value:.4}"));
+            }
         }
         !done
     }
@@ -921,6 +952,14 @@ mod tests {
             drag_fade_tween(1.0, true, ms(0), off).at(ms(0)),
             (DRAG_OPACITY, true)
         );
+        // Reduced Motion: it is a fade, so it still runs over 125 ms.
+        let reduced = Motion::from_gnome(true, true, 1.0);
+        let red_dim = drag_fade_tween(1.0, true, ms(0), reduced);
+        assert_eq!(red_dim.duration_ms, DRAG_FADE_MS);
+        assert_eq!(red_dim.at(ms(125)), (DRAG_OPACITY, true));
+        // Slow-down factor scales it.
+        let slow = Motion::from_gnome(true, false, 2.0);
+        assert_eq!(drag_fade_tween(1.0, true, ms(0), slow).duration_ms, 250.0);
     }
 
     #[test]
