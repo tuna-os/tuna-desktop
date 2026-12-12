@@ -85,6 +85,7 @@ pub mod a11y_keyboard;
 mod a11y_shadow;
 pub mod animation;
 pub mod animation_clock;
+pub mod app_restore;
 mod auth_owner;
 mod background_blur;
 pub mod background_effect;

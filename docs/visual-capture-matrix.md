@@ -165,6 +165,7 @@ state records its state observation next to its stills and clips.
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |
+| P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
 | P-SY-12 | Switch User | `unsupported-in-nested` | No adequate capture | row exists on hardware sessions only; needs GDM and two accounts on an installed image |
 | P-SY-13 | InputCapture portal backend | `nonvisual` | No adequate capture | D-Bus and EIS behaviour; capture is wired on the DRM input path only |
 | P-SY-14 | Thunderbolt authorisation notices | `unsupported-in-nested` | No adequate capture | needs boltd and a Thunderbolt device or an emulated one (ADR 0008) |
@@ -195,6 +196,8 @@ state records its state observation next to its stills and clips.
 | P-EX-09 | Battery gauge from GNOME's mockup (opt-in) | `unproven` | No adequate capture | the gauge states are proof-gated in the nested session against the UPower stub (G-BATGAUGE-OFF, G-BATGAUGE-STATES, G-BATGAUGE-A11Y, G-BATGAUGE-PILL); no visual-capture stage collects them yet |
 | P-IN-09 | Keyboard lock LEDs follow the seat lock state | `nonvisual` | No adequate capture | the LEDs are on physical keyboards; D-KEYBOARD-LEDS reads two uinput keyboards' LEDs back from the kernel in CI |
 | P-ST-14 | Lowest screen brightness floor (opt-in) | `unproven` | No adequate capture | the floors are proof-gated against the synthetic raw backlight fixture (G-BRIGHTNESS-FLOOR); no physical panel capture exists yet |
+| P-EX-SHORTCUTS | Super+? keyboard shortcuts overlay | `unproven` | No adequate capture | the overlay is proof-gated in the nested session; no visual-capture stage collects it yet |
+| P-WM-14 | Mosaic tiling mode (opt-in experiment) | `unproven` | No adequate capture | the centred-shelf arrangement and overflow float are proof-gated in the nested session (`scripts/tuna-mosaic-proof`: G-MOSAIC-SETTING, G-MOSAIC-ARRANGE, G-MOSAIC-OVERFLOW, G-MOSAIC-DRAG, G-MOSAIC-RELAYOUT); no visual-capture stage collects them yet |
 
 ## Walkthrough states
 

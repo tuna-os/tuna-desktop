@@ -169,6 +169,11 @@ CODE_OWNED = [
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
     ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
+    # App relaunch (#1634): its store, the session manager serving it and
+    # the switch's schema run G-APP-RESTORE* there too.
+    ("crates/compositor/src/app_restore.rs", ["session-restore-gtk"]),
+    ("crates/compositor/src/session_manager.rs", ["session-restore-gtk"]),
+    ("share/glib-2.0/schemas/*", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
