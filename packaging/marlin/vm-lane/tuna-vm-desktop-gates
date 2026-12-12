@@ -47,7 +47,7 @@ SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
-ROLES = ("main", "bystander", "placed", "launched")
+ROLES = ("main", "bystander", "placed", "launched", "nightlight")
 NONCE = re.compile(r"[0-9a-f]{16,32}")
 # Mutter's work-area keys, the overview's drawn state and the workspace
 # switch records the shell gates (scripts/lib/vm_shell_gates.py) read.
@@ -58,7 +58,7 @@ SCENE_KEYS = ("windows", "focused", "minimized", "stacking", "outputs", "layers"
               "overview_app_grid", "overview_state", "overview_search",
               "thumbnails", "workspace_cards", "workspaces", "active_workspace",
               "focused_app_id", "focused_rect", "session_mode", "tile_preview", "workspace_slide",
-              "motion_policy")
+              "motion_policy", "color")
 # Fixed names of the app-grid fixtures and what notify-send may be handed.
 APPS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "applications"
 PAGE_APPS = 30
@@ -172,6 +172,18 @@ def window_fixture(role, key, connector=None):
             body.append(entry)
             window.set_child(body)
             widgets = {"menu": menu, "entry": entry, "header": header}
+        elif role == "nightlight":
+            window.set_default_size(360, 260)
+            area = Gtk.DrawingArea(content_width=360, content_height=220)
+            area.set_draw_func(lambda _area, context, *_: (
+                context.set_source_rgb(143 / 255, 63 / 255, 208 / 255),
+                context.paint(),
+            ))
+            cursor_bytes = GLib.Bytes.new(bytes([224, 27, 36, 255]) * (32 * 32))
+            cursor_tex = Gdk.MemoryTexture.new(32, 32, Gdk.MemoryFormat.R8G8B8A8, cursor_bytes, 32 * 4)
+            area.set_cursor(Gdk.Cursor.new_from_texture(cursor_tex, 0, 0, None))
+            window.set_child(area)
+            widgets = {"area": area}
         else:
             window.set_default_size(640, 420)
             window.set_child(Gtk.Label(label=f"Tuna VM gates {role}"))
@@ -237,6 +249,8 @@ def window_fixture(role, key, connector=None):
                 for name, widget in {**widgets, **buttons}.items():
                     if widget is not None and name != "header":
                         current["bounds"][name] = bounds_of(widget, window)
+            elif role == "nightlight":
+                current["bounds"]["area"] = bounds_of(widgets["area"], window)
             if any(state[k] != v for k, v in current.items()):
                 state.update(current)
                 publish()
@@ -506,6 +520,8 @@ def start(role, key, connector=None):
             return None
         if role == "main" and not all(value["bounds"].get(k) for k in ("menu", "entry", "minimize", "maximize", "close")):
             return None
+        if role == "nightlight" and not value["bounds"].get("area"):
+            return None
         return {"fixture": value, "window": windows[0], "scene": current}
     return wait_for(ready, 30, f"{role} fixture did not map with its bounds")
 
@@ -582,6 +598,50 @@ def settings(action, size=None, locate=None):
     elif action != "get":
         raise ValueError("unknown settings action")
     return {name: call_user("gsettings", "get", "org.gnome.desktop.interface", name) for name, _ in keys}
+
+
+def night_light_action(action, *args):
+    """Read or drive Night Light settings and org.gnome.SettingsDaemon.Color as the session user."""
+    schema = "org.gnome.settings-daemon.plugins.color"
+
+    def gsd_call(*method_args):
+        return call_user(
+            "gdbus", "call", "--session",
+            "--dest", "org.gnome.SettingsDaemon.Color",
+            "--object-path", "/org/gnome/SettingsDaemon/Color",
+            *method_args,
+        )
+
+    if action == "set":
+        enabled, temp = args
+        if enabled not in ("true", "false") or not temp.isdigit() or not 1000 <= int(temp) <= 10000:
+            raise ValueError("invalid night light settings")
+        call_user("gsettings", "set", schema, "night-light-enabled", enabled)
+        call_user("gsettings", "set", schema, "night-light-temperature", temp)
+    elif action == "preview":
+        temp, duration = args
+        if not (temp.isdigit() and 1000 <= int(temp) <= 10000 and duration.isdigit() and 1 <= int(duration) <= 120):
+            raise ValueError("invalid night light preview arguments")
+        call_user("gsettings", "set", schema, "night-light-temperature", temp)
+        gsd_call("--method", "org.gnome.SettingsDaemon.Color.NightLightPreview", duration)
+    elif action != "get":
+        raise ValueError("unknown night light action")
+
+    enabled = call_user("gsettings", "get", schema, "night-light-enabled")
+    temp_raw = call_user("gsettings", "get", schema, "night-light-temperature")
+    active_raw = gsd_call("--method", "org.freedesktop.DBus.Properties.Get",
+                          "org.gnome.SettingsDaemon.Color", "NightLightActive")
+    applied_raw = gsd_call("--method", "org.freedesktop.DBus.Properties.Get",
+                           "org.gnome.SettingsDaemon.Color", "Temperature")
+    applied_match = re.search(r"([0-9]+)", applied_raw)
+    if not applied_match:
+        raise RuntimeError(f"unexpected Temperature reply: {applied_raw}")
+    return {
+        "enabled": enabled,
+        "temperature": int(temp_raw.split()[-1]),
+        "active": "true" in active_raw.lower(),
+        "applied_kelvin": int(applied_match.group(1)),
+    }
 
 
 def a11y_client_gate(key):
@@ -886,6 +946,8 @@ def main():
         result = watch(nonce(args[0]), args[1], int(args[2]), float(args[3]), *args[4:5])
     elif action == "gates-settings":
         result = settings(*args)
+    elif action == "gates-night-light":
+        result = night_light_action(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":

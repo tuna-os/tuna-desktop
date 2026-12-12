@@ -914,6 +914,9 @@ wait_gamma assigned ramp 6500 ||
 color_set_temperature 3000 || fail D-GAMMA "could not set the Night Light Temperature"
 wait_gamma night-light ramp 3000 ||
     fail D-GAMMA "Temperature 3000 K did not reach GAMMA_LUT: $(cat "$ARTIFACTS/gamma-night-light.check")"
+snapshot_state "$CSTATE" "$ARTIFACTS/color-night-light.json"
+jq -e '.color.crtcs[0].tint_fallback == false' "$ARTIFACTS/color-night-light.json" >/dev/null ||
+    fail D-GAMMA "GAMMA_LUT CRTC fell back to GL tint: $(jq -c .color "$ARTIFACTS/color-night-light.json")"
 # GNOME Settings' import: the calibrated file lands in the ICC store and
 # becomes the default; Mutter applies its vcgt under Night Light.
 python3 "$ROOT/scripts/lib/drm-gamma-expect.py" vcgt-add "$profile_file" "$ARTIFACTS/calibrated.icc"

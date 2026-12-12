@@ -524,5 +524,38 @@ class GuestWatch(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
+class NightLight(unittest.TestCase):
+    def ppm(self, width, height, rects):
+        buf = bytearray(width * height * 3)
+        for (x, y, w, h), rgb in rects:
+            for py in range(y, y + h):
+                for px in range(x, x + w):
+                    offset = (py * width + px) * 3
+                    buf[offset:offset + 3] = bytes(rgb)
+        return (width, height, bytes(buf))
+
+    def test_2700k_window_and_cursor_pass_and_untinted_cursor_fails(self):
+        regions = [
+            {"name": "nightlight-window", "kind": "window", "rect": [0, 0, 8, 8], "baseline": [143, 63, 208]},
+            {"name": "nightlight-cursor", "kind": "cursor", "rect": [8, 0, 8, 8], "baseline": [224, 27, 36]},
+        ]
+        neutral = self.ppm(16, 8, [([0, 0, 8, 8], (143, 63, 208)), ([8, 0, 8, 8], (224, 27, 36))])
+        # colord 2700 K = (1.0, 0.6765, 0.3479) -> (143, 43, 72) and (224, 18, 13)
+        warm = self.ppm(16, 8, [([0, 0, 8, 8], (143, 43, 72)), ([8, 0, 8, 8], (224, 18, 13))])
+        color = {"temperature": 2700, "crtcs": [{"name": "Virtual-1", "tint_fallback": True}]}
+        self.assertEqual(gates.night_light_problems(neutral, warm, neutral, regions, color), [])
+
+        untinted_cursor = self.ppm(16, 8, [([0, 0, 8, 8], (143, 43, 72)), ([8, 0, 8, 8], (224, 27, 36))])
+        self.assertTrue(gates.night_light_problems(neutral, untinted_cursor, neutral, regions, color))
+        self.assertTrue(gates.night_light_problems(neutral, warm, neutral, regions, {"temperature": 2700, "crtcs": [{"tint_fallback": False}]}))
+
+    def test_the_gate_is_run_and_the_guest_probe_serves_it(self):
+        self.assertIn("V-NIGHT-LIGHT", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('elif action == "gates-night-light":', source)
+        self.assertIn('elif role == "nightlight":', source)
+        self.assertIn('"color"', source)
+
+
 if __name__ == "__main__":
     unittest.main()

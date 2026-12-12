@@ -1224,13 +1224,18 @@ pub fn compose_zoom(
     zoom: &mut GlesTexture,
     plan: &ZoomPlan,
     sprite: Option<(&crate::cursor::CursorElements, f64)>,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), GlesError> {
     let size: Size<i32, Physical> = (plan.content.2.max(1), plan.content.3.max(1)).into();
     let all = Rectangle::from_size(size);
     let mut target = renderer.bind(zoom)?;
     let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
     let [r, g, b] = plan.background;
-    frame.clear(Color32F::new(r, g, b, 1.0), &[all])?;
+    let background = Color32F::new(r, g, b, 1.0);
+    frame.clear(
+        cursor_tint.map_or(background, |tint| tint.color(background)),
+        &[all],
+    )?;
     if let Some(sample) = plan.sample {
         let src = Rectangle::<f64, BufferCoords>::new(
             (sample.src.0, sample.src.1).into(),
@@ -1250,12 +1255,14 @@ pub fn compose_zoom(
     }
     let [cr, cg, cb, ca] = plan.cross_hairs_color;
     if ca > 0.0 {
+        let color = Color32F::new(cr, cg, cb, ca);
+        let color = cursor_tint.map_or(color, |tint| tint.color(color));
         for hair in &plan.cross_hairs {
-            frame.draw_solid(rect(*hair), &whole(*hair), Color32F::new(cr, cg, cb, ca))?;
+            frame.draw_solid(rect(*hair), &whole(*hair), color)?;
         }
     }
     if let Some((elements, scale)) = sprite {
-        crate::cursor::draw(&mut frame, elements, scale, &[all])?;
+        crate::cursor::draw(&mut frame, elements, scale, &[all], cursor_tint)?;
     }
     let _ = frame.finish()?;
     Ok(())
@@ -1271,6 +1278,7 @@ pub fn present(
     plan: &ZoomPlan,
     program: Option<&GlesTexProgram>,
     system_pointer: Option<(&crate::cursor::CursorElements, f64)>,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), GlesError> {
     let output = (0, 0, plan.output.0, plan.output.1);
     if !plan.full_screen {
@@ -1312,11 +1320,13 @@ pub fn present(
         )?;
     }
     let [r, g, b] = plan.border_color;
+    let border_color = Color32F::new(r, g, b, 1.0);
+    let border_color = cursor_tint.map_or(border_color, |tint| tint.color(border_color));
     for edge in &plan.border {
-        frame.draw_solid(rect(*edge), &whole(*edge), Color32F::new(r, g, b, 1.0))?;
+        frame.draw_solid(rect(*edge), &whole(*edge), border_color)?;
     }
     if let Some((elements, scale)) = system_pointer.filter(|_| !plan.pointer_over) {
-        crate::cursor::draw_sprite(frame, elements, scale, &[rect(output)])?;
+        crate::cursor::draw_sprite(frame, elements, scale, &[rect(output)], cursor_tint)?;
     }
     Ok(())
 }
@@ -2148,7 +2158,7 @@ mod tests {
             let (_, mut zoom) = targets
                 .textures(&mut renderer, "test", &plan)
                 .expect("zoom texture");
-            compose_zoom(&mut renderer, &scene, &mut zoom, &plan, None).expect("compose");
+            compose_zoom(&mut renderer, &scene, &mut zoom, &plan, None, None).expect("compose");
             let mut out: GlesTexture = renderer
                 .create_buffer(Fourcc::Abgr8888, (16, 16).into())
                 .expect("output texture");
@@ -2157,7 +2167,8 @@ mod tests {
                 let mut frame = renderer
                     .render(&mut target, (16, 16).into(), Transform::Normal)
                     .expect("frame");
-                present(&mut frame, &scene, &zoom, &plan, Some(&program), None).expect("present");
+                present(&mut frame, &scene, &zoom, &plan, Some(&program), None, None)
+                    .expect("present");
                 let _ = frame.finish().expect("finish");
             }
             let mapping = renderer

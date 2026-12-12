@@ -1155,23 +1155,43 @@ impl Cursor {
     }
 }
 
+fn with_tint(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
+    draw: impl FnOnce(
+        &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError>,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    if let Some(tint) = tint {
+        frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+    }
+    let result = draw(frame);
+    if tint.is_some() {
+        frame.clear_tex_program_override();
+    }
+    result
+}
+
 /// Draw one output's cursor elements over the finished scene: the
 /// ripples and theme images at physical scale, a client surface at the
-/// output `scale`.
+/// output `scale`. `tint` applies Night Light's gains on GL-tint outputs.
 pub fn draw(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     elements: &CursorElements,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use smithay::backend::renderer::utils::draw_render_elements;
-    if !elements.images.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, &elements.images, damage)?;
-    }
-    if !elements.surface.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
-    }
-    Ok(())
+    with_tint(frame, tint, |frame| {
+        if !elements.images.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, &elements.images, damage)?;
+        }
+        if !elements.surface.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
+        }
+        Ok(())
+    })
 }
 
 /// Only the locate-pointer ripples. Under the screen magnifier (#349)
@@ -1181,11 +1201,15 @@ pub fn draw_ripples(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     elements: &CursorElements,
     damage: &[Rectangle<i32, Physical>],
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use smithay::backend::renderer::utils::draw_render_elements;
     let ripples = &elements.images[..elements.ripples.min(elements.images.len())];
     if !ripples.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, ripples, damage)?;
+        with_tint(frame, tint, |frame| {
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, ripples, damage)?;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -1197,16 +1221,19 @@ pub fn draw_sprite(
     elements: &CursorElements,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use smithay::backend::renderer::utils::draw_render_elements;
     let sprite = &elements.images[elements.ripples.min(elements.images.len())..];
-    if !sprite.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, sprite, damage)?;
-    }
-    if !elements.surface.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
-    }
-    Ok(())
+    with_tint(frame, tint, |frame| {
+        if !sprite.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, sprite, damage)?;
+        }
+        if !elements.surface.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
+        }
+        Ok(())
+    })
 }
 
 /// The cursor's passes for the native backend's repaint signature and
@@ -2402,5 +2429,131 @@ mod tests {
             "30% opacity in the middle"
         );
         assert_eq!(&disc[..4], &[0, 0, 0, 0], "corners are clear");
+    }
+
+    #[cfg(feature = "drm")]
+    #[test]
+    fn night_light_tint_warms_cursor_and_ignores_wellbeing() {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        use smithay::backend::renderer::gles::GlesTexture;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        use smithay::utils::{Buffer, Size};
+
+        let Ok(display) = (unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }) else {
+            eprintln!("cursor night light GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let Ok(context) = EGLContext::new(&display) else {
+            eprintln!("cursor night light GL test skipped: no EGL context");
+            return;
+        };
+        let Ok(mut renderer) = (unsafe { GlesRenderer::new(context) }) else {
+            eprintln!("cursor night light GL test skipped: no GlesRenderer");
+            return;
+        };
+
+        assert!(crate::wellbeing_effects::FrameColor::night_light(&mut renderer, None).is_none());
+
+        let render_cursor =
+            |renderer: &mut GlesRenderer,
+             bgra: [u8; 4],
+             tint: Option<&crate::wellbeing_effects::FrameColor>| {
+                let mut pixels = Vec::with_capacity(4 * 4 * 4);
+                for _ in 0..16 {
+                    pixels.extend_from_slice(&bgra);
+                }
+                let buf = MemoryRenderBuffer::from_slice(
+                    &pixels,
+                    Fourcc::Argb8888,
+                    (4, 4),
+                    1,
+                    Transform::Normal,
+                    None,
+                );
+                let element = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    (0.0, 0.0),
+                    &buf,
+                    None,
+                    Some(Rectangle::from_size((4.0, 4.0).into())),
+                    Some((4, 4).into()),
+                    Kind::Cursor,
+                )
+                .expect("cursor element");
+                let elements = CursorElements {
+                    images: vec![element],
+                    ripples: 0,
+                    surface: Vec::new(),
+                };
+                let buf_size: Size<i32, Buffer> = (4, 4).into();
+                let out_size: Size<i32, Physical> = (4, 4).into();
+                let full = Rectangle::from_size(out_size);
+                let mut target: GlesTexture = renderer
+                    .create_buffer(Fourcc::Abgr8888, buf_size)
+                    .expect("output texture");
+                let mut bound = renderer.bind(&mut target).expect("bind");
+                {
+                    let mut frame = renderer
+                        .render(&mut bound, out_size, Transform::Normal)
+                        .expect("frame");
+                    frame
+                        .clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[full])
+                        .expect("clear");
+                    draw(&mut frame, &elements, 1.0, &[full], tint).expect("draw cursor");
+                    let _ = frame.finish().expect("finish");
+                }
+                let mapping = renderer
+                    .copy_framebuffer(&bound, Rectangle::from_size(buf_size), Fourcc::Abgr8888)
+                    .expect("copy");
+                let bytes = renderer.map_texture(&mapping).expect("map");
+                // Sample interior texel (1, 1).
+                let at = (4 + 1) * 4;
+                [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+            };
+
+        // Untinted (Night Light off or CRTC handles white point): exact pixel preserved.
+        assert_eq!(
+            render_cursor(&mut renderer, [255, 255, 255, 255], None),
+            [255, 255, 255, 255]
+        );
+
+        // GL-tint path at 2700 K: white and chromatic cursors warm by colord blackbody gains
+        // without wellbeing desaturation.
+        let gains = crate::night_light::temperature_to_gains(2700);
+        let tint = crate::wellbeing_effects::FrameColor::night_light(&mut renderer, Some(gains))
+            .expect("night light FrameColor");
+        let warm_white = render_cursor(&mut renderer, [255, 255, 255, 255], Some(&tint));
+        assert!(
+            (i32::from(warm_white[0]) - 255).abs() <= 2,
+            "{warm_white:?}"
+        );
+        assert!(
+            (i32::from(warm_white[1]) - (255.0 * gains.green).round() as i32).abs() <= 2,
+            "{warm_white:?}"
+        );
+        assert!(
+            (i32::from(warm_white[2]) - (255.0 * gains.blue).round() as i32).abs() <= 2,
+            "{warm_white:?}"
+        );
+        assert_eq!(warm_white[3], 255);
+
+        // BGRA [36, 27, 224, 255] == RGB (224, 27, 36): stays chromatic (red > green > blue),
+        // never desaturated by wellbeing.
+        let warm_red = render_cursor(&mut renderer, [36, 27, 224, 255], Some(&tint));
+        assert!(
+            (i32::from(warm_red[0]) - (224.0 * gains.red).round() as i32).abs() <= 2,
+            "{warm_red:?}"
+        );
+        assert!(
+            (i32::from(warm_red[1]) - (27.0 * gains.green).round() as i32).abs() <= 2,
+            "{warm_red:?}"
+        );
+        assert!(
+            (i32::from(warm_red[2]) - (36.0 * gains.blue).round() as i32).abs() <= 2,
+            "{warm_red:?}"
+        );
+        drop(tint);
+        drop(renderer);
     }
 }

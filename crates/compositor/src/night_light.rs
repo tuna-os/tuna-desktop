@@ -95,10 +95,12 @@
 //! [`READ_INTERVAL`]; polar
 //! day/night read inactive/active where g-s-d keeps its last
 //! sunrise/sunset (manual fallback); where the GL tint applies
-//! (nested, or CRTCs without GAMMA_LUT/CTM), transient solid feedback
-//! (screenshot flashes; the bell and the blank shield are black, so
-//! gains are a no-op on them) and the DRM hardware cursor bypass the
-//! tint; screenshots and screen casts stay untinted, matching GNOME
+//! (nested, or CRTCs without GAMMA_LUT/CTM), the cursor and
+//! locate-pointer ripples receive Night Light's gains too (while on
+//! CRTC white-point outputs, the CRTC tints the scanout including the
+//! cursor so the GL cursor tint stays off), and transient solid
+//! feedback (screenshot flashes; the bell and the blank shield are
+//! black, so gains are a no-op on them) bypasses the tint; screenshots and screen casts stay untinted, matching GNOME
 //! (gamma applies past the framebuffer); `Temperature` changes are
 //! announced once per rounded Kelvin step rather than per sub-Kelvin
 //! step; a timezone change applies within a second of the next

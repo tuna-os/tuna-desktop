@@ -346,6 +346,10 @@ OWNED = [
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
+    # Sourced by it (and V-NIGHT-LIGHT in marlin-vm): G-NIGHT-LIGHT-PIXELS
+    # rendered tint and cursor pixel gate against GNOME 51 / colord.
+    ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
