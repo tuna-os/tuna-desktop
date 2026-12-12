@@ -754,6 +754,10 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-WIDTH-HEIGHT Super+Minus/Equal, Super+Shift+Minus/Equal,
+#                    Super+Ctrl+Shift+R, Super+Ctrl+R, Super+Ctrl+F,
+#                    Super+Ctrl+C and resize-edge double-clicks act in scroll
+#                    mode and forward untouched in GNOME mode (#1666)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field

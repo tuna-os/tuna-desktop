@@ -383,11 +383,12 @@ struct StripPointer {
 }
 
 /// One strip column's width choice (niri `ColumnWidth`): a Super+R preset
-/// slot (`None` is the default) or a pointer-resized fixed width, which
-/// preset cycling clears.
+/// slot (`None` is the default), a proportional width from ±10% steps, or
+/// a pointer-resized fixed width, which preset cycling clears.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct ColumnWidth {
     preset: Option<usize>,
+    proportion: Option<f64>,
     fixed: Option<i32>,
     /// Super+F's full work-area width (niri `maximize-column`), over
     /// whichever width the column had, which it gets back on toggle.
@@ -404,6 +405,21 @@ enum TileHeight {
     Auto { weight: f64 },
     /// A fixed logical window height, set by an interactive resize.
     Fixed(i32),
+    /// A work-area proportion, set by `Mod+Shift+Minus/Equal`.
+    Proportion(f64),
+    /// A `Mod+Ctrl+Shift+R` height preset slot (`STRIP_PRESETS`).
+    Preset(usize),
+}
+
+/// Previous strip edge-resize press, for niri's double-click actions
+/// (top/bottom resets window height; left/right toggles full width).
+#[derive(Debug, Clone, Copy)]
+struct LastStripResize {
+    id: u64,
+    edges: u32,
+    button: Option<u32>,
+    time: u32,
+    pos: Point<f64, Logical>,
 }
 
 impl TileHeight {
@@ -722,6 +738,10 @@ pub struct WindowManager {
     /// Tile heights of the column under a direct strip resize, for
     /// cancellation (the grab itself stays `Copy`).
     strip_resize_heights: Vec<(u64, TileHeight)>,
+    /// Last pointer press timestamp (ms), for edge double-click detection.
+    last_pointer_time: u32,
+    /// Previous strip edge-resize press, for edge double-click detection.
+    last_strip_resize: Option<LastStripResize>,
     /// Client size limits the strip was last laid out with: a client
     /// changing them re-sizes its column (niri `update_window`).
     strip_hints: HashMap<u64, SizeHints>,
@@ -1041,6 +1061,8 @@ impl WindowManager {
             mode_writes: Vec::new(),
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
+            last_pointer_time: 0,
+            last_strip_resize: None,
             strip_hints: HashMap::new(),
             strip_stacking: Vec::new(),
             scroll_dialogs: HashSet::new(),
@@ -4353,6 +4375,7 @@ impl WindowManager {
             return false;
         };
         self.grab = None;
+        self.last_strip_resize = None;
         self.reset_strip_edge();
         if let PointerGrab::StripResize { width_before, .. } = grab {
             if let Some(column) = self.windows.get(&owner.id).map(|w| w.strip_column) {
@@ -4625,6 +4648,26 @@ impl WindowManager {
             let Some(edges) = self.strip_resize_edges(id, edges) else {
                 return;
             };
+            let now = self.last_pointer_time;
+            let is_double = button.is_some()
+                && self.last_strip_resize.is_some_and(|last| {
+                    last.id == id
+                        && last.edges == edges
+                        && last.button == button
+                        && now.wrapping_sub(last.time) <= Self::STRIP_EDGE_DOUBLE_CLICK_MS
+                        && (pointer.x - last.pos.x).abs() <= Self::STRIP_EDGE_DOUBLE_CLICK_PX
+                        && (pointer.y - last.pos.y).abs() <= Self::STRIP_EDGE_DOUBLE_CLICK_PX
+                });
+            if is_double {
+                self.last_strip_resize = None;
+                if edges & (EDGE_LEFT | EDGE_RIGHT) != 0 {
+                    self.toggle_full_width_of(state, id);
+                }
+                if edges & (EDGE_TOP | EDGE_BOTTOM) != 0 {
+                    self.reset_strip_window_height(state, id);
+                }
+                return;
+            }
             if let Some(owner) = self.strip_pointer_owner(state, id, button) {
                 let columns = self.strip_columns_on(owner.workspace);
                 let members = Self::strip_locate(&columns, id)
@@ -4645,6 +4688,13 @@ impl WindowManager {
                     width_start: self.strip_column_pixels(&members, owner.work.size.w),
                     width_before: self.strip_column_width(id),
                     height_start: self.windows[&id].geometry.size.h,
+                });
+                self.last_strip_resize = button.map(|_| LastStripResize {
+                    id,
+                    edges,
+                    button,
+                    time: now,
+                    pos: pointer,
                 });
                 self.snap_strip_columns();
             }
@@ -4687,6 +4737,56 @@ impl WindowManager {
         (effective != 0).then_some(effective)
     }
 
+    /// Before `id` leaves `TileHeight::Auto` in a shared column, freeze
+    /// every member's current height as an `Auto { weight }` relative to
+    /// their median so other windows keep their proportions (niri
+    /// `convert_heights_to_auto`). Returns whether weights changed.
+    fn convert_strip_heights_to_auto(&mut self, members: &[u64], id: u64) -> bool {
+        if !matches!(
+            self.windows.get(&id).map(|w| w.strip_height),
+            Some(TileHeight::Auto { .. })
+        ) {
+            return false;
+        }
+        let heights: Vec<i32> = members
+            .iter()
+            .map(|m| self.windows.get(m).map_or(1, |w| w.geometry.size.h.max(1)))
+            .collect();
+        let mut sorted = heights.clone();
+        sorted.sort_unstable();
+        let median = f64::from(sorted[sorted.len() / 2]);
+        for (member, h) in members.iter().zip(heights) {
+            self.set_strip_height(
+                *member,
+                TileHeight::Auto {
+                    weight: f64::from(h) / median,
+                },
+            );
+        }
+        true
+    }
+
+    /// Valid height bounds `(min_px, max_px)` for `id` inside a shared
+    /// strip column, given `work_h`.
+    fn strip_window_height_bounds(&self, work_h: i32, members: &[u64], id: u64) -> (i32, i32) {
+        let taken: i32 = members
+            .iter()
+            .filter(|m| **m != id)
+            .map(|m| self.size_hints(*m).0.h.max(1) + Self::STRIP_GAP)
+            .sum();
+        let left = (work_h - 2 * Self::STRIP_GAP - taken).max(1);
+        let (min, max) = self.size_hints(id);
+        let mut min_px = MIN_WINDOW_SIZE.1.min(left);
+        let mut max_px = left;
+        if max.h > 0 {
+            max_px = max_px.min(max.h);
+        }
+        if min.h > 0 {
+            min_px = min_px.max(min.h);
+        }
+        (min_px, max_px.max(min_px))
+    }
+
     /// niri `set_window_height(SetFixed)`: give `id` a fixed height in its
     /// shared column. The first fixed height turns the others' current
     /// heights into automatic weights (relative to their median) so they
@@ -4708,42 +4808,9 @@ impl WindowManager {
         if members.len() < 2 {
             return false;
         }
-        let mut changed = false;
-        if matches!(
-            self.windows.get(&id).map(|w| w.strip_height),
-            Some(TileHeight::Auto { .. })
-        ) {
-            let heights: Vec<i32> = members
-                .iter()
-                .map(|m| self.windows.get(m).map_or(1, |w| w.geometry.size.h.max(1)))
-                .collect();
-            let mut sorted = heights.clone();
-            sorted.sort_unstable();
-            let median = f64::from(sorted[sorted.len() / 2]);
-            for (member, h) in members.iter().zip(heights) {
-                self.set_strip_height(
-                    *member,
-                    TileHeight::Auto {
-                        weight: f64::from(h) / median,
-                    },
-                );
-            }
-            changed = true;
-        }
-        let taken: i32 = members
-            .iter()
-            .filter(|m| **m != id)
-            .map(|m| self.size_hints(*m).0.h.max(1) + Self::STRIP_GAP)
-            .sum();
-        let left = (work.size.h - 2 * Self::STRIP_GAP - taken).max(1);
-        let (min, max) = self.size_hints(id);
-        let mut h = height.min(left).max(MIN_WINDOW_SIZE.1.min(left));
-        if max.h > 0 {
-            h = h.min(max.h);
-        }
-        if min.h > 0 {
-            h = h.max(min.h);
-        }
+        let mut changed = self.convert_strip_heights_to_auto(members, id);
+        let (min_px, max_px) = self.strip_window_height_bounds(work.size.h, members, id);
+        let h = height.clamp(min_px, max_px);
         let next = TileHeight::Fixed(h.clamp(1, 100_000));
         if self.windows.get(&id).map(|w| w.strip_height) != Some(next) {
             self.set_strip_height(id, next);
@@ -4806,6 +4873,11 @@ impl WindowManager {
                 height_start,
                 ..
             } => {
+                if (pos.x - pointer_start.x).abs() > Self::STRIP_EDGE_DOUBLE_CLICK_PX
+                    || (pos.y - pointer_start.y).abs() > Self::STRIP_EDGE_DOUBLE_CLICK_PX
+                {
+                    self.last_strip_resize = None;
+                }
                 let mut changed = false;
                 if edges & (EDGE_LEFT | EDGE_RIGHT) != 0 {
                     let delta = (pos.x - pointer_start.x).round() as i32;
@@ -4824,9 +4896,10 @@ impl WindowManager {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
+                                preset: None,
+                                proportion: None,
                                 fixed: Some(width),
                                 full: false,
-                                ..current
                             },
                         );
                         self.strip_offset = if edges & EDGE_LEFT != 0 {
@@ -5529,6 +5602,9 @@ impl WindowManager {
     /// IBus's candidate window does) so panel menus take keys; the
     /// button itself follows pointer focus from the last motion.
     pub fn pointer_button(&mut self, state: &mut State, button: u32, pressed: bool, time: u32) {
+        if pressed {
+            self.last_pointer_time = time;
+        }
         let trace = std::env::var_os("TUNA_POINTER_TRACE").is_some();
         if trace {
             // Everything that decides where a press lands, before it acts:
@@ -5654,8 +5730,17 @@ impl WindowManager {
                     // will not open the overview, and the release is
                     // swallowed with it.
                     match decision {
-                        crate::focus_policy::Press::Focus { raise } => press_raise = raise,
+                        crate::focus_policy::Press::Focus { raise } => {
+                            if self.last_strip_resize.is_some_and(|last| {
+                                (pos.x - last.pos.x).abs() > Self::STRIP_EDGE_DOUBLE_CLICK_PX
+                                    || (pos.y - last.pos.y).abs() > Self::STRIP_EDGE_DOUBLE_CLICK_PX
+                            }) {
+                                self.last_strip_resize = None;
+                            }
+                            press_raise = raise;
+                        }
                         crate::focus_policy::Press::Move => {
+                            self.last_strip_resize = None;
                             self.apply_focus_raise(state, Some(id), false);
                             self.begin_move_owned(state, id, pos, Some(button));
                             self.swallowed_button = Some(button);
@@ -5668,6 +5753,7 @@ impl WindowManager {
                             return;
                         }
                         crate::focus_policy::Press::Menu { raise } => {
+                            self.last_strip_resize = None;
                             self.apply_focus_raise(state, Some(id), raise);
                             self.menu_requests.push((
                                 id,
@@ -7518,6 +7604,10 @@ impl WindowManager {
     const STRIP_DEFAULT_PRESET: usize = 1;
     /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
     const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
+    /// Maximum interval and pointer travel for a double click on a strip
+    /// resize edge (GTK's default 400 ms double-click time, 5 px).
+    const STRIP_EDGE_DOUBLE_CLICK_MS: u32 = 400;
+    const STRIP_EDGE_DOUBLE_CLICK_PX: f64 = 5.0;
 
     /// Work-area fraction for a column's preset slot, or the default.
     fn strip_proportion(width: ColumnWidth) -> f64 {
@@ -7584,26 +7674,23 @@ impl WindowManager {
     }
 
     /// The resolved width of the column holding `members` (niri
-    /// `update_tile_sizes`): its preset or fixed width, then clamped to
-    /// the largest member minimum and smallest member maximum, the
-    /// minimum winning a conflict.
+    /// `update_tile_sizes`): its preset, proportional or fixed width,
+    /// then clamped to the largest member minimum and smallest member
+    /// maximum, the minimum winning a conflict.
     fn strip_column_pixels(&self, members: &[u64], work_w: i32) -> i32 {
         let width = members
             .first()
             .map(|id| self.strip_column_width(*id))
             .unwrap_or_default();
+        let max_allowed = work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0);
         let base = if width.full {
             Self::strip_width(work_w, 1.0)
+        } else if let Some(fixed) = width.fixed {
+            fixed.clamp(MIN_WINDOW_SIZE.0, max_allowed)
+        } else if let Some(proportion) = width.proportion {
+            Self::strip_width(work_w, proportion).clamp(MIN_WINDOW_SIZE.0, max_allowed)
         } else {
-            width
-                .fixed
-                .map(|w| {
-                    w.clamp(
-                        MIN_WINDOW_SIZE.0,
-                        work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
-                    )
-                })
-                .unwrap_or_else(|| Self::strip_width(work_w, Self::strip_proportion(width)))
+            Self::strip_width(work_w, Self::strip_proportion(width))
         };
         let mut min_w = 1;
         let mut max_w = i32::MAX;
@@ -7618,7 +7705,7 @@ impl WindowManager {
     }
 
     /// Window heights for one column's members (niri
-    /// `update_tile_sizes`): fixed heights first, clamped to what the
+    /// `update_tile_sizes`): explicit heights first, clamped to what the
     /// other windows' minimums leave and to the client's own limits;
     /// automatic heights then share the rest by weight, any whose
     /// minimum is not met taking that minimum instead. A lone window
@@ -7648,20 +7735,34 @@ impl WindowManager {
                 .collect()
         };
         let max_tile = (f64::from(work_h) - 2.0 * gap).max(1.0);
+        let is_explicit = |spec: &TileHeight| {
+            matches!(
+                spec,
+                TileHeight::Fixed(_) | TileHeight::Proportion(_) | TileHeight::Preset(_)
+            )
+        };
         let max_fixed = specs
             .iter()
-            .position(|spec| matches!(spec, TileHeight::Fixed(_)))
+            .position(is_explicit)
             .filter(|_| n > 1)
             .map(|fixed| {
                 let taken: f64 = (0..n).filter(|i| *i != fixed).map(|i| mins[i] + gap).sum();
                 (max_tile - taken).round().max(1.0)
             })
             .unwrap_or(max_tile);
+        let min_tile = f64::from(MIN_WINDOW_SIZE.1).min(max_fixed);
         let mut heights: Vec<Option<f64>> = specs
             .iter()
             .map(|spec| match spec {
                 TileHeight::Auto { .. } => None,
                 TileHeight::Fixed(h) => Some(f64::from((*h).max(1)).min(max_fixed)),
+                TileHeight::Proportion(p) => {
+                    Some(f64::from(Self::strip_width(work_h, *p)).clamp(min_tile, max_fixed))
+                }
+                TileHeight::Preset(slot) => {
+                    let p = Self::STRIP_PRESETS[*slot % Self::STRIP_PRESETS.len()];
+                    Some(f64::from(Self::strip_width(work_h, p)).clamp(min_tile, max_fixed))
+                }
             })
             .collect();
         let mut height_left = f64::from(work_h) - gap * (n as f64 + 1.0);
@@ -8480,10 +8581,17 @@ impl WindowManager {
         let Some((focused, ..)) = self.strip_focus_columns() else {
             return false;
         };
-        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+        self.toggle_full_width_of(state, focused)
+    }
+
+    fn toggle_full_width_of(&mut self, state: &mut State, id: u64) -> bool {
+        if self.mode != SessionMode::Scroll || self.window_layout(id) != Some(WindowLayout::Strip) {
+            return false;
+        }
+        let Some(column) = self.windows.get(&id).map(|w| w.strip_column) else {
             return false;
         };
-        let mut width = self.strip_column_width(focused);
+        let mut width = self.strip_column_width(id);
         width.full = !width.full;
         self.strip_widths.insert(column, width);
         self.follow_focus(state);
@@ -8513,6 +8621,264 @@ impl WindowManager {
         true
     }
 
+    /// For each column on the active workspace, compute its strip start x,
+    /// its pixel width, and the indices of columns currently fully inside
+    /// the work area `[0, work_w]`.
+    fn strip_visible_columns(
+        &self,
+        columns: &[(u64, Vec<u64>)],
+        work_w: i32,
+    ) -> (Vec<i32>, Vec<i32>, Vec<usize>) {
+        let mut starts = Vec::with_capacity(columns.len());
+        let mut widths = Vec::with_capacity(columns.len());
+        let mut visible = Vec::new();
+        let mut x = 0;
+        for (i, (_, members)) in columns.iter().enumerate() {
+            let w = self.strip_column_pixels(members, work_w);
+            let screen_left = f64::from(Self::STRIP_GAP + x) - self.strip_offset;
+            let screen_right = screen_left + f64::from(w);
+            if screen_left >= -0.5 && screen_right <= f64::from(work_w) + 0.5 {
+                visible.push(i);
+            }
+            starts.push(x);
+            widths.push(w);
+            x += w + Self::STRIP_GAP;
+        }
+        (starts, widths, visible)
+    }
+
+    /// `Mod+Ctrl+F` (niri `expand-column-to-available-width`): grow the
+    /// focused column to fill the remaining horizontal space left by the
+    /// other fully visible columns, without hiding them or shrinking it.
+    fn expand_column_to_available_width(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        if self.strip_focus_columns().is_none() {
+            return false;
+        }
+        self.follow_focus(state);
+        let Some((_, _, columns, col_idx, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let (starts, widths, mut visible) = self.strip_visible_columns(&columns, work_w);
+        if !visible.contains(&col_idx) {
+            visible.push(col_idx);
+            visible.sort_unstable();
+        }
+        let other_count = visible.iter().filter(|i| **i != col_idx).count() as i32;
+        let other_widths: i32 = visible
+            .iter()
+            .filter(|i| **i != col_idx)
+            .map(|i| widths[*i])
+            .sum();
+        let mut available =
+            work_w - 2 * Self::STRIP_GAP - other_widths - other_count * Self::STRIP_GAP;
+        let mut min_w = MIN_WINDOW_SIZE.0;
+        let mut max_w = work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0);
+        for id in &columns[col_idx].1 {
+            let (min, max) = self.size_hints(*id);
+            min_w = min_w.max(min.w);
+            if max.w > 0 {
+                max_w = max_w.min(max.w);
+            }
+        }
+        available = available.clamp(min_w, max_w.max(min_w));
+        if available > widths[col_idx] {
+            let col_id = columns[col_idx].0;
+            self.strip_widths.insert(
+                col_id,
+                ColumnWidth {
+                    preset: None,
+                    proportion: None,
+                    fixed: Some(available),
+                    full: false,
+                },
+            );
+            let first_vis = visible[0];
+            self.strip_offset =
+                f64::from(starts[first_vis]).clamp(0.0, self.strip_max_offset(state));
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
+        true
+    }
+
+    /// `Mod+Ctrl+C` (niri `center-visible-columns`): scroll so all
+    /// currently fully visible columns sit centered as a group inside the
+    /// work area, clamped to the strip's ends. Falls back to
+    /// `center_focused_column` when no column fits whole.
+    fn center_visible_columns(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, _, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let (starts, widths, visible) = self.strip_visible_columns(&columns, work_w);
+        let (Some(&first), Some(&last)) = (visible.first(), visible.last()) else {
+            return self.center_focused_column(state);
+        };
+        let group_start = starts[first];
+        let group_width = starts[last] + widths[last] - group_start;
+        let centered =
+            f64::from(Self::STRIP_GAP + group_start) - f64::from(work_w - group_width) / 2.0;
+        self.strip_offset = centered.clamp(0.0, self.strip_max_offset(state));
+        self.relayout_strip(state);
+        true
+    }
+
+    /// `Mod+Minus` / `Mod+Equal` (niri `set-column-width "-10%" / "+10%"`):
+    /// step the focused column's width proportion by `delta` (`-0.1` / `0.1`),
+    /// clamped to `MIN_WINDOW_SIZE.0..=4*work_w` and client size hints.
+    fn adjust_column_width(&mut self, state: &mut State, delta: f64) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let denom = f64::from((work_w - Self::STRIP_GAP).max(1));
+        let members = &columns[column].1;
+        let col_id = columns[column].0;
+        let current = self.strip_column_width(focused);
+        let max_allowed = work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0);
+        let current_prop = if current.full {
+            1.0
+        } else if let Some(prop) = current.proportion {
+            prop
+        } else if let Some(fixed) = current.fixed {
+            f64::from(fixed.clamp(MIN_WINDOW_SIZE.0, max_allowed) + Self::STRIP_GAP) / denom
+        } else {
+            Self::strip_proportion(current)
+        };
+        let mut min_w = MIN_WINDOW_SIZE.0;
+        let mut max_w = max_allowed;
+        for id in members {
+            let (min, max) = self.size_hints(*id);
+            min_w = min_w.max(min.w);
+            if max.w > 0 {
+                max_w = max_w.min(max.w);
+            }
+        }
+        max_w = max_w.max(min_w);
+        let min_prop = f64::from(min_w + Self::STRIP_GAP) / denom;
+        let max_prop = f64::from(max_w + Self::STRIP_GAP) / denom;
+        let next_prop = (current_prop + delta).clamp(min_prop, max_prop);
+        self.strip_widths.insert(
+            col_id,
+            ColumnWidth {
+                preset: None,
+                proportion: Some(next_prop),
+                fixed: None,
+                full: false,
+            },
+        );
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// `Mod+Shift+Minus` / `Mod+Shift+Equal` (niri `set-window-height
+    /// "-10%" / "+10%"`): adjust the focused window's height inside a shared
+    /// strip column by `delta` (`-0.1` / `0.1`). No-op on a lone window.
+    fn adjust_window_height(&mut self, state: &mut State, delta: f64) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let members = &columns[column].1;
+        if members.len() < 2 {
+            return false;
+        }
+        let work_h = Self::work_area(state).size.h;
+        let denom = f64::from((work_h - Self::STRIP_GAP).max(1));
+        let current = self
+            .windows
+            .get(&focused)
+            .map_or(TileHeight::AUTO, |w| w.strip_height);
+        let current_prop = match current {
+            TileHeight::Preset(slot) => Self::STRIP_PRESETS[slot % Self::STRIP_PRESETS.len()],
+            TileHeight::Proportion(p) => p,
+            TileHeight::Fixed(h) => f64::from(h + Self::STRIP_GAP) / denom,
+            TileHeight::Auto { .. } => {
+                let h = self.windows.get(&focused).map_or(1, |w| w.geometry.size.h);
+                f64::from(h + Self::STRIP_GAP) / denom
+            }
+        };
+        let (min_px, max_px) = self.strip_window_height_bounds(work_h, members, focused);
+        let min_prop = f64::from(min_px + Self::STRIP_GAP) / denom;
+        let max_prop = f64::from(max_px + Self::STRIP_GAP) / denom;
+        let next_prop = (current_prop + delta).clamp(min_prop, max_prop);
+        self.convert_strip_heights_to_auto(members, focused);
+        self.set_strip_height(focused, TileHeight::Proportion(next_prop));
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// `Mod+Ctrl+Shift+R` (niri `switch-preset-window-height`): cycle the
+    /// focused window in a shared column through the default height presets
+    /// (1/3, 1/2, 2/3). No-op on a lone window.
+    fn cycle_height_preset(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let members = &columns[column].1;
+        if members.len() < 2 {
+            return false;
+        }
+        let work_h = Self::work_area(state).size.h;
+        let current = self
+            .windows
+            .get(&focused)
+            .map_or(TileHeight::AUTO, |w| w.strip_height);
+        let next = match current {
+            TileHeight::Preset(slot) => (slot + 1) % Self::STRIP_PRESETS.len(),
+            _ => {
+                let h = self.windows.get(&focused).map_or(0, |w| w.geometry.size.h);
+                let presets = Self::STRIP_PRESETS.map(|p| Self::strip_width(work_h, p));
+                presets.iter().position(|p| *p > h).unwrap_or(0)
+            }
+        };
+        self.convert_strip_heights_to_auto(members, focused);
+        self.set_strip_height(focused, TileHeight::Preset(next));
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// `Mod+Ctrl+R` (niri `reset-window-height`): reset the focused
+    /// window's height in its shared column back to automatic.
+    fn reset_focused_window_height(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, ..)) = self.strip_focus_columns() else {
+            return false;
+        };
+        self.reset_strip_window_height(state, focused)
+    }
+
+    fn reset_strip_window_height(&mut self, state: &mut State, id: u64) -> bool {
+        if self.mode != SessionMode::Scroll || self.window_layout(id) != Some(WindowLayout::Strip) {
+            return false;
+        }
+        let Some(workspace) = self.model.window(id).map(|w| w.workspace) else {
+            return false;
+        };
+        let columns = self.strip_columns_on(workspace);
+        let Some((column, _)) = Self::strip_locate(&columns, id) else {
+            return false;
+        };
+        if columns[column].1.len() < 2 {
+            return false;
+        }
+        if self.windows.get(&id).map(|w| w.strip_height) == Some(TileHeight::AUTO) {
+            return true;
+        }
+        self.set_strip_height(id, TileHeight::AUTO);
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
     /// Step the focused column through the width presets (positive
     /// cycles forward, negative backward, wrapping). Only strip
     /// columns participate; other layouts and gnome mode are
@@ -8532,7 +8898,7 @@ impl WindowManager {
             return false;
         };
         let current = self.strip_column_width(focused);
-        let next = if current.fixed.is_some() || current.full {
+        let next = if current.fixed.is_some() || current.full || current.proportion.is_some() {
             let work_w = Self::work_area(state).size.w;
             let members = self
                 .strip_active_columns()
@@ -8559,6 +8925,7 @@ impl WindowManager {
             column,
             ColumnWidth {
                 preset: Some(next),
+                proportion: None,
                 fixed: None,
                 full: false,
             },
@@ -10063,6 +10430,13 @@ pub const RIGHT_BRACE_KEYCODE: u32 = 27;
 /// (niri `consume-window-into-column` / `expel-window-from-column`).
 pub const COMMA_KEYCODE: u32 = 51;
 pub const DOT_KEYCODE: u32 = 52;
+/// evdev KEY_MINUS / KEY_EQUAL: in scroll mode Super+Minus/Equal adjust
+/// the focused column's width by ±10%, and Super+Shift+Minus/Equal adjust
+/// the focused window's height by ±10% inside a shared column (niri
+/// `set-column-width` / `set-window-height`). GNOME 51 binds none of these
+/// (magnifier zoom uses Super+Alt+Minus/Equal).
+pub const MINUS_KEYCODE: u32 = 12;
+pub const EQUAL_KEYCODE: u32 = 13;
 /// Top inset of the maximized/tiled work area: the shell panel strip.
 /// Derived from [`PANEL_HEIGHT`] (the compositor↔shell contract).
 pub const WORK_AREA_TOP: i32 = PANEL_HEIGHT as i32;
@@ -11313,28 +11687,58 @@ impl WindowManager {
             self.set_scroll(state, scroll);
             // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
             self.mode_writes.push(scroll);
-        } else if pressed && self.super_held && keycode == R_KEYCODE {
-            // Strip preset cycling: Super+R steps forward,
-            // Super+Shift+R backward through 1/3–1/2–2/3. Scroll-only:
-            // gnome mode forwards the press untouched (no R binding).
-            if self.mode == SessionMode::Scroll {
+        } else if pressed
+            && self.super_held
+            && !self.alt_held
+            && keycode == R_KEYCODE
+            && self.mode == SessionMode::Scroll
+        {
+            // Scroll-only R chords (GNOME 51 binds none of these):
+            // - Super+R / Super+Shift+R: width presets forward/backward
+            // - Super+Ctrl+R: reset-window-height
+            // - Super+Ctrl+Shift+R: switch-preset-window-height
+            if self.ctrl_held {
+                if self.shift_held {
+                    self.cycle_height_preset(state);
+                } else {
+                    self.reset_focused_window_height(state);
+                }
+            } else {
                 let direction = if self.shift_held { -1 } else { 1 };
                 self.cycle_preset(state, direction);
-            } else {
-                self.keyboard_key(state, keycode, pressed, time);
             }
         } else if pressed
             && self.super_held
             && !self.shift_held
+            && !self.alt_held
             && self.mode == SessionMode::Scroll
             && (keycode == F_KEYCODE || keycode == C_KEYCODE)
         {
-            // niri's Mod+F `maximize-column` and Mod+C `center-column`;
-            // GNOME 51 binds neither chord. Scroll-only like Super+R.
-            if keycode == F_KEYCODE {
-                self.toggle_full_width(state);
+            // Scroll-only F/C chords (GNOME 51 binds none of these):
+            // - Super+F: maximize-column / Super+Ctrl+F: expand-column-to-available-width
+            // - Super+C: center-column / Super+Ctrl+C: center-visible-columns
+            match (keycode, self.ctrl_held) {
+                (F_KEYCODE, false) => self.toggle_full_width(state),
+                (F_KEYCODE, true) => self.expand_column_to_available_width(state),
+                (C_KEYCODE, false) => self.center_focused_column(state),
+                (_, true) => self.center_visible_columns(state),
+            };
+        } else if pressed
+            && self.super_held
+            && !self.ctrl_held
+            && !self.alt_held
+            && self.mode == SessionMode::Scroll
+            && (keycode == MINUS_KEYCODE || keycode == EQUAL_KEYCODE)
+        {
+            // Scroll-only Minus/Equal chords (GNOME 51's magnifier zoom
+            // uses Super+Alt+Minus/Equal, so Alt held passes through):
+            // - Super+Minus/Equal: set-column-width "-10%" / "+10%"
+            // - Super+Shift+Minus/Equal: set-window-height "-10%" / "+10%"
+            let delta = if keycode == MINUS_KEYCODE { -0.1 } else { 0.1 };
+            if self.shift_held {
+                self.adjust_window_height(state, delta);
             } else {
-                self.center_focused_column(state);
+                self.adjust_column_width(state, delta);
             }
         } else if pressed
             && self.super_held

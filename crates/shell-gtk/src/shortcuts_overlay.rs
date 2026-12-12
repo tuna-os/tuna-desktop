@@ -449,7 +449,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 25] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -469,6 +469,36 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
     ),
     ("Cycle the column width", "<Super>r", true),
     ("Cycle the column width backward", "<Super><Shift>r", true),
+    ("Shrink the column width by 10%", "<Super>minus", true),
+    ("Grow the column width by 10%", "<Super>equal", true),
+    ("Toggle the column's full width", "<Super>f", true),
+    (
+        "Expand the column to the available width",
+        "<Super><Control>f",
+        true,
+    ),
+    ("Center the focused column", "<Super>c", true),
+    ("Center the visible columns", "<Super><Control>c", true),
+    (
+        "Shrink the window height by 10% in a shared column",
+        "<Super><Shift>minus",
+        true,
+    ),
+    (
+        "Grow the window height by 10% in a shared column",
+        "<Super><Shift>equal",
+        true,
+    ),
+    (
+        "Cycle the window height in a shared column",
+        "<Super><Control><Shift>r",
+        true,
+    ),
+    (
+        "Reset the window height in a shared column",
+        "<Super><Control>r",
+        true,
+    ),
     (
         "Move the window into or out of the column on the left",
         "<Super>bracketleft",
