@@ -3,11 +3,13 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::fs::OpenOptions;
 use std::io::Read;
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 const MAX_INFO: usize = 1024 * 1024;
+const MAX_CGROUP: usize = 64 * 1024;
 
 fn read_bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     // A peer namespace must not turn discovery into a blocking FIFO read.
@@ -87,13 +89,115 @@ fn flatpak_id(data: &[u8]) -> Option<String> {
             CStr::from_ptr(value)
                 .to_str()
                 .ok()
-                .filter(|id| !id.is_empty() && id.len() <= 512)
+                .filter(|id| is_valid_app_id(id))
                 .map(str::to_owned)
         };
         free(value.cast());
         unref(key);
         result
     }
+}
+
+fn is_valid_app_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 512 && !id.contains('/') && !id.chars().any(char::is_control)
+}
+
+fn unescape_systemd_unit(unit: &str) -> Option<String> {
+    let bytes = unit.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            if i + 3 >= bytes.len() || bytes[i + 1] != b'x' {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 2..i + 4]).ok()?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            out.push(byte);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Extract the XDG application id from a systemd scope unit name:
+/// `app-<launcher>-<app id>-<random>.scope` or `app-<app id>-<random>.scope`.
+pub(crate) fn parse_systemd_scope(unit: &str) -> Option<String> {
+    let inner = unit.strip_prefix("app-")?.strip_suffix(".scope")?;
+    let (prefix, random) = inner.rsplit_once('-')?;
+    if random.is_empty() {
+        return None;
+    }
+    let raw_id = match prefix.split_once('-') {
+        Some((launcher, app_id)) => {
+            if launcher.is_empty() {
+                return None;
+            }
+            app_id
+        }
+        None => prefix,
+    };
+    let decoded = unescape_systemd_unit(raw_id)?;
+    let trimmed = decoded.strip_suffix(".desktop").unwrap_or(&decoded);
+    is_valid_app_id(trimmed).then(|| trimmed.to_owned())
+}
+
+/// Extract the caller's application id from `/proc/<pid>/cgroup` content.
+pub(crate) fn systemd_scope_app_id(data: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(data).ok()?;
+    let cgroup_path = text
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .or_else(|| {
+            text.lines().find_map(|line| {
+                let mut parts = line.splitn(3, ':');
+                let _id = parts.next()?;
+                let controllers = parts.next()?;
+                let path = parts.next()?;
+                controllers
+                    .split(',')
+                    .any(|c| c == "name=systemd")
+                    .then_some(path)
+            })
+        })?;
+    cgroup_path.split('/').rev().find_map(parse_systemd_scope)
+}
+
+/// Resolve the caller's app id from `.flatpak-info` or its systemd
+/// `app-*.scope` under a `/proc/<pid>` directory.
+pub(crate) fn caller_app_id_from_proc(process: &Path) -> Option<String> {
+    read_bounded(&process.join("root/.flatpak-info"), MAX_INFO)
+        .and_then(|data| flatpak_id(&data))
+        .or_else(|| {
+            read_bounded(&process.join("cgroup"), MAX_CGROUP)
+                .and_then(|data| systemd_scope_app_id(&data))
+        })
+}
+
+/// Resolve the caller's app id from D-Bus `GetConnectionCredentials`
+/// (a pidfd where the bus supports it, falling back to `ProcessID` when
+/// the bus omits `ProcessFD`).
+pub(crate) fn discover_app_id(credentials: &zbus::fdo::ConnectionCredentials) -> Option<String> {
+    let pid = credentials.process_id().filter(|pid| *pid != 0)?;
+    if let Some(pin) = credentials.process_fd() {
+        let pin = pin.as_fd();
+        if crate::capture_security::pidfd_pid(pin) != Some(pid)
+            || !crate::capture_security::pidfd_live(pin)
+        {
+            return None;
+        }
+    }
+    let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let id = caller_app_id_from_proc(&process);
+    if let Some(pin) = credentials.process_fd() {
+        if !crate::capture_security::pidfd_live(pin.as_fd()) {
+            return None;
+        }
+    }
+    id
 }
 
 fn snap_id(data: &[u8]) -> Option<String> {
@@ -118,9 +222,16 @@ fn discover(credentials: &zbus::fdo::ConnectionCredentials) -> Option<String> {
 }
 
 type ResultCell = Arc<OnceLock<Option<String>>>;
-type Job = (Arc<zbus::fdo::ConnectionCredentials>, ResultCell);
+type Job = (
+    Arc<zbus::fdo::ConnectionCredentials>,
+    ResultCell,
+    fn(&zbus::fdo::ConnectionCredentials) -> Option<String>,
+);
 
-pub(crate) fn discover_async(credentials: Arc<zbus::fdo::ConnectionCredentials>) -> ResultCell {
+fn spawn_metadata_job(
+    credentials: Arc<zbus::fdo::ConnectionCredentials>,
+    resolver: fn(&zbus::fdo::ConnectionCredentials) -> Option<String>,
+) -> ResultCell {
     // A peer's root can contain a slow FUSE/network filesystem. Never read
     // it in client acceptance, D-Bus admission or the compositor event loop.
     // Bound both blocked workers and queued process descriptors.
@@ -138,10 +249,10 @@ pub(crate) fn discover_async(credentials: Arc<zbus::fdo::ConnectionCredentials>)
                         .lock()
                         .ok()
                         .and_then(|receiver| receiver.recv().ok());
-                    let Some((credentials, result)) = job else {
+                    let Some((credentials, result, resolver)) = job else {
                         break;
                     };
-                    let _ = result.set(discover(&credentials));
+                    let _ = result.set(resolver(&credentials));
                 })
                 .is_ok()
             {
@@ -151,13 +262,24 @@ pub(crate) fn discover_async(credentials: Arc<zbus::fdo::ConnectionCredentials>)
         (workers > 0).then_some(sender)
     });
     let result = ResultCell::default();
-    if queue
-        .as_ref()
-        .is_none_or(|queue| queue.try_send((credentials, result.clone())).is_err())
-    {
+    if queue.as_ref().is_none_or(|queue| {
+        queue
+            .try_send((credentials, result.clone(), resolver))
+            .is_err()
+    }) {
         let _ = result.set(None);
     }
     result
+}
+
+pub(crate) fn discover_async(credentials: Arc<zbus::fdo::ConnectionCredentials>) -> ResultCell {
+    spawn_metadata_job(credentials, discover)
+}
+
+pub(crate) fn discover_app_id_async(
+    credentials: Arc<zbus::fdo::ConnectionCredentials>,
+) -> ResultCell {
+    spawn_metadata_job(credentials, discover_app_id)
 }
 
 #[cfg(test)]
@@ -222,5 +344,88 @@ mod tests {
         let credentials =
             zbus::fdo::ConnectionCredentials::default().set_process_id(std::process::id());
         assert_eq!(discover(&credentials), None);
+    }
+
+    #[test]
+    fn systemd_scope_parses_launcher_escaped_and_v1_units() {
+        assert_eq!(
+            systemd_scope_app_id(
+                b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.tunaos.compass-12345.scope\n"
+            ),
+            Some("org.tunaos.compass".into())
+        );
+        assert_eq!(
+            systemd_scope_app_id(
+                b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.example.App-99.scope\n"
+            ),
+            Some("org.example.App".into())
+        );
+        assert_eq!(
+            systemd_scope_app_id(
+                b"0::/user.slice/app.slice/app-gnome-org.example.my\\x2dapp-123.scope/sub\n"
+            ),
+            Some("org.example.my-app".into())
+        );
+        assert_eq!(
+            systemd_scope_app_id(
+                b"0::/user.slice/app.slice/app-gnome-org.tunaos.compass.desktop-123.scope\n"
+            ),
+            Some("org.tunaos.compass".into())
+        );
+        assert_eq!(
+            systemd_scope_app_id(
+                b"1:name=systemd:/user.slice/app-kde-org.keepassxc.KeePassXC-42.scope\n"
+            ),
+            Some("org.keepassxc.KeePassXC".into())
+        );
+        for invalid in [
+            b"0::/user.slice/session-1.scope\n".as_slice(),
+            b"0::/user.slice/user@1000.service/dbus-:1.2-org.example.App@0.service\n",
+            b"0::/user.slice/app-.scope\n",
+            b"0::/user.slice/app-123.scope\n",
+            b"0::/user.slice/app-gnome--123.scope\n",
+            b"0::/user.slice/app--org.example.App-123.scope\n",
+            b"0::/user.slice/app-gnome-bad\\x2fid-123.scope\n",
+        ] {
+            assert_eq!(systemd_scope_app_id(invalid), None);
+        }
+    }
+
+    #[test]
+    fn caller_app_id_prefers_flatpak_info_and_falls_back_to_systemd_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("root")).unwrap();
+        std::fs::write(
+            dir.path().join("cgroup"),
+            b"0::/user.slice/app-gnome-org.example.Scope-123.scope\n",
+        )
+        .unwrap();
+        assert_eq!(
+            caller_app_id_from_proc(dir.path()),
+            Some("org.example.Scope".into())
+        );
+        std::fs::write(
+            dir.path().join("root/.flatpak-info"),
+            b"[Application]\nname=org.tunaos.compass\n",
+        )
+        .unwrap();
+        assert_eq!(
+            caller_app_id_from_proc(dir.path()),
+            Some("org.tunaos.compass".into())
+        );
+    }
+
+    #[test]
+    fn caller_app_id_rejects_mismatched_pidfd() {
+        let pidfd = rustix::process::pidfd_open(
+            rustix::process::getpid(),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .unwrap();
+        let wrong_pid = std::process::id().wrapping_add(1).max(1);
+        let credentials = zbus::fdo::ConnectionCredentials::default()
+            .set_process_id(wrong_pid)
+            .set_process_fd(pidfd.into());
+        assert_eq!(discover_app_id(&credentials), None);
     }
 }

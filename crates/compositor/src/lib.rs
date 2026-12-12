@@ -93,6 +93,7 @@ mod bell;
 pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
+pub mod clipboard_dbus;
 pub mod clipboard_history;
 pub mod clipboard_manager;
 pub mod color_filter;

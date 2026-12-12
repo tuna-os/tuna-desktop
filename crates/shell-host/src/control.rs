@@ -100,6 +100,8 @@ pub enum Handled {
     PointerOutput,
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
+    /// Show or dismiss the clipboard-history access consent dialog (#1651).
+    ClipboardConsent(Option<(u64, String)>),
     /// Show GNOME's display-change confirmation with this countdown in
     /// seconds; a newer one replaces an open dialog.
     ConfirmDisplayChange(u32),
@@ -754,6 +756,31 @@ impl ControlClient {
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::ClipboardHistory { action },
+        })?;
+        Ok(id)
+    }
+
+    /// Update `org.tuna.shell.clipboard` `allowed-clients` and
+    /// `denied-clients` in the compositor (#1651). Returns the request id.
+    pub fn set_clipboard_history_clients(
+        &mut self,
+        allowed: Vec<String>,
+        denied: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+        })?;
+        Ok(id)
+    }
+
+    /// Answer the compositor's pending clipboard-history consent request (#1651).
+    pub fn clipboard_consent(&mut self, request: u64, allow: bool) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::ClipboardConsent { request, allow },
         })?;
         Ok(id)
     }
@@ -1458,6 +1485,7 @@ impl ControlClient {
                 Ok(Handled::PointerOutput)
             }
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
+            Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::ConfirmDisplayChange { timeout_secs } => {
                 Ok(Handled::ConfirmDisplayChange(timeout_secs))
             }
@@ -1872,6 +1900,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::DockPressure { .. } => "DockPressure",
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
+        Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

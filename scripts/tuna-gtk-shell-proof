@@ -1624,7 +1624,8 @@ fi
 # default.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray || \
    ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions || \
-   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.clipboard; then
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.clipboard || \
+   ! gsettings list-keys org.tuna.shell.clipboard 2>/dev/null | grep -qx allowed-clients; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas "$ARTIFACTS/schemas"

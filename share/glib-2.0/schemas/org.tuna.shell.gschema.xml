@@ -529,6 +529,24 @@
         manager's bindings, so an image may set Super+V (Ohio does).
       </description>
     </key>
+    <key name="allowed-clients" type="as">
+      <default>[]</default>
+      <summary>Clients allowed to read clipboard history</summary>
+      <description>
+        Application ids granted the read-clipboard-history capability on
+        org.tuna.Shell.ClipboardHistory1. Removing an app id revokes its
+        access on the next call.
+      </description>
+    </key>
+    <key name="denied-clients" type="as">
+      <default>[]</default>
+      <summary>Clients denied clipboard history access</summary>
+      <description>
+        Application ids the user refused access to
+        org.tuna.Shell.ClipboardHistory1. Calls from these apps fail
+        with NotAllowed without prompting again.
+      </description>
+    </key>
   </schema>
   <!-- Shake to find the pointer (#1647): a Tuna extension beyond GNOME 51,
        which has only the request gnome-shell#4027 and whiteboards#229.

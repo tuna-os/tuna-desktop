@@ -308,7 +308,7 @@ pastes. G-CLIPBOARD-SENSITIVE: a copy offering
 "Show password" shows its text, closing the history hides it again, and the
 nested log never holds it. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
-chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+chord from GNOME's notification list (unit-tested in `keybindings.rs`). G-CLIPBOARD-DBUS: `org.tuna.Shell.ClipboardHistory1` serves its public metadata without a grant, rejects unidentified callers (`NotAllowed`), prompts `"Allow “org.tuna.ClipboardDbusProof” to see and paste your clipboard history?"` on first call from a bubblewrap `/.flatpak-info` caller (`scripts/lib/tuna-clipboard-dbus-client.py`), persists `Allow` in `allowed-clients`, withholds concealed entries from `List`/`Get`, delivers `Paste` (`Ctrl+V`, and `Ctrl+Shift+V` when the focused window matches `shift_app_ids`), honours `Delete`, and persists `Deny` in `denied-clients` without re-prompting. `clipboard-history.png` in DIR shows the open history.
 The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
 GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
 `scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
