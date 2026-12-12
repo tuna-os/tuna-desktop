@@ -586,6 +586,7 @@ pub enum Programming {
 pub struct WhitePoint {
     has_white_point: bool,
     applied: Option<Programming>,
+    hdr_reset_pending: bool,
 }
 
 /// What [`WhitePoint::update`] decided.
@@ -612,6 +613,7 @@ impl WhitePoint {
         session: Option<Option<&GammaLut>>,
         temperature: u32,
     ) -> WhitePointUpdate {
+        self.hdr_reset_pending = false;
         if let Some(Some(lut)) = session {
             if caps.gamma_lut_size > 0 && lut.len() == caps.gamma_lut_size {
                 return self.program(Programming::GammaLut(lut.clone()));
@@ -652,6 +654,19 @@ impl WhitePoint {
     /// the next [`WhitePoint::update`] programs it again.
     pub fn invalidate(&mut self) {
         self.applied = None;
+        self.hdr_reset_pending = true;
+    }
+
+    /// Clear CRTC white-point tracking when an output runs in BT.2100 HDR
+    /// mode (where Night Light applies in linear light before PQ encode,
+    /// not via CRTC `GAMMA_LUT`/`CTM`), returning whether the hardware CRTC
+    /// LUT/CTM must be reset to identity bypass.
+    pub fn take_hdr_reset(&mut self) -> bool {
+        let reset = self.has_white_point || self.applied.is_some() || self.hdr_reset_pending;
+        self.has_white_point = false;
+        self.applied = None;
+        self.hdr_reset_pending = false;
+        reset
     }
 
     pub fn applied(&self) -> Option<&Programming> {
