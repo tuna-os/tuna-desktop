@@ -271,10 +271,12 @@ FAILURE_RECORDS = {"orca-read": ("orca_read_error", valid_orca_read_error),
                    "core-apps": ("core_apps_error", valid_core_apps_error),
                    "autotz": ("autotz_error", valid_autotz_error),
                    "tour-public-ui": ("tour_public_ui_error", valid_tour_public_ui_error),
-                   "colour": ("colour_error", valid_colour_error)}
+                   "colour": ("colour_error", valid_colour_error),
+                   "explicit-sync": ("explicit_sync_error", valid_tour_public_ui_error)}
 # Records that must be the whole output and are logged before raising, so a
 # caller's cleanup failure cannot hide them.
-LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz", "colour"}
+LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz", "colour",
+                          "explicit-sync"}
 def speech_failure_diagnostic(encoded):
     if not isinstance(encoded, str) or len(encoded) > 5464:
         return None
