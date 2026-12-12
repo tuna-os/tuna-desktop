@@ -5017,7 +5017,7 @@ def main():
     ap.add_argument("--soak-revision", metavar="COMMIT",
                     help="the shipped payload's exact 40-digit source commit (deployment record)")
     ap.add_argument("--app-integration", action="store_true",
-                    help="two-head boot running V-PICKER and V-INTROSPECT instead of the tour")
+                    help="two-head boot running V-PICKER, V-INTROSPECT and V-SWITCH-MONITOR instead of the tour")
     ap.add_argument("--fresh-accounts", action="store_true",
                     help="tunaOS#4092: run only the record-free standard/admin account GDM journey "
                          "(first login, logout, login, reboot, login), not the tuna-test lane")

@@ -119,6 +119,9 @@ pub enum Action {
     /// Grabbing them keeps the chord from reaching the focused app, as
     /// in GNOME.
     Swallow,
+    /// GNOME's switch-monitor popup (`switch-monitor`, switchMonitor.js):
+    /// Mirror, Join Displays, External Only, Built-in Only.
+    SwitchMonitor,
 }
 
 /// A workspace a key goes to.
@@ -490,6 +493,20 @@ fn specs() -> Vec<Spec> {
             action: Action::TileRight,
             defaults: vec!["<Super>Right"],
             modes: NORMAL_OVERVIEW,
+        },
+        // windowManager.js `setCustomKeybindingHandler('switch-monitor',
+        // NORMAL | OVERVIEW)`; mutter's gschema binds Super+P and the
+        // laptop's display key. POPUP joins them here: the popup holds
+        // the keyboard exclusively, which puts the compositor in popup
+        // mode, and a binding that stops matching there can never be
+        // pressed again to step the popup (switch-input-source carries
+        // ALL for the same reason).
+        Spec {
+            schema: Schema::Mutter,
+            key: "switch-monitor".into(),
+            action: Action::SwitchMonitor,
+            defaults: vec!["<Super>p", "XF86Display"],
+            modes: NORMAL_OVERVIEW | MODE_POPUP,
         },
         wm("begin-move", Action::BeginMove, vec!["<Alt>F7"]),
         wm("panel-run-dialog", Action::RunDialog, vec!["<Alt>F2"]),
@@ -1120,6 +1137,7 @@ mod tests {
         assert_eq!(find(Action::Close), ["<Alt>F4"]);
         assert_eq!(find(Action::TileLeft), ["<Super>Left"]);
         assert_eq!(find(Action::TileRight), ["<Super>Right"]);
+        assert_eq!(find(Action::SwitchMonitor), ["<Super>p", "XF86Display"]);
         assert_eq!(
             find(Action::NextInputSource),
             ["<Super>space", "XF86Keyboard"]
@@ -1147,6 +1165,18 @@ mod tests {
             brightness.modes & MODE_LOCK_SCREEN,
             0,
             "brightness keys work locked"
+        );
+        // The switch-monitor popup holds the keyboard exclusively, which
+        // puts the compositor in popup mode: the binding must keep
+        // matching there or a second press can never step the popup.
+        let switch_monitor = all
+            .iter()
+            .find(|b| b.action == Action::SwitchMonitor)
+            .unwrap();
+        assert_eq!(
+            switch_monitor.modes,
+            MODE_NORMAL | MODE_OVERVIEW | MODE_POPUP,
+            "switch-monitor fires in normal, overview and popup modes"
         );
         // Every default parses into a grabbable key.
         for b in &all {

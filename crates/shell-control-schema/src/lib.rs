@@ -332,9 +332,14 @@ impl ProtocolVersion {
     /// `0.76` appends `shake_to_find` to InputSettings: Tuna's shake to
     /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
     /// Positional postcard peers must ship together.
+    /// `0.77` appends GNOME's switch-monitor popup (#1195): the
+    /// shell-to-compositor `SwitchMonitor` command and the
+    /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
+    /// panel present, switch configuration in effect). Positional
+    /// postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 76,
+        minor: 77,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -695,6 +700,25 @@ pub enum CommandKind {
     },
     /// Since 0.75: act on the clipboard history.
     ClipboardHistory { action: ClipboardHistoryAction },
+    /// Since 0.77: the switch-monitor popup's choice
+    /// (`MonitorManager.switch_config`, gnome-shell 51
+    /// `switchMonitor.js _finish`): the compositor builds and applies
+    /// mutter's layout for it as a temporary display configuration.
+    /// Denied while locked or when the monitors cannot be switched.
+    SwitchMonitor { config: MonitorSwitchConfig },
+}
+
+/// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonitorSwitchConfig {
+    /// `ALL_MIRROR`: every monitor shows the same picture.
+    AllMirror,
+    /// `ALL_LINEAR`: every monitor side by side.
+    AllLinear,
+    /// `EXTERNAL`: only the external monitors, side by side.
+    External,
+    /// `BUILTIN`: only the built-in panel.
+    Builtin,
 }
 
 /// Since 0.75: what [`CommandKind::ClipboardHistory`] does.
@@ -1668,6 +1692,19 @@ pub enum Message {
     /// [`ClipboardHistoryAction::Reveal`]; at most [`MAX_CLIP_REVEAL`]
     /// bytes, cut at a character boundary. Its `Debug` never shows it.
     ClipboardRevealed { id: u64, text: Secret },
+    /// Since 0.77: what GNOME's switch-monitor popup (`switchMonitor.js`)
+    /// reads from mutter's monitor manager: `can_switch`
+    /// (`meta_monitor_manager_can_switch_config`: more than one available
+    /// monitor), `has_builtin` (`has_builtin_panel`, which adds External
+    /// Only and Built-in Only) and `current` (`get_switch_config`: the
+    /// switch configuration in effect, `None` for any other). Sent on
+    /// connect and whenever it changes, only to peers advertising minor
+    /// >= 77.
+    MonitorSwitch {
+        can_switch: bool,
+        has_builtin: bool,
+        current: Option<MonitorSwitchConfig>,
+    },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3149,6 +3186,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             return Err(DecodeError::Malformed(postcard::Error::SerdeDeCustom));
         }
         Message::OskGesture { .. } => {}
+        Message::MonitorSwitch { .. } => {}
     }
     Ok(())
 }
@@ -3449,11 +3487,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_76() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 76));
-        // A 0.75 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 75).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_77() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 77));
+        // A 0.76 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 76).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5618,5 +5656,66 @@ mod input_panel_wire_tests {
                 .collect(),
         };
         assert_eq!(decode_frame(&encode_frame(&full)).unwrap(), full);
+    }
+}
+
+#[cfg(test)]
+mod monitor_switch_wire_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_switch_follows_the_0_75_clipboard_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        // 0.77 appends after 0.75's ClipboardHistory and
+        // ClipboardRevealed messages.
+        let clipboard = tag(postcard::to_slice(
+            &Message::ClipboardHistory {
+                current: None,
+                items: Vec::new(),
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let state = Message::MonitorSwitch {
+            can_switch: true,
+            has_builtin: true,
+            current: Some(MonitorSwitchConfig::External),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&state, &mut buffer).unwrap()),
+            clipboard + 2
+        );
+        let wake = tag(postcard::to_slice(
+            &CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Clear,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for config in [
+            MonitorSwitchConfig::AllMirror,
+            MonitorSwitchConfig::AllLinear,
+            MonitorSwitchConfig::External,
+            MonitorSwitchConfig::Builtin,
+        ] {
+            let kind = CommandKind::SwitchMonitor { config };
+            assert_eq!(
+                tag(postcard::to_slice(&kind, &mut buffer).unwrap()),
+                wake + 1
+            );
+            let command = Message::Command { id: 3, kind };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
+        for message in [
+            state,
+            Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 }
