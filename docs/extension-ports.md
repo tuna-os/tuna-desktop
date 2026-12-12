@@ -193,6 +193,10 @@ asks GNOME Software (`org.gtk.Actions.Activate("details", …)`), as
 GNOME 51 does. Uninstall opens the same Bazaar page rather than running
 `flatpak uninstall` from the shell.
 
+The switch is `org.tuna.shell.app-menu flatpak-store-pages`. It is off
+by default, so the menu stays GNOME's. Ohio turns it on, as Dakota
+enables the extension.
+
 ### Gradia (built-in)
 
 The shell's screenshot notification offers "Open in Gradia" (launch

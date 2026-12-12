@@ -193,6 +193,7 @@ mod search_nav;
 mod services;
 mod shell_dbus;
 mod shortcut_consent;
+mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
 mod switcher;
@@ -3764,6 +3765,8 @@ fn build(app: &adw::Application) {
     let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
+    // Tuna's Super+? keyboard shortcuts overlay.
+    let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
 
     // GNOME's input-source policy (#346): MRU switching with its popup,
     // per-window sources, saved order. It drives the compositor's keymap
@@ -3872,6 +3875,7 @@ fn build(app: &adw::Application) {
             let brightness_controller = brightness_controller.clone();
             let workspace_popup_keys = workspace_popup.clone();
             let run_dialog = run_dialog.clone();
+            let shortcuts_overlay = shortcuts_overlay.clone();
             let (panel_window_keys, panel_held_keys) = (window.clone(), panel_held.clone());
             let ctrl_alt_tab_keys = ctrl_alt_tab.clone();
             let clipboard_keys = clipboard_ui.clone();
@@ -4010,6 +4014,7 @@ fn build(app: &adw::Application) {
                     Action::RunDialog => {
                         run_dialog.open();
                     }
+                    Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
                     Action::SwitchMonitor => {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);
@@ -4257,6 +4262,7 @@ fn build(app: &adw::Application) {
         let wm_settings = keybindings::wm_settings();
         let mutter_settings = keybindings::mutter_settings();
         let media_settings = keybindings::media_settings();
+        let shortcuts_settings = shortcuts_overlay::settings();
         // gsd-media-keys owns the media-keys schema's bindings whenever it
         // runs (every hardware session, tuna-session.target). Until the
         // watch has answered the shell binds none of them, so a daemon
@@ -4271,6 +4277,7 @@ fn build(app: &adw::Application) {
                 media_settings.clone(),
                 gnome_shell.clone(),
             );
+            let shortcuts_settings = shortcuts_settings.clone();
             let shell = shell.clone();
             let gsd_media_keys = gsd_media_keys.clone();
             let clipboard_keys_settings = clipboard_settings.clone();
@@ -4294,6 +4301,8 @@ fn build(app: &adw::Application) {
                     gsd_media_keys.get().unwrap_or(true),
                     &clipboard::accelerators(clipboard_keys_settings.as_ref()),
                 );
+                let mut list = list;
+                list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -4362,6 +4371,7 @@ fn build(app: &adw::Application) {
             // The clipboard history's shortcut is grabbed only while
             // the history is on (#1556).
             clipboard::settings(),
+            shortcuts_settings,
         ]
         .into_iter()
         .flatten()

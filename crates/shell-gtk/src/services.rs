@@ -685,8 +685,13 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
         });
     }
     for (name, button, _) in &w.power_items {
-        let (ppd, name) = (ppd.clone(), *name);
-        button.connect_clicked(move |_| ppd.set("ActiveProfile", name.to_variant()));
+        let (ppd, name, last) = (ppd.clone(), *name, last.clone());
+        button.connect_clicked(move |_| {
+            if let Some(remembered) = logic::power_mode_remembered(name) {
+                last.set(remembered);
+            }
+            ppd.set("ActiveProfile", name.to_variant());
+        });
     }
     {
         let ppd = ppd.clone();

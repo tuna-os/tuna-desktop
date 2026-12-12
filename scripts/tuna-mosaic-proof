@@ -15,13 +15,20 @@ Gates (assertions.txt):
   G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
   G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
                      own size, none overlapping, all inside the work area
-  G-MOSAIC-OVERFLOW  a fifth window too big to fit floats (overflow) and the
-                     four tiled windows do not move
+  G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
+                     everyone shrunk floats (overflow) and the four tiled
+                     windows do not move
   G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
                      its place on release; the overflowing window dragged
                      aside stays where it is dropped
   G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
                      re-arranges the rest, still valid
+  G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
+                     tile, shrunk together toward their minimum (at least
+                     360x240, never below the client's), the fixed one at
+                     its own size, disjoint inside the work area (#1720)
+  G-MOSAIC-GROW      closing five of them lets the other three grow back
+                     to their own sizes
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -130,11 +137,11 @@ def screenshot(name):
     subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
 
 
-def open_window(title, size, color):
+def open_window(title, size, color, fixed=False):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
-                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}"})
+                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0"})
 
 
 def rects(data):
@@ -254,7 +261,7 @@ try:
     drag(alpha, before[alpha], 150, 120)
     wait(lambda d: d["interactive_move_window"] is None and rects(d)[alpha] == before[alpha],
          "drag-tiled-back", timeout=10)
-    clients["Echo"] = open_window("Echo", (1100, 700), "#c01c28")
+    clients["Echo"] = open_window("Echo", (1100, 700), "#c01c28", fixed=True)
     five = wait(lambda d: settled(5)(d) and len(d["mosaic"]["overflow"]) == 1, "five-overflow")
     time.sleep(.5)
     five = wait(lambda d: settled(5)(d) and len(d["mosaic"]["overflow"]) == 1, "five-overflow")
@@ -288,6 +295,60 @@ try:
     screenshot("03-relayout")
     valid_arrangement(three, "three")
     results.append("G-MOSAIC-RELAYOUT pass closing 2 windows re-arranges 3, disjoint inside work area")
+
+    # Shrink before overflowing (#1720): the nested evaluation's eight
+    # windows, which at their own sizes tile 5 and overflow 3.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty")
+    mix = [("A", (640, 420), False), ("B", (480, 360), False), ("C", (360, 480), False),
+           ("D", (420, 300), True), ("E", (300, 240), False), ("F", (520, 300), False),
+           ("G", (280, 320), False), ("H", (400, 260), False)]
+    own = {}
+    for n, (title, size, fixed) in enumerate(mix, 1):
+        clients[title] = open_window(title, size, colors[n % len(colors)], fixed=fixed)
+        wait(settled(n), f"mix-{title.lower()}")
+        own[f"tuna-test-{title.lower()}"] = size
+    def shrunk_settled(d):
+        # All tiled and shrunk, and every window has committed the size
+        # Mosaic asked for: the drawn rectangles no longer overlap.
+        m = d["mosaic"]
+        if not settled(8)(d) or m["overflow"] or m["shrink"] >= 1000:
+            return False
+        try:
+            valid_arrangement(d, "eight")
+        except AssertionError:
+            return False
+        return True
+    eight = wait(shrunk_settled, "eight-shrunk", timeout=30)
+    time.sleep(1)
+    eight = wait(shrunk_settled, "eight-shrunk", timeout=10)
+    screenshot("04-eight-shrunk")
+    valid_arrangement(eight, "eight")
+    sizes = {w["app_id"]: (w["rect"][2], w["rect"][3]) for w in eight["windows"]}
+    for app, (w, h) in sizes.items():
+        ow, oh = own[app]
+        assert w <= ow + 4 and h <= oh + 4, f"{app} grew to {w}x{h} past its own {ow}x{oh}"
+        assert w >= min(360, ow) - 4 and h >= min(240, oh) - 4, f"{app} shrank to {w}x{h}, below the floor"
+    dw, dh = sizes["tuna-test-d"]
+    assert abs(dw - 420) <= 4 and abs(dh - 300) <= 4, f"the fixed-size window was resized to {dw}x{dh}"
+    shrink = eight["mosaic"]["shrink"]
+    results.append(f"G-MOSAIC-SHRINK pass 8 windows: {len(eight['mosaic']['tiled'])} tiled, "
+                   f"{len(eight['mosaic']['overflow'])} overflowing (5 and 3 without shrinking) at shrink "
+                   f"{shrink}/1000; fixed window kept {dw}x{dh}")
+
+    # A, B and E fit at their own sizes (C does not fit beside A and B).
+    for title in ["H", "G", "F", "D", "C"]:
+        stop(clients.pop(title))
+    def grown(d):
+        if not settled(3)(d) or d["mosaic"]["shrink"] != 1000:
+            return False
+        return all(abs(w["rect"][2] - own[w["app_id"]][0]) <= 4 and abs(w["rect"][3] - own[w["app_id"]][1]) <= 4
+                   for w in d["windows"])
+    three = wait(grown, "three-grown", timeout=30)
+    screenshot("05-grown-back")
+    valid_arrangement(three, "grown")
+    results.append("G-MOSAIC-GROW pass closing 5 of 8 lets A, B and E grow back to their own sizes")
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"
