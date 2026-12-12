@@ -1171,9 +1171,9 @@ mod tests {
         history.copied(4, "image/png", &huge, now);
         assert_eq!(history.items().len(), 3);
         // The rejected oversize copy leaves current untouched: still the
-        // sensitive entry recorded just before it.
-        assert_eq!(history.current_item().unwrap().kind, ClipKind::Sensitive);
-        assert_eq!(history.current_item().unwrap().id, 3);
+        // offered image from the selection that announced it.
+        assert_eq!(history.current_item().unwrap().kind, ClipKind::Image);
+        assert_eq!(history.current_item().unwrap().id, 0);
     }
 
     #[test]
