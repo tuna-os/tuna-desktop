@@ -21,7 +21,10 @@ xkbcommon.workspace = true
 # screen reader's live announcements (Ubuntu 24.04 ships GTK 4.14.2; Arch
 # and the Tuna images ship newer).
 gtk4 = { workspace = true, features = ["v4_14"] }
-libadwaita.workspace = true
+# v1_4: AdwNavigationView, AdwToolbarView and the switch, spin and
+# entry rows of the Extensions window's settings pages (Ubuntu 24.04
+# ships libadwaita 1.5; Arch and the Tuna images ship newer).
+libadwaita = { workspace = true, features = ["v1_4"] }
 # The date menu's world clocks and weather (world_clocks.rs, weather.rs):
 # GWeather's locations database and forecasts, as gnome-shell uses them.
 libgweather.workspace = true
