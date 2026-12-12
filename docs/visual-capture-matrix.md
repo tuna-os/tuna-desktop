@@ -180,6 +180,7 @@ state records its state observation next to its stills and clips.
 | P-EX-09 | Battery gauge from GNOME's mockup (opt-in) | `unproven` | No adequate capture | the gauge states are proof-gated in the nested session against the UPower stub (G-BATGAUGE-OFF, G-BATGAUGE-STATES, G-BATGAUGE-A11Y, G-BATGAUGE-PILL); no visual-capture stage collects them yet |
 | P-IN-09 | Keyboard lock LEDs follow the seat lock state | `nonvisual` | No adequate capture | the LEDs are on physical keyboards; D-KEYBOARD-LEDS reads two uinput keyboards' LEDs back from the kernel in CI |
 | P-ST-14 | Lowest screen brightness floor (opt-in) | `unproven` | No adequate capture | the floors are proof-gated against the synthetic raw backlight fixture (G-BRIGHTNESS-FLOOR); no physical panel capture exists yet |
+| P-EX-SHORTCUTS | Super+? keyboard shortcuts overlay | `unproven` | No adequate capture | the overlay is proof-gated in the nested session; no visual-capture stage collects it yet |
 
 ## Walkthrough states
 

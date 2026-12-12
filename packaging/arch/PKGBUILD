@@ -202,6 +202,9 @@ package() {
     # install, upgrade and removal.
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
+    install -Dm0644 "$root/share/gnome-control-center/keybindings/50-tuna-shell.xml" \
+        "$pkgdir/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"
     # Normal image construction adds Tuna to the pristine vendor agent list;
     # never change live administrator policy or application consent.
     install -Dm0755 "$root/packaging/marlin/tuna-geoclue-agent-policy" \
