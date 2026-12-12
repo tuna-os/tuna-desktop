@@ -39,6 +39,7 @@ use tuna_shell_control::{
     SwitcherKeyKind, MODE_NORMAL, MODE_OVERVIEW, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT,
 };
 
+use crate::clipboard;
 use crate::keybindings::{self, Action, Binding, Target};
 
 /// Tuna's own shell keybindings.
@@ -330,6 +331,7 @@ fn describe(action: Action) -> (Category, String, bool) {
             false,
         ),
         Action::ToggleMessageTray => p(C::Overview, "Show the notification list"),
+        Action::ToggleClipboardHistory => s(C::Overview, "Show clipboard history"),
         Action::ToggleQuickSettings => s(C::Overview, "Open the quick settings menu"),
         Action::FocusActiveNotification => s(C::Overview, "Focus the active notification"),
         Action::ShiftOverviewUp => s(C::Overview, "Move up through the overview"),
@@ -747,6 +749,7 @@ struct Watched {
     media: Option<gio::Settings>,
     own: Option<gio::Settings>,
     mutter: Option<gio::Settings>,
+    clipboard: Option<gio::Settings>,
 }
 
 impl Watched {
@@ -758,6 +761,7 @@ impl Watched {
             media: keybindings::media_settings(),
             own: settings(),
             mutter: schema(MUTTER_SCHEMA),
+            clipboard: clipboard::settings(),
         }
     }
 
@@ -769,6 +773,7 @@ impl Watched {
             &self.media,
             &self.own,
             &self.mutter,
+            &self.clipboard,
         ]
         .into_iter()
         .flatten()
@@ -783,6 +788,7 @@ impl Watched {
             self.mutter_keys.as_ref(),
             self.media.as_ref(),
             false,
+            &clipboard::accelerators(self.clipboard.as_ref()),
         );
         bindings.extend(own_bindings(self.own.as_ref()));
         let overlay_key = match self.mutter.as_ref() {
@@ -1424,7 +1430,7 @@ mod tests {
     fn super_question_is_free_in_gnome_51_and_dakota() {
         // Every GNOME 51 default the shell grabs, the switcher's and the
         // compositor's own chords: none is Super+? (Super+Shift+/).
-        let mut all: Vec<String> = keybindings::bindings(None, None, None, None, false)
+        let mut all: Vec<String> = keybindings::bindings(None, None, None, None, false, &[])
             .into_iter()
             .map(|b| b.accelerator)
             .collect();
@@ -1585,7 +1591,7 @@ mod tests {
         for category in Category::ALL {
             assert!(!category.title().is_empty());
         }
-        let all = keybindings::bindings(None, None, None, None, false);
+        let all = keybindings::bindings(None, None, None, None, false, &["<Super>v".to_owned()]);
         for b in all.iter().chain(own_bindings(None).iter()) {
             let (_, title, _) = describe(b.action);
             assert_ne!(title, format!("{:?}", b.action), "no description");
