@@ -2,19 +2,25 @@
 //! the identity device's access token from Online Accounts:
 //!
 //! - `POST /_matrix/client/v3/keys/upload`: the device's keys, once;
-//! - `POST /_matrix/client/v3/keys/query`: whether the homeserver already
-//!   publishes keys for the device, and which;
-//! - `GET`/`PUT /_matrix/client/v3/user/{userId}/account_data/{type}`: the
-//!   secret storage (4S) key descriptions and the backed-up p2panda key.
+//! - `POST /_matrix/client/v3/keys/query`: device and cross-signing keys;
+//! - `POST /_matrix/client/v3/keys/signatures/upload`: cross-signing
+//!   signatures for our own device and master key;
+//! - `GET`/`PUT` `/_matrix/client/v3/user/{userId}/account_data/{type}`: the
+//!   secret storage (4S) key descriptions and the backed-up p2panda key;
+//! - `GET`/`PUT`/`DELETE` `/_matrix/client/v3/profile/{userId}/{keyName}`:
+//!   the MSC4133 profile field `org.tunaos.p2panda.keys`;
+//! - `GET /_matrix/client/v3/joined_rooms` and `joined_members`: candidate
+//!   peers when resolving a p2panda key by fingerprint.
 //!
 //! [`MatrixApi`] is the seam: [`HttpApi`] talks to the homeserver, and the
 //! tests use an in-memory homeserver.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 /// Who calls the homeserver: the identity device, signed in.
@@ -73,6 +79,15 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// Device and cross-signing keys returned by `/keys/query`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KeyQueryResponse {
+    pub device_keys: HashMap<String, HashMap<String, Value>>,
+    pub master_keys: HashMap<String, Value>,
+    pub self_signing_keys: HashMap<String, Value>,
+    pub user_signing_keys: HashMap<String, Value>,
+}
+
 /// The client-server API calls, so tests run against memory.
 pub(crate) trait MatrixApi {
     /// Uploads the device's signed `device_keys` (no one-time keys).
@@ -84,6 +99,18 @@ pub(crate) trait MatrixApi {
     /// The `device_keys` the homeserver publishes for `session`'s own
     /// device, if any.
     async fn own_device_keys(&self, session: &Session) -> Result<Option<Value>, ApiError>;
+    /// Queries device and cross-signing keys for `user_ids`.
+    async fn query_keys(
+        &self,
+        session: &Session,
+        user_ids: &[&str],
+    ) -> Result<KeyQueryResponse, ApiError>;
+    /// Uploads cross-signing signatures (`keys/signatures/upload`).
+    async fn upload_signatures(
+        &self,
+        session: &Session,
+        signed_keys: Value,
+    ) -> Result<(), ApiError>;
     /// The user's global account data of `event_type`, if set.
     async fn account_data(
         &self,
@@ -96,6 +123,30 @@ pub(crate) trait MatrixApi {
         event_type: &str,
         content: Value,
     ) -> Result<(), ApiError>;
+    /// Reads an MSC4133 profile field for `user_id`, if set.
+    async fn profile_field(
+        &self,
+        session: &Session,
+        user_id: &str,
+        field: &str,
+    ) -> Result<Option<Value>, ApiError>;
+    /// Sets an MSC4133 profile field for `session`'s user.
+    async fn set_profile_field(
+        &self,
+        session: &Session,
+        field: &str,
+        value: Value,
+    ) -> Result<(), ApiError>;
+    /// Deletes an MSC4133 profile field for `session`'s user.
+    async fn delete_profile_field(&self, session: &Session, field: &str) -> Result<(), ApiError>;
+    /// Rooms the signed-in user has joined.
+    async fn joined_rooms(&self, session: &Session) -> Result<Vec<String>, ApiError>;
+    /// User IDs of joined members in `room_id`.
+    async fn joined_members(
+        &self,
+        session: &Session,
+        room_id: &str,
+    ) -> Result<Vec<String>, ApiError>;
 }
 
 /// The homeserver over HTTPS (or HTTP for a loopback test server), each
@@ -145,6 +196,10 @@ impl HttpApi {
             let response = match (method, body) {
                 ("GET", _) => agent
                     .get(&url)
+                    .header("Authorization", authorization.as_str())
+                    .call(),
+                ("DELETE", _) => agent
+                    .delete(&url)
                     .header("Authorization", authorization.as_str())
                     .call(),
                 ("PUT", Some(body)) => agent
@@ -245,6 +300,157 @@ impl MatrixApi for HttpApi {
         .await
         .map(drop)
     }
+
+    async fn query_keys(
+        &self,
+        session: &Session,
+        user_ids: &[&str],
+    ) -> Result<KeyQueryResponse, ApiError> {
+        let mut requested = Map::new();
+        for user_id in user_ids {
+            requested.insert((*user_id).to_owned(), Value::Array(Vec::new()));
+        }
+        let answer = self
+            .call(
+                session,
+                "POST",
+                "keys/query".into(),
+                Some(json!({ "device_keys": requested })),
+            )
+            .await?;
+        let mut device_keys = HashMap::new();
+        if let Some(users) = answer.get("device_keys").and_then(Value::as_object) {
+            for (user_id, devices) in users {
+                if let Some(devices) = devices.as_object() {
+                    let per_user = devices
+                        .iter()
+                        .map(|(device_id, value)| (device_id.clone(), value.clone()))
+                        .collect();
+                    device_keys.insert(user_id.clone(), per_user);
+                }
+            }
+        }
+        Ok(KeyQueryResponse {
+            device_keys,
+            master_keys: extract_user_map(&answer, "master_keys"),
+            self_signing_keys: extract_user_map(&answer, "self_signing_keys"),
+            user_signing_keys: extract_user_map(&answer, "user_signing_keys"),
+        })
+    }
+
+    async fn upload_signatures(
+        &self,
+        session: &Session,
+        signed_keys: Value,
+    ) -> Result<(), ApiError> {
+        let answer = self
+            .call(
+                session,
+                "POST",
+                "keys/signatures/upload".into(),
+                Some(signed_keys),
+            )
+            .await?;
+        if let Some(failures) = answer.get("failures").and_then(Value::as_object) {
+            if !failures.is_empty() {
+                return Err(ApiError::Malformed(format!(
+                    "keys/signatures/upload rejected signatures: {failures:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    async fn profile_field(
+        &self,
+        session: &Session,
+        user_id: &str,
+        field: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        match self
+            .call(session, "GET", profile_field_path(user_id, field), None)
+            .await
+        {
+            Ok(content) => Ok(content.get(field).cloned()),
+            Err(error) if error.is_not_found() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set_profile_field(
+        &self,
+        session: &Session,
+        field: &str,
+        value: Value,
+    ) -> Result<(), ApiError> {
+        self.call(
+            session,
+            "PUT",
+            profile_field_path(&session.user_id, field),
+            Some(json!({ field: value })),
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn delete_profile_field(&self, session: &Session, field: &str) -> Result<(), ApiError> {
+        match self
+            .call(
+                session,
+                "DELETE",
+                profile_field_path(&session.user_id, field),
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.is_not_found() => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn joined_rooms(&self, session: &Session) -> Result<Vec<String>, ApiError> {
+        let answer = self
+            .call(session, "GET", "joined_rooms".into(), None)
+            .await?;
+        Ok(answer
+            .get("joined_rooms")
+            .and_then(Value::as_array)
+            .map(|rooms| {
+                rooms
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn joined_members(
+        &self,
+        session: &Session,
+        room_id: &str,
+    ) -> Result<Vec<String>, ApiError> {
+        let path = format!("rooms/{}/joined_members", path_segment(room_id));
+        let answer = self.call(session, "GET", path, None).await?;
+        Ok(answer
+            .get("joined")
+            .and_then(Value::as_object)
+            .map(|joined| joined.keys().cloned().collect())
+            .unwrap_or_default())
+    }
+}
+
+fn extract_user_map(answer: &Value, key: &str) -> HashMap<String, Value> {
+    answer
+        .get(key)
+        .and_then(Value::as_object)
+        .map(|users| users.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
+fn profile_field_path(user_id: &str, field: &str) -> String {
+    format!("profile/{}/{}", path_segment(user_id), path_segment(field))
 }
 
 fn account_data_path(session: &Session, event_type: &str) -> String {
@@ -271,10 +477,10 @@ fn path_segment(value: &str) -> String {
 
 #[cfg(test)]
 pub(crate) mod memory {
-    //! An in-memory homeserver: device keys and global account data per
-    //! user, shared by every session that signs in to it.
+    //! An in-memory homeserver: device keys, cross-signing keys, profile
+    //! fields, room memberships, and global account data per user, shared by
+    //! every session that signs in to it.
 
-    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -283,11 +489,50 @@ pub(crate) mod memory {
     pub(crate) struct State {
         /// (user ID, device ID) -> the device's uploaded `device_keys`.
         pub device_keys: HashMap<(String, String), Value>,
+        /// user ID -> master cross-signing key.
+        pub master_keys: HashMap<String, Value>,
+        /// user ID -> self-signing key.
+        pub self_signing_keys: HashMap<String, Value>,
+        /// user ID -> user-signing key.
+        pub user_signing_keys: HashMap<String, Value>,
         /// (user ID, event type) -> content.
         pub account_data: HashMap<(String, String), Value>,
+        /// (user ID, field) -> MSC4133 profile field value.
+        pub profile_fields: HashMap<(String, String), Value>,
+        /// room ID -> joined user IDs.
+        pub room_members: HashMap<String, Vec<String>>,
         pub uploads: usize,
         /// Every call fails as if the homeserver were down.
         pub down: bool,
+    }
+
+    fn merge_signatures(target: &mut Value, signed_obj: &Value) {
+        let Some(new_sigs) = signed_obj.get("signatures").and_then(Value::as_object) else {
+            return;
+        };
+        let Some(target_obj) = target.as_object_mut() else {
+            return;
+        };
+        let target_sigs = target_obj
+            .entry("signatures")
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(target_sigs) = target_sigs.as_object_mut() else {
+            return;
+        };
+        for (signer, by_key) in new_sigs {
+            let Some(by_key) = by_key.as_object() else {
+                continue;
+            };
+            let entry = target_sigs
+                .entry(signer.clone())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let Some(entry) = entry.as_object_mut() else {
+                continue;
+            };
+            for (key_id, sig) in by_key {
+                entry.insert(key_id.clone(), sig.clone());
+            }
+        }
     }
 
     #[derive(Clone, Default)]
@@ -359,6 +604,131 @@ pub(crate) mod memory {
                 .account_data
                 .insert((session.user_id.clone(), event_type.to_owned()), content);
             Ok(())
+        }
+
+        async fn query_keys(
+            &self,
+            session: &Session,
+            user_ids: &[&str],
+        ) -> Result<KeyQueryResponse, ApiError> {
+            let state = self.reachable()?;
+            let mut out = KeyQueryResponse::default();
+            for &user_id in user_ids {
+                let per_user: HashMap<String, Value> = state
+                    .device_keys
+                    .iter()
+                    .filter(|((uid, _), _)| uid == user_id)
+                    .map(|((_, did), val)| (did.clone(), val.clone()))
+                    .collect();
+                if !per_user.is_empty() {
+                    out.device_keys.insert(user_id.to_owned(), per_user);
+                }
+                if let Some(key) = state.master_keys.get(user_id) {
+                    out.master_keys.insert(user_id.to_owned(), key.clone());
+                }
+                if let Some(key) = state.self_signing_keys.get(user_id) {
+                    out.self_signing_keys
+                        .insert(user_id.to_owned(), key.clone());
+                }
+                // Homeservers only return user_signing_keys for the querying user.
+                if user_id == session.user_id {
+                    if let Some(key) = state.user_signing_keys.get(user_id) {
+                        out.user_signing_keys
+                            .insert(user_id.to_owned(), key.clone());
+                    }
+                }
+            }
+            Ok(out)
+        }
+
+        async fn upload_signatures(
+            &self,
+            _session: &Session,
+            signed_keys: Value,
+        ) -> Result<(), ApiError> {
+            let mut state = self.reachable()?;
+            let Some(by_user) = signed_keys.as_object() else {
+                return Err(ApiError::Malformed("signed_keys is not an object".into()));
+            };
+            for (target_user, keys_obj) in by_user {
+                let Some(keys_map) = keys_obj.as_object() else {
+                    continue;
+                };
+                for (key_or_device, signed_obj) in keys_map {
+                    if let Some(target) = state
+                        .device_keys
+                        .get_mut(&(target_user.clone(), key_or_device.clone()))
+                    {
+                        merge_signatures(target, signed_obj);
+                    } else if let Some(target) = state.master_keys.get_mut(target_user) {
+                        let key_id = format!("ed25519:{key_or_device}");
+                        if target.get("keys").and_then(|k| k.get(&key_id)).is_some() {
+                            merge_signatures(target, signed_obj);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        async fn profile_field(
+            &self,
+            _session: &Session,
+            user_id: &str,
+            field: &str,
+        ) -> Result<Option<Value>, ApiError> {
+            Ok(self
+                .reachable()?
+                .profile_fields
+                .get(&(user_id.to_owned(), field.to_owned()))
+                .cloned())
+        }
+
+        async fn set_profile_field(
+            &self,
+            session: &Session,
+            field: &str,
+            value: Value,
+        ) -> Result<(), ApiError> {
+            self.reachable()?
+                .profile_fields
+                .insert((session.user_id.clone(), field.to_owned()), value);
+            Ok(())
+        }
+
+        async fn delete_profile_field(
+            &self,
+            session: &Session,
+            field: &str,
+        ) -> Result<(), ApiError> {
+            self.reachable()?
+                .profile_fields
+                .remove(&(session.user_id.clone(), field.to_owned()));
+            Ok(())
+        }
+
+        async fn joined_rooms(&self, session: &Session) -> Result<Vec<String>, ApiError> {
+            let state = self.reachable()?;
+            Ok(state
+                .room_members
+                .iter()
+                .filter(|(_, members)| members.iter().any(|m| m == &session.user_id))
+                .map(|(room_id, _)| room_id.clone())
+                .collect())
+        }
+
+        async fn joined_members(
+            &self,
+            session: &Session,
+            room_id: &str,
+        ) -> Result<Vec<String>, ApiError> {
+            let state = self.reachable()?;
+            match state.room_members.get(room_id) {
+                Some(members) if members.iter().any(|m| m == &session.user_id) => {
+                    Ok(members.clone())
+                }
+                _ => Ok(Vec::new()),
+            }
         }
     }
 }
