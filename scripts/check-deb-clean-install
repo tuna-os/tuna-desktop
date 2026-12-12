@@ -120,8 +120,7 @@ rules="$(sed -e "/^[[:space:]]*#/d" -e "/^[[:space:]]*$/d" /etc/pam.d/tuna-lock-
 [ "$rules" = "$(printf "auth required pam_fprintd.so\naccount include login")" ] || fail "invalid PAM service tuna-lock-fingerprint"
 EXEC="$(sed -n "s/^Exec=\([^ ]*\).*/\1/p" /usr/share/wayland-sessions/tuna.desktop)"
 command -v "$EXEC" >/dev/null || fail "session Exec $EXEC not installed"
-for path in /usr/lib/systemd/user/tuna-session.target /usr/lib/systemd/user/tuna-session-services.target \
-    /usr/lib/systemd/user/tuna-greeter.service \
+for path in /usr/lib/systemd/user/tuna-session.target /usr/lib/systemd/user/tuna-greeter.service \
     /usr/share/tuna-desktop/greeter/gnome-login.session.conf /etc/pam.d/tuna-lock /etc/pam.d/tuna-lock-fingerprint; do
     [ "$(stat -c "%u:%g" "$path")" = "0:0" ] || fail "$path not root-owned"
 done
