@@ -146,6 +146,10 @@ and plans under `.spektacular/` are historical records, not current state
   the `marlin-vm` CI jobs.
 - [corral-journey.md](corral-journey.md) — the daily-driver journey on a
   published image in a Corral VM.
+- [accounts-matrix-journey.md](accounts-matrix-journey.md) — a Matrix
+  account added in Settings in an Ohio VM, checked on D-Bus and on the
+  server (#1546); run of 2026-12-09 in
+  [accounts/2026-12-09-matrix-journey](accounts/2026-12-09-matrix-journey/README.md).
 - [marlin-tuna-nightly.md](marlin-tuna-nightly.md) — the nightly run
   against the published Marlin Tuna image.
 - [upgrade-recovery.md](upgrade-recovery.md) — the upgrade, rollback and
