@@ -101,7 +101,7 @@ fn retention_and_corrupt_files_behave() {
 #[test]
 fn scripted_day_warns_reaches_and_resets() {
     let dir = tempfile::tempdir().unwrap();
-    let (today, tomorrow) = wellbeing::start_of_today(T0);
+    let (today, tomorrow) = wellbeing::start_of_today_in(&jiff::tz::TimeZone::system(), T0);
     std::fs::write(
         history_file(dir.path()),
         wellbeing::render_history(&[tr(UserState::Inactive, UserState::Active, today)]),

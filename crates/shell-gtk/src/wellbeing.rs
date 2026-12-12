@@ -380,15 +380,11 @@ impl HistoryStore {
 // Day boundaries and usage accounting
 // ---------------------------------------------------------------------------
 
-/// Start of today and start of tomorrow as Unix seconds, with GNOME's 03:00
-/// local day boundary (`_getStartOfTodaySecs`). Times in [00:00, 03:00) count
-/// towards the previous day. Civil-day arithmetic keeps DST days correct (a
-/// 23/25-hour day still starts at 03:00 local).
-pub fn start_of_today(now_secs: i64) -> (i64, i64) {
-    start_of_today_in(&jiff::tz::TimeZone::system(), now_secs)
-}
-
-/// [`start_of_today`] in an explicit time zone (DST tests use fixed zones).
+/// Start of today and start of tomorrow as Unix seconds, in an explicit
+/// time zone, with GNOME's 03:00 local day boundary (`_getStartOfTodaySecs`).
+/// Times in [00:00, 03:00) count towards the previous day. Civil-day
+/// arithmetic keeps DST days correct (a 23/25-hour day still starts at
+/// 03:00 local).
 pub fn start_of_today_in(tz: &jiff::tz::TimeZone, now_secs: i64) -> (i64, i64) {
     let now = jiff::Timestamp::from_second(now_secs).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     let at3 = |day: jiff::civil::Date| {
@@ -432,17 +428,6 @@ pub fn bedtime_today_in(
         .to_zoned_datetime(tz.clone())
         .map(|z| z.timestamp().as_second())
         .unwrap_or(start_of_today_secs)
-}
-
-/// [`bedtime_today_in`] in the system time zone.
-#[allow(dead_code)]
-pub fn bedtime_today(start_of_today_secs: i64, hour: u8, minute: u8) -> i64 {
-    bedtime_today_in(
-        &jiff::tz::TimeZone::system(),
-        start_of_today_secs,
-        hour,
-        minute,
-    )
 }
 
 /// Active screen seconds since `start_of_today_secs`, ported from
@@ -675,7 +660,7 @@ impl ScreenTimeTracker {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn with_timezone(mut self, tz: jiff::tz::TimeZone) -> Self {
         self.tz = tz;
         self
@@ -719,7 +704,7 @@ impl ScreenTimeTracker {
     }
 
     /// Whether a wellbeing daily or bedtime limit is enabled (`dailyLimitEnabled`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn daily_limit_enabled(&self) -> bool {
         self.settings.daily_limit_enabled || self.settings.bedtime_enabled
     }
@@ -775,7 +760,6 @@ impl ScreenTimeTracker {
 
     /// Whether the current active or reached wellbeing limit is the bedtime
     /// schedule (`bedtimeLimitActive` in `gnome-shell !4140`).
-    #[allow(dead_code)]
     pub fn bedtime_limit_active(&self, now_secs: i64) -> bool {
         if !self.settings.bedtime_enabled || self.state == TimeLimitsState::Disabled {
             return false;
@@ -2082,34 +2066,6 @@ pub fn wall_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Monotonic clock on a per-process base, for suspend and clock-step
-/// detection.
-#[derive(Debug, Clone)]
-pub struct MonoClock {
-    base: std::time::Instant,
-}
-
-impl MonoClock {
-    pub fn start() -> Self {
-        Self {
-            base: std::time::Instant::now(),
-        }
-    }
-
-    /// Read the wall and monotonic clocks back to back, at millisecond
-    /// precision, so their difference only moves on a clock step or suspend.
-    pub fn sample(&self) -> ClockSample {
-        let wall = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let mono = self.base.elapsed();
-        ClockSample {
-            wall_ms: i64::try_from(wall.as_millis()).unwrap_or(i64::MAX),
-            mono_ms: i64::try_from(mono.as_millis()).unwrap_or(i64::MAX),
-        }
-    }
-}
-
 #[cfg(not(test))]
 const WELLBEING_CLOCK_ENV: &str = "TUNA_WELLBEING_CLOCK";
 #[cfg(not(test))]
@@ -3281,7 +3237,7 @@ mod tests {
     #[test]
     fn limit_warns_at_exactly_ten_minutes_then_reaches_then_clears_next_day() {
         let dir = tempfile::tempdir().unwrap();
-        let (today, tomorrow) = start_of_today(T0);
+        let (today, tomorrow) = start_of_today_in(&jiff::tz::TimeZone::system(), T0);
         let mut tracker = limit_tracker(dir.path(), today, T0 - today + 900);
         // 15 min left: GNOME schedules the warning, it posts nothing yet.
         assert!(!upcoming(&tracker.poll(at(T0, 1000), true).events));
@@ -3324,7 +3280,7 @@ mod tests {
         // GNOME only warns at exactly 600 s left, so a fresh 2 min (or
         // 10 s) limit goes straight to "Reached".
         let dir = tempfile::tempdir().unwrap();
-        let (today, _) = start_of_today(T0);
+        let (today, _) = start_of_today_in(&jiff::tz::TimeZone::system(), T0);
         let mut tracker = limit_tracker(dir.path(), today, T0 - today + 120);
         for (wall, mono) in [(T0, 1000), (T0 + 60, 1060), (T0 + 119, 1119)] {
             assert!(!upcoming(&tracker.poll(at(wall, mono), true).events));
@@ -3337,7 +3293,7 @@ mod tests {
     #[test]
     fn turning_the_limit_off_removes_the_notice() {
         let dir = tempfile::tempdir().unwrap();
-        let (today, _) = start_of_today(T0);
+        let (today, _) = start_of_today_in(&jiff::tz::TimeZone::system(), T0);
         let mut tracker = limit_tracker(dir.path(), today, T0 - today + 10);
         tracker.poll(at(T0, 1000), true);
         let poll = tracker.poll(at(T0 + 10, 1010), true);
@@ -3662,7 +3618,7 @@ mod tests {
     #[test]
     fn take_break_fades_and_limit_time_tracks_state() {
         let dir = tempfile::tempdir().unwrap();
-        let (today, _) = start_of_today(T0);
+        let (today, _) = start_of_today_in(&jiff::tz::TimeZone::system(), T0);
         std::fs::write(
             dir.path().join("session-active-history.json"),
             render_history(&[tr(UserState::Inactive, UserState::Active, today)]),
@@ -3704,10 +3660,10 @@ mod tests {
     fn helpers_tolerate_a_schema_less_session_bus_less_host() {
         assert!(history_path().ends_with("gnome-shell/session-active-history.json"));
         assert!(wall_now() > 1_700_000_000);
-        let mono = MonoClock::start();
-        let first = mono.sample();
-        assert!(first.wall_secs() > 1_700_000_000);
-        assert!(mono.sample().mono_ms >= first.mono_ms);
+        let first_wall = wall_now();
+        let first_mono = std::time::Instant::now();
+        assert!(first_wall > 1_700_000_000);
+        assert!(std::time::Instant::now() >= first_mono);
         // Bogus schemas never crash; wellbeing falls back to compiled defaults.
         assert!(!settings_schema_available("org.tuna.does.not.exist"));
         assert!(open_settings("org.tuna.does.not.exist").is_none());
@@ -4330,7 +4286,7 @@ mod tests {
         assert!(warning.events.iter().any(|event| matches!(event,
             ScreenTimeEvent::LimitUpcoming { remaining_secs } if *remaining_secs == LIMIT_UPCOMING_NOTIFICATION_SECONDS)));
         assert_eq!(tracker.next_check_delay(T0 + 5), SCREEN_TIME_POLL);
-        let (_, tomorrow) = start_of_today(T0);
+        let (_, tomorrow) = start_of_today_in(&jiff::tz::TimeZone::system(), T0);
         tracker.poll(at(tomorrow - 2, 1000 + (tomorrow - 2 - T0)), true);
         assert_eq!(tracker.state(), TimeLimitsState::LimitReached);
         assert_eq!(
