@@ -2360,7 +2360,7 @@ jobs:
           pkg=$(ls packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst)
           namcap "$pkg" || true
           pacman -U --noconfirm "$pkg"
-          for bin in tuna-compositor tuna-session tuna-shell-host tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The login screen ships inactive: its unit and the drop-in an
           # image copies over GDM's, never a file at GDM's own path.

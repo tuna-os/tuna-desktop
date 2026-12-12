@@ -10,8 +10,8 @@
 //! readers. Compositor state arrives over the same versioned control
 //! socket the current shell uses (`TUNA_CONTROL_SOCKET`).
 //!
-//! The compositor runs one supervised shell; select this one with
-//! `TUNA_SHELL_BIN=tuna-shell-gtk` while it grows to parity.
+//! The compositor runs one supervised shell (`tuna-shell-gtk`, ADR 0006);
+//! `TUNA_SHELL_BIN` or `--shell-bin` can still override it for testing.
 
 /// Writes a complete, newline-terminated stderr record with one `write_all`
 /// (see `tuna_compositor::stderr_record`).
@@ -5412,6 +5412,25 @@ fn main() -> glib::ExitCode {
         cli::Invocation::Version => {
             println!("tuna-shell-gtk {}", release_version());
             return glib::ExitCode::SUCCESS;
+        }
+        // D-Bus activation of org.kde.StatusNotifierWatcher before the shell
+        // runs (share/dbus-1/services): keep item registrations until the
+        // shell takes the name over, then exit.
+        cli::Invocation::StatusNotifierWatcher => {
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+            if !tuna_shell_host::watcher::early_watcher_wanted(desktop.as_deref()) {
+                return glib::ExitCode::SUCCESS;
+            }
+            return match tuna_shell_host::watcher::serve_until_replaced(
+                None,
+                std::time::Duration::from_secs(10),
+            ) {
+                Ok(_) => glib::ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("tuna-shell-gtk: status notifier watcher: {err}");
+                    glib::ExitCode::FAILURE
+                }
+            };
         }
         cli::Invocation::Unknown(arg) => {
             eprintln!("tuna-shell-gtk: unknown option {arg:?}; see tuna-shell-gtk --help");

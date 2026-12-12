@@ -18,7 +18,7 @@ manifest=json.loads((bundle/'manifest.json').read_text())
 assert manifest['source_dirty'] is False, 'dirty frozen source'
 import re
 assert re.fullmatch(r'[0-9a-f]{40}', manifest['source_revision']), 'invalid source identity'
-for name in ('tuna-compositor','tuna-shell-gtk','tuna-shell-host'):
+for name in ('tuna-compositor','tuna-shell-gtk'):
     assert hashlib.sha256((bundle/name).read_bytes()).hexdigest()==manifest['binary_sha256'][name]
 art.mkdir(mode=0o700)
 runtime=art/'runtime';runtime.mkdir(mode=0o700)

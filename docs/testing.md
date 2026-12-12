@@ -1046,7 +1046,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 
 | CI job | Command | Extra packages | What it asserts |
 |---|---|---|---|
-| `journey` | `scripts/tuna-journey --artifacts journey-artifacts` | `xvfb xdotool x11-apps scrot jq dbus`, Mesa EGL (`libegl1 libgl1-mesa-dri`) | Overview, search, launch from search, Escape, workspace switch, Alt+Tab; writes `assertions.txt` |
+| `journey` | `scripts/tuna-journey --artifacts journey-artifacts` | `xvfb xdotool x11-apps scrot jq dbus at-spi2-core python3-pyatspi`, Mesa EGL (`libegl1 libgl1-mesa-dri`) | Overview, search, launch from search, Escape, workspace switch, Alt+Tab in `tuna-shell-gtk`; writes `assertions.txt` |
 | `journey` | `scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb` | as above | The Debian package builds and passes its checks |
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
@@ -1845,7 +1845,7 @@ under the fixture's `XDG_CONFIG_HOME`; per-step `*-settings.dconf` snapshots and
 fresh independent `gsettings get` reads retain persistence evidence. The
 disabled/enabled/cold-restart corner assertions remain unchanged.
 
-The shell-host real-camera lockdown test isolates the **bus daemon's**
+The shared `tuna-shell-host` library real-camera lockdown test isolates the **bus daemon's**
 HOME/XDG environment as well as the portal child. D-Bus activation otherwise
 starts the permission store with the runner's home even though the portal has
 a private data directory. Its live permission-store regression calls the

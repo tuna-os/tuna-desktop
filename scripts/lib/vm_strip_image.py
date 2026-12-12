@@ -216,7 +216,7 @@ print(json.dumps({"schema":1,"image_id":sys.argv[1],"member_sha256":result}))
 
 def inspection_program(fixture='lifecycle'):
     names = ['/usr/bin/tuna-' + name for name in
-             ('compositor', 'session', 'shell-host', 'shell-gtk', 'ibus-bridge')]
+             ('compositor', 'session', 'shell-gtk', 'ibus-bridge')]
     names += ['/usr/libexec/tuna-vm-input', '/usr/libexec/tuna-vm-lifecycle',
               '/usr/libexec/tuna-vm-shell-focus']
     names += list(fixture_members(fixture))

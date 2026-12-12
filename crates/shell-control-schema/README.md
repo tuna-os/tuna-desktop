@@ -199,8 +199,8 @@ message-agnostic, are in
 
 ## Dependents
 
-`tuna-compositor` (server side), `tuna-shell-host` (client in `control`),
-and `tuna-shell-gtk`.
+`tuna-compositor` (server side), `tuna-shell-host` (client in `control`, shared
+with `tuna-shell-gtk` and `tuna-ibus-bridge`), and `tuna-shell-gtk`.
 
 ## Docs
 

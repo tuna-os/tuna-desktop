@@ -12,7 +12,7 @@ records how existing users' settings carry over.
 There are three homes:
 
 - **Built-in.** Core desktop behaviour that belongs in the shell
-  itself, written natively in `tuna-shell-gtk` or `tuna-shell-host`.
+  itself, written natively in `tuna-shell-gtk` (and shared cores in `crates/shell-host`).
 - **Tuna extension.** An out-of-process Rust program on extension API
   v1 ([extensions](extensions.md#tuna-extensions-api-v1)), in the
   `tuna-extension-ports` crate. One binary and one manifest per port.

@@ -52,6 +52,22 @@ fn version_prints_without_a_display() {
 }
 
 #[test]
+fn early_watcher_exits_cleanly_outside_tuna_without_a_display() {
+    let runtime = tempfile::tempdir().expect("runtime dir");
+    let out = Command::new(EXE)
+        .arg("--status-notifier-watcher")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DISPLAY")
+        .env_remove("GDK_BACKEND")
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("XDG_CURRENT_DESKTOP", "GNOME")
+        .output()
+        .unwrap_or_else(|err| panic!("tuna-shell-gtk --status-notifier-watcher runs: {err}"));
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn an_unknown_option_is_refused() {
     let out = displayless(&["--bogus"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");

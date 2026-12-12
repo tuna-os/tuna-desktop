@@ -10,7 +10,7 @@
 ## Context
 
 Roadmap gate 2 asked for a toolkit spike before lock-in. It never happened:
-`tuna-shell-host` grew a hand-written shm painter (8.5k lines in `panel.rs`)
+`tuna-shell-host` grew a hand-written shm painter (about 8.5k lines in panel.rs)
 with a 37-glyph, 5-pixel bitmap font. It has no text shaping, no theming, and
 no AT-SPI tree, so it cannot look like GNOME 51 and a screen reader cannot use
 it. The parity baseline (GNOME 51 in `ghcr.io/tuna-os/marlin:gnome`) is drawn
@@ -46,7 +46,7 @@ session and through the accessibility bus.
 
 The owner decided on #534 to retire the legacy painter instead of
 decomposing it. `tuna-shell-gtk` is the only shell. The `tuna-shell-host`
-binary and its hand-written painter (`crates/shell-host/src/panel.rs`) are
+binary and its hand-written painter (panel.rs) are
 removed, and the compositor resolver, packaging and proof lanes stop
 offering a fallback. Removal is tracked in #1261 and has these rules:
 
@@ -58,9 +58,6 @@ offering a fallback. Removal is tracked in #1261 and has these rules:
   gate on `tuna-shell-gtk` before the painter is deleted.
 - Parity-ledger rows that cite legacy-shell evidence are re-pointed at
   `tuna-shell-gtk` evidence in the same change that removes the lane.
-
-Until that removal lands, the "Current installed-session default" note
-under Consequences still describes the code.
 
 ## Alternatives considered
 
@@ -81,12 +78,8 @@ under Consequences still describes the code.
   overview with previews and app grid (#54), dock, banners, lock. The
   toolkit-free cores in `tuna-shell-host` (control client, search, tiles,
   notifications center, model) are reused, not rewritten.
-- Current installed-session default (verified 2026-10-19): the compositor
-  resolver prefers `tuna-shell-gtk`, with `tuna-shell-host` as the compatibility
-  fallback. `TUNA_SHELL_BIN=tuna-shell-host` explicitly selects that fallback;
-  an explicit `--shell-bin` takes precedence. See
-  [runtime selection](../../crates/compositor/src/runtime.rs) and
-  [packaging](../../packaging/README.md). The development helper
-  `scripts/tuna-nested` explicitly supplies its legacy shell unless given
-  `--shell-bin`; that helper override is separate from the installed default.
+- Installed-session default (#1261): `tuna-shell-gtk` is the only shell
+  (`SHELL_BINARIES` in [runtime selection](../../crates/compositor/src/runtime.rs)
+  and [packaging](../../packaging/README.md)). `TUNA_SHELL_BIN` or `--shell-bin`
+  can still override it for testing.
 - The accessibility tree is now testable in CI (#71).

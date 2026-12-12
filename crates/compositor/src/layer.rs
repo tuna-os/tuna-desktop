@@ -1,6 +1,6 @@
 //! Layer-shell server state for the supervised panel (001 T4).
 //!
-//! Advertises `zwlr_layer_shell_v1` so the shell-host panel can attach its
+//! Advertises `zwlr_layer_shell_v1` so the supervised shell can attach its
 //! top-anchored Activities surface with an exclusive zone (001 spec R3).
 //! The server keeps a small [`PanelSurface`] record per mapped layer
 //! surface — namespace, layer, and whether the client has acknowledged a

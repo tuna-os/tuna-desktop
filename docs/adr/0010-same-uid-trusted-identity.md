@@ -81,7 +81,7 @@ relative to the repository root.
   recycled while it is trusted (`crates/compositor/src/supervise.rs`,
   `Supervisor::child_pid`, `ShellDriver::child_pid`). The binary comes from
   `--shell-bin`, which `tuna-session` pins to `resolve_shell_bin`:
-  `TUNA_SHELL_BIN`, else a `tuna-shell-gtk`/`tuna-shell-host` sibling of the
+  `TUNA_SHELL_BIN`, else the `tuna-shell-gtk` sibling of the
   compositor, else `PATH` (`crates/compositor/src/runtime.rs`,
   `resolve_shell_bin_in`; `crates/compositor/src/bin/tuna-session.rs`,
   `session_argv`). The binary's owner, mode and path are not checked.

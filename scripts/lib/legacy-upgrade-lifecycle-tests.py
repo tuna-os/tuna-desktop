@@ -49,11 +49,14 @@ NEW_SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_BINS = ('roost-compositor', 'roost-greeter', 'roost-ibus-bridge',
             'roost-session', 'roost-shell-gtk', 'roost-shell-host')
 NEW_BINS = ('tuna-compositor', 'tuna-greeter', 'tuna-ibus-bridge',
-            'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host', 'tuna-wallpaper-svg',
+            'tuna-session', 'tuna-shell-gtk', 'tuna-wallpaper-svg',
             'tuna-x11-frames')
-# The released betas shipped the greetd greeter as tuna-greeter; the candidate
-# ships GDM's Tuna login screen under the same name (#1164).
-BETA_BINS = NEW_BINS
+# The released betas shipped the greetd greeter as tuna-greeter and the legacy
+# shell-host binary; the candidate ships GDM's Tuna login screen under
+# tuna-greeter (#1164) and retires tuna-shell-host (#1261).
+BETA_BINS = ('tuna-compositor', 'tuna-greeter', 'tuna-ibus-bridge',
+             'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host',
+             'tuna-wallpaper-svg', 'tuna-x11-frames')
 PAM_RULES = [['auth', 'include', 'login'], ['account', 'include', 'login']]
 DEFAULT_PAM = b'auth include login\naccount include login\n'
 ORIGINAL_BETA_OLD_PAM = b'''#%PAM-1.0

@@ -15,9 +15,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 
-# The GTK shell is preferred; shell-host is the alternative legacy renderer.
 CRITICAL = ('tuna-compositor', 'tuna-shell-gtk')
-BINARIES = CRITICAL + ('tuna-shell-host', 'tuna-session', 'tuna-ibus-bridge')
+BINARIES = CRITICAL + ('tuna-session', 'tuna-ibus-bridge')
 QUALIFICATION_S = 86400
 # The native workload is installed beside the observer, wherever that is.
 FRAME_PACER = Path(__file__).resolve().parent / 'tuna-frame-pacer'

@@ -14,7 +14,7 @@ A session is one long-lived compositor and a shell it supervises:
 |---|---|---|
 | `tuna-session` | Launcher. Finds `tuna-compositor` beside itself (else on `PATH`), chooses the shell, sets `XDG_SESSION_TYPE=wayland` and, if unset, `XDG_CURRENT_DESKTOP=Tuna:GNOME`, then replaces itself with `tuna-compositor --shell-bin <shell> --startup-overview`. It does not stay running. | GDM, from `share/wayland-sessions/tuna.desktop` |
 | `tuna-compositor` | The Smithay compositor. It owns outputs, input, focus, windows, workspaces, the lock state and the GNOME D-Bus services it serves. Its exit ends the session. | `tuna-session`, or you |
-| `tuna-shell-gtk` (or the legacy `tuna-shell-host`) | The panel, overview, app grid, quick settings, notifications and the lock screen's drawing and password entry. An ordinary Wayland client of the compositor. | the compositor, as a supervised child |
+| `tuna-shell-gtk` | The panel, overview, app grid, quick settings, notifications and the lock screen's drawing and password entry. An ordinary Wayland client of the compositor. | the compositor, as a supervised child |
 | `tuna-compositor --internal-pam-conversation` | A private, short-lived helper that runs one PAM conversation for the lock screen. | the compositor, at each unlock attempt |
 | `tuna-ibus-bridge`, `ibus-x11` | Input methods, when IBus is installed. | the compositor |
 | `ibus-daemon` | The IBus daemon, with `--panel disable` (the shell is IBus's panel). Exactly one runs. | in a hardware session, GNOME's `IBus Daemon for GNOME` user unit (`org.freedesktop.IBus.session.GNOME.service`), which systemd stops with the session; only where that unit does not exist, and in nested sessions, the IBus bridge, as its own child, which the compositor retires at session end |
@@ -159,7 +159,7 @@ for a new one (`CreateTransientDisplay`). If that fails, the shell logs
 
 The compositor and the shells print plain lines to standard error. Every line
 starts with the program's name: `tuna-compositor:`, `tuna-shell-gtk:`,
-`tuna-shell-host:`, `tuna-ibus-bridge:`, `tuna-x11-frames:`. They log codes,
+`tuna-ibus-bridge:`, `tuna-x11-frames:`. They log codes,
 counts and service
 names, never window titles, typed text or passwords. There are no log levels;
 the [trace variables](environment.md#debugging-and-trace-output) add more

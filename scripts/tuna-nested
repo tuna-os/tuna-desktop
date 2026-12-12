@@ -9,7 +9,7 @@
 #
 # `run` builds both binaries, starts tuna-compositor on a private socket,
 # and writes logs plus pid files under the artifacts dir. The compositor
-# supervises tuna-shell-host itself (finite restart budget, overlay while
+# supervises tuna-shell-gtk itself (finite restart budget, overlay while
 # the shell is absent). `kill-shell` / `shell-pid` drive the documented
 # crash journey in docs/nested-session.md.
 #
@@ -49,10 +49,10 @@ compositor_pid_file="$ARTIFACTS/compositor.pid"
 case "$CMD" in
     run)
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" \
-            -p tuna-compositor -p tuna-shell-host
+            -p tuna-compositor -p tuna-shell-gtk
         COMPOSITOR="$ROOT/target/debug/tuna-compositor"
         if [ -z "$SHELL_BIN" ]; then
-            SHELL_BIN="$ROOT/target/debug/tuna-shell-host"
+            SHELL_BIN="$ROOT/target/debug/tuna-shell-gtk"
         fi
         echo "tuna-nested: socket $SOCKET, artifacts $ARTIFACTS"
         echo "tuna-nested: shell $SHELL_BIN"
@@ -70,7 +70,7 @@ case "$CMD" in
             echo "tuna-nested: no run for socket $SOCKET ($compositor_pid_file missing)" >&2
             exit 1
         fi
-        pgrep -P "$(cat "$compositor_pid_file")" 'tuna-shell-(host|gtk)' || {
+        pgrep -P "$(cat "$compositor_pid_file")" 'tuna-shell-gtk' || {
             echo "tuna-nested: shell not running (overlay covers the session)" >&2
             exit 1
         }
