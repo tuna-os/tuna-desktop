@@ -402,6 +402,10 @@
 #   G-WELLBEING-LIMIT a spent daily limit posts its high-urgency notice
 #                  (no 10 minute warning for a 10 s limit, as GNOME) and
 #                  requests grayscale, live; limit off removes it (#354)
+#   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
+#                  10 min warning, reaching (Time for bed + grayscale),
+#                  leaving at 03:00 rollover, and earliest-wins with a
+#                  daily limit (#1640)
 #   G-WELLBEING-BREAK a 10 s break shows the OSD countdown, the due
 #                  notice updated in place at high urgency, an idle take
 #                  fades and sounds, completion removes it (#354)
@@ -1191,6 +1195,14 @@ real_clock() {
     rm -f "$TUNA_ANIMATION_CLOCK"
     cstate '.animation_clock_manual | not' "real animation clock" 5
 }
+# Drive wellbeing wall clock (TUNA_WELLBEING_CLOCK) for G-WELLBEING-BEDTIME.
+wellbeing_clock() {
+    printf '%s\n' "$1" >"$TUNA_WELLBEING_CLOCK.tmp"
+    mv "$TUNA_WELLBEING_CLOCK.tmp" "$TUNA_WELLBEING_CLOCK"
+}
+wellbeing_clock_real() {
+    rm -f "$TUNA_WELLBEING_CLOCK"
+}
 # The family's current value ($2: lift or opacity) within a hair, on the
 # frozen animation clock; $3 another jq field of the family (value).
 tvalue() {
@@ -1821,13 +1833,22 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.shell.world-clocks;
     export GSETTINGS_SCHEMA_DIR
 fi
 gsettings reset org.gnome.shell.world-clocks locations
-# Wellbeing schemas for hosts without gsettings-desktop-schemas 51 (#354).
+# Wellbeing schemas for hosts without gsettings-desktop-schemas 51/52 (#354, #1640).
 # The shell reads them live from startup, so they must exist before the
 # nested session launches; after that the gates drive the real keys.
+wellbeing_fixtures=""
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.desktop.screen-time-limits || \
     ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.desktop.break-reminders; then
+    wellbeing_fixtures="gnome51-wellbeing.gschema.xml"
+fi
+if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.desktop.bedtime; then
+    wellbeing_fixtures="$wellbeing_fixtures gnome52-bedtime.gschema.xml"
+fi
+if [ -n "$wellbeing_fixtures" ]; then
     mkdir -p "$ARTIFACTS/schemas"
-    cp "$ROOT/tests/settings/gnome51-wellbeing.gschema.xml" "$ARTIFACTS/schemas/"
+    for fixture in $wellbeing_fixtures; do
+        cp "$ROOT/tests/settings/$fixture" "$ARTIFACTS/schemas/"
+    done
     glib-compile-schemas --strict "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
@@ -2093,6 +2114,11 @@ export TUNA_PROOF_SWIPE_INPUT
 TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
 rm -f "$TUNA_ANIMATION_CLOCK"
 export TUNA_ANIMATION_CLOCK
+# G-WELLBEING-BEDTIME drives wellbeing wall time through this file;
+# while it is absent wellbeing uses real time.
+TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing-clock"
+rm -f "$TUNA_WELLBEING_CLOCK"
+export TUNA_WELLBEING_CLOCK
 # Only the ordinary complete clean source build can supply current-run media
 # provenance. Comparison binaries, installed/partial proofs and inherited shell
 # overrides remain useful diagnostics but cannot qualify canonical media.

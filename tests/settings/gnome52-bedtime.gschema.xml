@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Test fixture ONLY (never installed: this ID ships with gsettings-desktop-schemas 52).
+  From gsettings-desktop-schemas !123:
+  - schemas/org.gnome.desktop.bedtime.gschema.xml.in
+  https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/merge_requests/123
+-->
+<schemalist gettext-domain="gsettings-desktop-schemas">
+  <schema id="org.gnome.desktop.bedtime" path="/org/gnome/desktop/bedtime/">
+    <key name="bedtime-enabled" type="b">
+      <summary>Enable bedtime schedule</summary>
+      <description>Whether the bedtime schedule is active.</description>
+      <default>false</default>
+    </key>
+
+    <key name="bedtime-hour" type="u">
+      <summary>Bedtime hour</summary>
+      <description>The hour at which bedtime begins, in 24-hour format (0–23).</description>
+      <default>22</default>
+      <range min="0" max="23"/>
+    </key>
+
+    <key name="bedtime-minute" type="u">
+      <summary>Bedtime minute</summary>
+      <description>The minute at which bedtime begins (0–59).</description>
+      <default>0</default>
+      <range min="0" max="59"/>
+    </key>
+  </schema>
+</schemalist>
