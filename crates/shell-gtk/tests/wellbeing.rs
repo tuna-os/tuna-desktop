@@ -113,6 +113,7 @@ fn scripted_day_warns_reaches_and_resets() {
             daily_limit_enabled: true,
             daily_limit_secs: T0 - today + 720,
             grayscale: true,
+            ..Default::default()
         },
         HistoryStore::new(history_file(dir.path())),
     );
@@ -163,6 +164,7 @@ fn scripted_day_warns_reaches_and_resets() {
             daily_limit_enabled: true,
             daily_limit_secs: 3600,
             grayscale: false,
+            ..Default::default()
         },
         HistoryStore::new(history_file(dir.path())),
     );
@@ -336,4 +338,77 @@ fn gsettings_fixture_defaults_and_selection() {
     assert_eq!(selected.len(), 2);
     assert_eq!(selected[0].0, BreakType::Eyesight);
     assert_eq!(selected[1].1.interval_secs, 1800);
+}
+
+/// Compile the GNOME 52 bedtime fixture schema (`gsettings-desktop-schemas !123`)
+/// and a partial schema lacking optional keys, verifying defaults, round-trip
+/// writes and the `has_key` guard.
+#[test]
+fn bedtime_missing_keys_fall_back_to_defaults() {
+    let schemas = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        format!(
+            "{}/../../tests/settings/gnome52-bedtime.gschema.xml",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        schemas.path().join("gnome52-bedtime.gschema.xml"),
+    )
+    .unwrap();
+    let status = std::process::Command::new("glib-compile-schemas")
+        .arg(schemas.path())
+        .status()
+        .expect("glib-compile-schemas must be installed");
+    assert!(status.success());
+
+    let backend = gio::memory_settings_backend_new();
+    let default_source = gio::SettingsSchemaSource::default();
+    let source =
+        gio::SettingsSchemaSource::from_directory(schemas.path(), default_source.as_ref(), false)
+            .unwrap();
+    let schema = source.lookup(wellbeing::BEDTIME_SCHEMA, true).unwrap();
+    let bedtime = gio::Settings::new_full(&schema, Some(&backend), None);
+
+    let mut out = ScreenTimeSettings::default();
+    wellbeing::read_bedtime_settings_into(&bedtime, &mut out);
+    assert!(!out.bedtime_enabled);
+    assert_eq!(out.bedtime_hour, 22);
+    assert_eq!(out.bedtime_minute, 0);
+
+    bedtime.set_boolean("bedtime-enabled", true).unwrap();
+    bedtime.set_uint("bedtime-hour", 23).unwrap();
+    bedtime.set_uint("bedtime-minute", 45).unwrap();
+    wellbeing::read_bedtime_settings_into(&bedtime, &mut out);
+    assert!(out.bedtime_enabled);
+    assert_eq!(out.bedtime_hour, 23);
+    assert_eq!(out.bedtime_minute, 45);
+
+    // Partial schema missing `bedtime-hour` and `bedtime-minute`: `has_key`
+    // avoids panicking and keeps defaults for absent keys.
+    let partial_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        partial_dir.path().join("partial-bedtime.gschema.xml"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.desktop.bedtime" path="/org/gnome/desktop/bedtime/">
+    <key name="bedtime-enabled" type="b"><default>true</default></key>
+  </schema>
+</schemalist>"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new("glib-compile-schemas")
+        .arg(partial_dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let partial_source =
+        gio::SettingsSchemaSource::from_directory(partial_dir.path(), None, false).unwrap();
+    let partial_schema = partial_source
+        .lookup(wellbeing::BEDTIME_SCHEMA, true)
+        .unwrap();
+    let partial = gio::Settings::new_full(&partial_schema, Some(&backend), None);
+    let mut partial_out = ScreenTimeSettings::default();
+    wellbeing::read_bedtime_settings_into(&partial, &mut partial_out);
+    assert!(partial_out.bedtime_enabled);
+    assert_eq!(partial_out.bedtime_hour, 22);
+    assert_eq!(partial_out.bedtime_minute, 0);
 }
