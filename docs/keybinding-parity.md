@@ -20,13 +20,12 @@ Mutter and Shell schemas must be grabbed by the shell with exactly GNOME
 
 | Disposition | Keys |
 |---|---|
-| Grabbed by the shell, behaves as in GNOME | 89 |
+| Grabbed by the shell, behaves as in GNOME | 91 |
 | Grabbed when the user binds them (GNOME ships them unbound) | 24 |
 | Grabbed and consumed, doing nothing, as GNOME 51 does (`switch-`/`move-to-workspace-up`/`down` in a one-row layout, `cycle-panels` without X11 docks) | 6 |
 | gnome-settings-daemon's media keys, grabbed through Tuna's `org.gnome.Shell.GrabAccelerators` | 94 |
 | The compositor's own, below every grab, fixed to GNOME's default (`restore-shortcuts`, `cancel-input-capture`, `switch-to-session-1`..`12`) | 14 |
 | Not read by GNOME 51 either (`set-spew-mark`, `panel-main-menu`) | 2 |
-| **Gaps**: `switch-monitor` (Super+P, GNOME's display switcher) and `rotate-monitor` | 2 |
 
 Every key reads its value live from GSettings when the schema is
 installed and falls back to GNOME 51's default when it is not. On Ohio
@@ -194,8 +193,8 @@ runs, without writing GNOME's keys, so it needs no restore.
 | Key | GNOME 51 default | Dakota | Tuna Desktop | Evidence |
 |---|---|---|---|---|
 | `cancel-input-capture` | `<Super><Shift>Escape` |  | Compositor, fixed to the default (rebinding ignored) | docs/input-capture.md |
-| `rotate-monitor` | `XF86RotateWindows` |  | **Gap**: not implemented | [#1536](https://github.com/tuna-os/tuna-desktop/issues/1536) |
-| `switch-monitor` | `<Super>p`, `XF86Display` |  | **Gap**: not implemented (GNOME's display switcher popup); Super+P reaches the app | [#1536](https://github.com/tuna-os/tuna-desktop/issues/1536) |
+| `rotate-monitor` | `XF86RotateWindows` |  | Grabbed, GNOME behaviour | proof:D-ROTATE-MONITOR, cargo:rotate_builtin_cycles_transforms_and_keeps_adjacent_monitors_contiguous, cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
+| `switch-monitor` | `<Super>p`, `XF86Display` |  | Grabbed, GNOME behaviour | proof:V-SWITCH-MONITOR, cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
 | `toggle-tiled-left` | `<Super>Left` |  | Grabbed, GNOME behaviour | proof:G-EXT-RESTORE |
 | `toggle-tiled-right` | `<Super>Right` |  | Grabbed, GNOME behaviour | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
 

@@ -336,6 +336,8 @@ pub struct Session<'a> {
     display_change: Vec<bool>,
     /// Switch-monitor popup choices, drained by the hub.
     switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536), drained by the hub.
+    rotate_monitor: usize,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -486,6 +488,7 @@ impl<'a> Session<'a> {
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
+            rotate_monitor: 0,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -1405,6 +1408,32 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::RotateMonitor,
+            } => {
+                if self.peer_minor < 79 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "rotate-monitor requires negotiated minor 79".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.rotate_monitor += 1;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
                 kind:
                     CommandKind::RequestPadOsd {
                         target,
@@ -2012,6 +2041,7 @@ fn apply_command(
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
+        | CommandKind::RotateMonitor
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -2117,6 +2147,8 @@ pub struct PollOutcome {
     pub display_change: Vec<bool>,
     /// Switch-monitor choices (#1195), in order.
     pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536).
+    pub rotate_monitor: usize,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -3160,6 +3192,7 @@ impl ControlHub {
                     outcome
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
+                    outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));

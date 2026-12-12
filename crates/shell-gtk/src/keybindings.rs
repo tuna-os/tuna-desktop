@@ -125,6 +125,9 @@ pub enum Action {
     /// GNOME's switch-monitor popup (`switch-monitor`, switchMonitor.js):
     /// Mirror, Join Displays, External Only, Built-in Only.
     SwitchMonitor,
+    /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
+    /// built-in panel to its next transform.
+    RotateMonitor,
 }
 
 /// A workspace a key goes to.
@@ -510,6 +513,13 @@ fn specs() -> Vec<Spec> {
             action: Action::SwitchMonitor,
             defaults: vec!["<Super>p", "XF86Display"],
             modes: NORMAL_OVERVIEW | MODE_POPUP,
+        },
+        Spec {
+            schema: Schema::Mutter,
+            key: "rotate-monitor".into(),
+            action: Action::RotateMonitor,
+            defaults: vec!["XF86RotateWindows"],
+            modes: NORMAL_OVERVIEW,
         },
         wm("begin-move", Action::BeginMove, vec!["<Alt>F7"]),
         wm("panel-run-dialog", Action::RunDialog, vec!["<Alt>F2"]),
@@ -1141,6 +1151,7 @@ mod tests {
         assert_eq!(find(Action::TileLeft), ["<Super>Left"]);
         assert_eq!(find(Action::TileRight), ["<Super>Right"]);
         assert_eq!(find(Action::SwitchMonitor), ["<Super>p", "XF86Display"]);
+        assert_eq!(find(Action::RotateMonitor), ["XF86RotateWindows"]);
         assert_eq!(
             find(Action::NextInputSource),
             ["<Super>space", "XF86Keyboard"]
@@ -1289,12 +1300,6 @@ mod tests {
         // (Super) opens the overview in the compositor.
         ("set-spew-mark", "debug only: no reader in GNOME Shell 51"),
         ("panel-main-menu", "deprecated: no reader in GNOME Shell 51"),
-        // Not implemented yet (docs/keybinding-parity.md, #1536).
-        (
-            "switch-monitor",
-            "not implemented: GNOME's display switcher",
-        ),
-        ("rotate-monitor", "not implemented: built-in panel rotation"),
     ];
 
     #[test]

@@ -1134,6 +1134,88 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
     assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
+/// `rotate-monitor` (#1536) requires negotiated minor 79, is denied while
+/// locked, and reaches the runtime poll outcome when unlocked.
+#[test]
+fn hub_carries_rotate_monitor_and_gates_lock_and_minor() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert_eq!(hub.poll(&mut model).rotate_monitor, 1);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 1,
+            status: CommandStatus::Applied,
+        }
+    );
+
+    hub.set_locked(true);
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), Message::Locked { locked: true });
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 2,
+            kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert_eq!(hub.poll(&mut model).rotate_monitor, 0);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 2,
+            status: CommandStatus::Denied {
+                reason: "locked".into()
+            },
+        }
+    );
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 78),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    let mut old_model = StateModel::new();
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 3,
+            kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert!(matches!(
+        session.handle_next(&mut old_model),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}
+
 /// Force Quit and Wait reach the window manager for a known window only.
 #[test]
 fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {
