@@ -653,7 +653,7 @@ fn store_path_in(
 
 /// Replace `path` with `bytes`: a private file in a private directory,
 /// synced, then renamed over the old one.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("store path has no directory"))?;

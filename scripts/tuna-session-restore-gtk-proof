@@ -16,6 +16,12 @@
 #   G-SESSION-RESTORE-GTK-EXIT      a window back after the app quits
 #   G-SESSION-RESTORE-GTK-PRISTINE  GTK told to start afresh: placed as usual
 #   G-SESSION-RESTORE-GTK424        GNOME 51's GTK: placed as usual
+# Then relaunch.py (app relaunch, #1634) logs the same app out and in
+# through org.gnome.SessionManager, writing DIR/relaunch/ and appending:
+#   G-APP-RESTORE-OFF      app-restore off: GNOME 51's answers
+#   G-APP-RESTORE          app-restore on: relaunched with reason restore
+#   G-APP-RESTORE-CRASH    a killed app is not relaunched; next launch recovers
+#   G-APP-RESTORE-DISCARD  save-restore false: nothing is relaunched
 # with DIR/receipt.json (GTK tag, commit, tarball and library checksums,
 # the compositor's SHA-256) and every client's GTK_DEBUG=session-mgmt and
 # WAYLAND_DEBUG log.
@@ -43,7 +49,7 @@ while [ $# -gt 0 ]; do
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --gtk-cache) CACHE="$2"; shift 2 ;;
         --break-store) EXTRA+=(--break-store); shift ;;
-        --help|-h) sed -n '2,32p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,38p' "$0"; exit 0 ;;
         *) echo "tuna-session-restore-gtk-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -95,5 +101,17 @@ fi
     echo "tuna-session-restore-gtk-proof: failed; see $ARTIFACTS" >&2
     exit 1
 }
+mkdir -p "$ARTIFACTS/relaunch"
+"${podman[@]}" run --rm --pull=never --security-opt label=disable \
+    -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$GTK_PREFIX:ro" -v "$ROOT/share/glib-2.0/schemas:/schemas:ro" \
+    -v "$COMPOSITOR:/candidate/tuna-compositor:ro" -v "$ARTIFACTS/relaunch:/out" "$IMAGE" \
+    python3 /proof/relaunch.py --out /out --compositor /candidate/tuna-compositor --gtk "$GTK_PREFIX" \
+    --schemas /schemas >"$ARTIFACTS/relaunch/run.log" 2>&1 || {
+    cat "$ARTIFACTS/relaunch/assertions.txt" >>"$ARTIFACTS/assertions.txt" 2>/dev/null || true
+    tail -n 40 "$ARTIFACTS/relaunch/run.log" >&2
+    echo "tuna-session-restore-gtk-proof: app relaunch failed; see $ARTIFACTS/relaunch" >&2
+    exit 1
+}
+cat "$ARTIFACTS/relaunch/assertions.txt" >>"$ARTIFACTS/assertions.txt"
 cat "$ARTIFACTS/assertions.txt"
 echo "session restore GTK proof passed: $ARTIFACTS"

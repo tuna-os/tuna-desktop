@@ -109,6 +109,9 @@ pub enum Action {
     Workspace(Target),
     /// Move the focused window there and follow it.
     MoveToWorkspace(Target),
+    /// Tuna's own keyboard shortcuts overlay
+    /// (`org.tuna.shell.keybindings show-keyboard-shortcuts`).
+    ShowKeyboardShortcuts,
     /// One of mutter's other window keys, carried out by the compositor
     /// on the focused window (`show-desktop` needs none).
     Window(tuna_shell_control::WindowAction),

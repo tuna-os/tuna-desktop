@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tuna Desktop's own shortcuts in Settings > Keyboard > View and
+     Customize Shortcuts (gnome-control-center reads every file in its
+     keybindings directory). No wm_name: listed under any window manager. -->
+<KeyListEntries group="system" schema="org.tuna.shell.keybindings" name="System" package="tuna-desktop">
+  <KeyListEntry name="show-keyboard-shortcuts" description="Show keyboard shortcuts"/>
+</KeyListEntries>

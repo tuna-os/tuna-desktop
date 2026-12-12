@@ -6752,14 +6752,16 @@ impl WindowManager {
                     return FilterResult::Forward;
                 }
                 let mods = accelerator_mods(modifiers);
-                let syms: Vec<u32> = handle
-                    .raw_syms()
-                    .iter()
-                    .map(|k| k.raw())
-                    .chain(std::iter::once(handle.modified_sym().raw()))
-                    .collect();
+                let raw: Vec<u32> = handle.raw_syms().iter().map(|k| k.raw()).collect();
+                let modified = handle.modified_sym().raw();
                 match grabs.iter().find(|(g, _)| {
-                    g.accelerator.mods == mods && syms.contains(&g.accelerator.keysym)
+                    accelerator_matches(
+                        g.accelerator.keysym,
+                        g.accelerator.mods,
+                        &raw,
+                        modified,
+                        mods,
+                    )
                 }) {
                     Some(grab) => FilterResult::Intercept(*grab),
                     None => FilterResult::Forward,
@@ -12148,6 +12150,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shifted_keysyms_grab_with_shift_held_like_mutter() {
+        use tuna_shell_control::{MOD_LOGO, MOD_SHIFT};
+        let (slash, question, a, upper_a, one, bang) = (0x2f, 0x3f, 0x61, 0x41, 0x31, 0x21);
+        // <Super>question fires on Super+Shift+/ (the key that types ?).
+        assert!(accelerator_matches(
+            question,
+            MOD_LOGO,
+            &[slash],
+            question,
+            MOD_LOGO | MOD_SHIFT
+        ));
+        // <Super><Shift>question is the same chord.
+        assert!(accelerator_matches(
+            question,
+            MOD_LOGO | MOD_SHIFT,
+            &[slash],
+            question,
+            MOD_LOGO | MOD_SHIFT
+        ));
+        // Super alone on / is not Super+?.
+        assert!(!accelerator_matches(
+            question,
+            MOD_LOGO,
+            &[slash],
+            slash,
+            MOD_LOGO
+        ));
+        // Letters and digits keep their exact modifiers: Shift is not
+        // swallowed when the grab's keysym is the key's own.
+        assert!(accelerator_matches(a, MOD_LOGO, &[a], a, MOD_LOGO));
+        assert!(!accelerator_matches(
+            a,
+            MOD_LOGO,
+            &[a],
+            upper_a,
+            MOD_LOGO | MOD_SHIFT
+        ));
+        assert!(!accelerator_matches(
+            one,
+            MOD_LOGO,
+            &[one],
+            bang,
+            MOD_LOGO | MOD_SHIFT
+        ));
+        // Extra modifiers never match.
+        assert!(!accelerator_matches(
+            question,
+            MOD_LOGO,
+            &[slash],
+            question,
+            MOD_SHIFT
+        ));
+    }
+
+    #[test]
     fn a_fixed_dock_shrinks_the_work_area_like_a_strut() {
         let at = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
         // Nothing but the bar: GNOME's work area below its strip, as
@@ -12730,6 +12787,24 @@ pub(crate) fn committed_size(
             .geometry
     });
     Some(geometry.map(|g| g.size).unwrap_or(buffer))
+}
+
+/// Whether a key press with `raw` (unmodified) and `modified` keysyms
+/// under `mods` fires a grab of `keysym` with `grab_mods`. A keysym the
+/// key only gives on its Shift level matches with Shift held too, as
+/// Mutter resolves `<Super>question` to Super+Shift and the key that
+/// types `?` (keybindings.c `get_keycodes_for_keysym` adds the level's
+/// modifiers), so `<Super>question` and `<Super><Shift>question` are one
+/// chord.
+fn accelerator_matches(keysym: u32, grab_mods: u32, raw: &[u32], modified: u32, mods: u32) -> bool {
+    if grab_mods == mods && (raw.contains(&keysym) || modified == keysym) {
+        return true;
+    }
+    let shift = tuna_shell_control::MOD_SHIFT;
+    grab_mods & shift == 0
+        && mods == grab_mods | shift
+        && modified == keysym
+        && !raw.contains(&keysym)
 }
 
 /// The control schema's modifier bits for xkb's current modifiers.
