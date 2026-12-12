@@ -509,9 +509,28 @@ class Desktop(NativeDesktop):
 
 
 
+    def _dismiss_welcome(self):
+        # The first-login welcome dialog (#1196) is a modal layer-shell
+        # surface (namespace tuna-welcome) over a fresh profile: it eats
+        # the Meta key and the search typing, so the overview never opens
+        # and the first app of every leg times out in desktop-search
+        # (run 48939053334: basic, media and web all died there with
+        # completed_apps empty). Escape is the user's own dismissal, the
+        # same one the welcome proof drives; the dialog's shown-version
+        # key is already written, so it does not return this boot.
+        def welcome_up(value):
+            return any(row.get('namespace') == 'tuna-welcome'
+                       for row in value.get('layers') or ())
+        if not welcome_up(self.state()):
+            return
+        self.keys('esc')
+        self.await_state('welcome-dismissed', self.state,
+                         lambda value: not welcome_up(value))
+
     def start(self, app_id, search_name):
         if app_id not in self.inventory['apps']:
             raise ValueError('app outside actual installed native Core inventory')
+        self._dismiss_welcome()
         before = self.state()
         self.keys('meta_l')
         # Overview search is an unranked substring match over name, id,

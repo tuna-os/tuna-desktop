@@ -1176,7 +1176,9 @@ class StartSearchQuery(unittest.TestCase):
         from unittest import mock
         desktop = core_apps.Desktop.__new__(core_apps.Desktop)
         desktop.inventory = {'apps': {'org.gnome.Papers': {}}}
-        before = {'windows': [{'id': 2, 'app_id': 'org.gnome.Nautilus'}]}
+        before = {'layers': [{'namespace': 'tuna-panel',
+                              'rect': [0, 0, 1280, 32], 'blur_region': None}],
+                  'windows': [{'id': 2, 'app_id': 'org.gnome.Nautilus'}]}
         after = {'overview_open': False, 'focused': 33, 'windows': [
             {'id': 2, 'app_id': 'org.gnome.Nautilus'}, {'id': 33, 'app_id': 'org.gnome.Papers'}]}
         desktop.state = mock.Mock(return_value=before)
@@ -1192,6 +1194,57 @@ class StartSearchQuery(unittest.TestCase):
         actor = desktop.start('org.gnome.Papers', 'Document Viewer')
         desktop.type_ascii.assert_called_once_with('org.gnome.Papers')
         self.assertEqual(actor['search_name'], 'Document Viewer')
+
+
+class WelcomeDismissal(unittest.TestCase):
+    """start() dismisses the first-login welcome dialog before Meta.
+
+    Run 48939053334: the welcome dialog (#1196) is a modal tuna-welcome
+    layer over a fresh profile; it ate Meta and the search typing, so
+    basic, media and web all timed out in desktop-search with no app
+    completed. Escape is the user's dismissal. The fake state carries
+    the real observed shape: layers rows with namespace and rect.
+    """
+    def desktop(self, welcome):
+        from unittest import mock
+        desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+        layers = [{'namespace': 'tuna-panel', 'rect': [0, 0, 1280, 32],
+                   'blur_region': None}]
+        if welcome:
+            layers.append({'namespace': 'tuna-welcome',
+                           'rect': [0, 0, 1280, 800], 'blur_region': None})
+        desktop._layers = layers
+        desktop.state = lambda: {'layers': list(desktop._layers),
+                                 'overview_open': False, 'windows': []}
+        desktop.pressed = []
+        def keys(*pressed):
+            desktop.pressed.extend(pressed)
+            if 'esc' in pressed:
+                desktop._layers = [row for row in desktop._layers
+                                   if row['namespace'] != 'tuna-welcome']
+        desktop.keys = keys
+        def await_state(label, read, predicate, **kwargs):
+            # The real await_state polls read() until predicate holds and
+            # raises TimeoutError at its deadline; one read suffices here
+            # because Escape has already retired the layer.
+            observed = read()
+            if not predicate(observed):
+                raise TimeoutError('actual readiness absolute deadline expired: ' + label)
+            return observed
+        desktop.await_state = await_state
+        return desktop
+
+    def test_escape_dismisses_welcome_layer(self):
+        desktop = self.desktop(welcome=True)
+        desktop._dismiss_welcome()
+        self.assertEqual(desktop.pressed, ['esc'])
+        self.assertEqual([row['namespace'] for row in desktop._layers],
+                         ['tuna-panel'])
+
+    def test_no_welcome_no_keypress(self):
+        desktop = self.desktop(welcome=False)
+        desktop._dismiss_welcome()
+        self.assertEqual(desktop.pressed, [])
 
 
 class EnterLocationCompletion(unittest.TestCase):
