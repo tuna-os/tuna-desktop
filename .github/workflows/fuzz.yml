@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly-2026-12-03
+          toolchain: nightly-2026-12-05
       - name: Identify native cache platform
         id: cache-platform
         run: |

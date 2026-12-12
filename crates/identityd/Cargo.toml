@@ -15,7 +15,7 @@ p2panda-core = { version = "0.8.3", default-features = false }
 # the async-io one every other crate here runs on.
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 # Matrix signatures are unpadded standard base64 (spec appendix).
-base64 = "0.22"
+base64 = "0.23"
 zeroize = "1"
 # Merging GOA's signal streams; waking WhoAmI once the first state is known.
 futures-lite = "2"
