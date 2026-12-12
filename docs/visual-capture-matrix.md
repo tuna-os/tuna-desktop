@@ -156,6 +156,7 @@ state records its state observation next to its stills and clips.
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |
+| P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
 | P-SY-12 | Switch User | `unsupported-in-nested` | No adequate capture | row exists on hardware sessions only; needs GDM and two accounts on an installed image |
 | P-SY-13 | InputCapture portal backend | `nonvisual` | No adequate capture | D-Bus and EIS behaviour; capture is wired on the DRM input path only |
 | P-SY-14 | Thunderbolt authorisation notices | `unsupported-in-nested` | No adequate capture | needs boltd and a Thunderbolt device or an emulated one (ADR 0008) |
@@ -168,6 +169,17 @@ state records its state observation next to its stills and clips.
 | P-ST-13 | Camera-in-use indicator in the top bar | `unproven` | No adequate capture | the camera-stream detection is cargo-tested; no capture state has a running camera stream yet |
 | P-IN-08 | Scrolling: touchpad, wheel and high-resolution wheel events | `nonvisual` | No adequate capture | what a client is sent per scroll has no pixels of its own; G-SCROLL-PARITY proves the events in the nested session |
 | P-NT-06 | org.gtk.Notifications: GApplication and portal notifications | stage:notifications `nested` | No adequate capture | the banners and list entries are the P-NT-01/P-NT-02 stills; the org.gtk intake, action routing and buttons are proven by the nested G-GTK-NOTIFY proofs and have no capture state of their own |
+| P-EX-01 | Dash to Dock as a built-in dock (opt-in) | `unproven` | No adequate capture | the nested gtk-shell proof frames the dock (`gtk-shell-artifacts/dock/dock-*.png`) behind the G-DOCK-* gates; no capture state of its own yet |
+| P-EX-02 | Blur my Shell as built-in blur (opt-in) | `unproven` | No adequate capture | the blur-parity lane's G-SHELL-BLUR-* gates cover the bar, dash and quick settings in the nested session; no capture state films the blur yet |
+| P-EX-03 | Colour-vision filters (opt-in extension) | `unproven` | No adequate capture | the filters are proof-gated in the nested session (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS, G-COLOR-FILTER-CAPTURE, G-COLOR-FILTER-RESET); no visual-capture stage collects them yet |
+| P-EX-04 | Clipboard history (opt-in) | `unproven` | No adequate capture | the indicator, popup and sensitive-entry masking are proof-gated in the nested session (G-CLIPBOARD-OFF, G-CLIPBOARD-HISTORY, G-CLIPBOARD-SENSITIVE); no visual-capture stage collects them yet |
+| P-EX-05 | Tailscale quick-settings indicator (extension port) | `unproven` | No adequate capture | the indicator states are proof-gated in the nested session against a stand-in LocalAPI (G-TAILSCALE-INDICATOR); no visual-capture stage collects them yet |
+| P-EX-06 | Shake to find the pointer (opt-in extension) | `unproven` | No adequate capture | the enlarged cursor is proof-gated in the nested session (G-SHAKE-OFF, G-SHAKE-GROW, G-SHAKE-DRAG, G-SHAKE-REDUCED); no visual-capture stage films the shake yet |
+| P-EX-07 | Automatic Screen Brightness switch (opt-in) | `unproven` | No adequate capture | the slider menu and switch are proof-gated in the nested session against the mock iio-sensor-proxy (G-AUTOBRIGHT-OFF, G-AUTOBRIGHT-SWITCH, G-AUTOBRIGHT-SENSOR); no visual-capture stage collects them yet |
+| P-EX-08 | Magnifier zoom by Super+Shift+scroll (opt-in) | `unproven` | No adequate capture | the zoom steps are proof-gated in the nested session (G-MAGSCROLL-OFF, G-MAGSCROLL-ZOOM, G-MAGSCROLL-WRITEBACK, G-MAGSCROLL-SETTINGS); no visual-capture stage films the magnified screen yet |
+| P-EX-09 | Battery gauge from GNOME's mockup (opt-in) | `unproven` | No adequate capture | the gauge states are proof-gated in the nested session against the UPower stub (G-BATGAUGE-OFF, G-BATGAUGE-STATES, G-BATGAUGE-A11Y, G-BATGAUGE-PILL); no visual-capture stage collects them yet |
+| P-IN-09 | Keyboard lock LEDs follow the seat lock state | `nonvisual` | No adequate capture | the LEDs are on physical keyboards; D-KEYBOARD-LEDS reads two uinput keyboards' LEDs back from the kernel in CI |
+| P-ST-14 | Lowest screen brightness floor (opt-in) | `unproven` | No adequate capture | the floors are proof-gated against the synthetic raw backlight fixture (G-BRIGHTNESS-FLOOR); no physical panel capture exists yet |
 
 ## Walkthrough states
 
