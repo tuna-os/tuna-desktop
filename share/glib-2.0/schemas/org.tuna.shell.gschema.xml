@@ -735,6 +735,38 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.updates" path="/org/tuna/shell/updates/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Show waiting updates</summary>
+      <description>
+        Check for Flatpak and system image updates and, while any wait,
+        show an icon in the top bar and an Updates tile in Quick Settings
+        that opens the app store. Off by default: GNOME Shell 51 has no
+        update indicator.
+      </description>
+    </key>
+    <key name="check-interval" type="u">
+      <range min="15" max="10080"/>
+      <default>360</default>
+      <summary>Minutes between update checks</summary>
+      <description>
+        How often to look for updates. The first check comes a minute
+        after the session starts, and another a few seconds after any
+        Flatpak install, update or removal. Checks are skipped on a
+        metered network.
+      </description>
+    </key>
+    <key name="sources" type="as">
+      <default>['flatpak', 'image']</default>
+      <summary>Where to look for updates</summary>
+      <description>
+        'flatpak': every Flatpak installation (flatpak remote-ls
+        --updates). 'image': the system image on an image-based system
+        (bootc status, else rpm-ostree status); ignored elsewhere.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.brightness" path="/org/tuna/shell/brightness/">
     <key name="floor" enum="org.tuna.shell.brightness.Floor">
       <default>"gnome"</default>
