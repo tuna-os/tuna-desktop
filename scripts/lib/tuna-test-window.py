@@ -17,7 +17,9 @@ TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
 and acknowledges each new generation in FILE.ack: R is fullscreen,
 unfullscreen, maximize, unmaximize or present (gtk_window_present: a
 window already shown asks for focus through xdg-activation with a token
-GTK mints itself, from its focused surface if it has one).
+GTK mints itself, from its focused surface if it has one). R is also
+alert (a modal "Save changes?" Gtk.AlertDialog) or chooser (a modal file
+chooser), each a separate toplevel transient for the window.
 TUNA_TEST_CONFIRM_CLOSE=LOG makes it an app with unsaved changes: a close
 request (xdg_toplevel.close) is refused and asks "Save changes?" in a
 modal Gtk.AlertDialog, a separate toplevel transient for the window, and
@@ -151,6 +153,23 @@ def build(loop):
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]
+        choosers = []
+
+        def alert():
+            dialog = Gtk.AlertDialog(message="Save changes?", buttons=["Cancel"],
+                                     cancel_button=0, modal=True)
+            dialog.choose(win, None, lambda d, r: None)
+
+        def chooser():
+            # The in-process chooser: harness windows have no portal.
+            dialog = Gtk.FileChooserDialog(title="Choose attachment",
+                                           transient_for=win, modal=True)
+            dialog.set_default_size(480, 360)
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.connect("response", lambda d, _: d.destroy())
+            choosers.append(dialog)
+            dialog.present()
+
         def request():
             try:
                 data = json.loads(Path(request_path).read_text())
@@ -158,7 +177,8 @@ def build(loop):
                 if generation != handled[0]:
                     actions = {"fullscreen": win.fullscreen, "unfullscreen": win.unfullscreen,
                                "maximize": win.maximize, "unmaximize": win.unmaximize,
-                               "present": win.present}
+                               "present": win.present, "alert": alert,
+                               "chooser": chooser}
                     actions[data["request"]]()
                     handled[0] = generation
                     Path(request_path + ".ack").write_text(str(generation))
