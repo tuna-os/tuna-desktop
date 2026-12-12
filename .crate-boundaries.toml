@@ -35,7 +35,8 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 # Every workspace crate (a crate never matches itself).
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
-processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg"]
+processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
+             "tuna-identityd"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -194,9 +195,12 @@ the control protocol and Wayland, never by linking the compositor or its server 
 name = "toolkit-widget"
 crates = ["tuna-osk"]
 forbid = ["@workspace", "@compositor-stack", "@wire", "@dbus", "@media", "@kms"]
-reason = """The on-screen keyboard widget is shared by the shell and the greeter; the session
-keyboard that types through the compositor stays in the shell, so the widget carries no
-control protocol."""
+allow = ["tuna-shell-control", "tuna-output", "postcard"]
+reason = """The on-screen keyboard widget is shared by the shell and the greeter. The session
+keyboard (session.rs) types into other clients through the compositor, and the greeter shows it
+in GNOME Initial Setup's session, so the crate may link the control schema (tuna-shell-control)
+and what the schema itself carries (tuna-output, postcard), nothing else from the workspace,
+and not the compositor's server stack, D-Bus, media or KMS."""
 
 [[rule]]
 name = "x11-frames-client"
@@ -205,6 +209,18 @@ forbid = ["@workspace", "@compositor-stack", "@wire", "@dbus", "@media", "@kms"]
 reason = """The frames client speaks only Mutter's X11 frames protocol to Xwayland; it has no
 control channel to the compositor."""
 
+# --- Session services -------------------------------------------------------------
+
+[[rule]]
+name = "identity-service"
+crates = ["tuna-identityd"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """The identity service (#1547) is a session D-Bus service that holds the person's p2panda
+key and the Matrix identity device's keys: it speaks only D-Bus (Online Accounts, the Secret Service,
+org.tunaos.Identity1) and the Matrix client-server API (HTTPS to the account's homeserver), and links
+no display server, toolkit, GLib, control protocol or other workspace crate, so a shell or compositor
+change never reaches the process that holds the keys."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -212,7 +228,8 @@ name = "processes-are-leaves"
 crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
-          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports"]
+          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
+          "tuna-identityd"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

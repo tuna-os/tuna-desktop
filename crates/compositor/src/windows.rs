@@ -388,6 +388,9 @@ struct StripPointer {
 struct ColumnWidth {
     preset: Option<usize>,
     fixed: Option<i32>,
+    /// Super+F's full work-area width (niri `maximize-column`), over
+    /// whichever width the column had, which it gets back on toggle.
+    full: bool,
 }
 
 /// A client's minimum and maximum window size (zero: unconstrained).
@@ -687,6 +690,13 @@ pub struct WindowManager {
     /// The running view spring and its elapsed seconds, while the drawn
     /// view has not settled on the target.
     strip_anim: Option<(crate::spring::Spring, f64)>,
+    /// Super+wheel travel short of a whole detent, per axis (value120).
+    strip_wheel: (f64, f64),
+    /// When Super+wheel last switched workspace, for niri's cooldown.
+    strip_wheel_workspace_at: Option<u32>,
+    /// A three-finger touchpad swipe holding the strip view (niri's
+    /// view gesture, [`crate::strip_swipe`]).
+    strip_gesture: Option<crate::strip_swipe::StripGesture>,
     /// Dwell belongs to the active strip move, never an idle global timer.
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
@@ -1012,6 +1022,9 @@ impl WindowManager {
             animations_enabled: true,
             column_animations: HashMap::new(),
             strip_anim: None,
+            strip_wheel: (0.0, 0.0),
+            strip_wheel_workspace_at: None,
+            strip_gesture: None,
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
@@ -2208,7 +2221,9 @@ impl WindowManager {
                         keyboard.set_focus(state, Some(target.clone()), serial);
                     }
                     state.sync_selection_focus(Some(&target));
-                    eprintln!("tuna-compositor: overview focus parked");
+                    if *WINDOW_TRACE {
+                        eprintln!("tuna-compositor: overview focus parked");
+                    }
                     self.overview_held = Some(target);
                 }
                 (None, Some(_)) => {
@@ -2275,7 +2290,9 @@ impl WindowManager {
             }
         }
         self.apply_focus(state, restore);
-        eprintln!("tuna-compositor: overview focus restored");
+        if *WINDOW_TRACE {
+            eprintln!("tuna-compositor: overview focus restored");
+        }
     }
 
     /// Register one toplevel: model insert with cascaded geometry,
@@ -3374,7 +3391,9 @@ impl WindowManager {
             hidden.retain(|w| *w != id);
         }
         if let Some(window) = self.windows.remove(&id) {
-            eprintln!("tuna-compositor: window {id} unmapped");
+            if *WINDOW_TRACE {
+                eprintln!("tuna-compositor: window {id} unmapped");
+            }
             match window.surface.underlying_surface() {
                 WindowSurface::Wayland(toplevel) => {
                     self.surface_index.remove(toplevel.wl_surface());
@@ -4678,6 +4697,7 @@ impl WindowManager {
                             column,
                             ColumnWidth {
                                 fixed: Some(width),
+                                full: false,
                                 ..current
                             },
                         );
@@ -6147,6 +6167,7 @@ impl WindowManager {
         surface: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) {
         self.session_locked = true;
+        state.lock_focus_surface = surface.cloned();
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
                 keyboard.set_focus(state, surface.cloned(), SERIAL_COUNTER.next_serial());
@@ -6195,6 +6216,7 @@ impl WindowManager {
     /// (the parked overview, an Exclusive layer, the focused window).
     pub fn unlock_input(&mut self, state: &mut State) {
         self.session_locked = false;
+        state.lock_focus_surface = None;
         if let Some(keyboard) = &self.keyboard {
             self.unlock_quarantined.extend(keyboard.pressed_keys());
             keyboard.clear_forwarded_pressed_keys();
@@ -7364,6 +7386,8 @@ impl WindowManager {
     /// Default preset slot: 1/2 of the work area (niri
     /// default-column-width).
     const STRIP_DEFAULT_PRESET: usize = 1;
+    /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
+    const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
 
     /// Work-area fraction for a column's preset slot, or the default.
     fn strip_proportion(width: ColumnWidth) -> f64 {
@@ -7438,15 +7462,19 @@ impl WindowManager {
             .first()
             .map(|id| self.strip_column_width(*id))
             .unwrap_or_default();
-        let base = width
-            .fixed
-            .map(|w| {
-                w.clamp(
-                    MIN_WINDOW_SIZE.0,
-                    work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
-                )
-            })
-            .unwrap_or_else(|| Self::strip_width(work_w, Self::strip_proportion(width)));
+        let base = if width.full {
+            Self::strip_width(work_w, 1.0)
+        } else {
+            width
+                .fixed
+                .map(|w| {
+                    w.clamp(
+                        MIN_WINDOW_SIZE.0,
+                        work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
+                    )
+                })
+                .unwrap_or_else(|| Self::strip_width(work_w, Self::strip_proportion(width)))
+        };
         let mut min_w = 1;
         let mut max_w = i32::MAX;
         for id in members {
@@ -7656,7 +7684,16 @@ impl WindowManager {
         let Some(first) = columns.first().and_then(|(_, members)| members.first()) else {
             return Vec::new();
         };
-        let mut x = work.loc.x + Self::STRIP_GAP - self.strip_column_layout_offset(*first);
+        // The view offset belongs to the active workspace. Another
+        // workspace's strip is laid out at the view it shows when it
+        // becomes active (#1674), not at the active workspace's offset:
+        // the overview draws its windows in its own card and thumbnail.
+        let offset = if workspace == self.model.active_workspace() {
+            self.strip_column_layout_offset(*first)
+        } else {
+            self.strip_resting_offset(state, workspace)
+        };
+        let mut x = work.loc.x + Self::STRIP_GAP - offset;
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
@@ -7680,6 +7717,35 @@ impl WindowManager {
             x = x.saturating_add(width).saturating_add(Self::STRIP_GAP);
         }
         out
+    }
+
+    /// The view offset `workspace`'s strip shows once it is the active
+    /// workspace and `follow_focus` has scrolled to its most recently
+    /// focused column from the strip's start (#1674): the first column
+    /// when nothing on it was focused.
+    fn strip_resting_offset(&self, state: &State, workspace: u32) -> i32 {
+        let work = Self::work_area(state);
+        let columns = self.strip_columns_on(workspace);
+        let focused = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|id| columns.iter().any(|(_, members)| members.contains(id)));
+        let total = self.strip_total(&columns, work.size.w) + 2 * Self::STRIP_GAP;
+        let max = (total - work.size.w).max(0);
+        let Some(focused) = focused else { return 0 };
+        let mut start = 0;
+        for (_, members) in &columns {
+            let width = self.strip_column_pixels(members, work.size.w);
+            if members.contains(&focused) {
+                // `follow_focus` from offset 0: scroll just far enough
+                // to show the column whole.
+                let right = start + width + 2 * Self::STRIP_GAP - work.size.w;
+                return right.clamp(0, max);
+            }
+            start += width + Self::STRIP_GAP;
+        }
+        0
     }
 
     /// One strip window's rectangle: its column's x and width, its own
@@ -8094,23 +8160,223 @@ impl WindowManager {
         true
     }
 
-    /// Scroll the strip by axis amounts (positive moves the view
-    /// right, toward later columns). Only acts in scroll mode; the
-    /// offset clamps to the strip overflow and focus stays on the
-    /// same window. False when not scrolling.
-    fn scroll_strip(&mut self, state: &mut State, horizontal: f64, vertical: f64) -> bool {
+    /// Move the strip view directly by `amount` pixels (positive toward
+    /// later columns), without a spring and keeping focus: the offset
+    /// clamps to the strip overflow. Only in scroll mode; false
+    /// otherwise.
+    pub fn scroll_strip_view(&mut self, state: &mut State, amount: f64) -> bool {
         if self.mode != SessionMode::Scroll {
             return false;
         }
         let max = self.strip_max_offset(state);
-        let next = (self.strip_offset + horizontal + vertical).clamp(0.0, max);
+        let next = (self.strip_offset + amount).clamp(0.0, max);
         if next == self.strip_offset {
             return true;
         }
         self.strip_offset = next;
-        // Wheel and touchpad scrolling is direct manipulation: the view
-        // follows the fingers without a spring (niri's gesture too).
         self.snap_strip_view();
+        self.relayout_strip(state);
+        true
+    }
+
+    /// A three-finger horizontal swipe began in scroll mode (niri's
+    /// `view_offset_gesture_begin`, #1648): the view is held where it is
+    /// drawn and follows the fingers from there. False, leaving the swipe
+    /// unused, outside scroll mode, in the overview, under a pointer grab
+    /// or with no column on the active workspace.
+    pub fn strip_swipe_begin(&mut self, state: &mut State, time: u32) -> bool {
+        self.strip_gesture = None;
+        if self.mode != SessionMode::Scroll
+            || self.overview_open
+            || self.grab.is_some()
+            || self.strip_active_columns().is_empty()
+        {
+            return false;
+        }
+        let max = self.strip_max_offset(state);
+        let held = self.strip_shown.clamp(0.0, max);
+        self.strip_gesture = Some(crate::strip_swipe::StripGesture::new(
+            held,
+            Self::work_area(state).size.w,
+            time,
+        ));
+        self.scroll_strip_view(state, held - self.strip_offset);
+        true
+    }
+
+    /// Whether a three-finger swipe holds the strip view.
+    pub fn strip_swiping(&self) -> bool {
+        self.strip_gesture.is_some()
+    }
+
+    /// The fingers of a strip swipe moved `delta` touchpad units
+    /// (positive moves the view toward later columns, natural scrolling
+    /// applied): the view follows directly, 1200 units per work-area
+    /// width.
+    pub fn strip_swipe_update(&mut self, state: &mut State, delta: f64, time: u32) {
+        let max = self.strip_max_offset(state);
+        let Some(gesture) = self.strip_gesture.as_mut() else {
+            return;
+        };
+        let offset = gesture.update(delta, time, max);
+        self.scroll_strip_view(state, offset - self.strip_offset);
+    }
+
+    /// The fingers lifted (niri's `view_offset_gesture_end`): the view
+    /// carries on with the fingers' momentum, settles on the column edge
+    /// nearest where it would come to rest and focuses the furthest
+    /// column wholly shown there in the swipe's direction. The view
+    /// springs there from its drawn position with the fingers' velocity.
+    pub fn strip_swipe_end(&mut self, state: &mut State, time: u32) {
+        let Some(mut gesture) = self.strip_gesture.take() else {
+            return;
+        };
+        if self.mode != SessionMode::Scroll {
+            return;
+        }
+        let work_w = Self::work_area(state).size.w;
+        let max = self.strip_max_offset(state);
+        let (current, projected, velocity) = gesture.release(time, max);
+        let columns = self.strip_active_columns();
+        let mut start = 0;
+        let spans: Vec<(f64, f64)> = columns
+            .iter()
+            .map(|(_, members)| {
+                let width = self.strip_column_pixels(members, work_w);
+                let span = (f64::from(start), f64::from(width));
+                start += width + Self::STRIP_GAP;
+                span
+            })
+            .collect();
+        let Some((target, index)) = crate::strip_swipe::snap(
+            &spans,
+            f64::from(Self::STRIP_GAP),
+            f64::from(work_w),
+            max,
+            current,
+            projected,
+        ) else {
+            return;
+        };
+        let members = &columns[index].1;
+        let focus = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|id| members.contains(id))
+            .unwrap_or(members[0]);
+        if self.model.focused() != Some(focus) {
+            self.apply_focus(state, Some(focus));
+        }
+        self.strip_offset = target;
+        // A column wider than the view still shows its focused part.
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        self.strip_shown = current;
+        self.strip_anim = None;
+        if !self.animations_enabled || self.strip_shown == self.strip_offset {
+            self.snap_strip_view();
+        } else {
+            self.strip_anim = Some((
+                crate::spring::Spring::view_movement(current, self.strip_offset, velocity),
+                0.0,
+            ));
+        }
+    }
+
+    /// niri 26.04's default wheel binds in scroll mode
+    /// (`resources/default-config.kdl`): Super+wheel down/up focuses the
+    /// workspace below/above (`cooldown-ms=150`), Super+wheel right/left
+    /// and Super+Shift+wheel down/up focus the column to the right/left.
+    /// Only a mouse wheel binds (niri's `WheelScroll*`, in value120 per
+    /// detent; a high-resolution wheel fires once per whole detent), so
+    /// touchpad and continuous scrolling always reach the client. True
+    /// when consumed.
+    fn strip_wheel_bind(
+        &mut self,
+        state: &mut State,
+        horizontal: f64,
+        vertical: f64,
+        source: ScrollSource,
+        time: u32,
+    ) -> bool {
+        if self.mode != SessionMode::Scroll
+            || !self.super_held
+            || source != ScrollSource::Wheel
+            || self.overview_open
+        {
+            self.strip_wheel = (0.0, 0.0);
+            return false;
+        }
+        let detents = |acc: &mut f64, amount: f64| {
+            *acc += amount;
+            let whole = (*acc / 120.0).trunc();
+            *acc -= whole * 120.0;
+            whole as i32
+        };
+        let right = detents(&mut self.strip_wheel.0, horizontal);
+        let down = detents(&mut self.strip_wheel.1, vertical);
+        let mut columns = right;
+        if self.shift_held {
+            // One wheel click is one column. A backend that reports a
+            // Shift+wheel click on both axes (the nested X11 one does) must
+            // not move two, so the vertical detent wins and the horizontal
+            // one stands in only when the vertical is absent (a toolkit or
+            // device that turns Shift+wheel into horizontal scrolling).
+            columns = if down != 0 { down } else { right };
+        } else if down != 0 {
+            let cooling = self
+                .strip_wheel_workspace_at
+                .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
+            if !cooling {
+                self.strip_wheel_workspace_at = Some(time);
+                self.switch_relative(state, down.signum());
+            }
+        }
+        if columns != 0 {
+            self.cancel_strip_pointer(state);
+            self.focus_neighbor_in_strip(state, columns);
+        }
+        true
+    }
+
+    /// Super+F (niri `maximize-column`): the focused column takes the
+    /// work area's full width, gaps kept, or goes back to the width it
+    /// had. False with no focused strip column.
+    fn toggle_full_width(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, ..)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+            return false;
+        };
+        let mut width = self.strip_column_width(focused);
+        width.full = !width.full;
+        self.strip_widths.insert(column, width);
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// Super+C (niri `center-column`): scroll so the focused column sits
+    /// in the middle of the work area, as far as the strip's ends allow
+    /// (niri may show empty space past them). False with no focused
+    /// strip column.
+    fn center_focused_column(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let start: i32 = columns[..index]
+            .iter()
+            .map(|(_, members)| self.strip_column_pixels(members, work_w) + Self::STRIP_GAP)
+            .sum();
+        let width = self.strip_column_pixels(&columns[index].1, work_w);
+        // Column `start` is drawn at gap + start - offset.
+        let centered = f64::from(Self::STRIP_GAP + start) - f64::from(work_w - width) / 2.0;
+        self.strip_offset = centered.clamp(0.0, self.strip_max_offset(state));
         self.relayout_strip(state);
         true
     }
@@ -8133,7 +8399,7 @@ impl WindowManager {
             return false;
         };
         let current = self.strip_column_width(focused);
-        let next = if current.fixed.is_some() {
+        let next = if current.fixed.is_some() || current.full {
             let work_w = Self::work_area(state).size.w;
             let members = self
                 .strip_active_columns()
@@ -8161,6 +8427,7 @@ impl WindowManager {
             ColumnWidth {
                 preset: Some(next),
                 fixed: None,
+                full: false,
             },
         );
         self.follow_focus(state);
@@ -8505,6 +8772,7 @@ impl WindowManager {
     /// layouts keep their layout (forced membership is later work).
     pub fn set_scroll(&mut self, state: &mut State, scroll: bool) -> bool {
         self.cancel_strip_pointer(state);
+        self.strip_gesture = None;
         // The selection appears on the focused column, never springs in.
         self.selection = None;
         self.mode = if scroll {
@@ -9167,6 +9435,11 @@ impl WindowManager {
 
     /// Keep physical modifier holds current even when a lock, blanking shield
     /// or recovery overlay consumes the event. This never delivers client input.
+    /// The modifiers held now, as `MOD_*` bits.
+    pub fn modifier_bits(&self) -> u32 {
+        self.held_mods()
+    }
+
     pub fn note_modifiers(&mut self, input: &ManagerInput) {
         if let ManagerInput::Key {
             keycode, pressed, ..
@@ -9495,11 +9768,19 @@ pub const XKB_X11_OFFSET: u32 = 8;
 /// stderr reaches the journal at warning priority through
 /// gdm-wayland-session, where himachal's journal had every Super and
 /// Shift press and release twice. Proofs that count Super releases set `TUNA_MODIFIER_TRACE`.
+/// It also covers Alt, Ctrl and the cycle-chord near-miss.
 static MODIFIER_TRACE: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("TUNA_MODIFIER_TRACE").is_some());
 
-/// The trace line for a Super/Shift event, when tracing is on and the
-/// event changes the held state.
+/// Per-window and per-overview focus transitions (`window N unmapped`,
+/// `overview focus parked`/`restored`) are proof aids too: every
+/// overview open and window close was a warning-priority journal line.
+/// Proofs that read them set `TUNA_WINDOW_TRACE`.
+static WINDOW_TRACE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TUNA_WINDOW_TRACE").is_some());
+
+/// The trace line for a Super/Shift/Alt/Ctrl event, when tracing is on
+/// and the event changes the held state.
 fn modifier_trace_line(
     enabled: bool,
     name: &str,
@@ -9575,6 +9856,11 @@ fn switcher_keysym(keycode: u32) -> Option<u32> {
 pub const R_KEYCODE: u32 = 19;
 /// evdev KEY_H: Super+H hides the focused window (GNOME's minimize).
 pub const H_KEYCODE: u32 = 35;
+/// evdev KEY_F / KEY_C: in strip mode Super+F toggles the focused
+/// column's full width (niri `maximize-column`) and Super+C centers it
+/// (niri `center-column`). GNOME 51 binds neither.
+pub const F_KEYCODE: u32 = 33;
+pub const C_KEYCODE: u32 = 46;
 /// evdev KEY_LEFTBRACE / KEY_RIGHTBRACE: in strip mode Super+[ and Super+]
 /// consume the focused window into the neighboring column on that side,
 /// or expel it from a shared column (niri `consume-or-expel-window-left/right`).
@@ -9597,7 +9883,7 @@ pub const ACTIVITIES_STRIP_PX: f64 = PANEL_HEIGHT as f64;
 /// control at the strip's left end toggle the overview, as in GNOME.
 /// Clicks on the clock, indicators, or tray belong to the shell. A shell
 /// that reports where it drew Activities (`SetActivitiesBounds`, control
-/// 0.74) replaces this span with the button's own.
+/// 0.78) replaces this span with the button's own.
 pub const ACTIVITIES_WIDTH_PX: f64 = 96.0;
 
 /// What an input event means for the overview (002 R1), decided purely
@@ -10428,10 +10714,12 @@ impl WindowManager {
                 stop,
                 time,
             } => {
-                // Wheel scrolls the strip in scroll mode (focus stays
-                // on the same window); everywhere else it scrolls the
-                // client under the pointer, as in GNOME.
-                if !self.scroll_strip(state, horizontal, vertical) {
+                // Scrolling reaches the client under the pointer in
+                // every mode, as in GNOME and niri. Only Super+wheel in
+                // scroll mode is the compositor's (niri's default wheel
+                // binds); the strip view itself moves with Super+arrows
+                // and focus.
+                if !self.strip_wheel_bind(state, horizontal, vertical, source, time) {
                     self.pointer_axis(
                         state,
                         Scroll {
@@ -10845,6 +11133,19 @@ impl WindowManager {
             }
         } else if pressed
             && self.super_held
+            && !self.shift_held
+            && self.mode == SessionMode::Scroll
+            && (keycode == F_KEYCODE || keycode == C_KEYCODE)
+        {
+            // niri's Mod+F `maximize-column` and Mod+C `center-column`;
+            // GNOME 51 binds neither chord. Scroll-only like Super+R.
+            if keycode == F_KEYCODE {
+                self.toggle_full_width(state);
+            } else {
+                self.center_focused_column(state);
+            }
+        } else if pressed
+            && self.super_held
             && self.mode == SessionMode::Scroll
             && matches!(
                 keycode,
@@ -10972,18 +11273,23 @@ impl WindowManager {
         keycode == ALT_LEFT_KEYCODE || keycode == ALT_RIGHT_KEYCODE
     }
 
-    /// Track Alt hold state for the switcher. The modifier events
-    /// themselves still forward to clients. Every transition is
-    /// logged: a press the harness never sent (or a release it never
-    /// delivered) shows up here first.
+    /// Track Alt and Ctrl hold state for the switcher. The modifier
+    /// events themselves still forward to clients. Under
+    /// `TUNA_MODIFIER_TRACE` every transition is logged once, as for
+    /// Super and Shift: a press the harness never sent (or a release
+    /// it never delivered) shows up here first.
     fn track_switcher_modifiers(&mut self, keycode: u32, pressed: bool) {
-        if self.is_alt(keycode) {
-            eprintln!("tuna-compositor: modifier alt keycode={keycode} pressed={pressed}");
-            self.alt_held = pressed;
+        let (name, held) = if self.is_alt(keycode) {
+            ("alt", &mut self.alt_held)
         } else if keycode == CTRL_LEFT_KEYCODE || keycode == CTRL_RIGHT_KEYCODE {
-            eprintln!("tuna-compositor: modifier ctrl keycode={keycode} pressed={pressed}");
-            self.ctrl_held = pressed;
+            ("ctrl", &mut self.ctrl_held)
+        } else {
+            return;
+        };
+        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
+            eprintln!("{line}");
         }
+        *held = pressed;
     }
 
     /// The modifiers held now, as `MOD_*` bits.
@@ -11088,8 +11394,12 @@ impl WindowManager {
         {
             // Fixed-shape near-miss receipt for the CI journey: the
             // direct-cycle key arrived with the rebound keysym but the
-            // modifiers did not match, so no Cycle action queued.
-            eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
+            // modifiers did not match, so no Cycle action queued. Every
+            // F-key tap without its chord is one, so it is a
+            // `TUNA_MODIFIER_TRACE` line, not a session log line.
+            if *MODIFIER_TRACE {
+                eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
+            }
         }
         let key = key?;
         let flip = mods & MOD_SHIFT != 0 && key.mods & MOD_SHIFT == 0;

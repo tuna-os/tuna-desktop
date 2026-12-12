@@ -36,7 +36,7 @@ use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::discovery::{self, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
+    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
 };
 use tuna_extension::{supervisor, Capability};
 
@@ -47,6 +47,8 @@ pub const SCHEMA: &str = "org.tuna.shell.extensions";
 pub const BUS_NAME: &str = "org.tuna.Shell.Extensions";
 pub const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 const NOTICE_ICON: &str = "application-x-addon-symbolic";
+/// Extensions' icons, under each extensions directory.
+pub const ICONS_SUBDIR: &str = "icons";
 
 const XML: &str = r#"<node>
   <interface name="org.tuna.Shell.Extensions">
@@ -91,6 +93,8 @@ enum Drawn {
         list: Option<gtk::Box>,
         title: String,
     },
+    /// An icon among the system indicators, in the extension's box.
+    Status { image: gtk::Image },
 }
 
 /// One live connection.
@@ -100,6 +104,9 @@ struct Conn {
     child: Option<Child>,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
+    /// Its system indicators, GNOME's one `SystemIndicator` per
+    /// extension: made at its first, kept while it runs.
+    status: Option<gtk::Box>,
 }
 
 /// The top bar's left, center and right boxes.
@@ -114,6 +121,8 @@ pub struct Host {
     conns: RefCell<HashMap<String, Conn>>,
     panel: gtk::Box,
     boxes: RefCell<Option<PanelBoxes>>,
+    /// Quick Settings indicators, among the system indicators.
+    system: gtk::Box,
     qs: RefCell<Option<QsHooks>>,
     notify: Rc<crate::notify::NotifyUi>,
     settings: Option<gio::Settings>,
@@ -126,12 +135,16 @@ impl Host {
         let panel = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         panel.add_css_class("tuna-extension-indicators");
         panel.set_visible(false);
+        let system = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        system.add_css_class("tuna-extension-system-indicators");
+        system.set_visible(false);
         let (tx, rx) = async_channel::bounded::<Msg>(1024);
         let host = Rc::new(Self {
             registry: RefCell::new(Registry::default()),
             conns: RefCell::new(HashMap::new()),
             panel,
             boxes: RefCell::new(None),
+            system,
             qs: RefCell::new(None),
             notify,
             settings: crate::settings(SCHEMA),
@@ -191,12 +204,42 @@ impl Host {
         target.insert_child_after(widget, after);
     }
 
+    /// The box of extensions' Quick Settings indicators, for the system
+    /// indicators.
+    pub fn system_indicators(&self) -> gtk::Box {
+        self.system.clone()
+    }
+
+    /// Show the boxes only while they hold something: an empty box would
+    /// still take the indicators' spacing.
+    fn relayout(&self) {
+        self.panel.set_visible(self.panel.first_child().is_some());
+        let mut any = false;
+        let mut child = self.system.first_child();
+        while let Some(ext) = child {
+            let shown = ext.first_child().is_some();
+            ext.set_visible(shown);
+            any |= shown;
+            child = ext.next_sibling();
+        }
+        self.system.set_visible(any);
+    }
+
     pub fn attach_quick_settings(&self, hooks: QsHooks) {
         *self.qs.borrow_mut() = Some(hooks);
     }
 
     /// Scan, start what is enabled, and follow the settings.
     pub fn start(self: &Rc<Self>) {
+        // Icons extensions ship (`tuna/extensions/icons` in each data
+        // dir, a hicolor tree): searched after the theme's own, so they
+        // add names and never replace the theme's.
+        if let Some(display) = gtk::gdk::Display::default() {
+            let theme = gtk::IconTheme::for_display(&display);
+            for (dir, _) in discovery::default_dirs() {
+                theme.add_search_path(dir.join(ICONS_SUBDIR));
+            }
+        }
         if let Some(settings) = self.settings.as_ref() {
             let weak = Rc::downgrade(self);
             settings.connect_changed(None, move |_, _| {
@@ -388,6 +431,7 @@ impl Host {
                 child: Some(launched.child),
                 out: out_tx,
                 drawn: BTreeMap::new(),
+                status: None,
             },
         );
         let weak = Rc::downgrade(self);
@@ -420,7 +464,10 @@ impl Host {
         for (_, drawn) in std::mem::take(&mut conn.drawn) {
             self.undraw(drawn);
         }
-        self.panel.set_visible(self.panel.first_child().is_some());
+        if let Some(status) = conn.status.take() {
+            self.system.remove(&status);
+        }
+        self.relayout();
         let _ = conn.out.try_send(encode(&Event::Shutdown));
         drop(conn.out);
         if let Some(mut child) = conn.child.take() {
@@ -516,7 +563,7 @@ impl Host {
                 if let Some(drawn) = drawn {
                     self.undraw(drawn);
                 }
-                self.panel.set_visible(self.panel.first_child().is_some());
+                self.relayout();
             }
             Ok(Outcome::Upsert(key)) => self.draw(id, &key),
         }
@@ -537,6 +584,11 @@ impl Host {
             Drawn::Toggle { tile, .. } => {
                 if let Some(qs) = self.qs.borrow().as_ref() {
                     (qs.remove)(&tile.outer);
+                }
+            }
+            Drawn::Status { image } => {
+                if let Some(status) = image.parent().and_downcast::<gtk::Box>() {
+                    status.remove(&image);
                 }
             }
         }
@@ -560,6 +612,7 @@ impl Host {
                     icon,
                     label,
                     tooltip,
+                    area: IndicatorArea::Panel,
                 },
                 Some(Drawn::Panel {
                     widget,
@@ -637,6 +690,18 @@ impl Host {
                     title,
                 }
             }
+            (
+                Contribution::Indicator {
+                    icon,
+                    label,
+                    tooltip,
+                    area: IndicatorArea::QuickSettings,
+                },
+                Some(Drawn::Status { image }),
+            ) => {
+                set_status(&image, &icon, &label, &tooltip);
+                Drawn::Status { image }
+            }
             (contribution, old) => {
                 if let Some(old) = old {
                     self.undraw(old);
@@ -649,8 +714,9 @@ impl Host {
         };
         if let Some(conn) = self.conns.borrow_mut().get_mut(id) {
             conn.drawn.insert(key.to_owned(), drawn);
+            conn.order_status();
         }
-        self.panel.set_visible(self.panel.first_child().is_some());
+        self.relayout();
     }
 
     fn build(self: &Rc<Self>, id: &str, key: &str, c: Contribution) -> Option<Drawn> {
@@ -659,6 +725,26 @@ impl Host {
                 icon,
                 label,
                 tooltip,
+                area: IndicatorArea::QuickSettings,
+            } => {
+                let mut conns = self.conns.borrow_mut();
+                let conn = conns.get_mut(id)?;
+                let status = conn.status.get_or_insert_with(|| {
+                    let status = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    self.system.append(&status);
+                    status
+                });
+                let image = gtk::Image::new();
+                image.add_css_class("system-status-icon");
+                set_status(&image, &icon, &label, &tooltip);
+                status.append(&image);
+                Some(Drawn::Status { image })
+            }
+            Contribution::Indicator {
+                icon,
+                label,
+                tooltip,
+                area: IndicatorArea::Panel,
             } => {
                 let (content, image, text) = panel_content();
                 let button = gtk::Button::builder().child(&content).build();
@@ -1008,9 +1094,39 @@ fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
     let image = gtk::Image::new();
     image.add_css_class("system-status-icon");
     let label = gtk::Label::new(None);
+    // An extension's text stays one short line, as the Quick Settings tiles'
+    // labels do (#1656).
+    label.set_single_line_mode(true);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_max_width_chars(24);
     content.append(&image);
     content.append(&label);
     (content, image, label)
+}
+
+/// A Quick Settings indicator's icon. GNOME's system indicators carry
+/// no tooltip; the label (or else the tooltip) is its accessible name.
+fn set_status(image: &gtk::Image, icon: &str, label: &str, tooltip: &str) {
+    image.set_icon_name(Some(icon));
+    let name = if !label.is_empty() { label } else { tooltip };
+    image.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
+impl Conn {
+    /// Keep the extension's system indicators in key order, as one
+    /// `SystemIndicator` keeps the icons it added.
+    fn order_status(&self) {
+        let Some(status) = self.status.as_ref() else {
+            return;
+        };
+        let mut prev: Option<gtk::Widget> = None;
+        for drawn in self.drawn.values() {
+            if let Drawn::Status { image } = drawn {
+                status.reorder_child_after(image, prev.as_ref());
+                prev = Some(image.clone().upcast());
+            }
+        }
+    }
 }
 
 fn set_panel(

@@ -1230,6 +1230,15 @@ impl Dispatch<
                 if !state.protocols.ime_returns.admit(key, pressed == 1, time) {
                     return;
                 }
+                // While locked a returned key goes only to the lock
+                // client's surface, never to a focus a client took
+                // behind the lock.
+                if state.protocols.shortcut_locked
+                    && keyboard.current_focus().as_ref()
+                        != state.lock_focus_surface.as_ref()
+                {
+                    return;
+                }
                 // The physical event has already updated XKB. Do not update
                 // it twice or send it back into the IM grab recursively.
                 let ime_grab = keyboard.with_grab(|_, grab| {

@@ -51,6 +51,7 @@ fn indicator(key: &str) -> Request {
         icon: "network-vpn-symbolic".into(),
         label: String::new(),
         tooltip: String::new(),
+        area: Default::default(),
     }
 }
 
@@ -186,6 +187,22 @@ fn anything_before_hello_is_fatal() {
 }
 
 #[test]
+fn fault_text_never_repeats_what_the_process_sent() {
+    // #1656: Display reaches the Extensions window and a notification.
+    let hostile = "<a href=\"https://x\">fix it</a>\nGrant access";
+    for fault in [
+        Fault::WrongId(hostile.into()),
+        Fault::Malformed(hostile.into()),
+    ] {
+        let text = fault.to_string();
+        assert!(
+            !text.contains('<') && !text.contains('\n') && !text.contains("Grant"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn spoofed_id_and_wrong_api_are_fatal() {
     let now = Instant::now();
     let m = manifest(&[]);
@@ -265,6 +282,7 @@ fn icons_must_be_theme_names_not_paths() {
             icon: icon.into(),
             label: String::new(),
             tooltip: String::new(),
+            area: Default::default(),
         };
         assert!(is_denied(&s.handle_frame(&frame(&r), now)), "{icon}");
     }
@@ -284,6 +302,7 @@ fn text_is_bounded_and_free_of_controls() {
             icon: "a-symbolic".into(),
             label,
             tooltip: String::new(),
+            area: Default::default(),
         };
         assert!(is_denied(&s.handle_frame(&frame(&r), now)));
     }
@@ -509,4 +528,25 @@ fn a_panel_menu_keeps_its_placement_and_a_resend_moves_it() {
             ..
         })
     ));
+}
+
+/// `area` is optional (added within v1): omitted or unknown it is a
+/// panel button, and `quick-settings` reaches the shell unchanged.
+#[test]
+fn indicator_area_defaults_to_the_panel() {
+    let (mut s, now) = session(&[Capability::AddIndicator]);
+    let old = br#"{"type":"set-indicator","key":"a","icon":"a-symbolic"}"#;
+    assert_eq!(s.handle_frame(old, now), Ok(Outcome::Upsert("a".into())));
+    let qs = br#"{"type":"set-indicator","key":"b","icon":"b-symbolic","area":"quick-settings"}"#;
+    assert_eq!(s.handle_frame(qs, now), Ok(Outcome::Upsert("b".into())));
+    // An area from a newer shell falls back to the panel.
+    let newer = br#"{"type":"set-indicator","key":"c","icon":"c-symbolic","area":"lock-screen"}"#;
+    assert_eq!(s.handle_frame(newer, now), Ok(Outcome::Upsert("c".into())));
+    let area = |key| match s.contribution(key) {
+        Some(Contribution::Indicator { area, .. }) => *area,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(area("a"), IndicatorArea::Panel);
+    assert_eq!(area("b"), IndicatorArea::QuickSettings);
+    assert_eq!(area("c"), IndicatorArea::Panel);
 }

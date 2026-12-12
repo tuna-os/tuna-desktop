@@ -9,7 +9,13 @@
 //!   off, `disabled` drops one, `enabled` opts in a `DefaultDisabled`
 //!   one, and `sort-order` ranks them (unlisted ones follow, by name);
 //! - every query is asynchronous with a deadline, and a newer query
-//!   cancels the older one, so a slow provider never delays app results.
+//!   cancels the older one, so a slow provider never delays app results;
+//! - the list is loaded again when a key of
+//!   `org.gnome.desktop.search-providers` changes or an app is installed
+//!   or removed (`remoteSearch.js` `_reloadRemoteProviders`, run on the
+//!   settings' `changed` and the app system's `installed-changed`), so a
+//!   store installed after login (Bazaar's provider comes with its
+//!   Flatpak) or switched on in Settings answers at once.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -80,6 +86,46 @@ impl ProviderSettings {
             enabled: list("enabled"),
             sort_order: list("sort-order"),
         }
+    }
+}
+
+/// Call `changed` whenever a key of `org.gnome.desktop.search-providers`
+/// changes. The settings object must be kept for the signal to fire;
+/// `None` when the schema is not installed.
+pub fn watch_settings(changed: impl Fn() + 'static) -> Option<gio::Settings> {
+    let source = gio::SettingsSchemaSource::default()?;
+    source.lookup(SETTINGS_SCHEMA, true)?;
+    let settings = gio::Settings::new(SETTINGS_SCHEMA);
+    settings.connect_changed(None, move |_, _| changed());
+    Some(settings)
+}
+
+/// Runs a reload once per burst of requests: a package manager writes
+/// many files, and every one marks the app list changed.
+pub struct Coalesce {
+    pending: std::cell::Cell<bool>,
+    run: Box<dyn Fn()>,
+}
+
+impl Coalesce {
+    pub fn new(run: impl Fn() + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            pending: std::cell::Cell::new(false),
+            run: Box::new(run),
+        })
+    }
+
+    /// Ask for a reload; it runs on the next idle, once however often it
+    /// was asked meanwhile.
+    pub fn request(self: &Rc<Self>) {
+        if self.pending.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            me.pending.set(false);
+            (me.run)();
+        });
     }
 }
 
@@ -399,6 +445,52 @@ mod tests {
         assert!(provider_app(&apps, "org.gnome.Nautilus.desktop").is_some());
         assert!(provider_app(&apps, "org.gnome.Nautilus").is_some());
         assert!(provider_app(&apps, "org.gnome.Other.desktop").is_none());
+    }
+
+    #[test]
+    fn a_provider_installed_later_is_found_on_the_next_discovery() {
+        let dir = std::env::temp_dir().join(format!("tuna-providers-{}", std::process::id()));
+        let providers = dir.join("gnome-shell/search-providers");
+        std::fs::create_dir_all(&providers).unwrap();
+        let dirs = [dir.clone()];
+        assert!(discover(&dirs).is_empty());
+        // Bazaar's own file, as its Flatpak exports it (DefaultDisabled).
+        std::fs::write(
+            providers.join("io.github.kolunmi.Bazaar.search-provider.ini"),
+            "[Shell Search Provider]\nDesktopId=io.github.kolunmi.Bazaar.desktop\nBusName=io.github.kolunmi.Bazaar.SearchProvider\nObjectPath=/io/github/kolunmi/Bazaar/SearchProvider\nVersion=2\nDefaultDisabled=true\n",
+        )
+        .unwrap();
+        let found = discover(&dirs);
+        assert_eq!(found.len(), 1);
+        let on = ProviderSettings {
+            enabled: vec!["io.github.kolunmi.Bazaar.desktop".into()],
+            ..ProviderSettings::default()
+        };
+        assert_eq!(select(found.clone(), &on, |_| true).len(), 1);
+        // Not yet enabled, or its app not yet installed: left out.
+        assert!(select(found.clone(), &ProviderSettings::default(), |_| true).is_empty());
+        assert!(select(found, &on, |_| false).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn coalesce_runs_once_per_burst() {
+        let _dispatch = crate::test_dispatch_guard();
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            let runs = Rc::new(std::cell::Cell::new(0));
+            let counter = runs.clone();
+            let reload = Coalesce::new(move || counter.set(counter.get() + 1));
+            reload.request();
+            reload.request();
+            reload.request();
+            while ctx.iteration(false) {}
+            assert_eq!(runs.get(), 1);
+            reload.request();
+            while ctx.iteration(false) {}
+            assert_eq!(runs.get(), 2);
+        })
+        .unwrap();
     }
 
     #[test]

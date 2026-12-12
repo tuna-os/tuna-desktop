@@ -16,7 +16,8 @@ use crate::capability::Capability;
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
-    decode_request, DecodeError, Event, MenuItem, MenuItemKind, PanelPlacement, Request,
+    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, PanelPlacement,
+    Request,
 };
 use crate::API_VERSION;
 
@@ -27,6 +28,7 @@ pub enum Contribution {
         icon: String,
         label: String,
         tooltip: String,
+        area: IndicatorArea,
     },
     PanelMenu {
         icon: String,
@@ -112,10 +114,13 @@ pub enum Fault {
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Fault::Malformed(why) => write!(f, "sent a malformed message ({why})"),
+            // Display text reaches the Extensions window and a shell
+            // notification (#1656): it never repeats bytes the process
+            // sent. The payloads stay for logs through `Debug`.
+            Fault::Malformed(_) => write!(f, "sent a malformed message"),
             Fault::FrameTooLarge => write!(f, "sent a message over {MAX_FRAME} bytes"),
             Fault::NotHello(got) => write!(f, "sent `{got}` out of order"),
-            Fault::WrongId(id) => write!(f, "introduced itself as `{id}`"),
+            Fault::WrongId(_) => write!(f, "introduced itself as a different extension"),
             Fault::UnsupportedApi(api) => write!(f, "speaks extension API {api}"),
             Fault::Undeclared(cap) => {
                 write!(f, "used `{cap}`, which its manifest does not declare")
@@ -289,6 +294,7 @@ impl Session {
                 icon,
                 label,
                 tooltip,
+                area,
             } => self.upsert(
                 kind,
                 key,
@@ -296,6 +302,7 @@ impl Session {
                     icon,
                     label,
                     tooltip,
+                    area,
                 },
             ),
             Request::SetPanelMenu {
@@ -468,6 +475,7 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
             icon,
             label,
             tooltip,
+            ..
         } => {
             check_icon(icon, true)?;
             check_text(label)?;

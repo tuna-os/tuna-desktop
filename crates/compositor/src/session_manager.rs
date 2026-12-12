@@ -3,7 +3,7 @@
 //! Settings Daemon's plugins use.
 //!
 //! The Tuna session starts gnome-settings-daemon's own plugin units
-//! (`share/systemd/user/tuna-session.target`). gsd-power reads two manager
+//! (`share/systemd/user/tuna-session-services.target`). gsd-power reads two manager
 //! properties before it arms any idle timer: `InhibitedActions` (no
 //! dimming, blanking or automatic suspend while an idle or suspend
 //! inhibitor is held) and `SessionIsActive` (only the foreground session
@@ -2448,6 +2448,7 @@ mod tests {
             })
         };
         let registry = Arc::new(Mutex::new(Registry::default()));
+        const SKEW: Duration = Duration::from_millis(50);
         let timeout = Duration::from_millis(1200);
         let _watcher = serve_timed(
             &service,
@@ -2599,7 +2600,10 @@ mod tests {
             );
             // Stop waited for the answers: the silent daemon's timeout.
             let waited = heard[5].2.duration_since(heard[4].2);
-            assert!(waited >= timeout, "Stop after {waited:?}");
+            // The server's deadline starts when it emits EndSession; the
+            // daemon stamps it on receipt, which can trail by well under a
+            // millisecond, so allow that skew.
+            assert!(waited + SKEW >= timeout, "Stop after {waited:?}");
             assert!(
                 waited < timeout + Duration::from_secs(2),
                 "Stop after {waited:?}"
@@ -2608,7 +2612,7 @@ mod tests {
         assert!(announced.lock().unwrap().iter().any(|m| m == "SessionOver"));
         let (act, at, was_running, refused) = performed.lock().unwrap()[1].clone();
         assert_eq!(act, Act::End(EndSession::Logout));
-        assert!(at >= power.lock().unwrap()[4].2 + timeout);
+        assert!(at + SKEW >= power.lock().unwrap()[4].2 + timeout);
         // While the session ends, it is not running and takes no clients.
         assert!(!was_running);
         assert_eq!(refused, "org.gnome.SessionManager.NotInRunning");

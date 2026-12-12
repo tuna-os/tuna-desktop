@@ -1,0 +1,23 @@
+# Tuna Accounts' identity service (#1547): binds the person's p2panda key to
+# the Online Accounts Matrix ID and serves org.tunaos.Identity1. Started by
+# D-Bus activation (share/dbus-1/services/org.tunaos.Identity1.service), so
+# it has no [Install] section. It holds the p2panda private key and the
+# Matrix identity device's Olm account in memory while it signs; both live
+# only in the Secret Service. It talks to the account's homeserver over
+# HTTPS (device keys, the 4S backup), so it keeps network access.
+[Unit]
+Description=Tuna Accounts identity service
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.tunaos.Identity1
+ExecStart=/usr/bin/tuna-identityd
+Restart=on-failure
+Slice=session.slice
+# No core dump may carry the private key.
+LimitCORE=0
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes

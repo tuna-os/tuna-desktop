@@ -142,6 +142,24 @@ pub struct PanelPlacement {
     pub position: u32,
 }
 
+/// Where an indicator sits in the top bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndicatorArea {
+    /// A status icon inside the Quick Settings button, among the system
+    /// indicators (GNOME's `QuickSettingsMenu.addExternalIndicator`).
+    /// Pressing it opens Quick Settings and reports nothing. Added
+    /// within v1 (append-only); an older shell ignores it and draws a
+    /// panel button.
+    QuickSettings,
+    /// Its own button in the status area that reports presses (GNOME's
+    /// `Main.panel.addToStatusArea`). Also what an area this shell does
+    /// not know becomes.
+    #[default]
+    #[serde(other)]
+    Panel,
+}
+
 /// Extension to shell. Each contribution has a `key` chosen by the
 /// extension; sending the same kind with the same key again updates
 /// it in place.
@@ -158,6 +176,9 @@ pub enum Request {
         label: String,
         #[serde(default)]
         tooltip: String,
+        /// Optional; see [`IndicatorArea`].
+        #[serde(default)]
+        area: IndicatorArea,
     },
     /// Needs [`Capability::AddPanelMenu`].
     SetPanelMenu {

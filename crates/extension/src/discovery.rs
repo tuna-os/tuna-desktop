@@ -41,37 +41,93 @@ pub struct Found {
 }
 
 /// The data dirs to search, system first, from the XDG variables.
+///
+/// Trust follows the directory, not the variable that named it (#1658):
+/// an `$XDG_DATA_DIRS` entry under the user's home or under
+/// `$XDG_DATA_HOME` (the home Flatpak export directory is first on an
+/// installed session) is `Origin::User`, and every user directory is
+/// searched after all system ones, so a user file never shadows a system
+/// extension and `disable-user-extensions` covers it.
 pub fn data_dirs(
     xdg_data_dirs: Option<&str>,
     xdg_data_home: Option<&str>,
     home: Option<&str>,
 ) -> Vec<(PathBuf, Origin)> {
-    let mut dirs = Vec::new();
-    let system = xdg_data_dirs
-        .filter(|s| !s.is_empty())
-        .unwrap_or("/usr/local/share:/usr/share");
-    for dir in system.split(':').filter(|d| d.starts_with('/')) {
-        dirs.push((Path::new(dir).join(SUBDIR), Origin::System));
-    }
     let user = match xdg_data_home.filter(|d| d.starts_with('/')) {
         Some(dir) => Some(PathBuf::from(dir)),
         None => home
             .filter(|h| h.starts_with('/'))
             .map(|h| Path::new(h).join(".local/share")),
     };
+    let home = home.filter(|h| h.starts_with('/')).map(Path::new);
+    let system = xdg_data_dirs
+        .filter(|s| !s.is_empty())
+        .unwrap_or("/usr/local/share:/usr/share");
+    let mut system_dirs = Vec::new();
+    let mut demoted = Vec::new();
+    for dir in system.split(':').filter(|d| d.starts_with('/')) {
+        let dir = Path::new(dir);
+        let own = home.is_some_and(|h| dir.starts_with(h))
+            || user.as_deref().is_some_and(|u| dir.starts_with(u));
+        if own {
+            demoted.push((dir.join(SUBDIR), Origin::User));
+        } else {
+            system_dirs.push((dir.join(SUBDIR), Origin::System));
+        }
+    }
+    let mut dirs = system_dirs;
+    dirs.extend(demoted);
     if let Some(user) = user {
-        dirs.push((user.join(SUBDIR), Origin::User));
+        let dir = (user.join(SUBDIR), Origin::User);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
     }
     dirs
+}
+
+/// A system directory is trusted only when root owns it and neither the
+/// group nor others can write to it. A directory that does not exist
+/// yields nothing, so it passes.
+fn root_owned_and_closed(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match fs::metadata(dir) {
+        Ok(m) => m.uid() == 0 && m.mode() & 0o022 == 0,
+        Err(_) => true,
+    }
+}
+
+/// Mark every system directory `is_trusted` rejects as a user directory,
+/// and keep user directories after the system ones.
+pub fn demote_untrusted(
+    dirs: Vec<(PathBuf, Origin)>,
+    is_trusted: impl Fn(&Path) -> bool,
+) -> Vec<(PathBuf, Origin)> {
+    let (mut system, user): (Vec<_>, Vec<_>) = dirs
+        .into_iter()
+        .map(|(dir, origin)| {
+            let origin = if origin == Origin::System && !is_trusted(&dir) {
+                Origin::User
+            } else {
+                origin
+            };
+            (dir, origin)
+        })
+        .partition(|(_, origin)| *origin == Origin::System);
+    system.extend(user);
+    system
 }
 
 /// The data dirs for this process's environment.
 pub fn default_dirs() -> Vec<(PathBuf, Origin)> {
     let var = |k| std::env::var(k).ok();
-    data_dirs(
-        var("XDG_DATA_DIRS").as_deref(),
-        var("XDG_DATA_HOME").as_deref(),
-        var("HOME").as_deref(),
+    demote_untrusted(
+        data_dirs(
+            var("XDG_DATA_DIRS").as_deref(),
+            var("XDG_DATA_HOME").as_deref(),
+            var("HOME").as_deref(),
+        ),
+        root_owned_and_closed,
     )
 }
 
@@ -154,6 +210,101 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn a_home_entry_in_xdg_data_dirs_is_a_user_directory() {
+        // The installed session's order: the home Flatpak exports first.
+        let dirs = data_dirs(
+            Some("/home/u/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/share"),
+            None,
+            Some("/home/u"),
+        );
+        let origins: Vec<_> = dirs
+            .iter()
+            .map(|(d, o)| (d.to_str().unwrap().to_owned(), *o))
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                (
+                    "/var/lib/flatpak/exports/share/tuna/extensions".into(),
+                    Origin::System
+                ),
+                ("/usr/share/tuna/extensions".into(), Origin::System),
+                (
+                    "/home/u/.local/share/flatpak/exports/share/tuna/extensions".into(),
+                    Origin::User
+                ),
+                ("/home/u/.local/share/tuna/extensions".into(), Origin::User),
+            ],
+            "system first, then every directory the user can write"
+        );
+        // $XDG_DATA_HOME outside $HOME counts too.
+        let dirs = data_dirs(Some("/srv/mine/share:/usr/share"), Some("/srv/mine"), None);
+        assert_eq!(
+            dirs[0],
+            ("/usr/share/tuna/extensions".into(), Origin::System)
+        );
+        assert_eq!(
+            dirs[1],
+            ("/srv/mine/share/tuna/extensions".into(), Origin::User)
+        );
+        assert_eq!(dirs.len(), 3, "{dirs:?}");
+    }
+
+    #[test]
+    fn a_home_copy_never_shadows_the_system_one() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home/u");
+        let exports = home.join(".local/share/flatpak/exports/share");
+        let system = root.path().join("usr/share");
+        let home_s = home.to_str().unwrap();
+        let var = format!("{}:{}", exports.display(), system.display());
+        write(&exports.join(SUBDIR), "org.t.X", "description = \"home\"\n");
+        write(&system.join(SUBDIR), "org.t.X", "description = \"image\"\n");
+        let found = discover(&data_dirs(Some(&var), None, Some(home_s)));
+        let x = &found.extensions["org.t.X"];
+        assert_eq!(x.origin, Origin::System);
+        assert_eq!(x.manifest.description, "image");
+        assert!(
+            found
+                .problems
+                .iter()
+                .any(|(p, why)| p.starts_with(&exports) && why.starts_with("shadowed")),
+            "the home copy is the shadowed one: {:?}",
+            found.problems
+        );
+        // Alone, the home copy is found as a user extension.
+        let var = exports.to_str().unwrap().to_owned();
+        let found = discover(&data_dirs(Some(&var), None, Some(home_s)));
+        assert_eq!(found.extensions["org.t.X"].origin, Origin::User);
+    }
+
+    #[test]
+    fn a_system_directory_the_user_can_write_is_demoted() {
+        let dirs = vec![
+            (PathBuf::from("/usr/share/tuna/extensions"), Origin::System),
+            (PathBuf::from("/opt/open/tuna/extensions"), Origin::System),
+            (
+                PathBuf::from("/home/u/.local/share/tuna/extensions"),
+                Origin::User,
+            ),
+        ];
+        let out = demote_untrusted(dirs, |d| d.starts_with("/usr"));
+        assert_eq!(out[0].1, Origin::System);
+        assert_eq!(
+            out[1],
+            (PathBuf::from("/opt/open/tuna/extensions"), Origin::User)
+        );
+        assert_eq!(out[2].1, Origin::User);
+        // The real check: a directory this test's user owns is not root's.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            root_owned_and_closed(dir.path()),
+            rustix::process::getuid().is_root()
+        );
+        assert!(root_owned_and_closed(Path::new("/nonexistent/tuna")));
     }
 
     #[test]

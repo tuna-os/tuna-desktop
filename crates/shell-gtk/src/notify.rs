@@ -747,6 +747,33 @@ pub(crate) fn source_icon(icon: &str) -> Option<gio::Icon> {
     }
 }
 
+/// The installed app info an activation token for `app_id` is minted
+/// with, as GNOME passes `app.get_app_info()`; `None` when no desktop
+/// entry names it (GLib 2.82+ mints a token without one, as the tray
+/// does). Never a `create_from_commandline` info: GLib gives that no key
+/// file, and GDK's Wayland launch context reads `X-Flatpak` from every
+/// desktop app info, logging `g_key_file_get_string: assertion
+/// 'key_file != NULL' failed` (#1623). Installed infos carry their key
+/// file and desktop id, so the token also names the app.
+fn activation_app_info(
+    app_id: &str,
+    installed: impl IntoIterator<Item = gio::AppInfo>,
+) -> Option<gio::AppInfo> {
+    if app_id.is_empty() {
+        return None;
+    }
+    installed
+        .into_iter()
+        .find(|info| info.id().is_some_and(|id| names_app(&id, app_id)))
+}
+
+/// Whether desktop id `desktop_id` (`org.example.App.desktop`) is the
+/// app a notification names as `app_id`, with or without `.desktop`.
+fn names_app(desktop_id: &str, app_id: &str) -> bool {
+    desktop_id.strip_suffix(".desktop").unwrap_or(desktop_id)
+        == app_id.strip_suffix(".desktop").unwrap_or(app_id)
+}
+
 impl NotifyUi {
     /// Build the surfaces and claim the bus.
     pub fn new(app: &gtk::Application) -> Rc<Self> {
@@ -785,18 +812,11 @@ impl NotifyUi {
         // An app a notification activates gets an activation token, as
         // GNOME's `global.create_app_launch_context()` mints one.
         // GNOME's `context.get_startup_notify_id(app.get_app_info(), [])`.
-        // GLib before 2.82 refuses no app info, and gio 0.22 has no
-        // `DesktopAppInfo`: the token needs only some app info.
         bus.activation_tokens(Box::new(|app_id: &str| {
-            let info = gio::AppInfo::create_from_commandline(
-                "true",
-                Some(app_id),
-                gio::AppInfoCreateFlags::NONE,
-            )
-            .ok()?;
+            let info = activation_app_info(app_id, gio::AppInfo::all());
             gtk::gdk::Display::default()?
                 .app_launch_context()
-                .startup_notify_id(Some(&info), &[])
+                .startup_notify_id(info.as_ref(), &[])
                 .map(String::from)
         }));
 
@@ -826,8 +846,18 @@ impl NotifyUi {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("message-view");
-        let scroller = gtk::ScrolledWindow::builder()
+        // Every message keeps its natural height, as in GNOME's
+        // St.ScrollView, once the list outgrows the pane (#1561). A
+        // viewport's default MINIMUM policy hands the list only its
+        // minimum height, which squeezes each collapsed group (a scrolled
+        // window, its minimum near nothing) down to its top card's header
+        // and lets single cards spill over the next.
+        let viewport = gtk::Viewport::builder()
+            .vscroll_policy(gtk::ScrollablePolicy::Natural)
             .child(&list)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .child(&viewport)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
@@ -2386,6 +2416,55 @@ impl NotifyUi {
 }
 
 #[cfg(test)]
+mod activation_token_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_ids_match_with_or_without_the_suffix() {
+        assert!(names_app("org.example.App.desktop", "org.example.App"));
+        assert!(names_app(
+            "org.example.App.desktop",
+            "org.example.App.desktop"
+        ));
+        assert!(!names_app("org.example.App.desktop", "org.example"));
+        assert!(!names_app("org.example.Apps.desktop", "org.example.App"));
+    }
+
+    /// #1623: a command-line app info has no key file, which GDK's
+    /// Wayland launch context reads; the token must never be minted
+    /// with one, even when it carries the app's name.
+    #[test]
+    fn a_key_file_less_command_line_info_is_never_used() {
+        let fake = gio::AppInfo::create_from_commandline(
+            "true",
+            Some("org.example.App"),
+            gio::AppInfoCreateFlags::NONE,
+        )
+        .expect("command-line app info");
+        assert_eq!(fake.id(), None);
+        assert!(activation_app_info("org.example.App", [fake]).is_none());
+        assert!(activation_app_info("", gio::AppInfo::all()).is_none());
+    }
+
+    /// An installed app is found by its desktop id; skipped on a host
+    /// with no desktop entries.
+    #[test]
+    fn an_installed_app_is_found_by_its_desktop_id() {
+        let installed = gio::AppInfo::all();
+        let Some(id) = installed.iter().find_map(|info| info.id()) else {
+            eprintln!("SKIP: no installed desktop entries");
+            return;
+        };
+        let bare = id.strip_suffix(".desktop").unwrap_or(&id).to_owned();
+        for name in [id.as_str(), bare.as_str()] {
+            let found = activation_app_info(name, installed.clone()).expect("found");
+            assert_eq!(found.id().as_deref(), Some(id.as_str()));
+        }
+        assert!(activation_app_info("org.example.NotInstalled", installed).is_none());
+    }
+}
+
+#[cfg(test)]
 mod media_list_tests {
     use super::*;
 
@@ -2834,6 +2913,112 @@ mod timer_tests {
 }
 
 #[cfg(test)]
+mod gtk_list_layout_tests {
+    use super::*;
+
+    /// Run the main loop for `ms`: mapping, layout and the zoom-ins land.
+    fn run_for(ms: u64) {
+        let done = Rc::new(Cell::new(false));
+        let flag = done.clone();
+        glib::timeout_add_local_once(Duration::from_millis(ms), move || flag.set(true));
+        while !done.get() {
+            glib::MainContext::default().iteration(true);
+        }
+    }
+
+    /// Many notifications (#1561): once the list outgrows the calendar's
+    /// pane every message still gets its natural height, one under the
+    /// next, as in GNOME's scrolled MessageView. The list used to get only
+    /// its minimum height, squeezing collapsed groups to a header and
+    /// letting single cards draw over their neighbours.
+    ///
+    /// Not a test of its own: the ratchet counts every ignored test, so the
+    /// admitted real-GTK notification test in `gtk_action_lifecycle_tests`
+    /// runs this first, in the same private X11/D-Bus session.
+    pub(super) fn prove_many_notifications_stack_without_overlap(app: &gtk::Application) {
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::build(app, center.clone(), false);
+        // As with the date menu open: everything goes to the list.
+        ui.set_banner_blocked(true);
+        let body = "A body long enough to wrap onto a second line of the card in the list";
+        {
+            let mut center = center.lock().unwrap();
+            for i in 0..14 {
+                // Five apps' groups of two or three.
+                let app = format!("Stack App {}", i % 5);
+                center.notify(
+                    &app,
+                    &format!("Grouped {i}"),
+                    body,
+                    Vec::new(),
+                    Urgency::Normal,
+                    None,
+                );
+            }
+            for i in 0..4 {
+                let app = format!("Single App {i}");
+                center.notify(
+                    &app,
+                    &format!("Single {i}"),
+                    body,
+                    Vec::new(),
+                    Urgency::Normal,
+                    None,
+                );
+            }
+        }
+        ui.refresh();
+        let window = gtk::Window::builder()
+            .application(app)
+            .default_width(380)
+            .default_height(420)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        run_for(1500);
+        assert!(ui.list.is_mapped(), "the calendar's list is on screen");
+        let scroller = ui
+            .list
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .expect("the list scrolls");
+        let (_, wanted, _, _) = ui.list.measure(gtk::Orientation::Vertical, ui.list.width());
+        assert!(
+            wanted > scroller.height(),
+            "the list outgrows its pane ({wanted} in {})",
+            scroller.height()
+        );
+        let mut items = 0;
+        let mut bottom = 0.0_f32;
+        let mut child = ui.list.first_child();
+        while let Some(item) = child {
+            child = item.next_sibling();
+            if !item.is_visible() {
+                continue;
+            }
+            let (_, natural, _, _) = item.measure(gtk::Orientation::Vertical, item.width());
+            assert!(
+                item.height() >= natural,
+                "message {items} squeezed to {} of its {natural} px",
+                item.height()
+            );
+            let bounds = item.compute_bounds(&ui.list).expect("listed item bounds");
+            assert!(
+                bounds.y() + 0.5 >= bottom,
+                "message {items} at {} overlaps the one above ending at {bottom}",
+                bounds.y()
+            );
+            bottom = bounds.y() + bounds.height();
+            items += 1;
+        }
+        // Five groups and four single cards.
+        assert_eq!(items, 9);
+        window.close();
+        ui.banner_window.close();
+        println!("NOTIFY-STACK pass 18 notifications (5 collapsed groups, 4 singles) overflowing the calendar list each keep their natural height, stacked without overlap; actual GTK layout under Xvfb");
+    }
+}
+
+#[cfg(test)]
 mod gtk_action_lifecycle_tests {
     use super::*;
     use std::cell::Cell;
@@ -2950,6 +3135,7 @@ mod gtk_action_lifecycle_tests {
             .application_id("org.tuna.NotifyCallbackProof")
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
+        super::gtk_list_layout_tests::prove_many_notifications_stack_without_overlap(&app);
         let center = Arc::new(Mutex::new(NotificationCenter::new()));
         let ui = NotifyUi::build(&app, center.clone(), false);
         // Real clicked callbacks, retained even after their widgets leave the UI.

@@ -53,6 +53,15 @@ one of the bots `renovate[bot]`, `dependabot[bot]`,
 never reach the pool, label or not. A merge group's `*runner-24` jobs always
 use GitHub-hosted `ubuntu-24.04` ([below](#what-a-merge-group-runs)).
 
+One job does not wait to be asked: `gtk-shell` always runs on the
+`tuna-ci-24.04` pool, under the same safeguards (no fork pull requests, no
+merge groups, `CI_RUNNERS=hosted` still keeps it hosted). Its shellcheck of
+the 15,305-line `scripts/tuna-gtk-shell-proof` peaks near 14 GiB even in the
+light `-S warning` form, and on 2026-12-08 that starved the GitHub-hosted
+runner agent until it died, in every hosted attempt, before any proof ran.
+The pool is the documented home of the full `-x` check, so the job goes
+there unconditionally; the matrix below still describes every other lane.
+
 | Pull request | `CI_RUNNERS` unset | `CI_RUNNERS=karnataka` |
 | --- | --- | --- |
 | Ready for review, human author | GitHub-hosted | self-hosted |

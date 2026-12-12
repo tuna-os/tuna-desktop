@@ -340,8 +340,16 @@ pub struct Widgets {
     pub panel_power_profile: gtk::Image,
     pub panel_battery: gtk::Box,
     pub battery_icon: gtk::Image,
+    /// The battery gauges (ahead of GNOME, #1724): the panel's and the pill's.
+    pub battery_gauge: Rc<crate::battery_gauge::Gauge>,
+    pub power_item_gauge: Rc<crate::battery_gauge::Gauge>,
     pub battery_percentage: gtk::Label,
-    pub battery_summary: gtk::Label,
+    /// The panel's power icon, shown only without a battery.
+    pub panel_shutdown: gtk::Image,
+    /// Quick settings' battery pill (GNOME's `.power-item`).
+    pub power_item: gtk::Button,
+    pub power_item_icon: gtk::Image,
+    pub power_item_label: gtk::Label,
     /// The microphone: the panel's privacy indicator and the slider row.
     pub panel_mic: gtk::Image,
     /// The panel's camera-in-use privacy indicator.
@@ -695,6 +703,7 @@ pub enum BrightnessStep {
 pub fn step_brightness_for(
     step: BrightnessStep,
     output: Option<&str>,
+    floor: crate::brightness::Floor,
     done: Box<dyn FnOnce(Result<f64, String>)>,
 ) {
     use std::os::unix::fs::MetadataExt;
@@ -723,6 +732,13 @@ pub fn step_brightness_for(
         done(Err("backlight disappeared".into()));
         return;
     };
+    let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
+        Ok(kind) => kind,
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
     let current = logic::brightness_percent(now, max);
     let percent = match step {
         BrightnessStep::Up => logic::brightness_step(current, true),
@@ -735,18 +751,13 @@ pub fn step_brightness_for(
             }
         }
     };
-    let value = logic::brightness_value(percent, max);
+    let value =
+        logic::brightness_value(percent, max, tuna_backlight::floor_value(kind, max, floor));
     let device = crate::brightness::Device {
         name,
         output: output.unwrap_or("").into(),
         owner: None,
-        kind: match crate::brightness::BacklightKind::read(&dir.join("type")) {
-            Ok(kind) => kind,
-            Err(error) => {
-                done(Err(error));
-                return;
-            }
-        },
+        kind,
         path: dir,
         max,
         current: now,
@@ -776,6 +787,48 @@ pub fn step_brightness_for(
                     }
                     Ok(logic::brightness_percent(actual, device.max) / 100.0)
                 }));
+            },
+        );
+    });
+}
+
+/// Lift the unassociated (legacy) backlight to `floor` if it is below it:
+/// locking with `org.tuna.shell.brightness` `floor` below GNOME's.
+pub fn raise_legacy_backlight(floor: crate::brightness::Floor) {
+    let Some((name, dir)) = backlight() else {
+        return;
+    };
+    let (Some(max), Some(now)) = (
+        read_u32(&dir.join("max_brightness")),
+        read_u32(&dir.join("brightness")),
+    ) else {
+        return;
+    };
+    let Ok(kind) = crate::brightness::BacklightKind::read(&dir.join("type")) else {
+        return;
+    };
+    let min = tuna_backlight::floor_value(kind, max, floor);
+    if now >= min {
+        return;
+    }
+    gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
+        let Ok(conn) = conn else {
+            return;
+        };
+        conn.call(
+            Some(LOGIND_NAME),
+            LOGIND_SESSION_PATH,
+            LOGIND_SESSION_IFACE,
+            "SetBrightness",
+            Some(&("backlight", name.as_str(), min).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+            |reply| {
+                if let Err(e) = reply {
+                    eprintln!("tuna-shell-gtk: legacy brightness floor: {e}");
+                }
             },
         );
     });
@@ -858,7 +911,15 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 }),
             );
         } else if let Some((name, dir, max)) = legacy.as_ref() {
-            let value = logic::brightness_value(s.value(), *max);
+            let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    eprintln!("tuna-shell-gtk: legacy brightness type: {error}");
+                    return;
+                }
+            };
+            let minimum = tuna_backlight::floor_value(kind, *max, controller.floor());
+            let value = logic::brightness_value(s.value(), *max, minimum);
             let Ok(identity) = std::fs::metadata(dir) else {
                 eprintln!("tuna-shell-gtk: legacy brightness device disappeared");
                 return;
@@ -867,13 +928,7 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 name: name.clone(),
                 output: String::new(),
                 owner: None,
-                kind: match crate::brightness::BacklightKind::read(&dir.join("type")) {
-                    Ok(kind) => kind,
-                    Err(error) => {
-                        eprintln!("tuna-shell-gtk: legacy brightness type: {error}");
-                        return;
-                    }
-                },
+                kind,
                 path: dir.clone(),
                 max: *max,
                 current: 0,
@@ -1683,7 +1738,8 @@ mod monitor_backlight_tests {
     }
 }
 
-/// UPower's aggregate display device describes all laptop batteries together.
+/// UPower's aggregate display device describes all laptop batteries
+/// together (GNOME 51 `status/system.js` `PowerToggle` and `Indicator`).
 fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     const NAME: &str = "org.freedesktop.UPower";
     let remote = Remote::new(
@@ -1697,54 +1753,76 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             .settings_schema()
             .is_some_and(|schema| schema.has_key("show-battery-percentage"))
     });
+    let gauge_settings = crate::settings(crate::battery_gauge::SCHEMA);
     let refresh: Rc<dyn Fn()> = {
         let (remote, w, settings) = (remote.clone(), w.clone(), settings.clone());
+        let gauge_settings = gauge_settings.clone();
         Rc::new(move || {
             let (w, settings) = (w.clone(), settings.clone());
+            let gauge = gauge_settings
+                .as_ref()
+                .is_some_and(|s| s.boolean(crate::battery_gauge::KEY));
             remote.get_all(move |props| {
+                // A battery or a UPS (`Type` 2 or 3), as GNOME's "Do we
+                // have batteries or a UPS?".
                 let present = props.as_ref().is_some_and(|p| {
                     dict_bool(p, "IsPresent").unwrap_or(false)
-                        && p.lookup_value("Type", None).and_then(|v| v.get::<u32>()) == Some(2)
+                        && matches!(
+                            p.lookup_value("Type", None).and_then(|v| v.get::<u32>()),
+                            Some(2 | 3)
+                        )
                 });
                 w.panel_battery.set_visible(present);
-                w.battery_summary.set_visible(present);
+                w.power_item.set_visible(present);
+                // Without a battery the panel shows the power icon instead.
+                w.panel_shutdown.set_visible(!present);
                 let Some(props) = props.filter(|_| present) else {
                     return;
                 };
-                let percent = props
-                    .lookup_value("Percentage", None)
-                    .and_then(|v| v.get::<f64>())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 100.0)
-                    .round() as u32;
-                let state = props
-                    .lookup_value("State", None)
-                    .and_then(|v| v.get::<u32>())
-                    .unwrap_or(0);
-                w.battery_icon
-                    .set_icon_name(Some(&battery_icon(percent, state)));
-                w.battery_percentage.set_text(&format!("{percent}%"));
+                let number = |key: &str| props.lookup_value(key, None);
+                let battery = crate::battery::Battery {
+                    percentage: number("Percentage")
+                        .and_then(|v| v.get::<f64>())
+                        .unwrap_or(0.0),
+                    state: number("State").and_then(|v| v.get::<u32>()).unwrap_or(0),
+                    time_to_empty: number("TimeToEmpty")
+                        .and_then(|v| v.get::<i64>())
+                        .unwrap_or(0),
+                    time_to_full: number("TimeToFull")
+                        .and_then(|v| v.get::<i64>())
+                        .unwrap_or(0),
+                    charge_threshold: dict_bool(&props, "ChargeThresholdEnabled").unwrap_or(false),
+                };
+                // GNOME falls back to UPower's own IconName, never to
+                // GThemedIcon's dash-stripped default fallbacks.
+                let icon_name = battery.icon();
+                let fallback = props
+                    .lookup_value("IconName", None)
+                    .and_then(|v| v.get::<String>())
+                    .filter(|name| !name.is_empty());
+                let mut names = vec![icon_name.as_str()];
+                names.extend(fallback.as_deref());
+                let icon = gio::ThemedIcon::from_names(&names);
+                let title = battery.title();
+                w.battery_icon.set_from_gicon(&icon);
+                w.battery_percentage.set_text(&title);
                 w.battery_percentage.set_visible(
                     settings
                         .as_ref()
                         .is_some_and(|s| s.boolean("show-battery-percentage")),
                 );
-                let seconds = props
-                    .lookup_value(
-                        if state == 1 {
-                            "TimeToFull"
-                        } else {
-                            "TimeToEmpty"
-                        },
-                        None,
-                    )
-                    .and_then(|v| v.get::<i64>())
-                    .unwrap_or(0);
-                let summary = battery_summary(percent, state, seconds);
-                w.battery_summary.set_text(&summary);
+                // GNOME shows the state and time left nowhere in the shell;
+                // the panel's battery keeps them as its tooltip and name.
+                let summary = battery.summary();
                 w.panel_battery.set_tooltip_text(Some(&summary));
                 w.battery_icon
                     .update_property(&[gtk::accessible::Property::Label(&summary)]);
+                w.power_item_icon.set_from_gicon(&icon);
+                w.power_item_label.set_text(&title);
+                w.power_item
+                    .update_property(&[gtk::accessible::Property::Label(&title)]);
+                w.battery_gauge.show(&battery, gauge, &summary);
+                w.power_item_gauge.show(&battery, gauge, &title);
             });
         })
     };
@@ -1756,75 +1834,13 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
         let refresh = refresh.clone();
         settings.connect_changed(Some("show-battery-percentage"), move |_, _| refresh());
     }
+    if let Some(gauge_settings) = gauge_settings {
+        let refresh = refresh.clone();
+        gauge_settings.connect_changed(Some(crate::battery_gauge::KEY), move |_, _| refresh());
+        std::mem::forget(gauge_settings);
+    }
+    // UPower gone answers no properties: no battery, the power icon.
     watch_name(conn, NAME, move |_| refresh());
-}
-
-fn battery_icon(percent: u32, state: u32) -> String {
-    if state == 3 {
-        return "battery-empty-symbolic".into();
-    }
-    // Adwaita has no battery-level-100-charging: a full battery that UPower
-    // still calls charging gets the charged icon, as GNOME shows.
-    if state == 4 || (percent >= 100 && matches!(state, 1 | 5)) {
-        return "battery-level-100-charged-symbolic".into();
-    }
-    let level = percent.min(100) / 10 * 10;
-    format!(
-        "battery-level-{level}{}-symbolic",
-        if matches!(state, 1 | 5) {
-            "-charging"
-        } else {
-            ""
-        }
-    )
-}
-
-fn battery_summary(percent: u32, state: u32, seconds: i64) -> String {
-    let status = match state {
-        1 | 5 => "Charging",
-        3 => "Empty",
-        4 => "Fully charged",
-        _ => "Discharging",
-    };
-    if seconds > 0 && matches!(state, 1 | 2) {
-        let minutes = seconds / 60;
-        format!(
-            "{percent}% · {status} · {}∶{:02} {}",
-            minutes / 60,
-            minutes % 60,
-            if state == 1 {
-                "until full"
-            } else {
-                "remaining"
-            }
-        )
-    } else {
-        format!("{percent}% · {status}")
-    }
-}
-
-#[cfg(test)]
-mod battery_tests {
-    use super::*;
-    #[test]
-    fn upower_battery_states_choose_icons_and_remaining_time() {
-        assert_eq!(battery_icon(37, 2), "battery-level-30-symbolic");
-        assert_eq!(battery_icon(37, 1), "battery-level-30-charging-symbolic");
-        assert_eq!(battery_icon(0, 3), "battery-empty-symbolic");
-        assert_eq!(battery_icon(100, 4), "battery-level-100-charged-symbolic");
-        // Adwaita ships no battery-level-100-charging-symbolic.
-        assert_eq!(battery_icon(100, 1), "battery-level-100-charged-symbolic");
-        assert_eq!(battery_icon(100, 5), "battery-level-100-charged-symbolic");
-        assert_eq!(battery_icon(99, 1), "battery-level-90-charging-symbolic");
-        assert_eq!(
-            battery_summary(37, 2, 5400),
-            "37% · Discharging · 1∶30 remaining"
-        );
-        assert_eq!(
-            battery_summary(82, 1, 1800),
-            "82% · Charging · 0∶30 until full"
-        );
-    }
 }
 
 #[cfg(test)]
