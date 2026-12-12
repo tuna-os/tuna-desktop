@@ -68,13 +68,12 @@ RUN set -eux; \
     done \
     && grep -qx 'Name=Tuna Desktop (preview)' /usr/share/wayland-sessions/tuna.desktop \
     && test -f /usr/lib/systemd/user/tuna-session.target \
-    && test -f /usr/lib/systemd/user/tuna-session-services.target \
     && tuna-greeter --version \
     && test -f /usr/lib/systemd/user/tuna-greeter.service \
     && test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf \
     && for unit in gnome-session-manager.target gnome-session-initialized.target gnome-session-basic-services.target; do \
         test -f "/usr/lib/systemd/user/$unit" || { echo "missing GNOME session unit $unit for tuna-greeter.service" >&2; exit 1; }; done \
-    && for unit in $(sed -n 's/^Wants=//p' /usr/lib/systemd/user/tuna-session.target /usr/lib/systemd/user/tuna-session-services.target) gnome-session-monitor.service gnome-session-shutdown.target gnome-session-x11-services-ready.target org.gnome.SettingsDaemon.XSettings.service; do \
+    && for unit in $(sed -n 's/^Wants=//p' /usr/lib/systemd/user/tuna-session.target) gnome-session-monitor.service gnome-session-shutdown.target gnome-session-x11-services-ready.target org.gnome.SettingsDaemon.XSettings.service; do \
         test -f "/usr/lib/systemd/user/$unit" || { echo "missing GNOME session unit $unit" >&2; exit 1; }; done \
     && test -x /usr/lib/gnome-session-ctl \
     && test -f /etc/pam.d/tuna-lock \

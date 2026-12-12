@@ -106,7 +106,6 @@ Before=gnome-session-initialized.target
 [Service]
 Slice=session.slice
 Type=notify
-NotifyAccess=main
 ExecStart=/usr/bin/tuna-compositor --greeter
 ExecStopPost=-systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY
 Restart=no
@@ -115,9 +114,7 @@ TimeoutStopSec=5
 
 `Type=notify`: in greeter mode the compositor sends `READY=1` to
 `NOTIFY_SOCKET` once, when the greeter's layer first maps (`G-GREETER-READY`),
-so the settings daemon plugins start after the login screen is up, when the
-compositor already owns `org.gnome.ScreenSaver` (gsd-usb-protection reads it
-once when it starts, #1624).
+so the settings daemon plugins start after the login screen is up.
 
 ### GNOME Initial Setup (#1430, #1442)
 

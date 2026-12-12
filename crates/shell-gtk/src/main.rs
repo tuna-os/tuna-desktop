@@ -4158,7 +4158,7 @@ fn build(app: &adw::Application) {
         let mutter_settings = keybindings::mutter_settings();
         let media_settings = keybindings::media_settings();
         // gsd-media-keys owns the media-keys schema's bindings whenever it
-        // runs (every hardware session, tuna-session-services.target). Until the
+        // runs (every hardware session, tuna-session.target). Until the
         // watch has answered the shell binds none of them, so a daemon
         // that grabs first never meets a key the shell reserved; its
         // NameOwnerChanged reaches the shell before its GrabAccelerators.
