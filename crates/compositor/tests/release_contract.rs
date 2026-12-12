@@ -310,8 +310,7 @@ fn packages_ship_the_login_screen_inactive() {
     let unit = read_workspace("share/systemd/user/tuna-greeter.service");
     for line in [
         "ExecStart=/usr/bin/tuna-compositor --greeter",
-        "Type=notify",
-        "NotifyAccess=main",
+        "Type=simple",
         "OnFailure=gnome-session-shutdown.target",
         "CollectMode=inactive-or-failed",
         "Requisite=gnome-session-initialized.target",

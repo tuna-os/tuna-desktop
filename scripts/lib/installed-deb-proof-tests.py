@@ -246,8 +246,6 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/share/wayland-sessions/tuna.desktop', 'share/wayland-sessions/tuna.desktop'),
                 ('usr/share/wayland-sessions/roost.desktop', 'share/compat/wayland-sessions/roost.desktop'),
                 ('usr/lib/systemd/user/tuna-session.target', 'share/systemd/user/tuna-session.target'),
-                ('usr/lib/systemd/user/tuna-session-services.target',
-                 'share/systemd/user/tuna-session-services.target'),
                 ('usr/lib/systemd/user/tuna-greeter.service', 'share/systemd/user/tuna-greeter.service'),
                 ('usr/share/tuna-desktop/greeter/gnome-login.session.conf', 'share/greeter/gnome-login.session.conf'),
                 ('usr/lib/systemd/user/tuna-initial-setup.service', 'share/systemd/user/tuna-initial-setup.service'),
@@ -477,6 +475,8 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                 shutil.copyfile(ROOT / name, path)
                 path.chmod(0o644)
             copy_shipped_icons(root / 'share/tuna-desktop/icons')
+            # tuna-release stages the extensions' own icon theme (Tailscale, #1649).
+            shutil.copytree(ROOT / 'share/tuna/extensions/icons', root / 'share/tuna/extensions/icons', symlinks=True)
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
