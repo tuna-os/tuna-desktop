@@ -915,16 +915,24 @@ fn key_info(settings: &gio::Settings, key: &str) -> Option<(String, KeyRange)> {
 pub struct Page {
     pub page: adw::PreferencesPage,
     pub rows: Vec<(String, String, gtk::Widget)>,
-    // Ownership only outside the GTK tests, which read them: the page
-    // keeps its editors alive as long as its widgets are shown.
-    #[allow(dead_code)]
-    pub commands: Option<Rc<CommandEditor>>,
-    #[allow(dead_code)]
-    pub lists: Vec<Rc<StringListRow>>,
+    // Ownership only: the page keeps its editors alive as long as its
+    // widgets are shown. The GTK tests read them through the accessors.
+    pub _commands: Option<Rc<CommandEditor>>,
+    pub _lists: Vec<Rc<StringListRow>>,
     pub audio: Option<Rc<AudioDevices>>,
 }
 
 impl Page {
+    #[cfg(test)]
+    pub fn commands(&self) -> &Option<Rc<CommandEditor>> {
+        &self._commands
+    }
+
+    #[cfg(test)]
+    pub fn lists(&self) -> &[Rc<StringListRow>] {
+        &self._lists
+    }
+
     #[cfg(test)]
     pub fn row(&self, schema: &str, key: &str) -> Option<&gtk::Widget> {
         self.rows
@@ -1000,8 +1008,8 @@ pub fn build_page(rows: &[(gio::Settings, SettingsRow)], notify: &Notify) -> Pag
     Page {
         page,
         rows: built,
-        commands,
-        lists,
+        _commands: commands,
+        _lists: lists,
         audio: None,
     }
 }
@@ -1750,10 +1758,8 @@ mod tests {
         let _ = Page::row;
         let _ = CommandEditor::commands;
         let _ = AudioDevices::rows;
-        let _ = |page: &Page| {
-            let _ = &page.commands;
-            let _ = &page.lists;
-        };
+        let _ = Page::commands;
+        let _ = Page::lists;
     }
 
     fn choice(value: &str, label: &str) -> SettingsChoice {

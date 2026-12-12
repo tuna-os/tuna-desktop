@@ -149,7 +149,7 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
         .settings("org.tuna.shell.blur-my-shell.applications")
         .unwrap();
     let whitelist = page
-        .lists
+        .lists()
         .iter()
         .find(|l| l.row.title() == "Blurred Apps")
         .unwrap();
@@ -209,7 +209,7 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
         .unwrap();
     button.set_selected(2);
     assert_eq!(menu.int("menuoptions-setting"), 2);
-    let editor = page.commands.clone().unwrap();
+    let editor = page.commands().clone().unwrap();
     assert_eq!(editor.commands().len(), 1, "upstream's Hello world");
     editor.add.emit_clicked();
     let (label, command, icon, visible) = menu
