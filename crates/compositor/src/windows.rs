@@ -196,6 +196,52 @@ pub fn snap_target(pos: Point<f64, Logical>, width: i32) -> Option<Snap> {
     }
 }
 
+/// Multi-output edge snapping: check the output containing `pos` and
+/// suppress edge tiling on borders shared with an adjacent output so
+/// dragging across monitors never snaps back to the primary output.
+pub fn snap_target_for_outputs(
+    pos: Point<f64, Logical>,
+    outputs: &[(String, Rectangle<i32, Logical>)],
+    primary_width: i32,
+) -> Option<Snap> {
+    if outputs.len() <= 1 {
+        return snap_target(pos, primary_width);
+    }
+    let (name, rect) = outputs.iter().find(|(_, r)| {
+        pos.x >= f64::from(r.loc.x)
+            && pos.x < f64::from(r.loc.x + r.size.w)
+            && pos.y >= f64::from(r.loc.y)
+            && pos.y < f64::from(r.loc.y + r.size.h)
+    })?;
+    let shares_top = outputs.iter().any(|(other, r)| {
+        other != name
+            && r.loc.y + r.size.h == rect.loc.y
+            && pos.x >= f64::from(r.loc.x)
+            && pos.x < f64::from(r.loc.x + r.size.w)
+    });
+    let shares_left = outputs.iter().any(|(other, r)| {
+        other != name
+            && r.loc.x + r.size.w == rect.loc.x
+            && pos.y >= f64::from(r.loc.y)
+            && pos.y < f64::from(r.loc.y + r.size.h)
+    });
+    let shares_right = outputs.iter().any(|(other, r)| {
+        other != name
+            && r.loc.x == rect.loc.x + rect.size.w
+            && pos.y >= f64::from(r.loc.y)
+            && pos.y < f64::from(r.loc.y + r.size.h)
+    });
+    if !shares_top && pos.y <= f64::from(rect.loc.y + WORK_AREA_TOP) + SNAP_EDGE_PX {
+        Some(Snap::Maximize)
+    } else if !shares_left && pos.x <= f64::from(rect.loc.x) + SNAP_EDGE_PX {
+        Some(Snap::Tile(TileSide::Left))
+    } else if !shares_right && pos.x >= f64::from(rect.loc.x + rect.size.w) - 1.0 - SNAP_EDGE_PX {
+        Some(Snap::Tile(TileSide::Right))
+    } else {
+        None
+    }
+}
+
 /// Which work-area half a tiled window fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileSide {
@@ -4951,7 +4997,7 @@ impl WindowManager {
             if !self.workspace_policy.edge_tiling || snapped {
                 return;
             }
-            match snap_target(point, state.primary_size().w) {
+            match snap_target_for_outputs(point, &state.output_slices(), state.primary_size().w) {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
@@ -5040,9 +5086,17 @@ impl WindowManager {
         let Some(PointerGrab::Move { id, .. }) = self.grab else {
             return None;
         };
-        let rect = match snap_target(self.grab_point(), state.primary_size().w)? {
-            Snap::Maximize => Self::work_area(state),
-            Snap::Tile(side) => Self::tile_area(state, side),
+        let snap = snap_target_for_outputs(
+            self.grab_point(),
+            &state.output_slices(),
+            state.primary_size().w,
+        )?;
+        let work = self
+            .window_work_area(state, id)
+            .unwrap_or_else(|| Self::work_area(state));
+        let rect = match snap {
+            Snap::Maximize => work,
+            Snap::Tile(side) => half_of(work, side),
         };
         Some((id, rect))
     }
@@ -7481,11 +7535,6 @@ impl WindowManager {
         let primary = state.primary_size();
         let (w, h) = (primary.w.max(0), primary.h.max(0));
         work_area_within(w, h, state.primary_reserved())
-    }
-
-    /// One work-area half for tiled windows.
-    fn tile_area(state: &State, side: TileSide) -> Rectangle<i32, Logical> {
-        half_of(Self::work_area(state), side)
     }
 
     /// Whole output, including the panel strip, for a fullscreen window
