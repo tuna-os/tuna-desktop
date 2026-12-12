@@ -5670,11 +5670,11 @@ mod input_panel_wire_tests {
     }
 
     #[test]
-    fn set_activities_bounds_follows_clipboard_history() {
+    fn set_activities_bounds_follows_switch_monitor() {
         let mut buffer = [0u8; 64];
         let act = postcard::to_slice(
-            &CommandKind::ClipboardHistory {
-                action: ClipboardHistoryAction::Clear,
+            &CommandKind::SwitchMonitor {
+                config: MonitorSwitchConfig::AllLinear,
             },
             &mut buffer,
         )
