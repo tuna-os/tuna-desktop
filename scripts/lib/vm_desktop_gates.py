@@ -23,6 +23,10 @@ The installed-image proof of rows the nested session already passes:
   V-TRAY               P-TR-01  a StatusNotifierItem shows in the top bar with
                                 its tooltip, a click opens its menu, and it
                                 leaves when the item exits
+  V-A11Y-CLIENT        P-A11Y-05 an external GTK client (a separate process,
+                                reading Gtk.Settings) follows the session's
+                                enable-animations preference live, false then
+                                true, in step with the compositor's own state
 
 The guest probe packaging/marlin/vm-lane/tuna-vm-desktop-gates (gates-*
 actions through tuna-vm-lifecycle) launches real GTK clients and the nested
@@ -39,7 +43,7 @@ import time
 
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY")
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY", "V-A11Y-CLIENT")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -289,6 +293,22 @@ def clip(rect):
     x0, y0 = max(0, rect[0]), max(0, rect[1])
     x1, y1 = min(WIDTH, rect[0] + rect[2]), min(HEIGHT, rect[1] + rect[3])
     return [x0, y0, max(0, x1 - x0), max(0, y1 - y0)]
+
+
+def a11y_client_problems(value):
+    """The guest's two preference flips: each must have reached the external
+    client's toolkit and the compositor, in the order set."""
+    steps = value.get("steps") if isinstance(value, dict) else None
+    if not isinstance(steps, list) or [s.get("set") for s in steps] != ["false", "true"]:
+        return ["the guest did not report the false-then-true preference flips"]
+    problems = []
+    for step in steps:
+        want = step["set"] == "true"
+        if step.get("client") is not want:
+            problems.append(f"the external client reported {step.get('client')!r} after {step['set']}")
+        if step.get("compositor") is not want:
+            problems.append(f"the compositor reported {step.get('compositor')!r} after {step['set']}")
+    return problems
 
 
 def tray_nodes(observed, name):
@@ -712,6 +732,17 @@ class Gates:
                 f"its menu ({drawn} pixels drawn), Escape closes it, and it leaves when the item exits "
                 "(desktop-gates/tray.json, tray-*.png)")
 
+    # ---- V-A11Y-CLIENT --------------------------------------------------
+    def a11y_client(self):
+        value = self.guest("gates-a11y-client", self.key, timeout=120)
+        self.save("a11y-client.json", value)
+        problems = a11y_client_problems(value)
+        if problems:
+            raise GateError("; ".join(problems))
+        return ("an external GTK client's Gtk.Settings followed enable-animations false then true live, "
+                "and the compositor's animations_enabled agreed after each change "
+                "(desktop-gates/a11y-client.json)")
+
     def wait_tray(self, predicate, message):
         deadline = time.monotonic() + 30
         last = None
@@ -725,7 +756,7 @@ class Gates:
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All five gates; each records pass or fail on its own. Raises only when
+    """All six gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = Gates(qmp, agent, out, record, read_ppm)
@@ -761,6 +792,7 @@ def run(qmp, agent, out, record, read_ppm):
                    "(desktop-gates/window-buttons.json)")
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
+        gates.gate("V-A11Y-CLIENT", gates.a11y_client)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

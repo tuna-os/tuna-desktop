@@ -177,6 +177,7 @@ impl Ui {
             return adw::ActionRow::builder()
                 .title(text(item, "path"))
                 .subtitle(text(item, "error"))
+                .use_markup(false)
                 .build()
                 .upcast();
         }
@@ -192,6 +193,7 @@ impl Ui {
         let row = adw::ExpanderRow::builder()
             .title(text(item, "name"))
             .subtitle(&subtitle)
+            .use_markup(false)
             .build();
         let switch = gtk::Switch::builder()
             .valign(gtk::Align::Center)
@@ -242,6 +244,7 @@ impl Ui {
             let error_row = adw::ActionRow::builder()
                 .title("Last problem")
                 .subtitle(format!("The extension {error}."))
+                .use_markup(false)
                 .build();
             let restart = gtk::Button::builder()
                 .label("Restart")
@@ -299,6 +302,7 @@ impl Ui {
                 &adw::ActionRow::builder()
                     .title("About")
                     .subtitle(about)
+                    .use_markup(false)
                     .build(),
             );
         }

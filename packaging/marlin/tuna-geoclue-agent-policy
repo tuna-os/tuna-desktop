@@ -5,7 +5,15 @@ GeoClue whitelist keys replace rather than append. Generate an early image
 vendor fragment from the actual packaged main list; all later conf.d policy
 retains its normal precedence. Refuse changed administrator-owned inputs.
 This is an image construction step, never a session/runtime authorization fix.
+
+Images built without a package manager (BuildStream images such as Ohio) have
+no database to vouch for the vendor bytes. There the build itself produced
+geoclue.conf, so `--image-build-vendor` takes the staged file as the vendor
+default; it is refused whenever a native package database exists. With
+`--destdir` the fragment and receipt are written below that directory, for a
+build sandbox that installs into a staging root.
 """
+import argparse
 import configparser
 import hashlib
 import json
@@ -31,6 +39,18 @@ def immutable(path):
     return path.read_bytes()
 
 
+def staged(path):
+    """A build sandbox's staged file: regular and not group/world writable.
+
+    Build sandboxes stage dependencies as hard links from a content store and
+    may map ownership, so link count and owner say nothing about provenance.
+    """
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+        raise RuntimeError('unsafe staged GeoClue policy file: ' + str(path))
+    return path.read_bytes()
+
+
 def read_config(raw):
     parser = configparser.ConfigParser(interpolation=None, strict=True)
     try:
@@ -45,11 +65,36 @@ def command(*argv):
                                    env=dict(os.environ, LC_ALL='C')).strip()
 
 
+def native_backend():
+    """The native package database this system carries, if any."""
+    if shutil.which('pacman') is not None:
+        return 'pacman'
+    if Path('/var/lib/dpkg/status').is_file():
+        return 'dpkg'
+    if any(Path(path).is_dir() for path in ('/var/lib/rpm', '/usr/lib/sysimage/rpm')):
+        return 'rpm'
+    if Path('/var/db/pkg').is_dir():
+        return 'portage'
+    return None
+
+
+def image_build_vendor(raw):
+    """The image build's own geoclue.conf, for images without a package database."""
+    backend = native_backend()
+    if backend is not None:
+        raise RuntimeError('native ' + backend + ' package database present; '
+                           'it, not --image-build-vendor, vouches for the GeoClue policy')
+    return {'backend': 'image-build', 'identity': 'image build ' + str(MAIN),
+            'original_digest': hashlib.sha256(raw).hexdigest(),
+            'original_digest_algorithm': 'sha256', 'database_path': None}
+
+
 def vendor_package(raw):
     """Use the actual native package database; never bless modified /etc bytes."""
     original = []
     database_path = None
-    if shutil.which('pacman') is not None:
+    backend = native_backend()
+    if backend == 'pacman':
         # Immutable images relocate DBPath into /usr. Query pacman's effective
         # configuration instead of assuming the mutable Arch filesystem layout.
         configured = command('pacman-conf', 'DBPath')
@@ -79,8 +124,7 @@ def vendor_package(raw):
             if len(row) == 2 and row[0] == str(MAIN).lstrip('/'):
                 original.append(row[1])
         package = ' '.join(version)
-        backend = 'pacman'
-    elif Path('/var/lib/dpkg/status').is_file():
+    elif backend == 'dpkg':
         owners = command('dpkg-query', '-S', str(MAIN)).splitlines()
         suffix = ': ' + str(MAIN)
         if len(owners) != 1 or not owners[0].endswith(suffix):
@@ -93,8 +137,7 @@ def vendor_package(raw):
             if len(row) == 2 and row[0] == str(MAIN):
                 original.append(row[1])
         package = command('dpkg-query', '-W', '-f=${Package} ${Version}', owner)
-        backend = 'dpkg'
-    elif any(Path(path).is_dir() for path in ('/var/lib/rpm', '/usr/lib/sysimage/rpm')):
+    elif backend == 'rpm':
         owner = command('rpm', '-qf', '--qf', '%{NAME}\n', str(MAIN))
         if re.fullmatch(r'[A-Za-z0-9.+_-]+', owner) is None:
             raise RuntimeError('GeoClue main policy native package owner malformed')
@@ -103,8 +146,7 @@ def vendor_package(raw):
             if len(row) >= 10 and row[0] == str(MAIN) and row[7] == '1':
                 original.append(row[3])
         package = command('rpm', '-q', owner)
-        backend = 'rpm'
-    elif Path('/var/db/pkg').is_dir():
+    elif backend == 'portage':
         packages = []
         for contents in Path('/var/db/pkg').glob('*/*/CONTENTS'):
             for line in immutable(contents).decode().splitlines():
@@ -115,7 +157,6 @@ def vendor_package(raw):
         if len(packages) != 1:
             raise RuntimeError('GeoClue main policy native package owner is ambiguous')
         package = packages[0]
-        backend = 'portage'
     else:
         raise RuntimeError('supported original native package database unavailable')
     algorithms = {32: 'md5', 40: 'sha1', 64: 'sha256', 128: 'sha512'}
@@ -129,11 +170,12 @@ def vendor_package(raw):
             'database_path': str(database_path) if database_path is not None else None}
 
 
-def main():
-    if os.geteuid() != 0 or os.environ.get('TUNA_IMAGE_BUILD') != '1':
-        raise RuntimeError('explicit root image construction only; never a live-session policy change')
-    raw = immutable(MAIN)
-    package = vendor_package(raw)
+def below(destdir, path):
+    return destdir / path.relative_to('/')
+
+
+def write_policy(raw, package, destdir=Path('/'), read=immutable):
+    """Write the vendor fragment and receipt below `destdir` from vendor `raw`."""
     vendor = read_config(raw)
     agents = [entry.strip() for entry in vendor.get('agent', 'whitelist').split(';') if entry.strip()]
     if not agents or any(re.fullmatch(r'[A-Za-z0-9_.-]+', agent) is None for agent in agents):
@@ -142,37 +184,75 @@ def main():
     generated = ('# Image vendor default: preserve the packaged agent list and add the real Tuna agent.\n'
                  '# Later administrator conf.d settings retain normal GeoClue precedence.\n'
                  '[agent]\nwhitelist=' + ';'.join(merged) + ';\n').encode()
-    if DIRECTORY.exists() or DIRECTORY.is_symlink():
-        mode = DIRECTORY.lstat()
-        if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != 0 or mode.st_mode & 0o022:
+    directory = below(destdir, DIRECTORY)
+    output = below(destdir, OUTPUT)
+    if directory.exists() or directory.is_symlink():
+        mode = directory.lstat()
+        if not stat.S_ISDIR(mode.st_mode) or mode.st_mode & 0o022 or (
+                read is immutable and mode.st_uid != 0):
             raise RuntimeError('unsafe GeoClue configuration directory')
     else:
-        DIRECTORY.mkdir(mode=0o755)
-    if OUTPUT.exists() or OUTPUT.is_symlink():
-        if immutable(OUTPUT) != generated:
+        directory.mkdir(mode=0o755, parents=True)
+    if output.exists() or output.is_symlink():
+        if read(output) != generated:
             raise RuntimeError('existing GeoClue agent fragment differs; refusing administrator overwrite')
+    # GeoClue reads conf.d in name order; the staged image's own fragments
+    # (below `destdir`) shadow same-named ones of the build root.
+    fragments = {path.name: path for path in DIRECTORY.glob('*.conf')}
+    fragments.update({path.name: path for path in directory.glob('*.conf')})
+    fragments[OUTPUT.name] = output
     files = []
     effective = read_config(raw)
-    for file in sorted(set(DIRECTORY.glob('*.conf')) | {OUTPUT}):
-        content = generated if file == OUTPUT else immutable(file)
+    for name in sorted(fragments):
+        file = fragments[name]
+        content = generated if file == output else read(file)
         effective.read_string(content.decode(), source=str(file))
-        files.append({'path': str(file), 'sha256': hashlib.sha256(content).hexdigest()})
+        files.append({'path': str(DIRECTORY / name), 'sha256': hashlib.sha256(content).hexdigest()})
     admitted = [entry.strip() for entry in effective.get('agent', 'whitelist').split(';') if entry.strip()]
     if 'tuna-shell' not in admitted:
         raise RuntimeError('later existing GeoClue policy excludes Tuna; preserving it without a bypass')
-    if not OUTPUT.exists():
-        descriptor = os.open(OUTPUT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    if not output.exists():
+        descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         with os.fdopen(descriptor, 'wb') as stream:
             stream.write(generated)
             stream.flush()
             os.fsync(stream.fileno())
-    RECEIPT.parent.mkdir(parents=True, exist_ok=True)
+    receipt_path = below(destdir, RECEIPT)
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
     receipt = {'schema': 1, 'agent_id': 'tuna-shell', 'package': package,
                'vendor_main_sha256': hashlib.sha256(raw).hexdigest(), 'vendor_agents': agents,
                'effective_agents': admitted, 'files': files,
                'application_authorization_changed': False, 'administrator_policy_overridden': False,
                'scope': 'normal-image-vendor-agent-admission-not-app-or-location-authorization'}
-    RECEIPT.write_text(json.dumps(receipt, indent=2) + '\n')
+    receipt_path.write_text(json.dumps(receipt, indent=2) + '\n')
+    return generated
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--image-build-vendor', action='store_true',
+                        help='no package database: take the image build\'s own '
+                             + str(MAIN) + ' as the vendor default')
+    parser.add_argument('--destdir', type=Path, default=Path('/'),
+                        help='write the fragment and receipt below this staging root')
+    options = parser.parse_args(argv)
+    if not options.destdir.is_absolute() or '..' in options.destdir.parts:
+        parser.error('--destdir must be an absolute path without ..')
+    return options
+
+
+def main(argv=None):
+    options = arguments(argv)
+    if os.geteuid() != 0 or os.environ.get('TUNA_IMAGE_BUILD') != '1':
+        raise RuntimeError('explicit root image construction only; never a live-session policy change')
+    if options.image_build_vendor:
+        raw = staged(MAIN)
+        package = image_build_vendor(raw)
+        write_policy(raw, package, options.destdir, staged)
+    else:
+        raw = immutable(MAIN)
+        package = vendor_package(raw)
+        write_policy(raw, package, options.destdir)
 
 
 if __name__ == '__main__':

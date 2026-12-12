@@ -156,6 +156,14 @@ pub enum Handled {
     /// Every active remote access grant, whole (0.54, #1162 F2): GNOME's
     /// screen sharing and recording indicators follow it.
     RemoteAccess(Vec<tuna_shell_control::RemoteAccessHandle>),
+    /// What the switch-monitor popup reads from the compositor (0.77):
+    /// whether the monitors can be switched, whether there is a built-in
+    /// panel (Built-in Only and External Only), and the choice in effect.
+    MonitorSwitch {
+        can_switch: bool,
+        has_builtin: bool,
+        current: Option<tuna_shell_control::MonitorSwitchConfig>,
+    },
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
         aid: tuna_shell_control::KeyboardAid,
@@ -206,6 +214,16 @@ pub enum Handled {
     /// A push past the hidden dock's edge on `output` reveals it (0.73).
     DockPressure {
         output: String,
+    },
+    /// The clipboard and its history, newest first (0.75, #1556).
+    ClipboardHistory {
+        current: Option<tuna_shell_control::ClipItem>,
+        items: Vec<tuna_shell_control::ClipItem>,
+    },
+    /// A sensitive clipboard entry's text, as asked for (0.75, #1556).
+    ClipboardRevealed {
+        id: u64,
+        text: tuna_shell_control::Secret,
     },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
@@ -705,6 +723,41 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// `org.tuna.shell.clipboard`'s history settings (#1556). Returns
+    /// the request id.
+    pub fn set_clipboard_history(
+        &mut self,
+        enabled: bool,
+        max_items: u32,
+        max_age_secs: u32,
+        sensitive_max_age_secs: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetClipboardHistory {
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            },
+        })?;
+        Ok(id)
+    }
+
+    /// Act on the clipboard history (#1556). Returns the request id.
+    pub fn clipboard_history(
+        &mut self,
+        action: tuna_shell_control::ClipboardHistoryAction,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::ClipboardHistory { action },
+        })?;
+        Ok(id)
+    }
+
     /// Dash to Dock's pressure threshold for the hidden dock's edge (0:
     /// off). Returns the request id.
     pub fn set_dock_pressure(&mut self, threshold: u32) -> Result<u64, ControlError> {
@@ -876,6 +929,23 @@ impl ControlClient {
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::CompleteDisplayChange { keep },
+        })?;
+        Ok(id)
+    }
+
+    /// GNOME's switch-monitor popup choice (`MonitorManager.switch_config`):
+    /// the compositor applies mutter's layout for it. The result is
+    /// `Applied` once it accepted the request, not once the monitors
+    /// changed; the popup learns the outcome from
+    /// [`Handled::MonitorSwitch`].
+    pub fn switch_monitor(
+        &mut self,
+        config: tuna_shell_control::MonitorSwitchConfig,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SwitchMonitor { config },
         })?;
         Ok(id)
     }
@@ -1430,6 +1500,15 @@ impl ControlClient {
                 Ok(Handled::LockScreenShown(shown))
             }
             Message::RemoteAccess { handles } => Ok(Handled::RemoteAccess(handles)),
+            Message::MonitorSwitch {
+                can_switch,
+                has_builtin,
+                current,
+            } => Ok(Handled::MonitorSwitch {
+                can_switch,
+                has_builtin,
+                current,
+            }),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -1448,6 +1527,10 @@ impl ControlClient {
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
+            Message::ClipboardHistory { current, items } => {
+                Ok(Handled::ClipboardHistory { current, items })
+            }
+            Message::ClipboardRevealed { id, text } => Ok(Handled::ClipboardRevealed { id, text }),
             Message::DockOverlap {
                 output,
                 any,
@@ -1776,6 +1859,8 @@ fn message_label(msg: &Message) -> &'static str {
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
         Message::DockOverlap { .. } => "DockOverlap",
         Message::DockPressure { .. } => "DockPressure",
+        Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -1789,6 +1874,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::HideCloseDialog { .. } => "HideCloseDialog",
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
+        Message::MonitorSwitch { .. } => "MonitorSwitch",
     }
 }
 

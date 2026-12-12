@@ -1,0 +1,6 @@
+# Tuna Accounts' identity service (#1547): the first WhoAmI starts it
+# through its systemd user unit.
+[D-BUS Service]
+Name=org.tunaos.Identity1
+Exec=/usr/bin/tuna-identityd
+SystemdService=tuna-identityd.service
