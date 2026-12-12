@@ -341,9 +341,13 @@ impl ProtocolVersion {
     /// Activities, so the compositor's Activities press follows it when an
     /// extension's menu sits ahead of it. Positional postcard peers must
     /// ship together.
+    /// `0.79` appends `CommandKind::RotateMonitor`: Mutter's `rotate-monitor`
+    /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
+    /// transform as a temporary display configuration. Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 78,
+        minor: 79,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -717,6 +721,10 @@ pub enum CommandKind {
     /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
     /// Until a shell sends it the compositor uses the strip's left end.
     SetActivitiesBounds { start: u32, width: u32 },
+    /// Since 0.79: Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536):
+    /// step the built-in panel to its next transform as a temporary display
+    /// configuration. Denied while locked.
+    RotateMonitor,
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -3498,11 +3506,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_78() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 78));
-        // A 0.77 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_79() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 79));
+        // A 0.78 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5686,6 +5694,24 @@ mod input_panel_wire_tests {
         let mut buffer = [0u8; 64];
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
         let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn rotate_monitor_follows_set_activities_bounds_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SetActivitiesBounds {
+                start: 40,
+                width: 90,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::RotateMonitor;
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+        let message = Message::Command { id: 4, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }

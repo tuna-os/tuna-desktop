@@ -155,6 +155,7 @@ CODE_OWNED = [
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
+    ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).

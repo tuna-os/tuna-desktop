@@ -167,6 +167,9 @@ before decoding.
 - Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
   width }` tells the compositor where the shell drew Activities, so its
   overview press follows the button when an extension menu sits first.
+- Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
+  the built-in panel to its next transform as a temporary display
+  configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -1201,6 +1201,80 @@ pub fn switch_config(state: &DisplayState, kind: SwitchConfig) -> Option<Monitor
     }
 }
 
+/// The next Mutter rotation transform (0 -> 90° -> 180° -> 270° -> 0),
+/// keeping the flipped bit if one was set.
+pub fn next_transform(transform: u32) -> u32 {
+    (transform & 4) | ((transform + 1) & 3)
+}
+
+fn logical_config_rects(logical: &[LogicalMonitorConfig]) -> Option<Vec<Rect>> {
+    logical
+        .iter()
+        .map(|l| {
+            let mode = l.monitors.first()?.mode?;
+            let (w, h) =
+                crate::orientation::logical_extent(mode.width, mode.height, l.scale, l.transform);
+            Some(Rect {
+                x: l.x,
+                y: l.y,
+                w,
+                h,
+            })
+        })
+        .collect()
+}
+
+fn pack_logical_linear(logical: &mut [LogicalMonitorConfig]) {
+    let mut order: Vec<usize> = (0..logical.len()).collect();
+    order.sort_by_key(|&i| (logical[i].x, logical[i].y, i));
+    let mut x = 0;
+    for i in order {
+        let Some(mode) = logical[i].monitors.first().and_then(|m| m.mode) else {
+            continue;
+        };
+        let (w, _) = crate::orientation::logical_extent(
+            mode.width,
+            mode.height,
+            logical[i].scale,
+            logical[i].transform,
+        );
+        logical[i].x = x;
+        logical[i].y = 0;
+        x += w;
+    }
+}
+
+/// Configuration rotating the lit built-in panel (`m.builtin &&
+/// m.current.is_some()`) to `target`, or [`next_transform`] of its
+/// current transform when `target` is `None` (`rotate-monitor`, #1536).
+/// Returns `None` without a lit built-in panel or when the panel already
+/// holds `target`. If changing orientation breaks adjacency or overlaps
+/// another monitor, the logical monitors are packed linearly from `(0, 0)`.
+pub fn rotate_builtin_config(state: &DisplayState, target: Option<u32>) -> Option<MonitorsConfig> {
+    let panel = state
+        .monitors
+        .iter()
+        .find(|m| m.builtin && m.current.is_some())?;
+    let mut config = state.live_config();
+    let idx = config.logical.iter().position(|l| {
+        l.monitors
+            .iter()
+            .any(|m| m.spec.connector == panel.spec.connector)
+    })?;
+    let current = config.logical[idx].transform;
+    let transform = target.unwrap_or_else(|| next_transform(current));
+    if !crate::orientation::transform_is_supported(transform) || current == transform {
+        return None;
+    }
+    config.logical[idx].transform = transform;
+    let valid = logical_config_rects(&config.logical)
+        .is_some_and(|rects| verify_list(&config.logical, &rects).is_ok());
+    if !valid {
+        pack_logical_linear(&mut config.logical);
+    }
+    Some(config)
+}
+
 /// Mutter's current configuration and its history
 /// (`MetaMonitorConfigManager`), plus the pending confirmation of a
 /// persistent change (`persistent_timeout_id`).
@@ -2586,5 +2660,84 @@ mod tests {
             (1920.0 / laptop_scale).round() as i32,
             "the next monitor starts after the laptop's logical width"
         );
+    }
+
+    #[test]
+    fn rotate_builtin_cycles_transforms_and_keeps_adjacent_monitors_contiguous() {
+        assert_eq!(next_transform(0), 1);
+        assert_eq!(next_transform(1), 2);
+        assert_eq!(next_transform(2), 3);
+        assert_eq!(next_transform(3), 0);
+        assert_eq!(next_transform(4), 5);
+        assert_eq!(next_transform(7), 4);
+
+        let verify_config = |state: &DisplayState, config: &MonitorsConfig| {
+            let requested: Vec<LogicalRequest> = config
+                .logical
+                .iter()
+                .map(|l| LogicalRequest {
+                    x: l.x,
+                    y: l.y,
+                    scale: l.scale,
+                    transform: l.transform,
+                    primary: l.primary,
+                    monitors: l
+                        .monitors
+                        .iter()
+                        .map(|m| MonitorRequest {
+                            connector: m.spec.connector.clone(),
+                            mode_id: m.mode.unwrap().id(),
+                            underscanning: None,
+                            color_mode: None,
+                        })
+                        .collect(),
+                })
+                .collect();
+            assert_eq!(
+                verify(state, state.serial, None, &requested).as_ref(),
+                Ok(config)
+            );
+        };
+
+        // Single built-in panel cycles 0 -> 1 -> 2 -> 3 -> 0.
+        let mut single = laptop_and_external();
+        single.monitors.truncate(1);
+        single.logical.truncate(1);
+        for expected in [1u32, 2, 3, 0] {
+            let rotated = rotate_builtin_config(&single, None).unwrap();
+            verify_config(&single, &rotated);
+            assert_eq!(rotated.logical[0].transform, expected);
+            assert_eq!((rotated.logical[0].x, rotated.logical[0].y), (0, 0));
+            single.logical[0].transform = expected;
+        }
+
+        // No built-in panel or a disabled built-in panel does nothing.
+        let mut desktop = single.clone();
+        desktop.monitors[0].builtin = false;
+        assert_eq!(rotate_builtin_config(&desktop, None), None);
+        let mut off = laptop_and_external();
+        off.monitors[0].current = None;
+        off.logical.remove(0);
+        off.logical[0].x = 0;
+        off.logical[0].primary = true;
+        assert_eq!(rotate_builtin_config(&off, None), None);
+
+        // Two monitors side by side stay contiguous across portrait/landscape swaps.
+        let mut dual = laptop_and_external();
+        let step1 = rotate_builtin_config(&dual, None).unwrap();
+        verify_config(&dual, &step1);
+        assert_eq!(step1.logical[0].transform, 1);
+        assert_eq!(step1.logical[1].x, 1080);
+
+        dual.logical[0].transform = 1;
+        dual.logical[1].x = 1080;
+        let step2 = rotate_builtin_config(&dual, None).unwrap();
+        verify_config(&dual, &step2);
+        assert_eq!(step2.logical[0].transform, 2);
+        assert_eq!(step2.logical[1].x, 1920);
+
+        // Explicit target matching current is a no-op.
+        assert_eq!(rotate_builtin_config(&dual, Some(1)), None);
+        assert_eq!(rotate_builtin_config(&dual, Some(8)), None);
     }
 }

@@ -4019,6 +4019,12 @@ fn build(app: &adw::Application) {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);
                     }
+                    Action::RotateMonitor => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let _ = control.rotate_monitor();
+                        }
+                    }
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
                     Action::Screenshot => take_screenshot(false, notify.clone()),

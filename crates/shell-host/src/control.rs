@@ -961,6 +961,17 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
+    /// built-in panel to its next transform as a temporary configuration.
+    pub fn rotate_monitor(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::RotateMonitor,
+        })?;
+        Ok(id)
+    }
+
     /// Ask the compositor to show the pad OSD for `target`
     /// (`org.gnome.Shell.Wacom.PadOsd.Show` or the pad chooser). The
     /// result is `Denied` when the pad is unknown or has no layout.

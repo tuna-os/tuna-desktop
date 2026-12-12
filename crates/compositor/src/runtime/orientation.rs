@@ -105,6 +105,32 @@ impl Runtime {
     /// monitor takes `transform` through a temporary configuration.
     fn rotate_builtin(&mut self, transform: u32) {
         let state = self.display_state();
+        let live = state.live_config();
+        let Some(config) = crate::display_config::rotate_builtin_config(&state, Some(transform))
+        else {
+            return;
+        };
+        self.apply_builtin_rotation(live, config);
+    }
+
+    /// Mutter's `meta_monitor_manager_rotate_monitor` (`XF86RotateWindows`,
+    /// #1536): step the lit built-in panel to its next transform as a
+    /// temporary configuration.
+    pub(super) fn rotate_monitor(&mut self) {
+        let state = self.display_state();
+        let live = state.live_config();
+        let Some(config) = crate::display_config::rotate_builtin_config(&state, None) else {
+            return;
+        };
+        self.apply_builtin_rotation(live, config);
+    }
+
+    fn apply_builtin_rotation(
+        &mut self,
+        live: crate::monitors::MonitorsConfig,
+        config: crate::monitors::MonitorsConfig,
+    ) {
+        let state = self.display_state();
         let Some(panel) = state
             .monitors
             .iter()
@@ -112,19 +138,15 @@ impl Runtime {
         else {
             return;
         };
-        let live = state.live_config();
-        let mut config = live.clone();
-        let Some(logical) = config.logical.iter_mut().find(|l| {
-            l.monitors
-                .iter()
-                .any(|m| m.spec.connector == panel.spec.connector)
-        }) else {
-            return;
-        };
-        if logical.transform == transform {
-            return;
-        }
-        logical.transform = transform;
+        let transform = config
+            .logical
+            .iter()
+            .find(|l| {
+                l.monitors
+                    .iter()
+                    .any(|m| m.spec.connector == panel.spec.connector)
+            })
+            .map_or(0, |l| l.transform);
         self.display_configs.ensure_current(live);
         match self.apply_monitors(&config) {
             Ok(()) => {

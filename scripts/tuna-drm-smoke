@@ -75,6 +75,10 @@
 #              accelerometer is claimed; the sensor rotates the built-in
 #              panel; orientation-lock releases it and holds the rotation,
 #              unlocking claims again and follows the sensor
+#   D-ROTATE-MONITOR  XF86RotateWindows (org.gnome.mutter.keybindings
+#              rotate-monitor, #1536) on a uinput keyboard cycles the
+#              built-in panel through transforms 0 -> 1 -> 2 -> 3 -> 0
+#              with no confirmation dialog, even while orientation-lock is on
 #   G-AUTOROTATE  GNOME Shell's Auto Rotate quick-settings toggle (AT-SPI):
 #              shown only while the orientation is managed, checked while
 #              unlocked, pressing it flips orientation-lock
@@ -2232,6 +2236,43 @@ state "$TS | .path == \"$TS_PATH\" and .output == \"$CONNECTOR\"" 15 ||
     fail D-TOUCH "replugging did not bring the touchscreen back on $CONNECTOR: $(jq -c .touchscreens "$CSTATE")"
 state '.touch.capability' || fail D-TOUCH "the seat did not advertise touch again after replugging: $(jq -c .touch "$CSTATE")"
 pass D-TOUCH "unplugged and replugged, mapped to $CONNECTOR again; the seat's touch capability followed"
+
+# D-ROTATE-MONITOR (#1536): XF86RotateWindows (KEY_DIRECTION /
+# KEY_ROTATE_DISPLAY) on a uinput keyboard steps the built-in panel
+# through transforms 0 -> 1 -> 2 -> 3 -> 0 as a temporary configuration,
+# even while orientation-lock inhibits the sensor. Close quick settings
+# first so the compositor is back in normal mode.
+python3 "$A11Y_DUMP" tuna-shell-gtk "$ARTIFACTS/a11y-rotate-close.json" 20 --press System ||
+    fail D-ROTATE-MONITOR "could not close quick settings over AT-SPI"
+a11y_wait "$ARTIFACTS/a11y-rotate-closed.json" 'any(.[]; .name == "Auto Rotate" and .showing) | not' ||
+    fail D-ROTATE-MONITOR "quick settings did not close before rotate-monitor"
+gsettings set "$LOCK_SCHEMA" orientation-lock true
+state '.orientation.locked' || fail D-ROTATE-MONITOR "orientation-lock did not reach the compositor"
+ROTATE_KB_OUT="$ARTIFACTS/rotate-keyboard.log"
+mkfifo "$ARTIFACTS/rotate-keyboard.fifo"
+sudo python3 "$ROOT/scripts/lib/tuna-uinput-keyboard.py" "$ARTIFACTS/rotate-keyboard.fifo" "$ROTATE_KB_OUT" &
+KEYBOARD_EMU_PID=$!
+exec 7>"$ARTIFACTS/rotate-keyboard.fifo"
+state '.input_devices | any(.name == "Tuna Smoke Keyboard")' 15 ||
+    fail D-ROTATE-MONITOR "libinput did not add the rotate keyboard: $(cat "$ROTATE_KB_OUT")"
+state "$MONITOR | .transform == 0" ||
+    fail D-ROTATE-MONITOR "panel did not start at transform 0: $(jq -c "$MONITOR" "$CSTATE")"
+for next_transform in 1 2 3 0; do
+    mark
+    echo "tap direction" >&7
+    state "$MONITOR | .transform == $next_transform" ||
+        fail D-ROTATE-MONITOR "XF86RotateWindows did not step $CONNECTOR to transform $next_transform: $(jq -c "$MONITOR" "$CSTATE")"
+    state '.display_config.awaiting_confirmation == false' ||
+        fail D-ROTATE-MONITOR "rotate-monitor asked for confirmation at transform $next_transform"
+    touch_log "tuna-compositor: orientation: $CONNECTOR rotated to transform $next_transform" ||
+        fail D-ROTATE-MONITOR "no rotation to transform $next_transform logged"
+done
+echo quit >&7
+exec 7>&-
+wait "$KEYBOARD_EMU_PID" 2>/dev/null || true
+KEYBOARD_EMU_PID=""
+gsettings set "$LOCK_SCHEMA" orientation-lock false
+pass D-ROTATE-MONITOR "XF86RotateWindows cycled $CONNECTOR through transforms 0 -> 1 -> 2 -> 3 -> 0 without confirmation while orientation-locked"
 
 # The compositor, shell and AT-SPI inherited the pipes' write ends, so
 # closing ours is no EOF while they live: tell the emulator to quit and
