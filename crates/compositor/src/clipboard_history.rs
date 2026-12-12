@@ -1149,7 +1149,11 @@ mod tests {
             Some((64, 32))
         );
 
-        // Sensitive images are masked and never carry a thumbnail.
+        // Sensitive images are masked and never carry a thumbnail. The bytes
+        // differ from the first image on purpose: `insert` dedupes identical
+        // type+bytes into the existing entry, so reusing them would merge
+        // instead of recording a distinct masked entry.
+        let sensitive_png: Arc<[u8]> = png_bytes(200, 100, [0x11, 0x22, 0x33, 0xff]).into();
         history.client_selection(
             3,
             Some(&types(&[
@@ -1157,7 +1161,7 @@ mod tests {
                 "application/x-nspasteboard-concealed-type",
             ])),
         );
-        history.copied(3, "image/png", &png, now);
+        history.copied(3, "image/png", &sensitive_png, now);
         assert_eq!(history.items()[0].kind, ClipKind::Sensitive);
         assert!(history.items()[0].thumbnail.is_none());
 
@@ -1166,8 +1170,10 @@ mod tests {
         history.client_selection(4, Some(&types(&["image/png"])));
         history.copied(4, "image/png", &huge, now);
         assert_eq!(history.items().len(), 3);
-        assert_eq!(history.current_item().unwrap().kind, ClipKind::Image);
-        assert_eq!(history.current_item().unwrap().id, 0);
+        // The rejected oversize copy leaves current untouched: still the
+        // sensitive entry recorded just before it.
+        assert_eq!(history.current_item().unwrap().kind, ClipKind::Sensitive);
+        assert_eq!(history.current_item().unwrap().id, 2);
     }
 
     #[test]
