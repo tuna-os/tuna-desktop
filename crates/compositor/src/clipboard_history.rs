@@ -114,7 +114,7 @@ fn svg_thumbnail(bytes: &[u8], max_side: u32) -> Option<ClipThumbnail> {
     let mut rgba = pixmap.take();
     // tiny-skia renders premultiplied RGBA; convert to straight RGBA8
     // to match `image::DynamicImage::to_rgba8()` and `R8g8b8a8`.
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             px[0] = ((u16::from(px[0]) * 255) / u16::from(a)).min(255) as u8;
