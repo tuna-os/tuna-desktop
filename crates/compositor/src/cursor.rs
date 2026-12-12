@@ -1207,7 +1207,8 @@ pub fn draw_ripples(
     let ripples = &elements.images[..elements.ripples.min(elements.images.len())];
     if !ripples.is_empty() {
         with_tint(frame, tint, |frame| {
-            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, ripples, damage)
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, ripples, damage)?;
+            Ok(())
         })?;
     }
     Ok(())
