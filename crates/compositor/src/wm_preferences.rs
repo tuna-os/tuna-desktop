@@ -48,6 +48,14 @@ pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
+/// niri layout options on `org.tuna.shell.strip` (#1671). Each is read
+/// only when the installed schema has it.
+const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
+const KEY_ALWAYS_CENTER_SINGLE_COLUMN: &str = "always-center-single-column";
+const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
+const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
+const KEY_GAPS: &str = "gaps";
+const KEY_FFM_MAX_SCROLL_AMOUNT: &str = "focus-follows-mouse-max-scroll-amount";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
@@ -85,6 +93,18 @@ pub(crate) struct RawStripSettings {
     pub(crate) focus_indicator: String,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
+    /// `center-focused-column`'s nick; `None` when the schema lacks the key.
+    pub(crate) center_focused_column: Option<String>,
+    /// `always-center-single-column`; `None` when the schema lacks the key.
+    pub(crate) always_center_single_column: Option<bool>,
+    /// `preset-column-widths`; `None` when the schema lacks the key.
+    pub(crate) preset_column_widths: Option<Vec<String>>,
+    /// `default-column-width`; `None` when the schema lacks the key.
+    pub(crate) default_column_width: Option<String>,
+    /// `gaps`; `None` when the schema lacks the key.
+    pub(crate) gaps: Option<i32>,
+    /// `focus-follows-mouse-max-scroll-amount`; `None` when the schema lacks the key.
+    pub(crate) focus_follows_mouse_max_scroll_amount: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +134,10 @@ trait NativeReader {
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
+    }
+    #[cfg(test)]
+    fn change_strip(&self) {
+        panic!("not a native strip watch fixture");
     }
 }
 type Factory = Box<dyn FnOnce(Weak<Shared>) -> Result<Box<dyn NativeReader>, ReadError> + Send>;
@@ -444,6 +468,12 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_STRIP_ENABLED
             || key == KEY_FOCUS_INDICATOR
             || key == KEY_TOUCHPAD_SWIPE
+            || key == KEY_CENTER_FOCUSED_COLUMN
+            || key == KEY_ALWAYS_CENTER_SINGLE_COLUMN
+            || key == KEY_PRESET_COLUMN_WIDTHS
+            || key == KEY_DEFAULT_COLUMN_WIDTH
+            || key == KEY_GAPS
+            || key == KEY_FFM_MAX_SCROLL_AMOUNT
             || key == KEY_HIGH_CONTRAST
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
@@ -468,6 +498,12 @@ struct GioReader {
     strip: Option<gio::Settings>,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
+    center_focused_column: bool,
+    always_center_single_column: bool,
+    preset_column_widths: bool,
+    default_column_width: bool,
+    gaps: bool,
+    ffm_max_scroll_amount: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
@@ -525,8 +561,17 @@ impl GioReader {
                 )
             })
             .map(|schema| gio::Settings::new_full(schema, backend, None));
-        self.touchpad_swipe = self.strip.is_some()
-            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
+        let strip_has = |key: &str, sig: &str| {
+            self.strip.is_some()
+                && strip.is_some_and(|schema| schema_matches(schema, &[(key, sig)]))
+        };
+        self.touchpad_swipe = strip_has(KEY_TOUCHPAD_SWIPE, "s");
+        self.center_focused_column = strip_has(KEY_CENTER_FOCUSED_COLUMN, "s");
+        self.always_center_single_column = strip_has(KEY_ALWAYS_CENTER_SINGLE_COLUMN, "b");
+        self.preset_column_widths = strip_has(KEY_PRESET_COLUMN_WIDTHS, "as");
+        self.default_column_width = strip_has(KEY_DEFAULT_COLUMN_WIDTH, "s");
+        self.gaps = strip_has(KEY_GAPS, "i");
+        self.ffm_max_scroll_amount = strip_has(KEY_FFM_MAX_SCROLL_AMOUNT, "s");
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -569,6 +614,12 @@ impl GioReader {
             wayland,
             strip: None,
             touchpad_swipe: false,
+            center_focused_column: false,
+            always_center_single_column: false,
+            preset_column_widths: false,
+            default_column_width: false,
+            gaps: false,
+            ffm_max_scroll_amount: false,
             a11y: None,
             mosaic: None,
             handlers,
@@ -584,6 +635,22 @@ impl NativeReader for GioReader {
                 .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
                 .expect("set the Xwayland grab rules fixture");
         }
+    }
+    #[cfg(test)]
+    fn change_strip(&self) {
+        let strip = self.strip.as_ref().expect("strip schema fixture");
+        strip
+            .set_string(KEY_CENTER_FOCUSED_COLUMN, "on-overflow")
+            .unwrap();
+        strip
+            .set_boolean(KEY_ALWAYS_CENTER_SINGLE_COLUMN, true)
+            .unwrap();
+        strip
+            .set_strv(KEY_PRESET_COLUMN_WIDTHS, ["proportion 0.25", "fixed 700"])
+            .unwrap();
+        strip.set_string(KEY_DEFAULT_COLUMN_WIDTH, "{}").unwrap();
+        strip.set_int(KEY_GAPS, 8).unwrap();
+        strip.set_string(KEY_FFM_MAX_SCROLL_AMOUNT, "25%").unwrap();
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
@@ -624,26 +691,49 @@ impl NativeReader for GioReader {
             None => None,
         };
         let strip = match &self.strip {
-            Some(strip) => Some(RawStripSettings {
-                enabled: strip
-                    .value(KEY_STRIP_ENABLED)
-                    .get::<bool>()
-                    .ok_or_else(error)?,
-                focus_indicator: strip
-                    .value(KEY_FOCUS_INDICATOR)
-                    .get::<String>()
-                    .ok_or_else(error)?,
-                touchpad_swipe: if self.touchpad_swipe {
-                    Some(
-                        strip
-                            .value(KEY_TOUCHPAD_SWIPE)
-                            .get::<String>()
-                            .ok_or_else(error)?,
+            Some(strip) => {
+                let opt = |installed: bool, key: &str| installed.then(|| strip.value(key));
+                Some(RawStripSettings {
+                    enabled: strip
+                        .value(KEY_STRIP_ENABLED)
+                        .get::<bool>()
+                        .ok_or_else(error)?,
+                    focus_indicator: strip
+                        .value(KEY_FOCUS_INDICATOR)
+                        .get::<String>()
+                        .ok_or_else(error)?,
+                    touchpad_swipe: opt(self.touchpad_swipe, KEY_TOUCHPAD_SWIPE)
+                        .map(|v| v.get::<String>().ok_or_else(error))
+                        .transpose()?,
+                    center_focused_column: opt(
+                        self.center_focused_column,
+                        KEY_CENTER_FOCUSED_COLUMN,
                     )
-                } else {
-                    None
-                },
-            }),
+                    .map(|v| v.get::<String>().ok_or_else(error))
+                    .transpose()?,
+                    always_center_single_column: opt(
+                        self.always_center_single_column,
+                        KEY_ALWAYS_CENTER_SINGLE_COLUMN,
+                    )
+                    .map(|v| v.get::<bool>().ok_or_else(error))
+                    .transpose()?,
+                    preset_column_widths: opt(self.preset_column_widths, KEY_PRESET_COLUMN_WIDTHS)
+                        .map(|v| v.get::<Vec<String>>().ok_or_else(error))
+                        .transpose()?,
+                    default_column_width: opt(self.default_column_width, KEY_DEFAULT_COLUMN_WIDTH)
+                        .map(|v| v.get::<String>().ok_or_else(error))
+                        .transpose()?,
+                    gaps: opt(self.gaps, KEY_GAPS)
+                        .map(|v| v.get::<i32>().ok_or_else(error))
+                        .transpose()?,
+                    focus_follows_mouse_max_scroll_amount: opt(
+                        self.ffm_max_scroll_amount,
+                        KEY_FFM_MAX_SCROLL_AMOUNT,
+                    )
+                    .map(|v| v.get::<String>().ok_or_else(error))
+                    .transpose()?,
+                })
+            }
             None => None,
         };
         let high_contrast = match &self.a11y {
@@ -982,5 +1072,128 @@ mod tests {
         assert_eq!(receive.recv_timeout(HARNESS_LIMIT).unwrap(), "retired");
         assert_eq!(reader.status(), CacheStatus::Quarantined);
         assert!(receive.try_recv().is_err(), "no new read after quarantine");
+    }
+
+    #[test]
+    fn strip_layout_keys_read_live_and_tolerate_older_schema() {
+        use crate::strip_layout::{
+            CenterFocusedColumn, DefaultColumnWidth, StripLayoutConfig, WidthSpec,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+
+        let (wake, mut loop_) = wake_loop();
+        let path = dir.path().to_path_buf();
+        let reader = Reader::with_factory(
+            &wake,
+            Box::new(move |shared| {
+                let schemas =
+                    gio::SettingsSchemaSource::from_directory(&path, None, false).unwrap();
+                let wm = schemas.lookup(WM_SCHEMA, false).unwrap();
+                let backend = gio::memory_settings_backend_new();
+                let mut gio_reader =
+                    GioReader::from_schemas(&wm, None, None, Some(&backend), shared.clone())?;
+                gio_reader.add_strip_schemas(
+                    schemas.lookup(STRIP_SCHEMA, false).as_ref(),
+                    None,
+                    Some(&backend),
+                    shared,
+                );
+                Ok(Box::new(gio_reader))
+            }),
+            HARNESS_LIMIT,
+        );
+        let poll_at = Instant::now();
+        let first = completed(&reader, &mut loop_, poll_at);
+        let strip = first.strip.expect("strip schema must read");
+        assert_eq!(
+            StripLayoutConfig::from_raw(&strip),
+            StripLayoutConfig::default()
+        );
+
+        let write_source = glib::idle_source_new(
+            Some("tuna-wm-preferences-strip-mutate"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change_strip();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        write_source.attach(Some(&reader.shared.context));
+        let updated = completed(&reader, &mut loop_, poll_at);
+        let cfg = StripLayoutConfig::from_raw(updated.strip.as_ref().unwrap());
+        assert_eq!(cfg.center_focused_column, CenterFocusedColumn::OnOverflow);
+        assert!(cfg.always_center_single_column);
+        assert_eq!(
+            cfg.preset_widths,
+            vec![WidthSpec::Proportion(0.25), WidthSpec::Fixed(700)]
+        );
+        assert_eq!(cfg.default_width, DefaultColumnWidth::Auto);
+        assert_eq!(cfg.gaps, 8);
+        assert_eq!(cfg.focus_follows_mouse_max_scroll_percent, Some(25.0));
+        retire(&reader);
+
+        // Older schema lacking the new keys still loads and keeps niri defaults.
+        let old_dir = tempfile::tempdir().unwrap();
+        compile(
+            old_dir.path(),
+            &format!(
+                "<schemalist>{ENUM_XML}{WM_XML}\
+                 <enum id='org.tuna.shell.FocusIndicator'>\
+                 <value nick='paperwm' value='0'/><value nick='ring' value='1'/><value nick='none' value='2'/>\
+                 </enum>\
+                 <schema id='org.tuna.shell.strip' path='/org/tuna/shell/strip/'>\
+                 <key name='enabled' type='b'><default>false</default></key>\
+                 <key name='focus-indicator' enum='org.tuna.shell.FocusIndicator'><default>'paperwm'</default></key>\
+                 </schema></schemalist>"
+            ),
+        );
+        let (wake2, mut loop2) = wake_loop();
+        let old_path = old_dir.path().to_path_buf();
+        let reader2 = Reader::with_factory(
+            &wake2,
+            Box::new(move |shared| {
+                let schemas =
+                    gio::SettingsSchemaSource::from_directory(&old_path, None, false).unwrap();
+                let wm = schemas.lookup(WM_SCHEMA, false).unwrap();
+                let backend = gio::memory_settings_backend_new();
+                let mut gio_reader =
+                    GioReader::from_schemas(&wm, None, None, Some(&backend), shared.clone())?;
+                gio_reader.add_strip_schemas(
+                    schemas.lookup(STRIP_SCHEMA, false).as_ref(),
+                    None,
+                    Some(&backend),
+                    shared,
+                );
+                Ok(Box::new(gio_reader))
+            }),
+            HARNESS_LIMIT,
+        );
+        let old_raw = completed(&reader2, &mut loop2, Instant::now());
+        let old_strip = old_raw.strip.unwrap();
+        assert_eq!(old_strip.center_focused_column, None);
+        assert_eq!(
+            StripLayoutConfig::from_raw(&old_strip),
+            StripLayoutConfig::default()
+        );
+        retire(&reader2);
     }
 }

@@ -3567,6 +3567,21 @@ impl Runtime {
             },
             "strip_offset": self.manager.strip_offset(),
             "strip_swipe": self.manager.strip_swiping(),
+            "strip_gaps": self.manager.strip_config().gaps,
+            "center_focused_column": self.manager.strip_config().center_focused_column.as_str(),
+            "always_center_single_column": self.manager.strip_config().always_center_single_column,
+            "default_column_width": self.manager.strip_config().default_width.describe(),
+            "preset_column_widths": self
+                .manager
+                .strip_config()
+                .preset_widths
+                .iter()
+                .map(|w| w.describe())
+                .collect::<Vec<_>>(),
+            "focus_follows_mouse_max_scroll_percent": self
+                .manager
+                .strip_config()
+                .focus_follows_mouse_max_scroll_percent,
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -7942,6 +7957,13 @@ impl Runtime {
                         &strip.focus_indicator,
                     ));
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
+                let strip_config = crate::strip_layout::StripLayoutConfig::from_raw(strip);
+                let config_changed = strip_config != *self.manager.strip_config();
+                if config_changed {
+                    self.manager.set_strip_config(&mut self.state, strip_config);
+                    self.active_at = now;
+                    self.publish_state();
+                }
                 // Scroll mode follows the key (Quick Settings, gsettings,
                 // the saved choice at login) when the key changes.
                 let stale = self.strip_written.is_some_and(|(value, at)| {
@@ -9997,7 +10019,7 @@ fn selection_elements(
     let Some(rect) = manager.selection_rect() else {
         return Vec::new();
     };
-    let p = PROTRUSION;
+    let p = PROTRUSION.min(manager.strip_config().gaps.max(0));
     let outer = Rectangle::from_extremities(
         view.physical(f64::from(rect.loc.x - p), f64::from(rect.loc.y - p)),
         view.physical(
