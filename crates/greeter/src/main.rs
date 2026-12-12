@@ -29,6 +29,7 @@ mod i18n;
 mod initial_setup;
 mod input;
 mod logind;
+mod portal_opt_out;
 mod power;
 mod presence;
 mod quick;
@@ -1531,6 +1532,9 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     glib::set_prgname(Some("tuna-greeter"));
+    // GTK and libadwaita must not block startup on portal activation:
+    // the greeter session can never activate the portal.
+    portal_opt_out::disable();
     i18n::init();
     let mode =
         initial_setup::Mode::from_env(std::env::var(initial_setup::MODE_ENV).ok().as_deref());

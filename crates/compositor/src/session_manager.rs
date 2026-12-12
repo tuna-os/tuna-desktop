@@ -3,7 +3,7 @@
 //! Settings Daemon's plugins use.
 //!
 //! The Tuna session starts gnome-settings-daemon's own plugin units
-//! (`share/systemd/user/tuna-session-services.target`). gsd-power reads two manager
+//! (`share/systemd/user/tuna-session.target`). gsd-power reads two manager
 //! properties before it arms any idle timer: `InhibitedActions` (no
 //! dimming, blanking or automatic suspend while an idle or suspend
 //! inhibitor is held) and `SessionIsActive` (only the foreground session

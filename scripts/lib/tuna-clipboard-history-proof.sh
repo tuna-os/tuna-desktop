@@ -26,9 +26,13 @@ CLIP_REQUESTS="$ARTIFACTS/clipboard-requests.json"
 CLIP_GENERATION=0
 CLIP_SECRET="tuna-secret-hunter2"
 
-# clip_request JSON-FIELDS: send one request and wait for its ack.
+# clip_request JSON-FIELDS: send one request and wait for its ack. The
+# next generation follows the client's last ack, not a counter here:
+# clip_paste runs in a command substitution, and a subshell's increment
+# is lost, so the next copy reused its generation and the client skipped
+# it as already handled (the first copy after a paste never happened).
 clip_request() {
-    CLIP_GENERATION=$((CLIP_GENERATION + 1))
+    CLIP_GENERATION=$(($(cat "$CLIP_REQUESTS.ack" 2>/dev/null || echo 0) + 1))
     printf '{"generation": %d, %s}\n' "$CLIP_GENERATION" "$1" >"$CLIP_REQUESTS.tmp"
     mv "$CLIP_REQUESTS.tmp" "$CLIP_REQUESTS"
     clip_end=$(($(date +%s) + 10))
@@ -67,6 +71,14 @@ clip_row() {
 # clip_rows FILE TEXT: how many showing rows end with TEXT.
 clip_rows() {
     jq --arg t ", $2" '[.[] | select(.showing and (.name | type == "string") and (.name | test("^(Text|URL), copied ")) and (.name | endswith($t)))] | length' "$1"
+}
+
+# clip_current FILE TEXT: TEXT is shown in the current-clipboard area, the
+# nodes between the "Current Clipboard" heading and its "Clear clipboard"
+# button. The current row is a plain box, which AT-SPI exports unnamed, so
+# only its label can be read.
+clip_current() {
+    jq -e --arg t "$2" '[.[] | select(.showing)] as $n | ($n | map(.name) | index("Current Clipboard")) as $a | ($n | map(.name) | index("Clear clipboard")) as $b | $a != null and $b != null and $b > $a and any($n[$a:$b][]; .name == $t)' "$1" >/dev/null
 }
 
 clip_log() {
@@ -121,8 +133,10 @@ clipboard_history_proof() {
             fail G-CLIPBOARD-HISTORY "no row for \"tuna clipboard $word\""
     done
     # gamma is both the current clipboard and the newest history row.
-    [ "$(clip_rows "$ARTIFACTS/a11y-clipboard-open.json" "tuna clipboard gamma")" -ge 2 ] ||
+    clip_current "$ARTIFACTS/a11y-clipboard-open.json" "tuna clipboard gamma" ||
         fail G-CLIPBOARD-HISTORY "the newest copy is not the current clipboard"
+    [ "$(clip_rows "$ARTIFACTS/a11y-clipboard-open.json" "tuna clipboard gamma")" -ge 1 ] ||
+        fail G-CLIPBOARD-HISTORY "the newest copy is not in the history list"
     xdotool type --delay 60 "alpha"
     sleep 1
     clip_dump search G-CLIPBOARD-HISTORY
@@ -150,8 +164,11 @@ clipboard_history_proof() {
     jq -e --arg s "$CLIP_SECRET" 'any(.[]; (.name | type == "string") and (.name | contains($s))) | not' \
         "$ARTIFACTS/a11y-clipboard-sensitive.json" >/dev/null ||
         fail G-CLIPBOARD-SENSITIVE "the concealed text shows in the shell"
+    # The history row names itself; the current row (an unnamed box to AT-SPI)
+    # shows its masked label between the heading and the Clear button.
     [ "$(jq '[.[] | select(.showing and (.name | type == "string") and (.name | test("^Password, copied .*, hidden$")))] | length' \
-        "$ARTIFACTS/a11y-clipboard-sensitive.json")" -ge 2 ] ||
+        "$ARTIFACTS/a11y-clipboard-sensitive.json")" -ge 1 ] &&
+        clip_current "$ARTIFACTS/a11y-clipboard-sensitive.json" "••••••••" ||
         fail G-CLIPBOARD-SENSITIVE "the current clipboard and its history row are not shown as a hidden password"
     # The eye button asks for the text once.
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-clipboard-reveal-press.json" 20 \

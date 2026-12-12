@@ -90,8 +90,6 @@ install -Dpm0644 share/wayland-sessions/tuna.desktop %{buildroot}%{_datadir}/way
 install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_datadir}/wayland-sessions/roost.desktop
 # tuna-rename: keep-end
 install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
-%{_userunitdir}/tuna-session-services.target
-install -Dpm0644 share/systemd/user/tuna-session-services.target %{buildroot}%{_userunitdir}/tuna-session-services.target
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
