@@ -35,9 +35,11 @@ import os
 import pathlib
 import pwd
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 OWNER = pwd.getpwnam("tuna-test")
@@ -54,11 +56,28 @@ NONCE = re.compile(r"[0-9a-f]{16,32}")
 SCENE_KEYS = ("windows", "focused", "minimized", "stacking", "outputs", "layers", "cursor",
               "pointer_position", "window_lifecycle", "animations_enabled", "overview_open",
               "overview_progress", "previews", "dash_icon_targets",
-              "locked", "window_outputs", "x11_ready", "x11_display", "animation_slowdown",
+              "locked", "lock_screen_allowed", "idle_timeout_ms", "capture_streams",
+              "window_outputs", "x11_ready", "x11_display", "animation_slowdown",
               "overview_app_grid", "overview_state", "overview_search",
               "thumbnails", "workspace_cards", "workspaces", "active_workspace",
               "focused_app_id", "focused_rect", "session_mode", "tile_preview", "workspace_slide",
               "motion_policy")
+LOCKDOWN_KEYS = (
+    "disable-command-line",
+    "disable-lock-screen",
+    "disable-log-out",
+    "disable-save-to-disk",
+    "disable-show-password",
+    "disable-user-switching",
+)
+SWITCH_USER_FIXTURE = "tuna-zz-switch"
+IDENTITY_PROBE_SO = pathlib.Path("/usr/libexec/tuna-vm-identity-probe.so")
+DCONF_PROFILE = pathlib.Path("/etc/dconf/profile/user")
+DCONF_PROFILE_VENDOR = pathlib.Path("/usr/share/dconf/profile/user")
+DCONF_BACKUP = pathlib.Path("/run/tuna-vm-lockdown-profile.bak")
+DCONF_ABSENT = pathlib.Path("/run/tuna-vm-lockdown-profile.absent")
+DCONF_DB_DIR = pathlib.Path("/etc/dconf/db/tuna-vm-lockdown.d")
+DCONF_DB_FILE = pathlib.Path("/etc/dconf/db/tuna-vm-lockdown")
 # Fixed names of the app-grid fixtures and what notify-send may be handed.
 APPS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "applications"
 PAGE_APPS = 30
@@ -301,6 +320,84 @@ def tray_observe():
             continue  # a node that went away mid-walk (a closing menu row)
         pending.extend((child, toplevel, depth + 1) for child in children if child is not None)
     return {"nodes": found, "visited": visited}
+
+
+def password_entry_observe():
+    """Inspect the lock screen's Password entry and its peek icon in AT-SPI."""
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    shell = int(sys.argv[2])
+    Atspi.set_timeout(1000, 1000)
+    deadline = time.monotonic() + 10
+    desktop = Atspi.get_desktop(0)
+    apps = [desktop.get_child_at_index(i) for i in range(min(desktop.get_child_count(), 64))]
+    apps = [a for a in apps if a is not None and a.get_process_id() == shell]
+    if len(apps) != 1:
+        raise RuntimeError("the shell's accessibility root is not unique")
+    lock_frame = None
+    for i in range(min(apps[0].get_child_count(), 64)):
+        child = apps[0].get_child_at_index(i)
+        if child is not None and (child.get_name() or "") == "Lock Screen":
+            if child.get_state_set().contains(Atspi.StateType.SHOWING):
+                lock_frame = child
+                break
+    if lock_frame is None:
+        return {"found": False, "text_role": None, "peek_showing": False,
+                "peek_extents": None, "entry_extents": None}
+
+    def find_password(node, visited=0):
+        pending = [node]
+        while pending:
+            cur = pending.pop()
+            visited += 1
+            if visited > 2000 or time.monotonic() > deadline:
+                return None
+            try:
+                if (cur.get_name() or "") == "Password" and cur.get_state_set().contains(Atspi.StateType.SHOWING):
+                    return cur
+                children = [cur.get_child_at_index(i) for i in range(min(cur.get_child_count(), 128))]
+            except GLib.Error:
+                continue
+            pending.extend(c for c in reversed(children) if c is not None)
+        return None
+
+    pw = find_password(lock_frame)
+    if pw is None:
+        return {"found": False, "text_role": None, "peek_showing": False,
+                "peek_extents": None, "entry_extents": None}
+    pw_ext = pw.get_extents(Atspi.CoordType.WINDOW)
+    entry_extents = [pw_ext.x, pw_ext.y, pw_ext.width, pw_ext.height]
+    text_role, peek_showing, peek_extents = None, False, None
+    pending = [pw]
+    visited = 0
+    while pending:
+        cur = pending.pop()
+        visited += 1
+        if visited > 512 or time.monotonic() > deadline:
+            break
+        try:
+            role = cur.get_role_name()
+            name = cur.get_name() or ""
+            desc = cur.get_description() or ""
+            states = cur.get_state_set()
+            showing = states.contains(Atspi.StateType.SHOWING)
+            if cur is not pw and role in ("password text", "text") and showing:
+                text_role = role
+            label = f"{name} {desc}".lower()
+            is_peek = ("show text" in label or "show password" in label
+                       or (cur is not pw and role in ("image", "icon", "toggle button", "push button")
+                           and "caps lock" not in label))
+            if is_peek:
+                peek_showing = showing
+                ext = cur.get_extents(Atspi.CoordType.WINDOW)
+                peek_extents = [ext.x, ext.y, ext.width, ext.height]
+            children = [cur.get_child_at_index(i) for i in range(min(cur.get_child_count(), 64))]
+        except GLib.Error:
+            continue
+        pending.extend(c for c in reversed(children) if c is not None)
+    return {"found": True, "text_role": text_role, "peek_showing": peek_showing,
+            "peek_extents": peek_extents, "entry_extents": entry_extents}
 
 
 def a11y_dump():
@@ -816,6 +913,239 @@ def banners(action, value=None):
     return {"show-banners": call_user("gsettings", "get", "org.gnome.desktop.notifications", "show-banners")}
 
 
+def password_entry_state():
+    observed = json.loads(call_user(sys.executable, SELF, "--password-entry", str(session_shell()), timeout=20))
+    return {**observed, "scene": scene()}
+
+
+def lockdown_setting(action, key, value=None):
+    """Allowlisted live toggle for Session 1 lockdown gates (before locked dconf)."""
+    if key not in ("disable-show-password", "disable-user-switching"):
+        raise ValueError("unsupported live lockdown key")
+    if action == "set":
+        if value not in ("true", "false"):
+            raise ValueError("invalid lockdown boolean value")
+        call_user("gsettings", "set", "org.gnome.desktop.lockdown", key, value)
+    elif action == "reset":
+        call_user("gsettings", "reset", "org.gnome.desktop.lockdown", key)
+    elif action != "get":
+        raise ValueError("unknown lockdown-setting action")
+    return {"key": key, "value": call_user("gsettings", "get", "org.gnome.desktop.lockdown", key)}
+
+
+def has_multiple_users():
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    reply = bus.call_sync(
+        "org.freedesktop.Accounts",
+        "/org/freedesktop/Accounts",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        GLib.Variant("(ss)", ("org.freedesktop.Accounts", "HasMultipleUsers")),
+        GLib.VariantType.new("(v)"),
+        Gio.DBusCallFlags.NONE,
+        5000,
+        None,
+    )
+    return bool(reply.unpack()[0])
+
+
+def switch_user_fixture(action):
+    """Create or retire only the fixed non-login second account for Switch User checks."""
+    def exists():
+        try:
+            pwd.getpwnam(SWITCH_USER_FIXTURE)
+            return True
+        except KeyError:
+            return False
+
+    if action == "start":
+        if not exists():
+            subprocess.run(["useradd", "-m", "-U", "-s", "/bin/bash", SWITCH_USER_FIXTURE],
+                           check=True, capture_output=True, text=True, timeout=30)
+        wait_for(has_multiple_users, 15, "AccountsService HasMultipleUsers did not become true")
+        return {"exists": True, "has_multiple_users": True}
+    if action == "stop":
+        if exists():
+            subprocess.run(["userdel", "-r", SWITCH_USER_FIXTURE],
+                           check=False, capture_output=True, text=True, timeout=30)
+        as_record = pathlib.Path(f"/var/lib/AccountsService/users/{SWITCH_USER_FIXTURE}")
+        as_record.unlink(missing_ok=True)
+        wait_for(lambda: not has_multiple_users(), 15, "AccountsService HasMultipleUsers did not return to false")
+        return {"exists": exists(), "has_multiple_users": False}
+    if action == "status":
+        return {"exists": exists(), "has_multiple_users": has_multiple_users()}
+    raise ValueError("unknown switch-user-fixture action")
+
+
+def user_env_minimal():
+    """Minimal user environment for gsettings/dconf checks (works before session login too)."""
+    return [f"HOME={OWNER.pw_dir}", f"XDG_RUNTIME_DIR={RUNTIME}",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus"]
+
+
+def call_user_dconf(*command, check=True, timeout=15):
+    return subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", *user_env_minimal(), *command],
+                          capture_output=True, text=True, timeout=timeout, check=check)
+
+
+def dconf_lockdown(action):
+    """Install, verify, or remove an administrator-locked dconf system database."""
+    if action == "install":
+        if not DCONF_BACKUP.exists() and not DCONF_ABSENT.exists():
+            if DCONF_PROFILE.exists():
+                DCONF_BACKUP.write_bytes(DCONF_PROFILE.read_bytes())
+            else:
+                DCONF_ABSENT.write_text("absent\n")
+        source = DCONF_PROFILE if DCONF_PROFILE.exists() else (DCONF_PROFILE_VENDOR if DCONF_PROFILE_VENDOR.exists() else None)
+        prior_lines = []
+        if source is not None:
+            for line in source.read_text().splitlines():
+                if line.startswith("user-db:") or line == "system-db:tuna-vm-lockdown":
+                    continue
+                if line.strip():
+                    prior_lines.append(line)
+        DCONF_PROFILE.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        profile_text = "\n".join(["user-db:user", "system-db:tuna-vm-lockdown", *prior_lines]) + "\n"
+        DCONF_PROFILE.write_text(profile_text)
+        os.chmod(DCONF_PROFILE, 0o644)
+        (DCONF_DB_DIR / "locks").mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chmod(DCONF_DB_DIR, 0o755)
+        os.chmod(DCONF_DB_DIR / "locks", 0o755)
+        settings_text = "[org/gnome/desktop/lockdown]\n" + "".join(f"{k}=true\n" for k in LOCKDOWN_KEYS)
+        (DCONF_DB_DIR / "00-lockdown").write_text(settings_text)
+        os.chmod(DCONF_DB_DIR / "00-lockdown", 0o644)
+        locks_text = "".join(f"/org/gnome/desktop/lockdown/{k}\n" for k in LOCKDOWN_KEYS)
+        (DCONF_DB_DIR / "locks" / "00-lockdown").write_text(locks_text)
+        os.chmod(DCONF_DB_DIR / "locks" / "00-lockdown", 0o644)
+        subprocess.run(["dconf", "update"], check=True, capture_output=True, text=True, timeout=30)
+        return dconf_lockdown("verify")
+    if action == "verify":
+        keys = {}
+        for key in LOCKDOWN_KEYS:
+            writable = call_user_dconf("gsettings", "writable", "org.gnome.desktop.lockdown", key).stdout.strip()
+            value = call_user_dconf("gsettings", "get", "org.gnome.desktop.lockdown", key).stdout.strip()
+            set_proc = call_user_dconf("gsettings", "set", "org.gnome.desktop.lockdown", key, "false", check=False)
+            keys[key] = {"writable": writable == "true", "value": value,
+                         "set_refused": set_proc.returncode != 0,
+                         "set_stderr": (set_proc.stderr or set_proc.stdout).strip()[:200]}
+        return {"keys": keys, "profile_exists": DCONF_PROFILE.exists(), "db_exists": DCONF_DB_FILE.exists()}
+    if action == "remove":
+        shutil.rmtree(DCONF_DB_DIR, ignore_errors=True)
+        DCONF_DB_FILE.unlink(missing_ok=True)
+        if DCONF_BACKUP.exists():
+            DCONF_PROFILE.write_bytes(DCONF_BACKUP.read_bytes())
+            os.chmod(DCONF_PROFILE, 0o644)
+            DCONF_BACKUP.unlink(missing_ok=True)
+        elif DCONF_ABSENT.exists():
+            DCONF_PROFILE.unlink(missing_ok=True)
+            DCONF_ABSENT.unlink(missing_ok=True)
+        subprocess.run(["dconf", "update"], check=True, capture_output=True, text=True, timeout=30)
+        return {"restored": True}
+    raise ValueError("unknown dconf-lockdown action")
+
+
+def user_dir(kind, fallback):
+    try:
+        out = call_user("xdg-user-dir", kind)
+        if out and pathlib.Path(out).is_absolute():
+            return pathlib.Path(out)
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return pathlib.Path(OWNER.pw_dir) / fallback
+
+
+def pipewire_capture_nodes():
+    if shutil.which("pw-dump"):
+        proc = subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-dump", "--no-colors"],
+                              capture_output=True, text=True, timeout=5, check=False)
+        if proc.returncode == 0:
+            try:
+                objs = json.loads(proc.stdout)
+                return [o.get("id") for o in objs
+                        if o.get("type") == "PipeWire:Interface:Node"
+                        and ("tuna-screen-cast" in (o.get("info", {}).get("props", {}).get("node.name") or "")
+                             or "tuna-screen-cast" in (o.get("info", {}).get("props", {}).get("media.name") or ""))]
+            except ValueError:
+                pass
+    return []
+
+
+def media_state():
+    shots_dir = user_dir("PICTURES", "Pictures") / "Screenshots"
+    casts_dir = user_dir("VIDEOS", "Videos") / "Screencasts"
+    shots = len(list(shots_dir.glob("Screenshot From *.png"))) if shots_dir.is_dir() else 0
+    casts = len(list(casts_dir.glob("Screencast From *.webm"))) if casts_dir.is_dir() else 0
+    return {"screenshots": shots, "screencasts": casts, "gst_launch": shutil.which("gst-launch-1.0") is not None,
+            "pipewire_capture_nodes": pipewire_capture_nodes(), "scene": scene()}
+
+
+def lockdown_probes():
+    """Exercise D-Bus and portal lockdown refusals as the session user."""
+    def run_gdbus(*args):
+        return subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "gdbus", "call", "--session", *args],
+                              capture_output=True, text=True, timeout=8, check=False)
+
+    lock_proc = run_gdbus("--dest", "org.gnome.ScreenSaver", "--object-path", "/org/gnome/ScreenSaver",
+                          "--method", "org.gnome.ScreenSaver.Lock")
+    can_shutdown = run_gdbus("--dest", "org.gnome.SessionManager", "--object-path", "/org/gnome/SessionManager",
+                             "--method", "org.gnome.SessionManager.CanShutdown")
+    logout_proc = run_gdbus("--dest", "org.gnome.SessionManager", "--object-path", "/org/gnome/SessionManager",
+                            "--method", "org.gnome.SessionManager.Logout", "0")
+    cast_proc = run_gdbus("--dest", "org.gnome.Shell.Screencast", "--object-path", "/org/gnome/Shell/Screencast",
+                          "--method", "org.gnome.Shell.Screencast.Screencast", "Screencasts/Locked %d %t", "@a{sv} {}")
+
+    portal_backend = next((p for p in ("/usr/libexec/xdg-desktop-portal-gnome", "/usr/lib/xdg-desktop-portal-gnome")
+                           if os.access(p, os.X_OK)), None)
+    if not portal_backend:
+        raise RuntimeError("installed xdg-desktop-portal-gnome backend missing")
+    if not IDENTITY_PROBE_SO.is_file():
+        raise RuntimeError("installed tuna-vm-identity-probe.so missing")
+    probe_dir = pathlib.Path(tempfile.mkdtemp(prefix="tuna-vm-portal-probe-"))
+    os.chown(probe_dir, OWNER.pw_uid, OWNER.pw_gid)
+    os.chmod(probe_dir, 0o700)
+    out_txt = probe_dir / "probe.txt"
+    png_path = probe_dir / "locked-portal.png"
+    stopped_unit = False
+    try:
+        def exec_probe():
+            env = [*session_env(),
+                   f"TUNA_PROBE_OUT={out_txt}",
+                   "TUNA_PROBE_NAME=org.freedesktop.impl.portal.desktop.gnome",
+                   "TUNA_PROBE_DEST=org.gnome.Shell.Screenshot",
+                   "TUNA_PROBE_PATH=/org/gnome/Shell/Screenshot",
+                   "TUNA_PROBE_METHOD=org.gnome.Shell.Screenshot.Screenshot",
+                   f"TUNA_PROBE_ARGS=(false, false, '{png_path}')",
+                   f"LD_PRELOAD={IDENTITY_PROBE_SO}"]
+            return subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", *env, portal_backend],
+                                  capture_output=True, text=True, timeout=15, check=False)
+
+        probe_proc = exec_probe()
+        if probe_proc.returncode == 3:
+            subprocess.run(["systemctl", "--user", "-M", f"{OWNER.pw_name}@", "stop", "xdg-desktop-portal-gnome.service"],
+                           capture_output=True, text=True, timeout=10, check=False)
+            stopped_unit = True
+            probe_proc = exec_probe()
+        portal_output = out_txt.read_text().strip() if out_txt.is_file() else ""
+        portal_file_created = png_path.exists()
+    finally:
+        if stopped_unit:
+            subprocess.run(["systemctl", "--user", "-M", f"{OWNER.pw_name}@", "start", "xdg-desktop-portal-gnome.service"],
+                           capture_output=True, text=True, timeout=10, check=False)
+        shutil.rmtree(probe_dir, ignore_errors=True)
+
+    return {
+        "screensaver_lock": {"rc": lock_proc.returncode, "out": (lock_proc.stdout + lock_proc.stderr).strip()[:300]},
+        "can_shutdown": {"rc": can_shutdown.returncode, "out": (can_shutdown.stdout + can_shutdown.stderr).strip()[:200]},
+        "logout": {"rc": logout_proc.returncode, "out": (logout_proc.stdout + logout_proc.stderr).strip()[:300]},
+        "screencast_dbus": {"rc": cast_proc.returncode, "out": (cast_proc.stdout + cast_proc.stderr).strip()[:300]},
+        "portal_screenshot": {"rc": probe_proc.returncode, "output": portal_output[:300],
+                              "file_created": portal_file_created,
+                              "stderr": probe_proc.stderr.strip()[:200]},
+        "scene": scene(),
+    }
+
+
 def user_pids(argument):
     """The session user's processes whose argv names this nonce's file."""
     rows = []
@@ -869,6 +1199,9 @@ def main():
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--a11y-dump":
         print(json.dumps(a11y_dump()))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--password-entry":
+        print(json.dumps(password_entry_observe()))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--a11y-client":
         a11y_client(nonce(sys.argv[2]))
         return
@@ -900,6 +1233,18 @@ def main():
         result = notify(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
+    elif action == "gates-password-entry":
+        result = password_entry_state()
+    elif action == "gates-lockdown-setting":
+        result = lockdown_setting(*args)
+    elif action == "gates-switch-user-fixture":
+        result = switch_user_fixture(*args)
+    elif action == "gates-dconf-lockdown":
+        result = dconf_lockdown(*args)
+    elif action == "gates-media-state":
+        result = media_state()
+    elif action == "gates-lockdown-probes":
+        result = lockdown_probes()
     elif action == "gates-stop":
         result = stop(nonce(args[0]))
     else:

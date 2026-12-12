@@ -55,12 +55,14 @@ COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
+COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
 RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
     && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
+COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
 # ScreenSize subscriber, the root probe, and the sandbox client with its

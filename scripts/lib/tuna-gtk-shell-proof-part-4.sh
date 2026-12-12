@@ -1043,7 +1043,9 @@ hidden "$ARTIFACTS/a11y-lockdown-run-closed.json" "Run a Command" ||
 pass G-LOCKDOWN-COMMAND-LINE "Alt+F2 opens Run a Command and runs a line; disable-command-line refuses it live; reset restores it"
 
 # disable-save-to-disk: the screenshot key keeps the shot on the clipboard
-# only (screenshot.js _storeScreenshot), never in Pictures/Screenshots.
+# only (screenshot.js _storeScreenshot), never in Pictures/Screenshots,
+# the installed portal's org.gnome.Shell.Screenshot is refused, and
+# screencasts refuse to start.
 shots_before="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null | wc -l)"
 gsettings set org.gnome.desktop.lockdown disable-save-to-disk true
 sleep 1.5
@@ -1056,8 +1058,57 @@ sleep 1
     fail G-LOCKDOWN-SAVE-TO-DISK "a screenshot file was written with disable-save-to-disk"
 [ ! -e "${XDG_RUNTIME_DIR:?}/tuna-screenshot-clip.png" ] ||
     fail G-LOCKDOWN-SAVE-TO-DISK "the private capture file was left behind"
+rm -f "$ARTIFACTS/portal-probe-lockdown.png"
+portal_probe lockdown-portal org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown.png')"
+grep -q '^error org\.freedesktop\.DBus\.Error\.AccessDenied .*Saving to disk is disabled' "$ARTIFACTS/portal-probe-lockdown.txt" ||
+    fail G-LOCKDOWN-SAVE-TO-DISK "portal Screenshot was not refused under disable-save-to-disk: $(cat "$ARTIFACTS/portal-probe-lockdown.txt")"
+[ ! -e "$ARTIFACTS/portal-probe-lockdown.png" ] ||
+    fail G-LOCKDOWN-SAVE-TO-DISK "refused portal Screenshot wrote a file"
+if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
+    casts_before="$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' 2>/dev/null | wc -l)"
+    xdotool key Print
+    end=$(($(date +%s) + 20))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-cast-open.json" 5 >/dev/null 2>&1 &&
+        showing "$ARTIFACTS/a11y-lockdown-cast-open.json" "Capture" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+    showing "$ARTIFACTS/a11y-lockdown-cast-open.json" "Capture" ||
+        fail G-LOCKDOWN-SAVE-TO-DISK "Print did not open the screenshot UI under disable-save-to-disk"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-cast-switch.json" 20 \
+        --press "Record Screen" || fail G-LOCKDOWN-SAVE-TO-DISK "could not switch to Record Screen"
+    cast_mark=$(log_mark)
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-cast-capture.json" 20 \
+        --press "Capture" || fail G-LOCKDOWN-SAVE-TO-DISK "could not press Capture in Record Screen mode"
+    log_wait "$cast_mark" "screencast did not start: Saving to disk is disabled" 15 ||
+        fail G-LOCKDOWN-SAVE-TO-DISK "screencast start was not refused under disable-save-to-disk"
+    sleep 1
+    lockdown_dump cast-after || fail G-LOCKDOWN-SAVE-TO-DISK "accessibility dump after refused screencast failed"
+    ! showing "$ARTIFACTS/a11y-lockdown-cast-after.json" "Stop Screencast" ||
+        fail G-LOCKDOWN-SAVE-TO-DISK "Stop Screencast indicator showed under disable-save-to-disk"
+    pw-dump >"$ARTIFACTS/pipewire-lockdown-cast.json"
+    jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or ((.info.props["node.name"] // "" | contains("tuna-screen-cast") | not) and (.info.props["media.name"] // "" | contains("tuna-screen-cast") | not)))' "$ARTIFACTS/pipewire-lockdown-cast.json" >/dev/null ||
+        fail G-LOCKDOWN-SAVE-TO-DISK "refused screencast created a PipeWire capture node"
+    [ "$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' 2>/dev/null | wc -l)" = "$casts_before" ] ||
+        fail G-LOCKDOWN-SAVE-TO-DISK "refused screencast wrote a video file"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+    sleep 1
+    lockdown_dump cast-notify || fail G-LOCKDOWN-SAVE-TO-DISK "accessibility dump for Screencast Failed to Start notification failed"
+    showing "$ARTIFACTS/a11y-lockdown-cast-notify.json" "Screencast Failed to Start" ||
+        fail G-LOCKDOWN-SAVE-TO-DISK "no 'Screencast Failed to Start' notification"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+    sleep 0.5
+    cast_reply="$(gdbus call --session --dest org.gnome.Shell.Screencast \
+        --object-path /org/gnome/Shell/Screencast \
+        --method org.gnome.Shell.Screencast.Screencast "Screencasts/Locked %d %t" "@a{sv} {}" 2>&1)" &&
+        fail G-LOCKDOWN-SAVE-TO-DISK "D-Bus Screencast unexpectedly accepted: $cast_reply"
+    case "$cast_reply" in *AccessDenied*) ;; *) fail G-LOCKDOWN-SAVE-TO-DISK "unexpected D-Bus Screencast refusal: $cast_reply" ;; esac
+fi
 gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
-pass G-LOCKDOWN-SAVE-TO-DISK "disable-save-to-disk keeps the screenshot key's shot on the clipboard and writes no file"
+sleep 0.5
+rm -f "$ARTIFACTS/portal-probe-lockdown-restored.png"
+portal_probe lockdown-portal-restored org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown-restored.png')"
+if ! { grep -q '^accepted (true, ' "$ARTIFACTS/portal-probe-lockdown-restored.txt" && [ -s "$ARTIFACTS/portal-probe-lockdown-restored.png" ]; }; then
+    fail G-LOCKDOWN-SAVE-TO-DISK "portal Screenshot did not recover after resetting disable-save-to-disk: $(cat "$ARTIFACTS/portal-probe-lockdown-restored.txt")"
+fi
+pass G-LOCKDOWN-SAVE-TO-DISK "disable-save-to-disk keeps screenshots on the clipboard, refuses portal Screenshot and screencasts live, and restores portal Screenshot on reset"
 
 # Monitor confirmed lock transitions over GNOME's public screen-saver API.
 gdbus monitor --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
@@ -1188,6 +1239,74 @@ if [ -n "$PAM_ON" ]; then
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
     sleep 1
     scrot "$ARTIFACTS/24-unlock-prompt.png" >/dev/null
+    # disable-show-password: on the real lock screen's Password entry, the
+    # peek icon reveals typed text until disable-show-password engages live
+    # (which hides the icon and re-masks the text), then restores the icon.
+    peek_probe() {
+        lockdown_dump "peek-$1" || return 1
+        "$PY" -c '
+import json, sys
+nodes = json.load(open(sys.argv[1]))
+in_lock, lock_depth, pw_depth = False, None, None
+text_role, peek_showing, peek_bounds = "none", False, None
+for n in nodes:
+    d, role, name, desc = n.get("depth", 0), n.get("role", ""), n.get("name", ""), n.get("description", "")
+    if d == 1:
+        in_lock = (name == "Lock Screen")
+        lock_depth = d if in_lock else None
+        pw_depth = None
+        continue
+    if not in_lock:
+        continue
+    if pw_depth is None:
+        if name == "Password" and n.get("showing"):
+            pw_depth = d
+        continue
+    if d <= pw_depth:
+        pw_depth = None
+        continue
+    if role in ("password text", "text") and n.get("showing"):
+        text_role = role
+    label = f"{name} {desc}".lower()
+    if ("show text" in label or "show password" in label or
+            (role in ("image", "icon", "toggle button", "push button") and "caps lock" not in label)):
+        peek_showing = bool(n.get("showing"))
+        peek_bounds = n.get("bounds")
+cx, cy = (0, 0)
+if isinstance(peek_bounds, list) and len(peek_bounds) == 4 and peek_bounds[2] > 0 and peek_bounds[3] > 0:
+    cx = peek_bounds[0] + peek_bounds[2] // 2
+    cy = peek_bounds[1] + peek_bounds[3] // 2
+print(f"{text_role}|{1 if peek_showing else 0}|{cx}|{cy}")
+' "$ARTIFACTS/a11y-lockdown-peek-$1.json"
+    }
+    xdotool type --delay 30 "secret"
+    sleep 0.3
+    peek_before="$(peek_probe before)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump of lock prompt failed"
+    IFS='|' read -r peek_role peek_vis peek_cx peek_cy <<EOF
+$peek_before
+EOF
+    if [ "$peek_role" != "password text" ] || [ "$peek_vis" != "1" ] || [ "$peek_cx" -le 0 ] || [ "$peek_cy" -le 0 ]; then
+        fail G-LOCKDOWN-SHOW-PASSWORD "lock prompt Password entry lacked a showing peek icon: $peek_before"
+    fi
+    xdotool mousemove --window "$WID" "$peek_cx" "$peek_cy" click 1
+    sleep 0.5
+    peek_shown="$(peek_probe shown)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after peek click failed"
+    case "$peek_shown" in "text|1|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "clicking the peek icon did not reveal the password: $peek_shown" ;; esac
+    gsettings set org.gnome.desktop.lockdown disable-show-password true
+    sleep 1
+    peek_locked="$(peek_probe locked)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump under disable-show-password failed"
+    case "$peek_locked" in "password text|0|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "disable-show-password did not hide peek icon and re-mask text: $peek_locked" ;; esac
+    xdotool mousemove --window "$WID" "$peek_cx" "$peek_cy" click 1
+    sleep 0.5
+    peek_blocked="$(peek_probe blocked)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after denied peek click failed"
+    case "$peek_blocked" in "password text|0|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "password revealed while disable-show-password was true: $peek_blocked" ;; esac
+    gsettings reset org.gnome.desktop.lockdown disable-show-password
+    sleep 1
+    peek_restored="$(peek_probe restored)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after reset failed"
+    case "$peek_restored" in "password text|1|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "resetting disable-show-password did not restore masked peek icon: $peek_restored" ;; esac
+    xdotool key ctrl+a BackSpace
+    sleep 0.3
+    pass G-LOCKDOWN-SHOW-PASSWORD "disable-show-password hides the lock-screen peek icon and re-masks revealed text live, then restores the icon"
     xdotool type --delay 30 "not-the-password"
     # Keypad Enter uses the same fail-closed submission as Return.
     xdotool key KP_Enter

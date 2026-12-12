@@ -2734,6 +2734,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # AT-SPI tree on the real session, by the same QMP keyboard and tablet.
     from vm_shell_gates import run as run_shell_gates
     on_tablet("shell-gates", lambda: run_shell_gates(qmp, agent, out, record, read_ppm))
+    # Live installed lockdown gates (P-ST-05): lock-screen peek icon and
+    # user-switching visibility under live GSettings flips, before VT/sleep/logout.
+    from vm_lockdown_gates import run_live as run_lockdown_live
+    on_tablet("lockdown-gates", lambda: run_lockdown_live(qmp, agent, out, record, read_ppm))
 
     # Capture the stable desktop after the final key OSD has disappeared.
     time.sleep(2)
@@ -5214,6 +5218,14 @@ def main():
                                       published=a.published)
                     finally:
                         agent.close()
+                    if results.get("V-LOGOUT", (False,))[0]:
+                        from vm_lockdown_gates import run_locked_dconf
+                        run_locked_dconf(
+                            qmp, agent_path, out, serial_path, record, read_ppm,
+                            await_login=await_login, read_text=read_text,
+                            drm_re=DRM_RE, shell_re=SHELL_RE,
+                            guest_agent_cls=guest_agent.GuestAgent,
+                        )
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
                     record("V-LIFECYCLE", False, f"tour/lifecycle failed: {e}")
                     try:
@@ -5276,6 +5288,7 @@ def main():
         from vm_desktop_gates import GATES as DESKTOP_GATES
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
         from vm_shell_gates import GATES as SHELL_GATES
+        from vm_lockdown_gates import GATES as LOCKDOWN_GATES
         for gate in DESKTOP_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed desktop gates"))
         for gate in WM_GATES:
@@ -5283,6 +5296,8 @@ def main():
         results.setdefault(CLEANUP_GATE, (False, "the lifecycle never reached its Log Out"))
         for gate in SHELL_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
+        for gate in LOCKDOWN_GATES:
+            results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
     if a.soak:

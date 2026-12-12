@@ -194,6 +194,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
@@ -487,7 +488,7 @@ class Selection(unittest.TestCase):
                     self.assertEqual(pr(path, run=run), ["remote-security", "arch-package"])
         for run in range(len(m.ROTATION)):
             self.assertEqual(pr("scripts/lib/tuna-service-identity-probe.c", run=run),
-                             ["gtk-shell", "remote-security", "arch-package"])
+                             ["gtk-shell", "remote-security", "arch-package", "marlin-vm"])
         # Control: another portal helper still rotates.
         self.assertIn("gtk-shell", pr("scripts/lib/tuna-portal-consent.py", run=0))
 

@@ -9,6 +9,7 @@ FROM ${BASE_IMAGE} AS constraint-builder
 COPY packaging/marlin/vm-lane/tuna-vm-published-pacman /build/tuna-vm-published-pacman
 COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
+COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
 COPY scripts/tuna-frame-pacer-build /build/soak/tuna-frame-pacer-build
 COPY scripts/lib/tuna-frame-pacer.c /build/soak/lib/tuna-frame-pacer.c
 RUN bash /build/tuna-vm-published-pacman gcc pkgconf wayland wayland-protocols \
@@ -17,6 +18,7 @@ RUN bash /build/tuna-vm-published-pacman gcc pkgconf wayland wayland-protocols \
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
+COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # The bounded nightly soak (docs/soak.md): observer, its presentation
 # validator and the native workload, which it runs from beside itself.
