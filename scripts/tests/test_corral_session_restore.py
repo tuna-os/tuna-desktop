@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Tests for the published-image session-restore Corral journey (#1632)."""
+import array
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS / "lib"))
+import corral_session_restore as sr  # noqa: E402
+import corral_session_restore_client as client  # noqa: E402
+
+IMAGE = "ghcr.io/tuna-os/marlin@sha256:" + "a" * 64
+
+
+def load_journey():
+    with patch.dict(sys.modules, {"PIL": SimpleNamespace(Image=Mock(), ImageChops=Mock())}):
+        loader = importlib.machinery.SourceFileLoader(
+            "corral_journey_sr", str(SCRIPTS / "tuna-corral-journey")
+        )
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+    return module
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_incompatible_flags_refused_before_vm_work(self):
+        journey = load_journey()
+        for extra in (["--reuse"], ["--qualification-only"], ["--upgrade-to", "ghcr.io/tuna-os/marlin@sha256:" + "b" * 64]):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                argv = [
+                    "tuna-corral-journey",
+                    "--node",
+                    "karnataka",
+                    "--image",
+                    IMAGE,
+                    "--session-restore",
+                    *extra,
+                    "--out",
+                    str(Path(tmp) / "out"),
+                ]
+                with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as exited:
+                        journey.main()
+                    self.assertEqual(exited.exception.code, 2)
+
+
+class LogicTests(unittest.TestCase):
+    def test_qt6_probe_parses_present_and_absent(self):
+        absent = sr.parse_qt6_probe("@@qt6-pkg\n@@qt6-apps\n")
+        self.assertFalse(absent["present"])
+        self.assertIsNone(absent["chosen"])
+
+        present = sr.parse_qt6_probe(
+            "@@qt6-pkg\nqt6-base 6.12.0-1\nqt6-wayland 6.12.0-1\n@@qt6-apps\nqt6ct:/usr/bin/qt6ct\n"
+        )
+        self.assertTrue(present["present"])
+        self.assertEqual(present["chosen"], {"name": "qt6ct", "path": "/usr/bin/qt6ct"})
+
+    def test_stage_and_launch_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = sr.stage_client_script(tmp, b"#!/usr/bin/env python3\nprint('ok')\n")
+            subprocess.run(["sh", "-c", cmd], check=True)
+            staged = Path(tmp) / "corral_session_restore_client.py"
+            self.assertTrue(staged.is_file())
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o755)
+        launch = sr.launch_client_command(
+            "tuna-sr-session-2", "/tmp/client.py", "/tmp/report.json", "wayland-0", session_id="abc"
+        )
+        self.assertIn("systemd-run --user --scope --unit=tuna-sr-session-2", launch)
+        self.assertIn("--session abc", launch)
+        with self.assertRaises(ValueError):
+            sr.launch_client_command("u", "/c", "/r", "wayland-0", session_id="a", no_session=True)
+
+    def test_grip_avoids_occluders_and_resize_hits_corner(self):
+        main_rect = [100, 100, 420, 300]
+        aux_rect = [100, 100, 200, 200]
+        gx, gy = sr.grip_point(main_rect, [aux_rect])
+        self.assertTrue(100 <= gx < 520 and 100 <= gy < 400)
+        self.assertFalse(100 <= gx < 300 and 100 <= gy < 300)
+        self.assertEqual(sr.resize_corner_point(main_rect), (512, 392))
+
+    def test_store_and_report_validation(self):
+        store = {
+            "sessions": {
+                "sid-1": {
+                    "toplevels": {
+                        "main": {"state": 1, "floating-rect": [120, 140, 560, 400]},
+                        "aux": {"state": 2, "floating-rect": [0, 32, 1280, 768]},
+                    }
+                }
+            }
+        }
+        self.assertEqual(sr.verify_store_session(store, "sid-1", [120, 140, 560, 400], [0, 32, 1280, 768]), [])
+        self.assertTrue(sr.verify_store_session(store, "missing", [120, 140, 560, 400]))
+        self.assertTrue(sr.verify_store_session(store, "sid-1", [10, 10, 420, 300]))
+
+        good_report = {
+            "events": [
+                "session restored",
+                "restored main",
+                "configure main 560x400",
+                "restored aux",
+                "configure aux 1280x768",
+            ]
+        }
+        self.assertEqual(sr.verify_restored_report(good_report, [560, 400]), [])
+        bad_order = {
+            "events": [
+                "session restored",
+                "configure main 560x400",
+                "restored main",
+                "restored aux",
+                "configure aux 1280x768",
+            ]
+        }
+        self.assertTrue(sr.verify_restored_report(bad_order, [560, 400]))
+
+        plain_report = {"events": ["configure main 420x300", "configure aux 420x300"]}
+        plain_wins = [{"id": 3, "rect": [50, 50, 420, 300]}, {"id": 4, "rect": [80, 80, 420, 300]}]
+        self.assertEqual(sr.verify_negative_control(plain_report, plain_wins, [120, 140, 560, 400]), [])
+        self.assertTrue(sr.verify_negative_control({"events": ["session created"]}, plain_wins, [120, 140, 560, 400]))
+
+    def test_shutdown_ordering_parser(self):
+        raw = (
+            "@@journal-shutdown\n"
+            "1700000100.100000 arch systemd[900]: Stopping tuna-sr-session-2.scope...\n"
+            "1700000100.250000 arch systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
+            "1700000100.800000 arch tuna-compositor[910]: tuna-compositor: ending the session\n"
+        )
+        parsed = sr.parse_shutdown_ordering(
+            raw,
+            before_store_stat={"mtime_ns": 1700000050_000000000},
+            after_store_stat={"mtime_ns": 1700000100_900000000},
+            scope_unit="tuna-sr-session-2",
+        )
+        self.assertEqual(parsed["order"], "scope_before_compositor")
+        self.assertTrue(parsed["store_updated"])
+
+        raw_comp_first = (
+            "1700000100.200000 arch tuna-compositor[910]: tuna-compositor: ending the session\n"
+            "1700000100.900000 arch systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
+        )
+        parsed2 = sr.parse_shutdown_ordering(raw_comp_first, scope_unit="tuna-sr-session-2")
+        self.assertEqual(parsed2["order"], "compositor_before_scope")
+
+
+class MockWaylandServer:
+    """Minimal AF_UNIX Wayland server exercising `corral_session_restore_client.py`."""
+
+    def __init__(self, sock_path, *, restore_size=(560, 400), send_pointer=False):
+        self.sock_path = sock_path
+        self.restore_size = restore_size
+        self.send_pointer = send_pointer
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(sock_path))
+        self.server.listen(1)
+        self.requests = []
+        self.shm_fds_received = 0
+        self.error = None
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _send(self, conn, oid, opcode, payload=b""):
+        size = 8 + len(payload)
+        conn.sendall(struct.pack("<II", oid, (size << 16) | opcode) + payload)
+
+    def _serve(self):
+        conn, _ = self.server.accept()
+        conn.settimeout(5.0)
+        objects = {1: "wl_display"}
+        globals_by_name = {
+            1: ("wl_compositor", 4),
+            2: ("wl_shm", 1),
+            3: ("wl_seat", 5),
+            4: ("xdg_wm_base", 1),
+            5: ("xdg_session_manager_v1", 1),
+        }
+        surfaces = []
+        xdg_surfaces = []
+        toplevels = []
+        toplevel_sessions = []
+        seat_oid = None
+        pointer_oid = None
+        session_oid = None
+        committed_before_restore = []
+        buf = bytearray()
+        pointer_sent = False
+
+        try:
+            while True:
+                data, ancdata, _flags, _addr = conn.recvmsg(65536, socket.CMSG_SPACE(16 * 4))
+                for cmsg_level, cmsg_type, cmsg_data in ancdata:
+                    if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
+                        fds = array.array("i")
+                        fds.frombytes(cmsg_data[: len(cmsg_data) - (len(cmsg_data) % fds.itemsize)])
+                        for fd in fds:
+                            os.close(fd)
+                            self.shm_fds_received += 1
+                if not data:
+                    break
+                buf.extend(data)
+                while len(buf) >= 8:
+                    oid, hdr = struct.unpack_from("<II", buf, 0)
+                    sz = hdr >> 16
+                    op = hdr & 0xFFFF
+                    if len(buf) < sz:
+                        break
+                    body = bytes(buf[8:sz])
+                    del buf[:sz]
+                    iface = objects.get(oid)
+                    self.requests.append((iface, op))
+                    if iface == "wl_display" and op == 0:  # sync
+                        (cb,) = struct.unpack_from("<I", body, 0)
+                        self._send(conn, cb, 0, struct.pack("<I", 1))
+                    elif iface == "wl_display" and op == 1:  # get_registry
+                        (reg,) = struct.unpack_from("<I", body, 0)
+                        objects[reg] = "wl_registry"
+                        for gname, (giface, gver) in globals_by_name.items():
+                            self._send(conn, reg, 0, struct.pack("<I", gname) + client.pack_str(giface) + struct.pack("<I", gver))
+                    elif iface == "wl_registry" and op == 0:  # bind
+                        (_name,) = struct.unpack_from("<I", body, 0)
+                        giface, off = client.unpack_str(body, 4)
+                        _ver, new_id = struct.unpack_from("<II", body, off)
+                        objects[new_id] = giface
+                        if giface == "wl_seat":
+                            seat_oid = new_id
+                            self._send(conn, new_id, 0, struct.pack("<I", 1))  # capabilities: pointer
+                    elif iface == "wl_seat" and op == 0:  # get_pointer
+                        (pointer_oid,) = struct.unpack_from("<I", body, 0)
+                        objects[pointer_oid] = "wl_pointer"
+                    elif iface == "xdg_session_manager_v1" and op == 1:  # get_session
+                        new_id, reason = struct.unpack_from("<II", body, 0)
+                        sid, _ = client.unpack_str(body, 8)
+                        objects[new_id] = "xdg_session_v1"
+                        session_oid = (new_id, reason, sid)
+                        if sid:
+                            self._send(conn, new_id, 1)  # restored
+                        else:
+                            self._send(conn, new_id, 0, client.pack_str("sess-123"))  # created
+                    elif iface == "wl_compositor" and op == 0:
+                        (surf,) = struct.unpack_from("<I", body, 0)
+                        objects[surf] = "wl_surface"
+                        surfaces.append(surf)
+                    elif iface == "xdg_wm_base" and op == 2:
+                        xs, _surf = struct.unpack_from("<II", body, 0)
+                        objects[xs] = "xdg_surface"
+                        xdg_surfaces.append(xs)
+                    elif iface == "xdg_surface" and op == 1:
+                        (tl,) = struct.unpack_from("<I", body, 0)
+                        objects[tl] = "xdg_toplevel"
+                        toplevels.append(tl)
+                    elif iface == "xdg_session_v1" and op in (2, 3):  # add_toplevel / restore_toplevel
+                        ts, tl = struct.unpack_from("<II", body, 0)
+                        name, _ = client.unpack_str(body, 8)
+                        objects[ts] = "xdg_toplevel_session_v1"
+                        toplevel_sessions.append((op, ts, tl, name))
+                        committed_before_restore.append((name, surfaces[len(toplevel_sessions) - 1]))
+                    elif iface == "wl_shm" and op == 0:
+                        (pool,) = struct.unpack_from("<I", body, 0)
+                        objects[pool] = "wl_shm_pool"
+                    elif iface == "wl_shm_pool" and op == 0:
+                        (buf_id,) = struct.unpack_from("<I", body, 0)
+                        objects[buf_id] = "wl_buffer"
+                    elif iface == "wl_surface" and op == 6:  # commit
+                        idx = surfaces.index(oid)
+                        if idx < len(xdg_surfaces):
+                            # Initial commit triggers restored + configure once per window.
+                            if not getattr(self, f"configured_{idx}", False):
+                                setattr(self, f"configured_{idx}", True)
+                                if session_oid and session_oid[2]:
+                                    self._send(conn, toplevel_sessions[idx][1], 0)  # xdg_toplevel_session_v1.restored
+                                w, h = self.restore_size if (session_oid and session_oid[2] and idx == 0) else (0, 0)
+                                self._send(conn, toplevels[idx], 0, struct.pack("<iiI", w, h, 0))
+                                self._send(conn, xdg_surfaces[idx], 0, struct.pack("<I", 100 + idx))
+                            elif self.send_pointer and not pointer_sent and idx == 0 and pointer_oid is not None:
+                                pointer_sent = True
+                                self._send(conn, pointer_oid, 0, struct.pack("<IIII", 10, surfaces[0], 30 * 256, 30 * 256))
+                                self._send(conn, pointer_oid, 3, struct.pack("<IIII", 11, 1, 0x110, 1))
+                                self._send(conn, pointer_oid, 2, struct.pack("<III", 2, 412 * 256, 292 * 256))
+                                self._send(conn, pointer_oid, 3, struct.pack("<IIII", 12, 3, 0x110, 1))
+                    elif iface == "xdg_toplevel" and op == 6 and pointer_sent:  # resize arrived; close window
+                        self._send(conn, toplevels[0], 1)  # close
+        except Exception as exc:
+            self.error = exc
+        finally:
+            conn.close()
+            self.server.close()
+
+
+class WireClientTests(unittest.TestCase):
+    def run_client(self, extra_args, *, restore_size=(560, 400), send_pointer=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock = Path(tmp) / "wayland-test"
+            report = Path(tmp) / "report.json"
+            srv = MockWaylandServer(sock, restore_size=restore_size, send_pointer=send_pointer)
+            env = dict(os.environ, XDG_RUNTIME_DIR=tmp, WAYLAND_DISPLAY="wayland-test")
+            proc = subprocess.Popen(
+                [sys.executable, str(SCRIPTS / "lib/corral_session_restore_client.py"), "--report", str(report), *extra_args],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if report.exists():
+                    data = json.loads(report.read_text())
+                    if not send_pointer and len(data.get("sizes", [])) == 2 and all(s[0] > 0 for s in data["sizes"]):
+                        proc.terminate()
+                        break
+                time.sleep(0.05)
+            out, err = proc.communicate(timeout=5)
+            srv.thread.join(timeout=2)
+            self.assertIsNone(srv.error, err)
+            return json.loads(report.read_text()), srv, out, err
+
+    def test_new_session_and_pointer_move_resize(self):
+        report, srv, _, err = self.run_client([], send_pointer=True)
+        self.assertEqual(report["session_id"], "sess-123", err)
+        self.assertEqual(report["sizes"], [[420, 300], [420, 300]])
+        self.assertGreaterEqual(srv.shm_fds_received, 2)
+        self.assertIn("session created", report["events"])
+        self.assertIn("move main", report["events"])
+        self.assertIn("resize main", report["events"])
+        self.assertIn(("xdg_toplevel", 5), srv.requests)
+        self.assertIn(("xdg_toplevel", 6), srv.requests)
+
+    def test_restore_session_emits_restored_before_configure(self):
+        report, srv, _, err = self.run_client(["--session", "sess-123"], restore_size=(560, 400))
+        self.assertEqual(report["sizes"][0], [560, 400], err)
+        self.assertEqual(sr.verify_restored_report(report, [560, 400]), [])
+        self.assertIn(("xdg_session_v1", 3), srv.requests)
+
+    def test_no_session_negative_control(self):
+        report, srv, _, _ = self.run_client(["--no-session"])
+        self.assertIsNone(report["session_id"])
+        self.assertEqual(report["sizes"], [[420, 300], [420, 300]])
+        self.assertFalse(any(iface == "xdg_session_manager_v1" for iface, _ in srv.requests))
+
+
+class JourneyFlowTests(unittest.TestCase):
+    def test_session_restore_journey_passes_all_ten_steps_under_mocks(self):
+        journey = load_journey()
+        initial = [
+            {"id": 1, "app_id": sr.APP_ID, "rect": [100, 100, 420, 300]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]},
+        ]
+        moved = [
+            {"id": 1, "app_id": sr.APP_ID, "rect": [260, 180, 420, 300]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]},
+        ]
+        arranged = [
+            {"id": 1, "app_id": sr.APP_ID, "rect": [260, 180, 540, 390]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [0, 32, 1280, 768]},
+        ]
+        reboot_arranged = [
+            {"id": 1, "app_id": sr.APP_ID, "rect": [120, 110, 540, 390]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [0, 32, 1280, 768]},
+        ]
+        plain = [
+            {"id": 3, "app_id": sr.APP_ID, "rect": [60, 60, 420, 300]},
+            {"id": 4, "app_id": sr.APP_ID, "rect": [90, 90, 420, 300]},
+        ]
+        phase = {"stage": "initial", "logged_in": False, "boot_id": "boot-1", "centre": 0}
+        store_state = {"exists": False}
+
+        guest = Mock()
+        guest.identity = Mock(target="tuna-q-variant-test")
+        guest.cursor.return_value = "c0"
+        guest.journal.return_value = []
+        guest.diagnostics.return_value = {}
+        guest.greeter_session.side_effect = lambda: None if phase["logged_in"] else "c1"
+        guest.seat_session.side_effect = lambda: {"Service": "gdm-password"} if phase["logged_in"] else None
+
+        resized = [
+            {"id": 1, "app_id": sr.APP_ID, "rect": [260, 180, 540, 390]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]},
+        ]
+
+        def sh(cmd, user=False, timeout=120):
+            if "id -u" in cmd:
+                return 0, "1000", ""
+            if "pgrep -u tuna-test -x tuna-shell-gtk" in cmd:
+                return (0, "200", "") if phase["logged_in"] else (1, "", "")
+            if "systemctl is-active user@" in cmd:
+                return 3, "inactive", ""
+            if "qt6-pkg" in cmd:
+                return 0, "@@qt6-pkg\n@@qt6-apps\n", ""
+            if "journal-shutdown" in cmd:
+                return 0, (
+                    "1700000100.10 systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
+                    "1700000100.50 tuna-compositor[910]: tuna-compositor: ending the session\n"
+                ), ""
+            if "cat " in cmd and "tuna-session-restore-state.json" in cmd:
+                table = {
+                    "initial": initial,
+                    "moved": moved,
+                    "resized": resized,
+                    "arranged": arranged,
+                    "after_logout": arranged,
+                    "reboot_arranged": reboot_arranged,
+                    "after_reboot": reboot_arranged,
+                    "plain": reboot_arranged + plain,
+                }
+                return 0, json.dumps({"windows": table[phase["stage"]]}), ""
+            if "window-sessions.json" in cmd:
+                return 0, json.dumps(store_state), ""
+            if "session-1.json" in cmd and "cat " in cmd:
+                return 0, json.dumps({"session_id": "sid-1", "sizes": [[420, 300], [420, 300]],
+                                       "events": ["session created", "move main", "resize main"]}), ""
+            if "session-2.json" in cmd and "cat " in cmd:
+                return 0, json.dumps({"session_id": "sid-1", "sizes": [[540, 390], [1280, 768]],
+                                       "events": ["session restored", "restored main", "configure main 540x390",
+                                                  "restored aux", "configure aux 1280x768"]}), ""
+            if "session-3.json" in cmd and "cat " in cmd:
+                return 0, json.dumps({"session_id": "sid-1", "sizes": [[540, 390], [1280, 768]],
+                                       "events": ["session restored", "restored main", "configure main 540x390",
+                                                  "restored aux", "configure aux 1280x768"]}), ""
+            if "session-plain.json" in cmd and "cat " in cmd:
+                return 0, json.dumps({"session_id": None, "sizes": [[420, 300], [420, 300]],
+                                       "events": ["configure main 420x300", "configure aux 420x300"]}), ""
+            if "WAYLAND_DISPLAY" in cmd:
+                return 0, "wayland-0", ""
+            return 0, "", ""
+
+        def out(cmd, user=False, timeout=120):
+            if "id -u" in cmd:
+                return "1000"
+            if "getent passwd" in cmd:
+                return "/home/tuna-test"
+            if "ps -u tuna-test" in cmd:
+                return "tuna-compositor\ntuna-shell-gtk"
+            if "boot_id" in cmd:
+                return phase["boot_id"]
+            if "tuna-sr-session-2" in cmd:
+                phase["stage"] = "after_logout"
+            elif "tuna-sr-session-3" in cmd:
+                phase["stage"] = "after_reboot"
+            elif "tuna-sr-plain" in cmd:
+                phase["stage"] = "plain"
+            return ""
+
+        guest.sh.side_effect = sh
+        guest.out.side_effect = out
+
+        console = Mock()
+        console.size.return_value = [1280, 800]
+        console.grab.side_effect = lambda path: path.write_bytes(b"png")
+
+        def centre():
+            phase["centre"] += 1
+            return bytes([phase["centre"]])
+        console.centre.side_effect = centre
+
+        def key(chord, wait=1500):
+            if chord == "Enter" and not phase["logged_in"]:
+                phase["logged_in"] = True
+            elif chord == "Meta+Up":
+                phase["stage"] = "arranged"
+        console.key.side_effect = key
+
+        def click(name):
+            if name == "dialog-log-out":
+                phase["logged_in"] = False
+                store_state.update({
+                    "exists": True, "mtime_ns": 1700000050_000000000, "size": 120,
+                    "doc": {"sessions": {"sid-1": {"toplevels": {
+                        "main": {"state": 1, "floating-rect": arranged[0]["rect"]},
+                        "aux": {"state": 2, "floating-rect": arranged[1]["rect"]},
+                    }}}},
+                })
+            elif name == "dialog-restart":
+                phase["logged_in"] = False
+                phase["boot_id"] = "boot-2"
+                store_state.update({
+                    "exists": True, "mtime_ns": 1700000100_900000000, "size": 120,
+                    "doc": {"sessions": {"sid-1": {"toplevels": {
+                        "main": {"state": 1, "floating-rect": reboot_arranged[0]["rect"]},
+                        "aux": {"state": 2, "floating-rect": reboot_arranged[1]["rect"]},
+                    }}}},
+                })
+        console.click.side_effect = click
+
+        def drag(start, end, **kw):
+            if phase["stage"] == "initial":
+                phase["stage"] = "moved"
+            elif phase["stage"] == "moved":
+                phase["stage"] = "resized"
+            elif phase["stage"] == "after_logout":
+                phase["stage"] = "reboot_arranged"
+        console.drag.side_effect = drag
+
+        receipt = {
+            "image": {"booted_manifest_digest": "sha256:" + "a" * 64},
+            "guest": {"packages": ["tuna-desktop 1.0.0-1"]},
+            "session_restore": {},
+            "steps": [],
+        }
+        args = SimpleNamespace(qualification_only=False)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            journey, "run", return_value=SimpleNamespace(returncode=0, stdout='{"ready": true}', stderr="")
+        ), patch.object(journey, "wait_for", side_effect=lambda fn, *a, **kw: fn() or "ok"):
+            runner = journey.SessionRestoreJourney(args, guest, console, receipt, Path(tmp))
+            runner.run()
+
+        self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 10)
+        self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "scope_before_compositor")
+        self.assertEqual(receipt["session_restore"]["package_version"], "tuna-desktop 1.0.0-1")
+
+
+if __name__ == "__main__":
+    unittest.main()
