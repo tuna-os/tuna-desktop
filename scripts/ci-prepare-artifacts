@@ -17,6 +17,18 @@
 # exact bytes and `sha256sum -c` checks them from the root of DEST's upload.
 # An absent DIR or PATH is skipped as above; an entry that exists and cannot
 # be moved stays in DIR and fails the step.
+#
+# The nested session's log is unbounded: with TUNA_GRID_TRACE the
+# compositor writes one short record per frame, and the full gtk-shell
+# proof runs for hours, so gtk-shell-artifacts/nested.log reached 645 MB
+# on main (ci run 48951917350) and the maintained-media refresh, which
+# rejects any artifact member over 512 MiB, failed outright. Each
+# nested.log over 64 MiB is cut to its last 64 MiB — the
+# failure-relevant tail, far under that bound — and the cut is named in
+# DIR/ci-truncated-entries.txt (relative path, original bytes, kept
+# bytes). Only the uploaded copy is cut; the live log the proofs read is
+# untouched, and this runs after every proof has finished with it.
+MAX_NESTED_LOG_BYTES=67108864
 set -u
 if [ "${1:-}" = --detach ]; then
     [ "$#" -ge 4 ] || { echo 'usage: ci-prepare-artifacts --detach DEST DIR PATH...' >&2; exit 2; }
@@ -52,6 +64,7 @@ if [ "${1:-}" = --detach ]; then
     fi
     exit "$status"
 fi
+status=0
 for dir in "$@"; do
     [ -d "$dir" ] || { echo "ci-prepare-artifacts: $dir absent, skipping"; continue; }
     list="$dir/ci-removed-entries.txt"
@@ -67,5 +80,23 @@ for dir in "$@"; do
         cat "$list"
     fi
     rm -f "$list.tmp"
+    truncated="$dir/ci-truncated-entries.txt"
+    find "$dir" -type f -name nested.log -print >"$truncated.tmp" 2>/dev/null
+    if [ -s "$truncated.tmp" ]; then
+        while IFS= read -r entry; do
+            size="$(wc -c <"$entry" | tr -d ' ')"
+            if [ "$size" -gt "$MAX_NESTED_LOG_BYTES" ]; then
+                if tail -c "$MAX_NESTED_LOG_BYTES" "$entry" >"$entry.tmp" && mv "$entry.tmp" "$entry"; then
+                    printf '%s\t%s\t%s\n' "${entry#"$dir"/}" "$size" "$MAX_NESTED_LOG_BYTES" >>"$truncated"
+                    echo "ci-prepare-artifacts: truncated $entry from $size to $MAX_NESTED_LOG_BYTES bytes"
+                else
+                    rm -f "$entry.tmp"
+                    echo "ci-prepare-artifacts: could not truncate $entry" >&2
+                    status=1
+                fi
+            fi
+        done <"$truncated.tmp"
+    fi
+    rm -f "$truncated.tmp"
 done
-exit 0
+exit "$status"
