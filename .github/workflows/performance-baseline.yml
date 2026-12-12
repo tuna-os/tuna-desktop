@@ -1,28 +1,8 @@
 name: Marlin performance samples
 on:
-  pull_request:
-    # Draft pull requests skip the samples; marking one ready starts them.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - .github/workflows/performance-baseline.yml
-      - scripts/tuna-vm-perf
-      - scripts/tuna-benchmark-disk-export
-      - scripts/lib/tuna_benchmark_esp.py
-      - scripts/lib/tuna-benchmark-esp-tests.py
-      - scripts/lib/tuna_benchmark_disk.py
-      - scripts/lib/tuna-benchmark-disk-tests.py
-      - scripts/tuna-perf-profile-pairs
-      - scripts/tuna-frame-pacer-build
-      - scripts/lib/tuna-frame-pacer.c
-      - scripts/lib/tuna-perf-*.py
-      - scripts/lib/perf_vm_lifetime.py
-      - scripts/lib/perf_budget.py
-      - scripts/tuna-perf-gate
-      - scripts/lib/gnome_sysprof.py
-      - scripts/lib/gnome_reference.py
-      - scripts/lib/fixtures/sysprof-mark.*
-      - scripts/lib/fixtures/gnome51-*
-      - packaging/marlin/perf/**
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
   # Nightly regression gate (#315): the latest trusted main package against
   # GNOME 51 in the same job, failing when a budget in docs/perf/budgets.json
   # regresses. Kept off the per-PR critical path; dispatch it on a PR branch
@@ -75,7 +55,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: performance-baseline-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

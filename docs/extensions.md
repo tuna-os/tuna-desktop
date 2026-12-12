@@ -88,7 +88,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 |---|---|
 | `hello {api, id}` | first and only once |
 | `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
-| `set-panel-menu {key, icon, label, tooltip, items}` | `add-panel-menu` |
+| `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `remove {key}` | none |
 | `notify {title, body, icon}` | `send-notification` |
@@ -104,6 +104,13 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `shutdown` | the extension is being turned off |
 
 Sending a contribution again with the same `key` updates it in place.
+A panel menu's optional `placement` is `{box, position}`: `box` is
+`left`, `center` or `right`, and the menu goes in at `position` among
+that box's items, as GNOME's `Main.panel.addToStatusArea(role, indicator,
+position, box)` does (a position past the end appends; the left box
+starts with Activities and the center box with the clock). Without it the
+menu sits with the other extension items left of the tray. A changed
+placement moves the menu.
 Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
 `radio`, `header` or `separator`), plus `checked` and `sensitive`.
 Icons are themed icon names only, never paths or URIs. Text is plain
@@ -195,10 +202,13 @@ through a bounded queue.
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,
-`XDG_*` dirs, the session bus address, a fixed `PATH`, and
-`TUNA_EXTENSION_ID`. There is no `WAYLAND_DISPLAY` or `DISPLAY`, so an
-extension has no display connection and draws only through the shell.
-No compositor or shell control socket variable is passed either.
+`XDG_*` dirs, the session bus address, `GSETTINGS_BACKEND`, a fixed
+`PATH`, and `TUNA_EXTENSION_ID`. The settings backend is passed so an
+extension reads the same dconf/keyfile store as the shell (a proof's
+private keyfile, for example), not the user's dconf defaults. There is no
+`WAYLAND_DISPLAY` or `DISPLAY`, so an extension has no display connection
+and draws only through the shell. No compositor or shell control socket
+variable is passed either.
 Resource limits apply: no core dumps, 256 open files, and 2 GiB of
 address space.
 

@@ -1,22 +1,15 @@
 name: Corral visual tooling
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - scripts/tuna-corral-visual-capture
-      - scripts/tuna-corral-journey
-      - scripts/tuna-corral-guest-cpu
-      - scripts/tuna-vm-perf
-      - scripts/tuna-corral-perf-pairs
-      - scripts/tuna-corral-benchmark-import
-      - scripts/lib/corral_*.py
-      - scripts/tests/test_corral_*.py
-      - .github/workflows/corral-visual-tools.yml
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: corral-visual-tools-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -3592,6 +3592,8 @@ impl Runtime {
                 .map(|w| w.id)
                 .filter(|id| self.manager.is_minimized(*id))
                 .collect::<Vec<_>>(),
+            // Mosaic (experiment): on, arranging, and its last layout.
+            "mosaic": self.manager.mosaic_summary(),
             "above": snapshot
                 .windows
                 .iter()
@@ -7040,6 +7042,10 @@ impl Runtime {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
         }
+        if let Some((start, width)) = outcome.activities_bounds {
+            eprintln!("tuna-compositor: Activities at {start}+{width}");
+            self.triggers.set_activities_bounds(start, width);
+        }
         if let Some((enabled, max_items, max_age_secs, sensitive_max_age_secs)) =
             outcome.clipboard_settings
         {
@@ -7954,6 +7960,13 @@ impl Runtime {
                         self.publish_state();
                     }
                 }
+            }
+            // Mosaic (experiment) follows its key; scroll mode wins while on.
+            let mosaic = raw.mosaic.unwrap_or(false);
+            if mosaic != self.manager.mosaic_enabled() {
+                self.manager.set_mosaic(mosaic);
+                self.active_at = now;
+                self.publish_state();
             }
             // A new look repaints at once, even with nothing else moving.
             if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {

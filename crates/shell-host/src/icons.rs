@@ -234,7 +234,12 @@ pub fn decode_icon(path: &Path, px: u32) -> Option<Artwork> {
 /// Render SVG bytes to `px` px square artwork.
 fn decode_svg(bytes: &[u8], px: u32) -> Option<Artwork> {
     // resvg 0.48: usvg parses, the tree renders into tiny-skia.
-    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(
+        bytes,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
     let scale = px as f32 / tree.size().width().max(tree.size().height()).max(1.0);
     resvg::render(

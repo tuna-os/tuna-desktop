@@ -19,7 +19,11 @@ unfullscreen, maximize, unmaximize or present (gtk_window_present: a
 window already shown asks for focus through xdg-activation with a token
 GTK mints itself, from its focused surface if it has one). R is also
 alert (a modal "Save changes?" Gtk.AlertDialog) or chooser (a modal file
-chooser), each a separate toplevel transient for the window.
+chooser), each a separate toplevel transient for the window. Clipboard
+requests (G-CLIPBOARD-PERSIST) use the real Gdk.Clipboard: copy-text
+(field "value"), copy-image (a solid 37x23 texture), paste-text and
+paste-image (the result, "text:<value>" or "image:<w>x<h>" or "empty",
+is written to the request's "out" file), and quit (the window closes).
 TUNA_TEST_CONFIRM_CLOSE=LOG makes it an app with unsaved changes: a close
 request (xdg_toplevel.close) is refused and asks "Save changes?" in a
 modal Gtk.AlertDialog, a separate toplevel transient for the window, and
@@ -45,6 +49,64 @@ from gi.repository import Adw, Gdk, GLib, GObject, Gtk  # noqa: E402
 
 TITLE = sys.argv[1] if len(sys.argv) > 1 else "Tuna Desktop Test"
 COLOR = sys.argv[2] if len(sys.argv) > 2 else "#3584e4"
+
+
+def clipboard_request(win, loop, data, ack):
+    """Real GTK clipboard calls; ack() runs once the call has happened."""
+    clipboard = win.get_clipboard()
+    kind = data["request"]
+
+    def result(text):
+        Path(data["out"] + ".tmp").write_text(text)
+        os.replace(data["out"] + ".tmp", data["out"])
+        ack()
+
+    if kind == "copy-text":
+        clipboard.set(data["value"])
+        ack()
+    elif kind == "copy-image":
+        w, h = 37, 23
+        pixels = GLib.Bytes.new(bytes([0x35, 0x84, 0xE4, 0xFF]) * (w * h))
+        texture = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8, pixels, w * 4)
+        # Gdk.Clipboard has no set_texture (that is gtk4-rs's convenience
+        # method): set a Gdk.ContentProvider for the texture as gtk::gdk's
+        # set_texture() does.
+        clipboard.set_content(Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.Texture, texture)))
+        ack()
+    elif kind == "paste-text":
+        def done(source, res):
+            try:
+                text = source.read_text_finish(res)
+            except GLib.Error:
+                text = None
+            result("empty" if text is None else "text:" + text)
+        clipboard.read_text_async(None, done)
+    elif kind == "paste-image":
+        def done(source, res):
+            try:
+                tex = source.read_texture_finish(res)
+            except GLib.Error:
+                tex = None
+            result("empty" if tex is None else f"image:{tex.get_width()}x{tex.get_height()}")
+        clipboard.read_texture_async(None, done)
+
+
+def run_request(win, loop, data, request_path):
+    def ack():
+        Path(request_path + ".ack").write_text(str(data["generation"]))
+
+    window_actions = {"fullscreen": win.fullscreen, "unfullscreen": win.unfullscreen,
+                      "maximize": win.maximize, "unmaximize": win.unmaximize,
+                      "present": win.present}
+    kind = data["request"]
+    if kind in window_actions:
+        window_actions[kind]()
+        ack()
+    elif kind == "quit":
+        ack()
+        win.close()
+    else:
+        clipboard_request(win, loop, data, ack)
 
 
 def build(loop):
@@ -175,13 +237,11 @@ def build(loop):
                 data = json.loads(Path(request_path).read_text())
                 generation = data["generation"]
                 if generation != handled[0]:
-                    actions = {"fullscreen": win.fullscreen, "unfullscreen": win.unfullscreen,
-                               "maximize": win.maximize, "unmaximize": win.unmaximize,
-                               "present": win.present, "alert": alert,
-                               "chooser": chooser}
-                    actions[data["request"]]()
                     handled[0] = generation
-                    Path(request_path + ".ack").write_text(str(generation))
+                    if data["request"] in ("alert", "chooser"):
+                        {"alert": alert, "chooser": chooser}[data["request"]]()
+                    else:
+                        run_request(win, loop, data, request_path)
             except (OSError, ValueError, KeyError):
                 pass
             return True

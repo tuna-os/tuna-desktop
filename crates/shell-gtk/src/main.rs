@@ -590,6 +590,9 @@ struct Shell {
 /// The blur style last sent: connection generation, sigma, brightness.
 type SentBlurStyle = (u64, (u32, u32));
 
+/// The Activities span last sent: connection generation, start, width.
+type SentActivitiesBounds = (u64, (u32, u32));
+
 /// Overview actions routed through the control socket.
 struct ShellActions(Rc<RefCell<Shell>>);
 
@@ -981,14 +984,69 @@ fn assert_panel_hold(window: &gtk::ApplicationWindow, held: &Rc<Cell<bool>>) {
     held.set(true);
 }
 
+/// `.panel-button`'s CSS margin (style.css): GNOME's 3px transparent
+/// border, which is part of the button there.
+const PANEL_BUTTON_MARGIN_PX: f64 = 3.0;
+
+/// Where Activities is drawn: `(start, width)` in logical pixels from
+/// the panel's leading edge, its margin included. First in its box, it
+/// reaches the screen edge, as GNOME's button does.
+fn activities_span(activities: &gtk::Button) -> Option<(u32, u32)> {
+    let root = activities.root()?;
+    let bounds = activities.compute_bounds(&root)?;
+    let panel = f64::from(root.width());
+    if !activities.is_mapped() || panel <= 0.0 || bounds.width() <= 0.0 {
+        return None;
+    }
+    let (x, w) = (f64::from(bounds.x()), f64::from(bounds.width()));
+    let lead = if activities.direction() == gtk::TextDirection::Rtl {
+        panel - (x + w)
+    } else {
+        x
+    };
+    let first = activities.prev_sibling().is_none();
+    let start = if first {
+        0.0
+    } else {
+        (lead - PANEL_BUTTON_MARGIN_PX).max(0.0)
+    };
+    let end = lead + w + PANEL_BUTTON_MARGIN_PX;
+    Some((start.round() as u32, (end - start).round() as u32))
+}
+
+/// Tell the compositor where Activities is (control 0.78) when it moved
+/// or the connection is new.
+fn send_activities_bounds(
+    control: &mut ControlClient,
+    activities: &gtk::Button,
+    sent: &Cell<Option<SentActivitiesBounds>>,
+) {
+    let Some(span) = activities_span(activities) else {
+        return;
+    };
+    let key = (control.connection_generation(), span);
+    if sent.get() != Some(key) && control.set_activities_bounds(span.0, span.1).is_ok() {
+        sent.set(Some(key));
+    }
+}
+
 /// Ctrl+Alt+Tab's Top Bar group (`switch-panels`): the panel takes
 /// exclusive keyboard and its first control takes GTK focus, in either
-/// direction (ctrlAltTab.js `focusGroup` navigates TAB_FORWARD).
-fn focus_panel(window: &gtk::ApplicationWindow, activities: &gtk::Button, held: &Rc<Cell<bool>>) {
+/// direction (ctrlAltTab.js `focusGroup` navigates TAB_FORWARD). That is
+/// Activities unless an extension put a menu ahead of it.
+fn focus_panel(
+    window: &gtk::ApplicationWindow,
+    left: &gtk::Box,
+    activities: &gtk::Button,
+    held: &Rc<Cell<bool>>,
+) {
     assert_panel_hold(window, held);
     window.present();
     window.set_focus_visible(true);
-    activities.grab_focus();
+    let first = left.first_child();
+    if !first.is_some_and(|w| w.is_visible() && w.grab_focus()) {
+        activities.grab_focus();
+    }
 }
 
 fn render_pills(shell: &mut Shell) {
@@ -2987,9 +3045,16 @@ fn build(app: &adw::Application) {
             }
         }))
     };
+    // GNOME's three panel boxes (panel.js `_leftBox`, `_centerBox`,
+    // `_rightBox`): extensions may add their menus into any of them
+    // (`addToStatusArea`).
     let bar = gtk::CenterBox::new();
-    bar.set_start_widget(Some(&activities));
-    bar.set_center_widget(Some(&clock));
+    let panel_left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    panel_left.append(&activities);
+    bar.set_start_widget(Some(&panel_left));
+    let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    panel_center.append(&clock);
+    bar.set_center_widget(Some(&panel_center));
     // AppIndicator items sit left of the system indicators.
     let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     end.append(&screencast::indicator(&recorder));
@@ -3093,6 +3158,7 @@ fn build(app: &adw::Application) {
     end.append(&clipboard_ui.button);
     end.append(&system);
     bar.set_end_widget(Some(&end));
+    extension_host.set_panel_boxes(&panel_left, &panel_center, &end);
     window.set_child(Some(&bar));
     // A panel menu closing any other way (item activation, outside
     // click) returns focus to the client, as in GNOME. No-op unless
@@ -3759,12 +3825,16 @@ fn build(app: &adw::Application) {
     let ctrl_alt_tab = ctrl_alt_tab::CtrlAltTab::new(app.upcast_ref());
     {
         let (shell, overview_ui) = (shell.clone(), overview_ui.clone());
-        let (panel_window, activities, held) =
-            (window.clone(), activities.clone(), panel_held.clone());
+        let (panel_window, panel_left, activities, held) = (
+            window.clone(),
+            panel_left.clone(),
+            activities.clone(),
+            panel_held.clone(),
+        );
         ctrl_alt_tab.set_choose(Rc::new(move |group| {
             use ctrl_alt_tab::Group;
             if group == Group::TopBar {
-                focus_panel(&panel_window, &activities, &held);
+                focus_panel(&panel_window, &panel_left, &activities, &held);
                 return;
             }
             // Every other group takes the keyboard from the bar.
@@ -4652,6 +4722,32 @@ fn build(app: &adw::Application) {
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
+        // Where Activities is, for the compositor's Activities press:
+        // after each panel frame (an extension menu placed ahead of it
+        // moves it) and on each connection.
+        let activities_sent: Rc<Cell<Option<SentActivitiesBounds>>> = Rc::default();
+        {
+            let (shell, activities, sent) =
+                (shell.clone(), activities.clone(), activities_sent.clone());
+            let watch = move |window: &gtk::ApplicationWindow| {
+                let Some(clock) = window.frame_clock() else {
+                    return;
+                };
+                let (shell, activities, sent) = (shell.clone(), activities.clone(), sent.clone());
+                clock.connect_after_paint(move |_| {
+                    if let Ok(mut shell) = shell.try_borrow_mut() {
+                        if let Some(control) = shell.control.as_mut() {
+                            send_activities_bounds(control, &activities, &sent);
+                        }
+                    }
+                });
+            };
+            if window.is_realized() {
+                watch(&window);
+            } else {
+                window.connect_realize(watch);
+            }
+        }
         let last_frames: RefCell<Vec<tuna_shell_control::SwitcherThumbnail>> = RefCell::default();
         // A later re-sync, however often it is asked for before it runs
         // (filled in below, once `sync` exists).
@@ -5072,6 +5168,7 @@ fn build(app: &adw::Application) {
                         {
                             dock_pressure_sent.set(Some(key));
                         }
+                        send_activities_bounds(control, &activities_button, &activities_sent);
                     }
                 }
                 // After the open state: a release that opened or closed the

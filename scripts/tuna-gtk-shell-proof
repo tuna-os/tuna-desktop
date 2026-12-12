@@ -55,8 +55,9 @@
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
 #   --clipboard-only runs panel readiness, the clipboard history gates
 #   (G-CLIPBOARD-OFF, G-CLIPBOARD-HISTORY, G-CLIPBOARD-SENSITIVE: GNOME's
-#   clipboard history mockup, off by default, #1556) and G-SHELL-STABLE
-#   only.
+#   clipboard history mockup, off by default, #1556) and
+#   G-CLIPBOARD-PERSIST (#1207, P-SY-11: real GTK apps copy text and an image,
+#   quit, and another app pastes both), then G-SHELL-STABLE only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
 #   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
@@ -726,6 +727,10 @@
 #               it is killed, still back once a crash loop turns it off,
 #               hidden after Restart, back when it is disabled
 #               (docs/extensions.md)
+#   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
+#               position 0 sits ahead of Activities; a press opens it and
+#               not the overview, Activities still toggles it, and the
+#               right box moves it past the clock (docs/extension-ports.md)
 #   G-SWITCHER-GROUP Alt+Above_Tab shows an app's windows as thumbnails
 #               inside the output and steps through them; W closes the
 #               focused one
@@ -1419,6 +1424,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
+. "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
@@ -3258,6 +3264,7 @@ if [ "$CLIPBOARD_ONLY" = 1 ]; then
     # Let the startup cover settle before the first window.
     sleep 3
     clipboard_history_proof
+    clipboard_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3634,6 +3641,105 @@ valent_gate() {
     pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
 }
 
+# Custom Command Menu's placement (docs/extension-ports.md): the port reads
+# the upstream extension's menulocation-setting/menuposition-setting and
+# the shell adds the menu where Main.panel.addToStatusArea would. Bluefin's
+# common sets left, position 0: the menu sits ahead of Activities, presses
+# on it open the menu and never the overview, and Activities still toggles
+# it. Moving the setting to the right box moves the menu there live.
+command_menu_gate() {
+    CMD_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-command-menu"
+    if [ ! -x "$CMD_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        CMD_BIN=/usr/libexec/tuna-extensions/tuna-ext-command-menu
+    fi
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-PANEL-EXT-PLACEMENT skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$CMD_BIN" ] || fail G-PANEL-EXT-PLACEMENT "no command menu extension at $CMD_BIN"
+    CMD_SCHEMAS="$ARTIFACTS/command-menu-schemas"
+    mkdir -p "$CMD_SCHEMAS" "$XDG_DATA_HOME/tuna/extensions"
+    cp "$ROOT/share/tuna/extensions/schemas/org.gnome.shell.extensions.custom-command-list.gschema.xml" "$CMD_SCHEMAS/"
+    glib-compile-schemas "$CMD_SCHEMAS" || fail G-PANEL-EXT-PLACEMENT "the upstream schema did not compile"
+    CMD_WRAP="$ARTIFACTS/command-menu-wrapper"
+    # Extensions inherit only PASSED_ENV (crates/extension/src/supervisor.rs):
+    # hand the port the proof's settings backend, as a session's dconf is
+    # its default.
+    printf '#!/bin/sh\nexport TUNA_EXTENSION_SCHEMA_DIR="%s" GSETTINGS_BACKEND="%s"\nexec "%s"\n' \
+        "$CMD_SCHEMAS" "${GSETTINGS_BACKEND:-dconf}" "$CMD_BIN" >"$CMD_WRAP"
+    chmod +x "$CMD_WRAP"
+    CMD_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.CommandMenu.toml"
+    sed "s|^exec = .*|exec = \"$CMD_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.CommandMenu.toml" >"$CMD_MANIFEST"
+    cmd_set() { gsettings --schemadir "$CMD_SCHEMAS" set org.gnome.shell.extensions.custom-command-list "$1" "$2"; }
+    CMD_DUMP="$ARTIFACTS/a11y-command-menu.json"
+    cmd_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$CMD_DUMP" 20 >/dev/null 2>&1; }
+    # x of the first showing control named $1, and its centre.
+    cmd_x() { jq -r --arg n "$1" '[.[] | select(.showing and .name == $n and .bounds != null) | .bounds[0]] | .[0] // empty' "$CMD_DUMP"; }
+    cmd_centre() { jq -r --arg n "$1" '[.[] | select(.showing and .name == $n and .bounds != null) | .bounds] | .[0] | "\(.[0] + (.[2] / 2 | floor)) \(.[1] + (.[3] / 2 | floor))"' "$CMD_DUMP"; }
+    cmd_fail() {
+        xdotool key Escape
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        fail G-PANEL-EXT-PLACEMENT "$1"
+    }
+    # common's 04-bluefin-custom-command-menu, label menu so it has a name.
+    cmd_set menuoptions-setting 0
+    cmd_set menulocation-setting 1
+    cmd_set menuposition-setting 0
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.CommandMenu']"
+    for _ in $(seq 1 30); do
+        cmd_dump
+        [ -n "$(cmd_x Commands)" ] && break
+        sleep 0.5
+    done
+    menu_x="$(cmd_x Commands)"
+    act_x="$(cmd_x Activities)"
+    [ -n "$menu_x" ] || cmd_fail "the command menu never showed"
+    [ -n "$act_x" ] || cmd_fail "Activities has no bounds"
+    [ "$menu_x" -lt "$act_x" ] || cmd_fail "left, position 0 put the menu at x=$menu_x, not ahead of Activities at x=$act_x"
+    scrot "$ARTIFACTS/03f-command-menu-first.png" >/dev/null
+    # A press on the menu opens it, not the overview (the compositor's
+    # Activities press follows SetActivitiesBounds).
+    sleep 1
+    read -r cx cy <<EOF_CENTRE
+$(cmd_centre Commands)
+EOF_CENTRE
+    xdotool mousemove --window "$WID" "$cx" "$cy" click 1
+    for _ in $(seq 1 10); do
+        cmd_dump
+        showing "$CMD_DUMP" "Hello world!" && break
+        sleep 0.5
+    done
+    showing "$CMD_DUMP" "Hello world!" || cmd_fail "a press on the command menu did not open it"
+    jq -e '.overview_open | not' "$CSTATE" >/dev/null || cmd_fail "a press on the command menu toggled the overview"
+    xdotool key Escape
+    sleep 0.5
+    read -r cx cy <<EOF_CENTRE
+$(cmd_centre Activities)
+EOF_CENTRE
+    xdotool mousemove --window "$WID" "$cx" "$cy" click 1
+    cstate '.overview_open' "Activities after the menu" ||
+        cmd_fail "Activities no longer toggles the overview behind the menu"
+    xdotool mousemove --window "$WID" "$cx" "$cy" click 1
+    cstate '(.overview_open | not) and .overview_progress == 0' "overview closed again" ||
+        { xdotool key Escape; cmd_fail "Activities did not close the overview"; }
+    # The right box, live: the menu moves past the clock.
+    cmd_set menulocation-setting 2
+    clock_x=""
+    for _ in $(seq 1 20); do
+        cmd_dump
+        menu_x="$(cmd_x Commands)"
+        clock_x="$(cmd_x "Date and Time")"
+        [ -n "$menu_x" ] && [ -n "$clock_x" ] && [ "$menu_x" -gt "$clock_x" ] && break
+        sleep 0.5
+    done
+    [ -n "$menu_x" ] && [ -n "$clock_x" ] && [ "$menu_x" -gt "$clock_x" ] ||
+        cmd_fail "right, position 0 left the menu at x=$menu_x (clock at x=$clock_x)"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    gsettings --schemadir "$CMD_SCHEMAS" reset-recursively org.gnome.shell.extensions.custom-command-list
+    rm -f "$CMD_MANIFEST"
+    pass G-PANEL-EXT-PLACEMENT "Custom Command Menu's left, position 0 puts it ahead of Activities, where a press opens the menu and Activities still toggles the overview; moving it to the right box moves it past the clock live"
+}
+
 # The Tailscale extension's top-bar icons (docs/extension-ports.md,
 # "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
 # serving the unit tests' fixtures: connected, no exit node.
@@ -3767,6 +3873,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     sleep 3
     extensions_gate
     valent_gate
+    command_menu_gate
     tailscale_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
@@ -4223,6 +4330,7 @@ sleep 1
 
 extensions_gate
 valent_gate
+command_menu_gate
 tailscale_gate
 
 # The comparison slice runs old binaries that predate these tray gates.

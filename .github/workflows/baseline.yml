@@ -13,15 +13,9 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 4 * * 1"
-  pull_request:
-    # Draft pull requests skip the capture; marking one ready starts it.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - scripts/tuna-baseline
-      - scripts/tuna-baseline-build-iso
-      - scripts/tuna-baseline-live-customize.sh
-      - scripts/lib/vm_gnome_reference.py
-      - .github/workflows/baseline.yml
+  # No `pull_request` trigger: the reference capture is not a check of
+  # the pull request (scripts/ci-select-workflows); it runs on its
+  # schedule and on dispatch.
 
 permissions:
   contents: read
