@@ -754,6 +754,10 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-OPTIONS org.tuna.shell.strip layout options (center-focused-column,
+#                    always-center-single-column, preset-column-widths,
+#                    default-column-width, gaps, and
+#                    focus-follows-mouse-max-scroll-amount) apply live (#1671)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -1797,7 +1801,8 @@ fi
 gsettings set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
 # Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
 # under test, whether or not the host has the package's schema installed.
-if ! gsettings range org.tuna.shell.strip focus-indicator >/dev/null 2>&1; then
+if ! gsettings range org.tuna.shell.strip focus-indicator >/dev/null 2>&1 ||
+    ! gsettings range org.tuna.shell.strip center-focused-column >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas"

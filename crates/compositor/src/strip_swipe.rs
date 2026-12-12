@@ -15,6 +15,7 @@
 //! `gap + start - offset` in the work area. niri's view position is this
 //! offset less one gap.
 
+use crate::strip_layout::CenterFocusedColumn;
 use std::collections::VecDeque;
 
 /// Touchpad units that move the view one work-area width
@@ -104,24 +105,42 @@ impl StripGesture {
     /// `0..=max`. Travel past an end is dropped, so turning back moves
     /// the view at once.
     pub fn update(&mut self, delta: f64, time: u32, max: f64) -> f64 {
+        self.update_bounded(delta, time, 0.0, max.max(0.0))
+    }
+
+    /// Like [`update`](Self::update), clamped within `min..=max` (centering
+    /// modes allow negative and past-strip offsets).
+    pub fn update_bounded(&mut self, delta: f64, time: u32, min: f64, max: f64) -> f64 {
         self.tracker.push(delta, time);
         let offset = self.base + self.tracker.pos() * self.norm;
-        let clamped = offset.clamp(0.0, max.max(0.0));
+        let max = max.max(min);
+        let clamped = offset.clamp(min, max);
         self.base += clamped - offset;
         clamped
     }
 
     /// The offset the gesture holds now.
     pub fn offset(&self, max: f64) -> f64 {
-        (self.base + self.tracker.pos() * self.norm).clamp(0.0, max.max(0.0))
+        self.offset_bounded(0.0, max.max(0.0))
+    }
+
+    /// The offset the gesture holds now, within `min..=max`.
+    pub fn offset_bounded(&self, min: f64, max: f64) -> f64 {
+        let max = max.max(min);
+        (self.base + self.tracker.pos() * self.norm).clamp(min, max)
     }
 
     /// Released at `time`: `(current offset, projected rest offset,
     /// velocity in pixels per second)`.
     pub fn release(&mut self, time: u32, max: f64) -> (f64, f64, f64) {
+        self.release_bounded(time, 0.0, max.max(0.0))
+    }
+
+    /// Released at `time` with explicit `[min, max]` view bounds.
+    pub fn release_bounded(&mut self, time: u32, min: f64, max: f64) -> (f64, f64, f64) {
         // Idle time between the last event and the release counts.
         self.tracker.push(0.0, time);
-        let current = self.offset(max);
+        let current = self.offset_bounded(min, max);
         let projected = self.base + self.tracker.projected_end_pos() * self.norm;
         (current, projected, self.tracker.velocity() * self.norm)
     }
@@ -139,37 +158,96 @@ pub fn snap(
     current: f64,
     projected: f64,
 ) -> Option<(f64, usize)> {
+    snap_with_centering(
+        columns,
+        gap,
+        view_w,
+        0.0,
+        max.max(0.0),
+        current,
+        projected,
+        CenterFocusedColumn::Never,
+        false,
+    )
+}
+
+/// Where a released swipe settles under `center` and `always_center_single`,
+/// bounded to `min..=max`.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_with_centering(
+    columns: &[(f64, f64)],
+    gap: f64,
+    view_w: f64,
+    min: f64,
+    max: f64,
+    current: f64,
+    projected: f64,
+    center: CenterFocusedColumn,
+    always_center_single: bool,
+) -> Option<(f64, usize)> {
     let last = columns.len().checked_sub(1)?;
-    let max = max.max(0.0);
-    // The column's left edge a gap from the view's, or its right edge a
-    // gap from the view's right; never past the strip's own ends.
-    let mut snaps = vec![(0.0, 0), (max, last)];
+    let max = max.max(min);
+    let centered = |start: f64, width: f64| -> f64 {
+        if width + 2.0 * gap <= view_w {
+            gap + start - (view_w - width) / 2.0
+        } else {
+            start
+        }
+    };
+
+    if (always_center_single && columns.len() == 1) || center == CenterFocusedColumn::Always {
+        let mut snaps = Vec::with_capacity(columns.len() * 2);
+        for (index, (start, width)) in columns.iter().enumerate() {
+            if width + 2.0 * gap <= view_w {
+                snaps.push((centered(*start, *width).clamp(min, max), index));
+            } else {
+                snaps.push((start.clamp(min, max), index));
+                snaps.push(((start + width + 2.0 * gap - view_w).clamp(min, max), index));
+            }
+        }
+        snaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return snaps
+            .into_iter()
+            .min_by(|a, b| (a.0 - projected).abs().total_cmp(&(b.0 - projected).abs()));
+    }
+
+    let natural_max = columns
+        .last()
+        .map_or(0.0, |(s, w)| (s + w + 2.0 * gap - view_w).max(0.0));
+    let mut snaps: Vec<(f64, usize, bool)> = vec![
+        (0.0_f64.clamp(min, max), 0, false),
+        (natural_max.clamp(min, max), last, false),
+    ];
     for (index, (start, width)) in columns.iter().enumerate() {
         for view in [*start, start + width + 2.0 * gap - view_w] {
-            if 0.0 < view && view < max {
-                snaps.push((view, index));
+            if 0.0 < view && view < natural_max {
+                snaps.push((view, index, false));
             }
+        }
+        if center == CenterFocusedColumn::OnOverflow && width + 2.0 * gap <= view_w {
+            snaps.push((centered(*start, *width).clamp(min, max), index, true));
         }
     }
     snaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (target, mut column) = snaps
-        .iter()
-        .copied()
+    let (target, mut column, is_center) = snaps
+        .into_iter()
         .min_by(|a, b| (a.0 - projected).abs().total_cmp(&(b.0 - projected).abs()))?;
-    // Focus the furthest column wholly shown, toward the swipe.
-    if projected >= current {
-        for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
-            if target + view_w < start + width + 2.0 * gap {
-                break;
+    if !is_center {
+        // Focus the furthest column wholly shown, toward the swipe.
+        if projected >= current {
+            for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
+                if target + view_w < start + width + 2.0 * gap {
+                    break;
+                }
+                column = index;
             }
-            column = index;
-        }
-    } else {
-        for index in (0..column).rev() {
-            if columns[index].0 < target {
-                break;
+        } else {
+            for index in (0..column).rev() {
+                if columns[index].0 < target {
+                    break;
+                }
+                column = index;
             }
-            column = index;
         }
     }
     Some((target, column))
@@ -296,6 +374,100 @@ mod tests {
         assert_eq!(
             snap(&COLUMNS, GAP, VIEW, MAX, current, projected),
             Some((MAX, 2))
+        );
+    }
+
+    #[test]
+    fn centering_modes_add_column_center_snap_points() {
+        // Column centers on 1280px view with 16px gaps:
+        // col 0: 16 + 0 - 332 = -316, col 1: 316, col 2: 948.
+        let min = -316.0;
+        let max = 948.0;
+        assert_eq!(
+            snap_with_centering(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                min,
+                max,
+                0.0,
+                -250.0,
+                CenterFocusedColumn::Always,
+                false,
+            ),
+            Some((-316.0, 0))
+        );
+        assert_eq!(
+            snap_with_centering(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                min,
+                max,
+                0.0,
+                250.0,
+                CenterFocusedColumn::Always,
+                false,
+            ),
+            Some((316.0, 1))
+        );
+        assert_eq!(
+            snap_with_centering(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                min,
+                max,
+                316.0,
+                800.0,
+                CenterFocusedColumn::Always,
+                false,
+            ),
+            Some((948.0, 2))
+        );
+        // On-overflow keeps edge snaps (0 and 632) alongside centers.
+        assert_eq!(
+            snap_with_centering(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                min,
+                max,
+                0.0,
+                250.0,
+                CenterFocusedColumn::OnOverflow,
+                false,
+            ),
+            Some((316.0, 1))
+        );
+        assert_eq!(
+            snap_with_centering(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                min,
+                max,
+                316.0,
+                600.0,
+                CenterFocusedColumn::OnOverflow,
+                false,
+            ),
+            Some((632.0, 2))
+        );
+        // always-center-single-column centers a lone column even under Never.
+        assert_eq!(
+            snap_with_centering(
+                &[COLUMNS[0]],
+                GAP,
+                VIEW,
+                -316.0,
+                -316.0,
+                -316.0,
+                0.0,
+                CenterFocusedColumn::Never,
+                true,
+            ),
+            Some((-316.0, 0))
         );
     }
 }

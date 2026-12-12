@@ -69,6 +69,11 @@
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
   </enum>
+  <enum id="org.tuna.shell.CenterFocusedColumn">
+    <value nick="never" value="0"/>
+    <value nick="always" value="1"/>
+    <value nick="on-overflow" value="2"/>
+  </enum>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -101,6 +106,64 @@
         swipes keep GNOME's gestures, so up opens the Activities overview.
         "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
+      </description>
+    </key>
+    <key name="center-focused-column" enum="org.tuna.shell.CenterFocusedColumn">
+      <default>'never'</default>
+      <summary>When to center the focused column</summary>
+      <description>
+        niri's center-focused-column option. "never" scrolls only as far
+        as needed to show the focused column whole. "always" keeps the
+        focused column centered horizontally. "on-overflow" centers the
+        focused column only when it does not fit on screen together with
+        the previously focused one.
+      </description>
+    </key>
+    <key name="always-center-single-column" type="b">
+      <default>false</default>
+      <summary>Always center a lone column</summary>
+      <description>
+        niri's always-center-single-column option: keep a workspace's only
+        column centered horizontally regardless of center-focused-column.
+      </description>
+    </key>
+    <key name="preset-column-widths" type="as">
+      <default>['proportion 0.333333', 'proportion 0.5', 'proportion 0.666667']</default>
+      <summary>Column width presets cycled by Super+R</summary>
+      <description>
+        niri's preset-column-widths list. Each entry is "proportion F"
+        (fraction of the work area, or a bare number, fraction a/b, or
+        percentage N%) or "fixed PX" (logical pixels, or Npx). Invalid
+        entries are skipped; an empty list falls back to 1/3, 1/2, 2/3.
+      </description>
+    </key>
+    <key name="default-column-width" type="s">
+      <default>'proportion 0.5'</default>
+      <summary>Default width of new columns</summary>
+      <description>
+        niri's default-column-width. "proportion F" or "fixed PX" (as in
+        preset-column-widths), or "" / "{}" / "auto" so the client chooses
+        its own width.
+      </description>
+    </key>
+    <key name="gaps" type="i">
+      <range min="0" max="200"/>
+      <default>16</default>
+      <summary>Gap between columns and screen edges (logical pixels)</summary>
+      <description>
+        niri's gaps setting: logical pixels around and between columns and
+        stacked tiles in a column.
+      </description>
+    </key>
+    <key name="focus-follows-mouse-max-scroll-amount" type="s">
+      <default>''</default>
+      <summary>Maximum view scroll on pointer-hover focus</summary>
+      <description>
+        niri's focus-follows-mouse max-scroll-amount. With GNOME's
+        focus-mode set to sloppy or mouse, hovering another column only
+        focuses it when bringing it into view scrolls at most this
+        percentage of the work-area width (for example "0%" or "10%").
+        Empty ("", or "unlimited") allows any scroll distance.
       </description>
     </key>
   </schema>

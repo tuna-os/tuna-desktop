@@ -9187,3 +9187,271 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
 }
+
+#[test]
+fn strip_center_focused_column_always_on_overflow_and_single_column() {
+    use tuna_compositor::strip_layout::{CenterFocusedColumn, StripLayoutConfig};
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+
+    // "always": every focused column centers, even at the strip ends.
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            center_focused_column: CenterFocusedColumn::Always,
+            ..StripLayoutConfig::default()
+        },
+    );
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), -316.0);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 332);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x, 332);
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 948.0);
+    assert_eq!(f.manager.geometry(f.id_c).unwrap().loc.x, 332);
+
+    // Three-finger swipe in "always" snaps to column centers.
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    f.manager
+        .strip_swipe_update(&mut f.comp.state, -600.0, 1020);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1600);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+
+    // "on-overflow": keeps two fitting columns side-by-side, centers when
+    // the new and previously focused columns overflow together.
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            center_focused_column: CenterFocusedColumn::OnOverflow,
+            ..StripLayoutConfig::default()
+        },
+    );
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // B fits on screen alongside A: no scroll.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // C (616px) fits alongside B (616px) on 1280px: scrolls minimally.
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    // Make C wider (2/3 = 826px): B + C (1490px) overflows -> focusing C from B centers C.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_c).unwrap().size.w, 826);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    let c_rect = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(c_rect.loc.x, (1280 - 826) / 2);
+
+    // always-center-single-column centers a lone column even under "never".
+    let mut single = layout_windows();
+    single.manager.set_motion_allowed(false);
+    assert!(single.manager.close_window(single.id_b));
+    single.comp.pump();
+    single.manager.reconcile(&mut single.comp.state);
+    single.manager.set_strip_config(
+        &mut single.comp.state,
+        StripLayoutConfig {
+            center_focused_column: CenterFocusedColumn::Never,
+            always_center_single_column: true,
+            ..StripLayoutConfig::default()
+        },
+    );
+    assert!(single.manager.set_scroll(&mut single.comp.state, true));
+    assert_eq!(single.manager.strip_offset(), -316.0);
+    assert_eq!(single.manager.geometry(single.id_a).unwrap().loc.x, 332);
+}
+
+#[test]
+fn strip_custom_presets_default_width_and_auto_width() {
+    use std::os::fd::AsFd;
+    use tuna_compositor::strip_layout::{DefaultColumnWidth, StripLayoutConfig, WidthSpec};
+    use wayland_client::protocol::wl_shm::Format;
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+
+    // Custom presets + custom fixed default width apply live.
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            preset_widths: vec![
+                WidthSpec::Proportion(0.25),
+                WidthSpec::Fixed(500),
+                WidthSpec::Proportion(0.75),
+            ],
+            default_width: DefaultColumnWidth::Width(WidthSpec::Fixed(420)),
+            ..StripLayoutConfig::default()
+        },
+    );
+    let [a, b, c] = rects3(&f);
+    assert_eq!((a.size.w, b.size.w, c.size.w), (420, 420, 420));
+
+    // Super+R steps from 420 through 500 -> 936 -> 300 -> 500.
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 500);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 936);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 300);
+
+    // default-column-width "{}" (Auto) configures `(0, h)` and follows the
+    // client's committed buffer width.
+    f.client_b.configure_sizes.clear();
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            default_width: DefaultColumnWidth::Auto,
+            ..StripLayoutConfig::default()
+        },
+    );
+    sync_three(&mut f);
+    assert_eq!(f.client_b.configure_sizes.last(), Some(&(0, 736)));
+
+    let qh = f.queue_b.handle();
+    let (w, h) = (460, 736);
+    let stride = w * 4;
+    let file = tempfile::tempfile().unwrap();
+    file.set_len((stride * h) as u64).unwrap();
+    let pool = f
+        .client_b
+        .shm
+        .as_ref()
+        .unwrap()
+        .create_pool(file.as_fd(), stride * h, &qh, ());
+    let buffer = pool.create_buffer(0, w, h, stride, Format::Argb8888, &qh, ());
+    let surface = f.client_b.surface.as_ref().unwrap();
+    f.client_b
+        .xdg_surface
+        .as_ref()
+        .unwrap()
+        .set_window_geometry(0, 0, w, h);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 460);
+}
+
+#[test]
+fn strip_custom_gaps_updates_layout_live() {
+    use tuna_compositor::strip_layout::StripLayoutConfig;
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            gaps: 8,
+            ..StripLayoutConfig::default()
+        },
+    );
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.loc.y, a.size.w, a.size.h), (8, 40, 628, 752));
+    assert_eq!(b.loc.x, 8 + 628 + 8);
+
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            gaps: 0,
+            ..StripLayoutConfig::default()
+        },
+    );
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.loc.y, a.size.w, a.size.h), (0, 32, 640, 768));
+    assert_eq!(b.loc.x, 640);
+}
+
+#[test]
+fn strip_focus_follows_mouse_honours_max_scroll_amount() {
+    use tuna_compositor::strip_layout::StripLayoutConfig;
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+
+    // Scroll 100px right: A is at -84..532, B is wholly visible at 548..1164,
+    // C is partly visible at 1180..1796 (would take 532px scroll to show whole).
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    assert_eq!(f.manager.strip_offset(), 100.0);
+
+    // With max-scroll-amount="0%": hovering B (wholly visible) focuses B,
+    // hovering partly-hidden C neither focuses C nor scrolls.
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            focus_follows_mouse_max_scroll_percent: Some(0.0),
+            ..StripLayoutConfig::default()
+        },
+    );
+    f.manager
+        .pointer_motion(&mut f.comp.state, (700.0, 200.0).into(), 1);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 100.0);
+
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1220.0, 200.0).into(), 2);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 100.0);
+
+    // Clicking a partly-hidden column still focuses and scrolls to it.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 3);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    // With max-scroll-amount="50%" (640px on 1280px), hovering C from offset
+    // 100 (532px scroll) succeeds.
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            focus_follows_mouse_max_scroll_percent: Some(50.0),
+            ..StripLayoutConfig::default()
+        },
+    );
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1220.0, 200.0).into(), 5);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    // Unlimited (default): hovering partly-hidden A scrolls 500px back to 0.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -132.0));
+    assert_eq!(f.manager.strip_offset(), 500.0);
+    f.manager.set_strip_config(
+        &mut f.comp.state,
+        StripLayoutConfig {
+            focus_follows_mouse_max_scroll_percent: None,
+            ..StripLayoutConfig::default()
+        },
+    );
+    f.manager
+        .pointer_motion(&mut f.comp.state, (50.0, 200.0).into(), 6);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+
+    // Stationary pointer during Super+Right does not steal focus back.
+    f.manager
+        .pointer_motion(&mut f.comp.state, (100.0, 200.0).into(), 7);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+}
