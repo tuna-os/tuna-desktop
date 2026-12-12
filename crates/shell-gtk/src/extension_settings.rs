@@ -1746,7 +1746,10 @@ mod tests {
         let _ = Page::row;
         let _ = CommandEditor::commands;
         let _ = AudioDevices::rows;
-        let _ = |page: &Page| (&page.commands, &page.lists);
+        let _ = |page: &Page| {
+            let _ = &page.commands;
+            let _ = &page.lists;
+        };
     }
 
     fn choice(value: &str, label: &str) -> SettingsChoice {
