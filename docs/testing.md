@@ -276,6 +276,14 @@ pastes. G-CLIPBOARD-SENSITIVE: a copy offering
 nested log never holds it. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
 chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
+GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
+`scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
+one copies text and exits by being killed, another copies an image and
+closes its window; a separate reader app must paste the same text and a
+37x23 image after each owner is gone, and a new owner's copy replaces the
+retained one. The full run, which the `journey` job runs against the
+installed package, makes the same assertion.
 
 `scripts/tuna-gtk-shell-proof --gtk-notifications-only --artifacts DIR` runs
 the org.gtk.Notifications gates (#1531, GNOME 51's GtkNotificationDaemon).
