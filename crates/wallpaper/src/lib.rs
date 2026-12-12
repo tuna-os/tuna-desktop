@@ -189,7 +189,13 @@ pub fn decode_raster_thumbnail(bytes: &[u8], max_side: u32) -> Option<(u16, u16,
     let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     let (dw, dh) = decoded.dimensions();
     admit_source(dw, dh)?;
-    let thumb = decoded.thumbnail(max_side, max_side).to_rgba8();
+    // `DynamicImage::thumbnail` upscales images smaller than `max_side`,
+    // whereas thumbnails must only shrink oversized images.
+    let thumb = if dw <= max_side && dh <= max_side {
+        decoded.to_rgba8()
+    } else {
+        decoded.thumbnail(max_side, max_side).to_rgba8()
+    };
     let (tw, th) = thumb.dimensions();
     let tw = u16::try_from(tw).ok().filter(|&v| v > 0)?;
     let th = u16::try_from(th).ok().filter(|&v| v > 0)?;
