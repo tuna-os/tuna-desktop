@@ -1086,4 +1086,3 @@ fn a_saved_workspace_past_the_last_one_lands_after_the_last_non_empty_one() {
     keep_alive(main, main_top);
     keep_alive(other, other_top);
 }
-
