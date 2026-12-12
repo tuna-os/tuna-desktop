@@ -3310,6 +3310,47 @@ cstate ".focused == $window_a" "window A again" ||
 sleep 1
 jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
     fail G-INPUT-PER-WINDOW "with per-window off the focus change still switched sources"
+
+# The panel's keyboard indicator (keyboard.js InputSourceIndicator):
+# GNOME's "Keyboard" panel button shows the current source's short name
+# and lists the sources, most-recent order aside. Choosing one switches.
+gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 ||
+    fail G-INPUT-PANEL "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-panel-input-source.json" "Keyboard" ||
+    fail G-INPUT-PANEL "the panel keyboard indicator showed with one source"
+gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+cstate '.keyboard.layouts == ["English (US)", "German"]' "two sources for the panel" ||
+    fail G-INPUT-PANEL "the two-source list did not become the keymap"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 ||
+    fail G-INPUT-PANEL "accessibility dump failed"
+showing "$ARTIFACTS/a11y-panel-input-source.json" "Keyboard" ||
+    fail G-INPUT-PANEL "the panel keyboard indicator did not show for two sources"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 --press "Keyboard" ||
+    fail G-INPUT-PANEL "could not open the panel keyboard menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-menu.json" 20 ||
+    fail G-INPUT-PANEL "accessibility dump failed"
+for name in "English (US)" "German" "Show Keyboard Layout" "Keyboard Settings"; do
+    showing "$ARTIFACTS/a11y-panel-input-menu.json" "$name" ||
+        fail G-INPUT-PANEL "the keyboard menu did not list $name"
+done
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-menu.json" 20 --press "German" ||
+    fail G-INPUT-PANEL "could not choose German in the panel keyboard menu"
+cstate '.keyboard.layout == "German"' "panel choice" ||
+    fail G-INPUT-PANEL "choosing German in the panel keyboard menu did not switch the source"
+mru_wait "[('xkb', 'de'), ('xkb', 'us')]" ||
+    fail G-INPUT-PANEL "the panel choice did not save mru-sources"
+# Back to English (US): G-NUMLOCK below asserts the layout a reload keeps.
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 --press "Keyboard" ||
+    fail G-INPUT-PANEL "could not reopen the panel keyboard menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-menu.json" 20 --press "English (US)" ||
+    fail G-INPUT-PANEL "could not choose English (US) in the panel keyboard menu"
+cstate '.keyboard.layout == "English (US)"' "panel choice back" ||
+    fail G-INPUT-PANEL "choosing English (US) in the panel keyboard menu did not switch the source"
+mru_wait "[('xkb', 'us'), ('xkb', 'de')]" ||
+    fail G-INPUT-PANEL "the second panel choice did not save mru-sources"
+pass G-INPUT-PANEL "the panel keyboard indicator hides for one source, lists the sources and actions, and picks a source"
 pass G-INPUT-PER-WINDOW "with per-window each window restores its own source on focus, new windows start on the first, and turning it off stops following the focus"
 
 # Remembered Num Lock (mutter's maybe_save_numlock_state): every change is

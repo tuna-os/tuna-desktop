@@ -932,12 +932,14 @@ fn panel_menu_open(
     system: &gtk::MenuButton,
     a11y: &gtk::MenuButton,
     input: &gtk::MenuButton,
+    input_source: &gtk::MenuButton,
     tray: &gtk::Box,
 ) -> bool {
     clock.is_active()
         || system.is_active()
         || a11y.is_active()
         || input.is_active()
+        || input_source.is_active()
         || tray_menu_buttons(tray).iter().any(|b| b.is_active())
 }
 
@@ -950,10 +952,17 @@ fn close_panel_menus(
     system: &gtk::MenuButton,
     a11y: &gtk::MenuButton,
     input: &gtk::MenuButton,
+    input_source: &gtk::MenuButton,
     tray: &gtk::Box,
     guard: &Cell<panel_focus::EscapeGuard>,
 ) {
-    let mut buttons = vec![clock.clone(), system.clone(), a11y.clone(), input.clone()];
+    let mut buttons = vec![
+        clock.clone(),
+        system.clone(),
+        a11y.clone(),
+        input.clone(),
+        input_source.clone(),
+    ];
     buttons.extend(tray_menu_buttons(tray));
     for button in buttons {
         if button.is_active() {
@@ -3035,6 +3044,20 @@ fn build(app: &adw::Application) {
     let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_center.append(&clock);
     bar.set_center_widget(Some(&panel_center));
+    // GNOME's input-source policy (#346): MRU switching with its popup,
+    // per-window sources, saved order. It drives the compositor's keymap
+    // layouts with relative SwitchInputSource steps.
+    let input_sources = {
+        let shell = shell.clone();
+        input_sources::InputSources::new(
+            app.upcast_ref(),
+            Rc::new(move |backward| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    let _ = control.switch_input_source(backward);
+                }
+            }),
+        )
+    };
     // AppIndicator items sit left of the system indicators.
     let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     end.append(&screencast::indicator(&recorder));
@@ -3062,13 +3085,18 @@ fn build(app: &adw::Application) {
             panel_held.clone(),
             panel_escape_guard.clone(),
         );
-        let (clock, system, a11y, input) =
-            (clock.clone(), system.clone(), a11y.clone(), input.clone());
+        let (clock, system, a11y, input, input_source) = (
+            clock.clone(),
+            system.clone(),
+            a11y.clone(),
+            input.clone(),
+            input_sources.button(),
+        );
         Rc::new(move |button: &gtk::MenuButton| {
             if !held.get() {
                 return glib::Propagation::Proceed;
             }
-            for other in [&clock, &system, &a11y, &input] {
+            for other in [&clock, &system, &a11y, &input, &input_source] {
                 if other.is_active() {
                     if let Some(popover) = other.popover() {
                         if popover.is_visible() {
@@ -3132,6 +3160,10 @@ fn build(app: &adw::Application) {
     end.append(&dwell_chooser.button);
     end.append(&input);
     end.append(&a11y);
+    // GNOME's session-mode panel.right order: ... a11y, keyboard,
+    // quickSettings. The keyboard indicator hides with one source.
+    let input_source = input_sources.button();
+    end.append(&input_source);
     // The clipboard indicator (#1556), beside the system status as in
     // GNOME's mockup; hidden unless org.tuna.shell.clipboard is on and
     // the clipboard holds something.
@@ -3143,7 +3175,7 @@ fn build(app: &adw::Application) {
     // A panel menu closing any other way (item activation, outside
     // click) returns focus to the client, as in GNOME. No-op unless
     // Ctrl+Alt+Tab holds the bar.
-    for button in [&clock, &system, &a11y, &input] {
+    for button in [&clock, &system, &a11y, &input, &input_source] {
         if let Some(popover) = button.popover() {
             // Cloned before the shadowing bindings below are moved
             // into the signal closures.
@@ -3152,11 +3184,12 @@ fn build(app: &adw::Application) {
                 panel_held.clone(),
                 panel_escape_guard.clone(),
             );
-            let (clock_e, system_e, a11y_e, input_e, tray_box_e) = (
+            let (clock_e, system_e, a11y_e, input_e, input_source_e, tray_box_e) = (
                 clock.clone(),
                 system.clone(),
                 a11y.clone(),
                 input.clone(),
+                input_source.clone(),
                 tray_box.clone(),
             );
             // The date menu's message list takes Escape first while a
@@ -3168,11 +3201,12 @@ fn build(app: &adw::Application) {
                 panel_held.clone(),
                 panel_escape_guard.clone(),
             );
-            let (clock_m, system_m, a11y_m, input_m, tray_box_m) = (
+            let (clock_m, system_m, a11y_m, input_m, input_source_m, tray_box_m) = (
                 clock.clone(),
                 system.clone(),
                 a11y.clone(),
                 input.clone(),
+                input_source.clone(),
                 tray_box.clone(),
             );
             let guard = panel_escape_guard.clone();
@@ -3220,6 +3254,7 @@ fn build(app: &adw::Application) {
                     &system_e,
                     &a11y_e,
                     &input_e,
+                    &input_source_e,
                     &tray_box_e,
                     &guard_e,
                 );
@@ -3255,6 +3290,7 @@ fn build(app: &adw::Application) {
                     &system_m,
                     &a11y_m,
                     &input_m,
+                    &input_source_m,
                     &tray_box_m,
                     &guard_m,
                 );
@@ -3271,6 +3307,7 @@ fn build(app: &adw::Application) {
                     system_m.clone(),
                     a11y_m.clone(),
                     input_m.clone(),
+                    input_source_m.clone(),
                 ];
                 buttons.extend(tray_menu_buttons(&tray_box_m));
                 if let Some(next) = buttons.into_iter().find(|b| b.focus_child().is_some()) {
@@ -3285,7 +3322,19 @@ fn build(app: &adw::Application) {
     // the overview (the pointer path stays the compositor's press
     // region); Left/Right walk the bar while no menu owns the arrows.
     {
-        let (window, bar, activities, clock, system, a11y, input, tray_box, held, guard) = (
+        let (
+            window,
+            bar,
+            activities,
+            clock,
+            system,
+            a11y,
+            input,
+            input_source,
+            tray_box,
+            held,
+            guard,
+        ) = (
             window.clone(),
             bar.clone(),
             activities.clone(),
@@ -3293,6 +3342,7 @@ fn build(app: &adw::Application) {
             system.clone(),
             a11y.clone(),
             input.clone(),
+            input_source.clone(),
             tray_box.clone(),
             panel_held.clone(),
             panel_escape_guard.clone(),
@@ -3314,10 +3364,18 @@ fn build(app: &adw::Application) {
                 Key::Escape => {
                     match panel_focus::escape(
                         true,
-                        panel_menu_open(&clock, &system, &a11y, &input, &tray_box),
+                        panel_menu_open(&clock, &system, &a11y, &input, &input_source, &tray_box),
                     ) {
                         panel_focus::EscapeOutcome::CloseMenus => {
-                            close_panel_menus(&clock, &system, &a11y, &input, &tray_box, &guard);
+                            close_panel_menus(
+                                &clock,
+                                &system,
+                                &a11y,
+                                &input,
+                                &input_source,
+                                &tray_box,
+                                &guard,
+                            );
                             // Closing keeps panel focus by contract: the
                             // hold is re-asserted unconditionally (a no-op
                             // when the guard already held it), so the bar
@@ -3345,7 +3403,7 @@ fn build(app: &adw::Application) {
                 Key::Left | Key::Right
                     if panel_focus::arrows_walk_bar(
                         true,
-                        panel_menu_open(&clock, &system, &a11y, &input, &tray_box),
+                        panel_menu_open(&clock, &system, &a11y, &input, &input_source, &tray_box),
                     ) =>
                 {
                     bar.child_focus(if key == Key::Left {
@@ -3768,20 +3826,6 @@ fn build(app: &adw::Application) {
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
 
-    // GNOME's input-source policy (#346): MRU switching with its popup,
-    // per-window sources, saved order. It drives the compositor's keymap
-    // layouts with relative SwitchInputSource steps.
-    let input_sources = {
-        let shell = shell.clone();
-        input_sources::InputSources::new(
-            app.upcast_ref(),
-            Rc::new(move |backward| {
-                if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.switch_input_source(backward);
-                }
-            }),
-        )
-    };
     // GNOME's on-screen keyboard (#349): typed through the compositor,
     // following its input-method focus and the current input source.
     let osk = {
