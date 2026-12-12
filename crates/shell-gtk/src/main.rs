@@ -101,6 +101,7 @@ mod anim_clock;
 mod app_favorites;
 mod app_integration;
 mod app_menu;
+mod app_remove;
 mod audio_devices;
 mod audio_selection;
 mod audio_state;
@@ -204,6 +205,7 @@ mod thunderbolt;
 mod transient;
 mod tray;
 mod tray_switch;
+mod updates;
 mod user_switch;
 mod wall_clock;
 mod weather;
@@ -1480,6 +1482,8 @@ struct PanelIcons {
     dnd: gtk::Image,
     airplane: gtk::Image,
     caffeine: gtk::Image,
+    /// The update indicator (updates.rs).
+    updates: gtk::Image,
     volume: gtk::Image,
     power_profile: gtk::Image,
     battery: gtk::Box,
@@ -2036,6 +2040,19 @@ fn quick_settings_popover(
     // Tuna's own toggle after GNOME's.
     grid.add(&scrolling, None);
     grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
+    // The update indicator's tile: present only while updates wait, and
+    // pressing it opens the store (updates.rs).
+    let updates_tile = qs_tile(updates::ICON, updates::TITLE, None);
+    updates_tile.present(false);
+    grid.add(&updates_tile, None);
+    let updates = {
+        let popover = popover.clone();
+        updates::Updates::start(
+            icons.updates,
+            updates_tile,
+            Rc::new(move || popover.popdown()),
+        )
+    };
     // Extension toggles follow the built-in ones, as GNOME's
     // `addExternalIndicator` items do.
     {
@@ -2251,6 +2268,7 @@ fn quick_settings_popover(
     airplane.attach();
     // The toggle and its settings live for the session.
     std::mem::forget(caffeine);
+    std::mem::forget(updates);
     // Do Not Disturb drives the shell's notification store (banners
     // held back) and mirrors GNOME's show-banners key.
     let notes_settings = settings(NOTIFICATIONS_SCHEMA).filter(|notes| {
@@ -2734,6 +2752,8 @@ fn build(app: &adw::Application) {
     let panel_airplane = status_icon(rfkill::ICON, false);
     panel_airplane.update_property(&[gtk::accessible::Property::Label(rfkill::TITLE)]);
     let panel_caffeine = status_icon(caffeine::ICON_ON, false);
+    // Tuna's update indicator (#1713): shown while updates wait.
+    let panel_updates = status_icon(updates::ICON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
     let panel_power_profile = status_icon("power-profile-balanced-symbolic", false);
     let panel_battery = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2972,6 +2992,7 @@ fn build(app: &adw::Application) {
             dnd: panel_dnd,
             airplane: panel_airplane,
             caffeine: panel_caffeine,
+            updates: panel_updates,
             volume: panel_volume,
             power_profile: panel_power_profile,
             battery: panel_battery,
