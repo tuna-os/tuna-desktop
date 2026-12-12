@@ -9,7 +9,8 @@ list that proves wheel scrolling. Exits when the window closes. With
 TUNA_TEST_POPOVER=1 the popover opens by itself once the window shows
 (parity captures cannot rely on headless input). TUNA_TEST_SIZE=WxH
 replaces the 640x420 default size, and TUNA_TEST_APP_ID the app id
-(tuna-test-<lowercased TITLE>). TUNA_TEST_SCROLL_LOG=FILE appends
+(tuna-test-<lowercased TITLE>); TUNA_TEST_FIXED=1 makes that size
+fixed (not resizable). TUNA_TEST_SCROLL_LOG=FILE appends
 "scroll DX DY" for every scroll the window receives. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
@@ -199,6 +200,11 @@ def build(loop):
         marker.add_css_class("tuna-test")
         box.append(marker)
     win.set_content(box)
+    if os.environ.get("TUNA_TEST_FIXED") == "1":
+        # A fixed-size window: its content asks for exactly the size and
+        # the window cannot be resized (xdg min size = max size).
+        box.set_size_request(width, height)
+        win.set_resizable(False)
     if scroll_log := os.environ.get("TUNA_TEST_SCROLL_LOG"):
         # Every scroll the window receives, before its widgets: one line
         # "scroll DX DY" per event (scroll handling itself is unchanged).
