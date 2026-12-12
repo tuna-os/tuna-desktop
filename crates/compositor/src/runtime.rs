@@ -1228,6 +1228,9 @@ pub struct Runtime {
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
     shell_swipe: crate::touchpad_swipe::TouchpadSwipe,
+    /// `org.tuna.shell.strip touchpad-swipe` is `niri` (the default):
+    /// scroll mode's three-finger swipes follow niri.
+    strip_swipe_niri: bool,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -1273,6 +1276,11 @@ pub struct Runtime {
     /// When hidden windows last got their throttled frame callbacks
     /// ([`HIDDEN_FRAME_INTERVAL`](crate::occlusion::HIDDEN_FRAME_INTERVAL)).
     hidden_beat: Option<Instant>,
+    /// `TUNA_SKIP_TIMING_FLIPS=1` (#1180): a frame owed only timing work
+    /// skips its page flip; [`Self::timing_frame_beat`] dispatches instead.
+    skip_timing_flips: bool,
+    timing_beat: Option<Instant>,
+    timing_waiting: bool,
     /// Hidden windows hold frame callbacks for the next beat (#503).
     hidden_waiting: bool,
     /// The last input event or power-on; see [`ACTIVITY_LINGER`].
@@ -1585,6 +1593,9 @@ impl Runtime {
                                 rt.on_lid_maybe_changed();
                             });
                         }
+                        // Lock keys pressed in this dispatch light their
+                        // LEDs now, and a keyboard it added takes them.
+                        rt.sync_keyboard_leds();
                         // Touch mode follows hotplug and the tablet-mode
                         // switch; Mutter's managed panel follows it.
                         rt.sync_orientation_seat();
@@ -2069,6 +2080,9 @@ impl Runtime {
             winit_signature: None,
             winit_age: 0,
             hidden_beat: None,
+            skip_timing_flips: crate::native_repaint::skip_timing_flips_enabled(),
+            timing_beat: None,
+            timing_waiting: false,
             hidden_waiting: false,
             active_at: Instant::now(),
             idle_inhibited: false,
@@ -2077,6 +2091,7 @@ impl Runtime {
             shell_retry_ms: None,
             proof_polling: false,
             shell_swipe: Default::default(),
+            strip_swipe_niri: true,
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -2153,6 +2168,8 @@ impl Runtime {
         runtime.animation_clock =
             crate::animation_clock::AnimationClock::from_env(runtime.state_publisher.is_some());
         runtime.wallpaper.set_wake(&runtime.wake);
+        // A finished clipboard copy reaches the history at once (#1556).
+        runtime.state.clipboard_manager.set_wake(&runtime.wake);
         // Night Light (#339): D-Bus preview/clear/temp-disable
         // records ping the already-registered wake above; its no-op
         // callback plus the unconditional tick/render below serve
@@ -2227,8 +2244,19 @@ impl Runtime {
                 );
             }
         }
-        // GNOME Shell greets a login with the overview.
-        if startup_overview(session.startup_overview, session.greeter) {
+        // GNOME Shell greets a login with the overview. Mark the shell for
+        // the matching one-shot `runStartupAnimation`; a session that starts
+        // on the desktop must not replay it on the first manual overview.
+        let starts_in_overview = startup_overview(session.startup_overview, session.greeter);
+        runtime.shell.set_env(
+            tuna_shell_control::STARTUP_OVERVIEW_ENV,
+            if starts_in_overview {
+                tuna_shell_control::STARTUP_OVERVIEW_ENV_VALUE
+            } else {
+                "0"
+            },
+        );
+        if starts_in_overview {
             runtime.control.set_overview(true);
         }
         Ok((runtime, event_loop))
@@ -2327,11 +2355,14 @@ impl Runtime {
         self.blank.alpha(self.lock.idle_ms(self.lock_now_ms()))
     }
 
-    /// Input the login screen's shield sees (`_onUserBecameActive`).
-    fn login_screen_activity(&self) {
+    /// Input the shield sees (`_onUserBecameActive`): the login screen's,
+    /// and a manual lock's short lightbox, which lights off without
+    /// taking the event.
+    fn shield_activity(&mut self) {
         if let Some(saver) = &self.login_screen_saver {
             saver.user_active();
         }
+        self.transitions.user_active();
     }
 
     /// GNOME's ripples out of the hot corner of the monitor under `pos`
@@ -2373,6 +2404,7 @@ impl Runtime {
             if let Some(saver) = &self.login_screen_saver {
                 saver.wake_up_screen();
             }
+            self.transitions.wake_up_screen();
             // Lock is compositor-owned even if the supervised shell died.
             self.engage_lock();
             #[cfg(feature = "drm")]
@@ -2471,6 +2503,7 @@ impl Runtime {
             monitor.set_locked(true);
         }
         self.lock.lock();
+        self.manager.set_session_locked();
         // Pre-lock presses never report repeats or releases across the
         // lock boundary.
         self.manager.invalidate_held_accelerators();
@@ -2832,6 +2865,36 @@ impl Runtime {
         }
     }
 
+    /// gnome-shell!4353's `ZoomScrollController`: a scroll with the
+    /// compositor modifier and Shift held (more may be held) zooms the
+    /// magnifier while `org.tuna.shell.magnifier scroll-zoom` is on.
+    /// Wheel values are value120 (a detent is one step); smooth ones are
+    /// pixels, ten to Clutter's scroll unit.
+    fn magnifier_scroll_zoom(&mut self, input: &ManagerInput) -> bool {
+        use tuna_shell_control::{MOD_LOGO, MOD_SHIFT};
+        let ManagerInput::Axis {
+            vertical, source, ..
+        } = *input
+        else {
+            return false;
+        };
+        // Vertical only (`ScrollControllerFlags.SCROLL_VERTICAL`).
+        if vertical == 0.0
+            || self.manager.modifier_bits() & (MOD_LOGO | MOD_SHIFT) != MOD_LOGO | MOD_SHIFT
+        {
+            return false;
+        }
+        let (dy, discrete) = match source {
+            crate::windows::ScrollSource::Wheel => (vertical / 120.0, true),
+            _ => (vertical / crate::windows::WHEEL_STEP_PX, false),
+        };
+        if self.magnifier.scroll_zoom(dy, discrete).is_none() {
+            return false;
+        }
+        self.active_at = Instant::now();
+        true
+    }
+
     fn route_manager_input(&mut self, input: ManagerInput) {
         if let Some(monitor) = &self.a11y_keyboard {
             monitor.set_locked(self.is_locked());
@@ -2844,7 +2907,7 @@ impl Runtime {
                 self.lock.note_input(input_time(&input));
                 self.idle_since = Instant::now();
                 self.idle_monitor.activity();
-                self.login_screen_activity();
+                self.shield_activity();
                 self.state.protocols.idle_notifier.activity(Instant::now());
                 self.active_at = Instant::now();
                 return;
@@ -2868,7 +2931,7 @@ impl Runtime {
         self.lock.note_input(input_time(&input));
         self.idle_since = Instant::now();
         self.idle_monitor.activity();
-        self.login_screen_activity();
+        self.shield_activity();
         self.state.protocols.idle_notifier.activity(Instant::now());
         self.active_at = Instant::now();
         if self.is_locked() {
@@ -2908,6 +2971,24 @@ impl Runtime {
             self.cursor
                 .locate
                 .feed_matched(&input, matches_key, self.manager.pointer_pos(), now);
+            // Shake to find the pointer (#1647), off the frame path: not
+            // while a button is held (smithay's implicit grab) or another
+            // grab owns the pointer, nor while a client locks or confines
+            // it, nor while input is captured to another machine.
+            if let ManagerInput::Motion { pos, .. } = &input {
+                if self.cursor.shake.enabled() {
+                    let suppressed = self
+                        .state
+                        .seat
+                        .get_pointer()
+                        .is_some_and(|pointer| pointer.is_grabbed())
+                        || self.manager.pointer_constraint_owns_motion(&self.state)
+                        || self.input_capture.is_capturing();
+                    self.cursor
+                        .shake
+                        .motion(*pos, now, suppressed, self.input_settings.motion);
+                }
+            }
         }
         // Trusted AT already received the genuine event above. Session
         // shortcuts, grabs and clients must not see a lock-origin hold.
@@ -2985,6 +3066,12 @@ impl Runtime {
                 self.manager.discard_key_input(&mut self.state, &input);
                 return;
             }
+        }
+        // Ahead of GNOME (#1727, gnome-shell!4353): with the magnifier on
+        // and its scroll-zoom key set, Super+Shift+scroll zooms and never
+        // reaches the client.
+        if self.magnifier_scroll_zoom(&input) {
+            return;
         }
         // Swipes of three or more fingers are the shell's (GNOME 51):
         // consumed here. Other swipes reach the client.
@@ -3311,6 +3398,15 @@ impl Runtime {
         crate::xwayland::on_xwayland_event(self, event);
     }
 
+    /// The seat's lock LEDs on every physical keyboard (Caps, Num and
+    /// Scroll Lock), applied when they changed.
+    fn sync_keyboard_leds(&mut self) {
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.sync_keyboard_leds(self.manager.keyboard_led_state());
+        }
+    }
+
     /// Live libinput device configuration (#343): empty off hardware,
     /// where there is no libinput context.
     fn input_device_states(&self) -> Vec<serde_json::Value> {
@@ -3470,6 +3566,7 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -3620,6 +3717,11 @@ impl Runtime {
             "desaturation": wellbeing_sample.desaturation,
             "brightness": wellbeing_sample.brightness,
             "animating": self.wellbeing_effects.animating(wellbeing_now),
+        });
+        let color_filter = self.wellbeing_effects.filter();
+        doc["color_filter"] = serde_json::json!({
+            "filter": color_filter.nick(),
+            "matrix": crate::color_filter::matrix(color_filter),
         });
         // Where the switcher's window images go: each frame the shell laid
         // out (the window switcher's 128px boxes, altTab.js
@@ -4391,8 +4493,31 @@ impl Runtime {
     /// opening (workspaceAnimation.js:363-372); with workspaces only on
     /// the primary monitor, a horizontal swipe over another monitor moves
     /// nothing (workspaceAnimation.js:509-512, workspacesView.js:961-962).
+    ///
+    /// In scroll mode outside the overview a three-finger swipe follows
+    /// niri 26.04 instead (`on_gesture_swipe_update`, #1648): horizontal
+    /// moves the strip's view, vertical switches workspaces. Four or more
+    /// fingers keep GNOME's trackers, so a four-finger vertical swipe
+    /// opens the overview as niri's does. `org.tuna.shell.strip
+    /// touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
         use crate::touchpad_swipe::Orientation;
+        if self.niri_swipe() {
+            self.swipe_target = match orientation {
+                Orientation::Horizontal
+                    if self.manager.strip_swipe_begin(&mut self.state, time) =>
+                {
+                    SwipeTarget::Strip
+                }
+                Orientation::Horizontal => SwipeTarget::None,
+                Orientation::Vertical if self.swipe_over_secondary() => SwipeTarget::None,
+                Orientation::Vertical => {
+                    self.workspace_swipe_begin(time);
+                    SwipeTarget::Workspaces
+                }
+            };
+            return;
+        }
         self.swipe_target = match orientation {
             Orientation::Vertical => {
                 let app_grid = self.control.overview_open() && self.overview_app_grid;
@@ -4440,7 +4565,27 @@ impl Runtime {
             }
             SwipeTarget::Workspaces => self.workspace_swipe_update(-delta, time),
             SwipeTarget::OverviewWorkspaces => self.overview_motion.scroll_update(time, delta),
+            SwipeTarget::Strip => {
+                // The strip is laid out left to right whatever the text
+                // direction: undo the tracker's right-to-left flip.
+                let delta = if self.input_settings.right_to_left {
+                    -delta
+                } else {
+                    delta
+                };
+                self.manager
+                    .strip_swipe_update(&mut self.state, delta, time);
+            }
         }
+    }
+
+    /// Whether a three-finger swipe now follows niri's scroll-mode
+    /// mapping rather than GNOME's.
+    fn niri_swipe(&self) -> bool {
+        self.strip_swipe_niri
+            && self.shell_swipe.fingers() == crate::touchpad_swipe::GESTURE_FINGER_COUNT
+            && self.manager.session_mode() == crate::windows::SessionMode::Scroll
+            && !self.control.overview_open()
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -4464,6 +4609,8 @@ impl Runtime {
                 }
             }
             SwipeTarget::Workspaces => self.workspace_swipe_end(time, interrupted),
+            // niri finishes a lost view gesture as a release too.
+            SwipeTarget::Strip => self.manager.strip_swipe_end(&mut self.state, time),
             SwipeTarget::OverviewWorkspaces => {
                 let motion = self.input_settings.motion;
                 let Some(target) = self.overview_motion.scroll_end(time, interrupted, motion)
@@ -5992,6 +6139,10 @@ impl Runtime {
     /// repeat, libinput pointer devices (hardware), the hot corner.
     fn apply_input_settings(&mut self, settings: tuna_shell_control::InputSettings) {
         self.wellbeing_effects.motion(settings.motion);
+        // Tuna's colour-vision filter (#1643): drawn with the wellbeing
+        // transforms, so screenshots and casts carry it as they do GNOME's
+        // stage colour effects.
+        self.wellbeing_effects.set_filter(settings.color_filter);
         self.state.protocols.bell.set_policy(settings.bell.clone());
         self.manager
             .apply_workspace_policy(&mut self.state, settings.workspace_policy);
@@ -6016,6 +6167,7 @@ impl Runtime {
         self.cursor
             .set_theme(&settings.cursor_theme, settings.cursor_size);
         self.cursor.set_locate_pointer(settings.locate_pointer);
+        self.cursor.shake.set_enabled(settings.shake_to_find);
         self.cursor.locate.set_key(&settings.locate_pointer_key);
         // Introspect's AnimationsEnabled is GNOME's enable-animations
         // (St): reduced motion keeps it true, as in GNOME 51.
@@ -6478,6 +6630,8 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            // The oldest clipboard history entry's expiry (#1556).
+            self.state.clipboard_history.next_deadline(),
             // A client's drag resting on the Activities button or a
             // window preview (#1189).
             self.dnd_overview.deadline(),
@@ -6541,6 +6695,11 @@ impl Runtime {
         if self.hidden_waiting {
             due(self.hidden_beat.map_or(Duration::ZERO, |last| {
                 (last + crate::occlusion::HIDDEN_FRAME_INTERVAL).saturating_duration_since(now)
+            }));
+        }
+        if self.timing_waiting {
+            due(self.timing_beat.map_or(Duration::ZERO, |last| {
+                (last + self.timing_beat_interval()).saturating_duration_since(now)
             }));
         }
         if self.power_save_waiting() {
@@ -6657,8 +6816,19 @@ impl Runtime {
             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
         self.state.send_color_information();
         // Smithay has stored this dispatch's selections: copy a new one,
+        // Clipboard history (#1556): nothing is recorded while locked.
+        let locked = self.is_locked();
+        self.state.clipboard_history.set_locked(locked);
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        // Entries past their age go; the shell hears of any change.
+        self.state.clipboard_history.expire(Instant::now());
+        if let Some((current, items)) = self.state.clipboard_history.take_update() {
+            self.control.set_clipboard_history(current, items);
+        }
+        for (id, text) in self.state.clipboard_history.take_reveals() {
+            self.control.push_clipboard_reveal(id, text);
+        }
         self.admit_security_contexts();
         crate::grid_trace::event(&self.state, "flush_begin", format_args!("site=pre_render"));
         let flushed = self.display.flush_clients();
@@ -6817,6 +6987,7 @@ impl Runtime {
         // user activity, and the lock stays latched. The lifted fade is
         // drawn: a blanked, locked loop otherwise sleeps (#1122).
         if outcome.wake_up_screen && self.is_locked() {
+            self.transitions.wake_up_screen();
             self.lock.note_input(self.lock_now_ms());
             self.idle_since = Instant::now();
             self.active_at = Instant::now();
@@ -6868,6 +7039,28 @@ impl Runtime {
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
+        }
+        if let Some((enabled, max_items, max_age_secs, sensitive_max_age_secs)) =
+            outcome.clipboard_settings
+        {
+            let settings = crate::clipboard_history::Settings::from_wire(
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            );
+            eprintln!(
+                "tuna-compositor: clipboard history {} ({} items, max age {:?})",
+                if settings.enabled { "on" } else { "off" },
+                settings.max_items,
+                settings.max_age
+            );
+            self.state
+                .clipboard_history
+                .set_settings(settings, Instant::now());
+        }
+        for action in outcome.clipboard_actions {
+            self.state.clipboard_history_action(action);
         }
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
@@ -6954,6 +7147,9 @@ impl Runtime {
         if let Some(on) = self.numlock.tick(self.manager.keyboard_num_lock()) {
             self.manager.set_num_lock(&mut self.state, on);
         }
+        // Every other XKB state change (Num Lock restored, virtual and
+        // on-screen keyboards, a new keymap) reaches the keyboard LEDs.
+        self.sync_keyboard_leds();
         // GNOME's idle and lock settings, from the shell (#63).
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
@@ -6963,6 +7159,11 @@ impl Runtime {
         // dismiss the overview, and raise the exclusive surface.
         if self.control.is_locked() && !self.lock.is_locked() {
             self.engage_lock();
+            // The user asked for this lock (`screenShield.js` `lock(true)`):
+            // GNOME's beat and short-lightbox fade follow its curtain.
+            if self.is_locked() {
+                self.transitions.lock_manually();
+            }
         }
         // ext-session-lock-v1: only the supervised shell may lock, and
         // locking through the protocol engages the compositor's own
@@ -7445,7 +7646,7 @@ impl Runtime {
             self.lock.note_input(u64::from(time));
             self.idle_since = Instant::now();
             self.idle_monitor.activity();
-            self.login_screen_activity();
+            self.shield_activity();
             self.state.protocols.idle_notifier.activity(Instant::now());
             self.active_at = Instant::now();
         }
@@ -7734,6 +7935,7 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
+                self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 // Scroll mode follows the key (Quick Settings, gsettings,
                 // the saved choice at login) when the key changes.
                 let stale = self.strip_written.is_some_and(|(value, at)| {
@@ -7831,7 +8033,6 @@ impl Runtime {
         if locked {
             self.performance_trace.cancel();
         }
-        let blank_alpha = self.blank_alpha();
         let night_gains = self.night_light_tick();
         let show_content = content_visible(locked);
         let lock_ready = locked
@@ -7855,10 +8056,18 @@ impl Runtime {
         self.wallpaper.set_time(now);
         self.transitions
             .advance(now, locked, lock_ready, shell_ready);
+        // An idle shield gone black over the lock activates the screen
+        // saver, even after input stopped a manual lock's fade.
+        if locked && self.blank_alpha() >= 1.0 {
+            self.transitions.idle_shield_lit();
+        }
         // The shell reports the screen saver active only once the
         // curtain has landed: gnome-settings-daemon blanks on it.
         self.control
             .set_lock_screen_shown(self.transitions.lock_shown());
+        // A manual lock's short lightbox darkens the landed lock screen
+        // with the idle shield's black.
+        let blank_alpha = self.blank_alpha().max(self.transitions.manual_fade_alpha());
         // While locked the curtain carries the lock surface and its
         // background; it never uncovers content (`show_content`).
         let lock_curtain = self.transitions.curtain().filter(|_| locked);
@@ -7892,6 +8101,10 @@ impl Runtime {
             locked,
         );
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
+        // Shake to find (#1647): the enlarged pointer shrinks after its hold.
+        self.cursor
+            .shake
+            .tick(self.animation_clock.now(), self.input_settings.motion);
         // Hardware outputs take Night Light and the assigned profile's
         // calibration as the CRTC white point (P-DS-03); the renderer
         // tints only outputs without one.
@@ -8474,6 +8687,8 @@ impl Runtime {
                     throttled: &throttled,
                 };
                 let mut queued = false;
+                let mut timing_skipped = false;
+                let skip_timing = self.skip_timing_flips && !self.animation_clock.is_manual();
                 let mut owed = false;
                 let mut cursor_presented = false;
                 for (index, out) in outputs.iter_mut().enumerate() {
@@ -8704,6 +8919,19 @@ impl Runtime {
                     ) {
                         continue;
                     }
+                    // Timing-only frame (#1180): same image, callbacks or
+                    // barriers owed, no presentation feedback asked. Skip
+                    // the flip, as Mutter's IDLE frame does; the timing
+                    // beat dispatches the callbacks.
+                    if crate::native_repaint::skips_flip(
+                        skip_timing,
+                        out.last_frame.as_ref(),
+                        &signature,
+                        crate::frame_timing::pending_presentation(&mine),
+                    ) {
+                        timing_skipped = true;
+                        continue;
+                    }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
                     let (mut dmabuf, age) = match out.surface.next_buffer() {
@@ -8926,6 +9154,7 @@ impl Runtime {
                     // idles between a client's frames.
                 }
                 self.frame_owed = owed;
+                self.timing_waiting = timing_skipped && !queued;
                 queued
             }
         };
@@ -8939,11 +9168,45 @@ impl Runtime {
             // let redraws outrun the display and keep the loop busy.
             send_frame_callbacks(&self.state, &self.manager, &throttled);
         }
+        if self.timing_waiting {
+            self.timing_frame_beat(&throttled);
+        }
         crate::grid_trace::event(&self.state, "render_end", format_args!("queued={queued}"));
         // Hidden windows get theirs on a slow beat of their own, whether
         // or not anything was drawn.
         self.hidden_frame_beat(&throttled);
         Ok(())
+    }
+
+    /// The refresh interval timing-only frames are paced at (#1180).
+    fn timing_beat_interval(&self) -> Duration {
+        self.state
+            .primary_output()
+            .map_or(Duration::from_millis(16), |o| {
+                crate::frame_timing::refresh_of(&o)
+            })
+    }
+
+    /// Dispatch what a skipped timing-only frame owed (#1180): frame
+    /// callbacks and the refresh cycle, at most once per refresh, as
+    /// [`power_save_flip`] does for a dummy flip. No scanout, no
+    /// presentation feedback (none was pending).
+    fn timing_frame_beat(
+        &mut self,
+        throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    ) {
+        let now = Instant::now();
+        let interval = self.timing_beat_interval();
+        if self
+            .timing_beat
+            .is_some_and(|last| now.saturating_duration_since(last) < interval)
+        {
+            return;
+        }
+        if power_save_flip(&mut self.state, &self.manager, throttled) {
+            self.timing_beat = Some(now);
+            self.timing_waiting = false;
+        }
     }
 
     /// Send hidden windows their frame callbacks at most once per
@@ -9058,6 +9321,9 @@ enum SwipeTarget {
     /// The open overview's workspaces (`WorkspacesView`), scrolled by
     /// [`crate::overview::OverviewMotion`].
     OverviewWorkspaces,
+    /// The scroll-mode strip's view (niri's three-finger horizontal
+    /// swipe, [`crate::strip_swipe`]).
+    Strip,
 }
 
 /// Overview backdrop (GNOME 51's `#overviewGroup`, #222226).

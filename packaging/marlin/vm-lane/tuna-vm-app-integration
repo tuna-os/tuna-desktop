@@ -24,6 +24,7 @@ SCENE = RUNTIME / "tuna-vm-state.json"
 PICKER = "/usr/libexec/tuna-vm-picker"
 WATCH = "/usr/libexec/tuna-vm-introspect-watch"
 SANDBOX_CLIENT = "/usr/libexec/tuna-vm-sandbox-client"
+BOUNDARY = "/usr/libexec/tuna-vm-service-boundary"
 SANDBOX_APP = "org.tuna.VmSandbox"
 FLATPAK_REPO = "/usr/share/tuna-vm/flatpak-repo"
 NONCE = re.compile(r"[0-9a-f]{16}")
@@ -355,6 +356,13 @@ def background_state():
     return {"raw": text[:2000], "apps": {k: int(v) for k, v in apps.items()}}
 
 
+def service_boundary():
+    """V-SERVICE-BOUNDARY: the session user's ordinary app (not the compositor,
+    not a portal) tries typed bootstrap, capture and forged provider names."""
+    done = as_user(BOUNDARY, timeout=90)
+    return json.loads(done.stdout)
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "user-rotate":
         print(json.dumps(user_rotate(sys.argv[2], int(sys.argv[3]))))
@@ -382,6 +390,8 @@ def main():
         result = flatpak(action.removeprefix("app-flatpak-"))
     elif action.startswith("app-drm-"):
         result = drm(action.removeprefix("app-drm-"))
+    elif action == "app-service-boundary":
+        result = service_boundary()
     elif action == "app-background":
         result = background_state()
     elif action == "app-display":

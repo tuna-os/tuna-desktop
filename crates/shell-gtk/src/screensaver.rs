@@ -3,7 +3,10 @@
 //!
 //! As in gnome-shell (`screenShield.js` `_lockScreenShown`, `shellDBus.js`
 //! `LockAsync`), the screen saver is active, and `Lock` returns, only once
-//! the lock screen is shown: the compositor's curtain has landed.
+//! the lock screen is shown: the compositor's curtain has landed and, for
+//! a manual lock (this `Lock`, Super+L, the menu), its 300 ms beat and
+//! short-lightbox fade to black have ended (`_onShortLightbox`). GNOME
+//! returns `Lock` as the curtain lands; here it waits for the fade too.
 //! gnome-settings-daemon blanks the screen on `ActiveChanged(true)`, and
 //! wakes it only on input or `WakeUpScreen`, which every unlock emits
 //! (`_continueDeactivate`): an unlock without input, such as
@@ -144,6 +147,7 @@ pub fn start(lock: Lock, active: Active) -> Rc<Service> {
                                 return;
                             }
                             let active = active.clone();
+                            let svc = svc.clone();
                             let started = Instant::now();
                             let mut reply = Some(invocation);
                             glib::timeout_add_local(Duration::from_millis(50), move || {
@@ -151,10 +155,19 @@ pub fn start(lock: Lock, active: Active) -> Rc<Service> {
                                     reply.take().unwrap().return_value(None);
                                     glib::ControlFlow::Break
                                 } else if started.elapsed() >= Duration::from_secs(5) {
-                                    reply.take().unwrap().return_dbus_error(
-                                        "org.freedesktop.DBus.Error.Failed",
-                                        "compositor did not confirm the lock",
-                                    );
+                                    let reply = reply.take().unwrap();
+                                    // Input during a manual lock's fade to
+                                    // black keeps the shield inactive
+                                    // (`_onShortLightbox` never fires); the
+                                    // confirmed lock still holds.
+                                    if svc.locked.get() {
+                                        reply.return_value(None);
+                                    } else {
+                                        reply.return_dbus_error(
+                                            "org.freedesktop.DBus.Error.Failed",
+                                            "compositor did not confirm the lock",
+                                        );
+                                    }
                                     glib::ControlFlow::Break
                                 } else {
                                     glib::ControlFlow::Continue

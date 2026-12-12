@@ -35,8 +35,10 @@
 #   and G-SHELL-STABLE only.
 #   --datemenu-only runs panel readiness, G-CLOCK-DAMAGE, the date menu's
 #   gates (G-CAL-OPEN, G-CAL-EVENTS, G-CAL-PREFS, G-CAL-LAUNCH,
-#   G-DATEMENU-WORLD-CLOCKS, G-DATEMENU-WEATHER), its accessibility golden
-#   and G-SHELL-STABLE only.
+#   G-DATEMENU-WORLD-CLOCKS, G-DATEMENU-WEATHER), its accessibility golden,
+#   G-DATEMENU-OVER-OVERVIEW and G-SHELL-STABLE only.
+#   --qs-dim-only runs panel readiness, G-QS-DIM-ALL (an open toggle menu
+#   dims every quick-settings toggle) and G-SHELL-STABLE only.
 #   --wallpaper-only runs panel readiness, G-WALLPAPER-GNOME-XML (Bluefin's
 #   GNOME XML slideshows and large JPEG XL/SVG/PNG/JPEG/WebP wallpapers paint)
 #   and G-SHELL-STABLE only.
@@ -51,6 +53,10 @@
 #   --window-leak-only runs panel readiness, G-WINDOW-LEAK (100 libadwaita
 #   windows opened and closed leave the compositor's memory within a fixed
 #   bound of its warm state, #1088) and G-SHELL-STABLE only.
+#   --clipboard-only runs panel readiness, the clipboard history gates
+#   (G-CLIPBOARD-OFF, G-CLIPBOARD-HISTORY, G-CLIPBOARD-SENSITIVE: GNOME's
+#   clipboard history mockup, off by default, #1556) and G-SHELL-STABLE
+#   only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
 #   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
@@ -82,7 +88,8 @@
 #   (G-OV-OPEN, G-OV-PICK), locking over the open date menu and quick
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
-#   --extensions-only runs desktop readiness and G-EXTENSIONS alone.
+#   --extensions-only runs desktop readiness, G-EXTENSIONS and the
+#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -94,12 +101,24 @@
 #   --expect-grid-cancel-old-negative is permitted only in that admitted slice.
 #   --dock-only runs panel readiness, Tuna's built-in Dash to Dock gates
 #   (G-DOCK-OFF, G-DOCK-VISIBLE, G-DOCK-INTELLIHIDE, G-DOCK-STRUT, G-DOCK-CLICK,
-#   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-PLACES, G-DOCK-ANIMATION,
+#   G-DOCK-SCROLL, G-DOCK-INDICATOR, G-DOCK-BADGE, G-DOCK-PLACES, G-DOCK-ANIMATION,
+#   --shake-only runs panel readiness, Tuna's shake to find the pointer
+#   gates (G-SHAKE-OFF, G-SHAKE-GROW, G-SHAKE-DRAG, G-SHAKE-REDUCED;
+#   scripts/lib/tuna-shake-proof.sh) and G-SHELL-STABLE only.
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
 #   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
+#   --color-filter-only runs panel readiness, Tuna's colour-vision filter
+#   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
+#   G-COLOR-FILTER-CAPTURE, G-COLOR-FILTER-RESET;
+#   scripts/lib/tuna-color-filter-proof.sh) and G-SHELL-STABLE only.
+#   --airplane-kbd-only runs panel readiness, G-QS-AIRPLANE,
+#   G-QS-KBD-BACKLIGHT and G-QS-AIRPLANE-KBD-ABSENT (GNOME 51's Airplane
+#   Mode and keyboard backlight tiles, clicked with real input against an
+#   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
+#   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 # end of --help
 #
@@ -134,6 +153,11 @@
 #               cards the menu stays on the output and its displays
 #               section scrolls; the card activates Weather; both cards
 #               hide again when their apps go (P-PN-04)
+#   G-DATEMENU-OVER-OVERVIEW the date menu opened over the app grid is
+#               drawn as over the desktop: the top bar and its menus stack
+#               above every overview surface, as in GNOME
+#   G-QS-DIM-ALL an open toggle menu dims every quick-settings toggle,
+#               the Printers tile included (quickSettings.js _setDimmed)
 #   G-QS-OPEN   clicking the system indicators opens quick settings
 #   A11Y-QS     quick-settings toggles and the volume slider are exposed
 #   G-WINDOWS   three libadwaita app windows map
@@ -159,6 +183,10 @@
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
+#   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
+#                      a restart: switched off in
+#                      org.gnome.desktop.search-providers, the result
+#                      leaves; switched on again, it returns
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
@@ -252,6 +280,15 @@
 #   G-QS-LOCATION-ABSENT without GeoClue the indicator hides while the
 #                    switch keeps gating grants and unknown apps stay denied
 #   G-QS-ABSENT      with the daemons gone, their tiles hide (no hang)
+#   G-QS-AIRPLANE (--airplane-kbd-only) real clicks on the Airplane Mode
+#               tile write gsd-rfkill's AirplaneMode from the shell, the
+#               tile and the panel icon follow it (emulated gsd-rfkill)
+#   G-QS-KBD-BACKLIGHT (--airplane-kbd-only) real clicks on the Keyboard
+#               tile and its level buttons write gsd-power's Brightness
+#               and UPower's KbdBacklight level, a click back on restores
+#               the saved brightness (emulated gsd-power and UPower)
+#   G-QS-AIRPLANE-KBD-ABSENT (--airplane-kbd-only) both tiles hide when
+#               their daemons leave the bus
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -412,6 +449,13 @@
 #                  once the curtain has landed (gnome-settings-daemon
 #                  blanks on ActiveChanged(true))
 #                  (these sample TUNA_ANIMATION_CLOCK at exact delays)
+#   G-LOCK-MANUAL-FADE a manual lock (Super+L, ScreenSaver.Lock) takes
+#                  GNOME's 300 ms beat once its curtain lands, then eases
+#                  the lock screen to black over 300 ms (pixels checked
+#                  by scripts/lib/lock-fade-proof.py); the screen saver
+#                  goes active only then; input lights it off; the beat
+#                  stays with animations off and the fade under Reduced
+#                  Motion
 #   G-LOCK-WITH-MENU-OPEN Super+L with the date menu (then quick
 #                  settings) open closes the menu; the very next typed
 #                  password and Return unlock through PAM, and the menu
@@ -512,6 +556,7 @@
 #   G-WINDOW-MENU-KEYS Up/Down walk the window menu's rows
 #   G-SCREENSHOT-CTRL-C Ctrl+C captures in the screenshot UI (screenshot.js)
 #   G-KEY-BRIGHTNESS the brightness key steps the backlight through logind
+#   G-BRIGHTNESS-FLOOR org.tuna.shell.brightness floor minimum/off reach raw 1/0, dimming stops at 1
 #   G-SCREENSHOT-UI  Print opens the screenshot UI; Screen + Capture saves
 #   G-SCREENSHOT-UI-WINDOW Window shows GNOME's window selector, the
 #                  focused window chosen; picking another and Capture
@@ -670,6 +715,11 @@
 #               subtitle, both devices with battery and connection, every
 #               row reaching Valent's D-Bus API, and the tile stopping it
 #               (docs/extension-ports.md)
+#   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
+#               LocalAPI: the Tailscale logo among the system indicators
+#               while connected, the exit-node icon after it while one
+#               is in use, both gone once Tailscale is off, as
+#               tailscale-gnome-qs shows them (docs/extension-ports.md)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -690,6 +740,12 @@
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
+#   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
+#                    strip view tracks the fingers, snaps and focuses;
+#                    vertical switches workspaces; four fingers still
+#                    open the overview (#1648)
+#   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
+#                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -738,6 +794,7 @@ WIDTH=1280
 HEIGHT=800
 INSTALLED_PACKAGE=0
 SCREENSHOT_KEYS_ONLY=0
+SHAKE_ONLY=0
 A11Y_FOCUS_ONLY=0
 NOTIFY_LOCK_ONLY=0
 TRAY_ONLY=0
@@ -748,11 +805,13 @@ GRID_HOVER_ONLY=0
 KEYBOARD_ROUTES_ONLY=0
 X11_FRAMES_ONLY=0
 DATEMENU_ONLY=0
+QS_DIM_ONLY=0
 WALLPAPER_ONLY=0
 SEARCH_LEAK_ONLY=0
 SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
+CLIPBOARD_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
 INHIBIT_PORTAL_ONLY=0
@@ -762,6 +821,8 @@ APP_MENU_ONLY=0
 PANEL_DASH_ONLY=0
 DOCK_ONLY=0
 BLUR_APPS_ONLY=0
+COLOR_FILTER_ONLY=0
+AIRPLANE_KBD_ONLY=0
 EXTENSIONS_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
@@ -812,16 +873,21 @@ while [ $# -gt 0 ]; do
         --x11-frames-only) X11_FRAMES_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --wallpaper-only) WALLPAPER_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --datemenu-only) DATEMENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --qs-dim-only) QS_DIM_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --search-leak-only) SEARCH_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --search-keynav-only) SEARCH_KEYNAV_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --app-menu-only) APP_MENU_ONLY=1; only_mode "$1" source-build no-media-source no-examples; shift ;;
         --smoke-only) SMOKE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --folder-dnd-only) FOLDER_DND_ONLY=1; only_mode "$1" no-examples; shift ;;
         --blur-apps-only) BLUR_APPS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --shake-only) SHAKE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --panel-dash-only) PANEL_DASH_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1325,6 +1391,7 @@ button_showing "$ARTIFACTS/a11y-grid-key-down.json" "AAA Move Late" ||
 xdotool key Right
 sleep 0.6
 grid_tiles key-right
+. "$ROOT/scripts/lib/tuna-shake-proof.sh"
 grid_second="$(grid_focused_tile "$ARTIFACTS/a11y-grid-key-right.json")"
 if [ -z "$grid_second" ] || [ "$grid_second" = "$grid_first" ]; then
     fail G-GRID-ON-DEMAND "Right did not move the focus from '$grid_first' to the next tile (got '$grid_second')"
@@ -1346,15 +1413,19 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-x11-unmanaged-proof.sh"
 . "$ROOT/scripts/lib/tuna-resize-border-proof.sh"
 . "$ROOT/scripts/lib/tuna-datemenu-proof.sh"
+. "$ROOT/scripts/lib/tuna-qs-dim-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-search-keynav-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
+. "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
 . "$ROOT/scripts/lib/tuna-app-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-panel-dash-proof.sh"
 . "$ROOT/scripts/lib/tuna-dock-proof.sh"
 . "$ROOT/scripts/lib/tuna-blur-apps-proof.sh"
+. "$ROOT/scripts/lib/tuna-color-filter-proof.sh"
+. "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
@@ -1436,6 +1507,10 @@ export TUNA_COMPOSITOR_STATE
 # keypress); G-INPUT-SOURCE-MRU counts the Super releases.
 TUNA_MODIFIER_TRACE=1
 export TUNA_MODIFIER_TRACE
+# Window unmaps and the overview's focus park are traced only on request
+# too; G-X11-FRAME-RECOVERY reads `window N unmapped`.
+TUNA_WINDOW_TRACE=1
+export TUNA_WINDOW_TRACE
 # The marker exists only during the unlocked media sequence, not lock proofs.
 TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
@@ -1536,7 +1611,8 @@ fi
 # (GNOME 51 has none): the proof turns it on, and G-TRAY-OFF checks the
 # default.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray || \
-   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions; then
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions || \
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.clipboard; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas "$ARTIFACTS/schemas"
@@ -1882,6 +1958,10 @@ export TUNA_STUB_NM_LOG TUNA_STUB_BT_LOG
 # their release (G-INHIBIT-PORTAL).
 TUNA_STUB_INHIBIT_LOG="$ARTIFACTS/logind-inhibitors"
 export TUNA_STUB_INHIBIT_LOG
+# UPower's keyboard backlight logs the levels gsd-power's stand-in sets
+# (G-QS-KBD-BACKLIGHT).
+TUNA_STUB_KBD_LOG="$ARTIFACTS/upower-kbd-calls"
+export TUNA_STUB_KBD_LOG
 "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" >"$ARTIFACTS/stubs.log" 2>&1 &
 STUBS_PID=$!
 # The WWAN/location menu talks ModemManager and GeoClue here (G-QS-WWAN,
@@ -1958,7 +2038,8 @@ elif [ -n "${TUNA_REQUIRE_PAM_WRAPPER:-}" ]; then
 fi
 
 # The shell logs where it laid out IBus's candidates (G-IME-CANDIDATES
-# clicks one), the bridge each key's fate.
+# clicks one), the bridge each key's fate and each text field it
+# focuses or leaves (G-IME counts them).
 TUNA_IBUS=1
 TUNA_IBUS_DEBUG=1
 export TUNA_IBUS TUNA_IBUS_DEBUG
@@ -2022,6 +2103,12 @@ if [ "$DOCK_ONLY" = 1 ]; then
 fi
 if [ "$BLUR_APPS_ONLY" = 1 ]; then
     blur_apps_setup
+fi
+if [ "$COLOR_FILTER_ONLY" = 1 ]; then
+    color_filter_setup
+fi
+if [ "$SHAKE_ONLY" = 1 ]; then
+    shake_setup
 fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
@@ -3162,6 +3249,16 @@ if [ "$GTK_NOTIFICATIONS_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$CLIPBOARD_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "clipboard desktop ready" ||
+        fail G-CLIPBOARD-HISTORY "desktop never became ready"
+    # Let the startup cover settle before the first window.
+    sleep 3
+    clipboard_history_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$WINDOW_ATTENTION_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "window attention desktop ready" ||
         fail G-WINDOW-ATTENTION "desktop never became ready"
@@ -3293,11 +3390,38 @@ if [ "$X11_FRAMES_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$AIRPLANE_KBD_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "airplane/keyboard desktop ready" ||
+        fail G-QS-AIRPLANE "desktop never became ready"
+    sleep 3
+    airplane_kbd_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
 if [ "$BLUR_APPS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "blur desktop ready" ||
         fail G-BLUR-APPS-OFF "desktop never became ready"
     sleep 3
     blur_apps_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$COLOR_FILTER_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "colour filter desktop ready" ||
+        fail G-COLOR-FILTER-OFF "desktop never became ready"
+    sleep 3
+    color_filter_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$SHAKE_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "shake desktop ready" ||
+        fail G-SHAKE-OFF "desktop never became ready"
+    sleep 3
+    shake_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3505,12 +3629,98 @@ valent_gate() {
     pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
 }
 
+# The Tailscale extension's top-bar icons (docs/extension-ports.md,
+# "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
+# serving the unit tests' fixtures: connected, no exit node.
+tailscale_gate() {
+    TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
+    if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        TS_BIN=/usr/libexec/tuna-extensions/tuna-ext-tailscale
+    fi
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-TAILSCALE-INDICATOR skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
+    TS_DIR="$ARTIFACTS/tailscale-mock"
+    TS_SOCK="$TS_DIR/tailscaled.sock"
+    TS_WRAP="$ARTIFACTS/ext-tailscale-wrapper"
+    TS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Tailscale.toml"
+    TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
+    TS_DUMP="$ARTIFACTS/a11y-tailscale.json"
+    mkdir -p "$TS_DIR" "$XDG_DATA_HOME/tuna/extensions"
+    cp "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" "$TS_DIR/status.json"
+    # This session's user is the operator, so the toggle is live.
+    jq --arg u "$(id -un)" '.OperatorUser = $u' \
+        "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
+    "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
+    TS_PID=$!
+    ts_fail() {
+        # The top bar as it failed, before the extension goes.
+        scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
+        kill "$TS_PID" 2>/dev/null || true
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        fail G-TAILSCALE-INDICATOR "$1"
+    }
+    for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
+    grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
+    # The shell passes extensions no environment of their own: point the
+    # port at the stand-in through its exec.
+    printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
+    chmod +x "$TS_WRAP"
+    sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    # The logo, where an image installs it under its data dir.
+    mkdir -p "$TS_ICONS"
+    cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
+    # Wait (polls come every 5 s) until `$1` (showing|hidden) holds for `$2`.
+    ts_wait() {
+        for _ in $(seq 1 40); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 >/dev/null 2>&1
+            "$1" "$TS_DUMP" "$2" && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    # The icons are images in the System button's indicators, Quick
+    # Settings closed: nothing else named so is showing.
+    ts_icon() {
+        jq -e --arg n "$1" 'any(.[]; .name == $n and .showing and .role == "image")' "$TS_DUMP" >/dev/null
+    }
+    ts_wait showing "Tailscale" || ts_fail "no Tailscale icon in the top bar while connected"
+    ts_icon "Tailscale" || ts_fail "the Tailscale indicator is not a status icon"
+    hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "an exit-node icon showed without an exit node"
+    scrot "$ARTIFACTS/03f-tailscale-indicator.png" >/dev/null
+    # An exit node in use: the VPN icon joins, after the logo.
+    jq '.ExitNodeID = "nHome000000CNTRL"' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait showing "Tailscale exit node" || ts_fail "no exit-node icon while an exit node is in use"
+    ts_icon "Tailscale exit node" || ts_fail "the exit-node indicator is not a status icon"
+    jq -e '[.[] | select(.showing and .role == "image" and .bounds != null)]
+        | (map(select(.name == "Tailscale"))[0].bounds[0]) < (map(select(.name == "Tailscale exit node"))[0].bounds[0])' \
+        "$TS_DUMP" >/dev/null ||
+        ts_fail "the exit-node icon is not after the logo"
+    scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # Turned off: both icons leave the top bar.
+    jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
+    hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "the exit-node icon stayed once Tailscale was off"
+    # Back on, then the extension disabled: the icon goes with it.
+    jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
+    ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
+    kill "$TS_PID" 2>/dev/null || true
+    rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
     valent_gate
+    tailscale_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3645,6 +3855,17 @@ if [ "$DATEMENU_ONLY" = 1 ]; then
     "$ROOT/scripts/tuna-a11y-golden" check "$ARTIFACTS" calendar ||
         fail A11Y-GOLDEN "the date menu's accessible tree differs from tests/a11y/calendar.txt (see above)"
     pass A11Y-GOLDEN "the date menu's tree without Clocks and Weather matches its golden"
+    datemenu_over_overview_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$QS_DIM_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "quick settings desktop ready" ||
+        fail G-QS-DIM-ALL "desktop never became ready"
+    # The startup cover must be gone before frames are read.
+    sleep 3
+    qs_dim_all_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3794,6 +4015,13 @@ fi
 
 xdotool key Escape
 sleep 1
+# The bar's menus over the overview (#1616) and every toggle dimmed
+# under an open quick-settings menu (#1615); the comparison slice's old
+# binaries predate both.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    datemenu_over_overview_proof
+    qs_dim_all_gate
+fi
 
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
@@ -3804,44 +4032,73 @@ showing "$ARTIFACTS/a11y-qs.json" "Dark Style" ||
     fail G-QS-OPEN "quick settings contents not showing"
 pass G-QS-OPEN "system indicators open quick settings"
 # A desktop has no battery. Hotplug and live UPower/settings changes must
-# update both the panel and the power summary without reopening the menu.
-battery_set() {
-    gdbus call --system --dest org.freedesktop.UPower \
-        --object-path /org/freedesktop/UPower/devices/DisplayDevice \
-        --method org.freedesktop.DBus.Properties.Set \
-        org.freedesktop.UPower.Device "$1" "$2" >/dev/null
-}
-battery_dump() {
-    sleep 1
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-battery.json" 20
-}
-if showing "$ARTIFACTS/a11y-qs.json" "37% · Discharging · 1∶30 remaining"; then
-    fail G-BATTERY "battery is visible on a desktop without one"
+# update both the panel and quick settings' battery pill (GNOME 51
+# PowerToggle: the percentage alone; the state and time left follow it in
+# the panel battery's name) without reopening the menu.
+# The comparison slice runs old binaries that predate the pill.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    battery_set() {
+        gdbus call --system --dest org.freedesktop.UPower \
+            --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+            --method org.freedesktop.DBus.Properties.Set \
+            org.freedesktop.UPower.Device "$1" "$2" >/dev/null
+    }
+    battery_dump() {
+        sleep 1
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-battery.json" 20
+    }
+    # battery_pill FILE TITLE DETAILS: the showing pill named by the
+    # percentage alone, and the panel battery named "TITLE · DETAILS".
+    battery_pill() {
+        button_showing "$1" "$2" && showing "$1" "$2 · $3"
+    }
+    # The panel's percentage label.
+    battery_label_showing() {
+        jq -e --arg n "$2" 'any(.[]; .name == $n and .showing and .role == "label")' "$1" >/dev/null
+    }
+    if button_showing "$ARTIFACTS/a11y-qs.json" '37%'; then
+        fail G-BATTERY "battery is visible on a desktop without one"
+    fi
+    gsettings set org.gnome.desktop.interface show-battery-percentage false
+    battery_set IsPresent '<true>'
+    battery_dump
+    battery_pill "$ARTIFACTS/a11y-battery.json" '37%' '1 hour 30 minutes remaining' ||
+        fail G-BATTERY "UPower discharging battery pill missing"
+    scrot "$ARTIFACTS/03-quick-settings-battery.png" >/dev/null
+    if jq -e 'any(.[]; .showing and .role == "label" and (.name | test("% · ")))' "$ARTIFACTS/a11y-battery.json" >/dev/null; then
+        fail G-BATTERY "the old status line is still showing"
+    fi
+    if battery_label_showing "$ARTIFACTS/a11y-battery.json" '37%'; then
+        fail G-BATTERY "panel percentage ignored disabled setting"
+    fi
+    gsettings set org.gnome.desktop.interface show-battery-percentage true
+    battery_dump
+    battery_label_showing "$ARTIFACTS/a11y-battery.json" '37%' || fail G-BATTERY "percentage setting did not update live"
+    battery_set State '<uint32 1>'
+    battery_set Percentage '<82.0>'
+    battery_dump
+    battery_label_showing "$ARTIFACTS/a11y-battery.json" '82%' || fail G-BATTERY "panel level did not update live"
+    battery_pill "$ARTIFACTS/a11y-battery.json" '82%' '30 minutes until fully charged' ||
+        fail G-BATTERY "charging time did not update live"
+    # A charge threshold holding the battery (an IdeaPad's conservation
+    # mode): plugged in but not charging, never "Charging".
+    battery_set ChargeThresholdEnabled '<true>'
+    battery_set State '<uint32 5>'
+    battery_set Percentage '<60.0>'
+    battery_dump
+    battery_pill "$ARTIFACTS/a11y-battery.json" '60%' 'Not charging' ||
+        fail G-BATTERY "a held charge did not read Not charging"
+    battery_set ChargeThresholdEnabled '<false>'
+    battery_set State '<uint32 2>'
+    battery_set Percentage '<37.0>'
+    gsettings set org.gnome.desktop.interface show-battery-percentage false
+    battery_set IsPresent '<false>'
+    battery_dump
+    if button_showing "$ARTIFACTS/a11y-battery.json" '60%' || button_showing "$ARTIFACTS/a11y-battery.json" '37%'; then
+        fail G-BATTERY "removed battery stayed visible"
+    fi
+    pass G-BATTERY "UPower hotplug, charging/discharging/held charge and percentage setting update live"
 fi
-gsettings set org.gnome.desktop.interface show-battery-percentage false
-battery_set IsPresent '<true>'
-battery_dump
-showing "$ARTIFACTS/a11y-battery.json" "37% · Discharging · 1∶30 remaining" ||
-    fail G-BATTERY "UPower discharging battery summary missing"
-if showing "$ARTIFACTS/a11y-battery.json" '37%'; then
-    fail G-BATTERY "panel percentage ignored disabled setting"
-fi
-gsettings set org.gnome.desktop.interface show-battery-percentage true
-battery_dump
-showing "$ARTIFACTS/a11y-battery.json" '37%' || fail G-BATTERY "percentage setting did not update live"
-battery_set State '<uint32 1>'
-battery_set Percentage '<82.0>'
-battery_dump
-showing "$ARTIFACTS/a11y-battery.json" '82%' || fail G-BATTERY "panel level did not update live"
-showing "$ARTIFACTS/a11y-battery.json" "82% · Charging · 0∶30 until full" ||
-    fail G-BATTERY "charging time did not update live"
-gsettings set org.gnome.desktop.interface show-battery-percentage false
-battery_set IsPresent '<false>'
-battery_dump
-if showing "$ARTIFACTS/a11y-battery.json" '82%'; then
-    fail G-BATTERY "removed battery stayed visible"
-fi
-pass G-BATTERY "UPower hotplug, charging/discharging and percentage setting update live"
 
 for label in "Wired" "Dark Style" "Do Not Disturb" "Volume"; do
     showing "$ARTIFACTS/a11y-qs.json" "$label" ||
@@ -3919,6 +4176,7 @@ sleep 1
 
 extensions_gate
 valent_gate
+tailscale_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

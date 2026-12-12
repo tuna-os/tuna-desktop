@@ -403,6 +403,106 @@ class Lane:
             fail(f"caller errors: {final['client']['errors']}")
         return case
 
+    # ---- V-PICKER-LOCKED -----------------------------------------------
+    def run_picker_locked(self, role):
+        """A modal Nautilus dialog across a session lock: while locked, real
+        input reaches neither the caller nor changes the dialog's parentage;
+        after the owner's `loginctl unlock-session` the dialog is still the
+        focused modal child, cancels with a real Escape and input returns."""
+        failures = []
+        bystander_key, caller_key = secrets.token_hex(8), secrets.token_hex(8)
+        self.app("app-picker-start", "bystander", bystander_key, timeout=90)
+        caller = self.app("app-picker-start", role, caller_key, timeout=90)
+        evidence = {"role": role, "caller_start": caller}
+        locked = False
+        try:
+            fail = failures.append
+            token = secrets.token_hex(6)
+            before = self.picker_state(role, caller_key)
+            parent = before["window"]
+            self.app("app-picker-arm", role, caller_key, "OpenFile", token)
+            px, py = (int(v) for v in center(parent["rect"]))
+            self.qmp.click(px, py)
+
+            def dialog():
+                state = self.picker_state(role, caller_key)
+                children = [w for w in state["scene"]["windows"] if w.get("parent_window_id") == parent["id"]]
+                if len(children) == 1 and state["scene"]["focused"] == children[0]["id"]:
+                    return state, children[0]
+                return None
+            opened, child = wait_for(dialog, 30, f"{role}: Nautilus dialog did not map as the focused child")
+            time.sleep(1.5)
+            evidence["opened"] = opened
+            self.app("lock-session")
+            locked = True
+            wait_for(lambda: self.picker_state(role, caller_key)["scene"]["locked"], 15,
+                     f"{role}: session never locked")
+            time.sleep(1)
+            during = self.picker_state(role, caller_key)
+            evidence["locked_state"] = during
+            self.frame(f"picker-locked-{role}-locked.png")
+            # Real input on the exposed parent and the keyboard, while locked.
+            point = exposed_point(parent["rect"], child["rect"])
+            self.qmp.click(*(point or (px, py)))
+            self.qmp.keys("a")
+            time.sleep(1)
+            after_input = self.picker_state(role, caller_key)
+            evidence["locked_input_state"] = after_input
+            if (after_input["client"]["clicks"], after_input["client"]["keys"]) != (
+                    opened["client"]["clicks"], opened["client"]["keys"]):
+                fail(f"{role}: real input reached the caller while the session was locked")
+            if len(after_input["client"]["responses"]) != len(before["client"]["responses"]):
+                fail(f"{role}: the picker answered while the session was locked")
+            self.app("unlock-session")
+            locked = False
+            wait_for(lambda: not self.picker_state(role, caller_key)["scene"]["locked"], 15,
+                     f"{role}: session never unlocked")
+
+            def still_modal():
+                state = self.picker_state(role, caller_key)
+                kids = [w for w in state["scene"]["windows"] if w.get("parent_window_id") == parent["id"]]
+                if len(kids) == 1 and kids[0]["id"] == child["id"] and state["scene"]["focused"] == child["id"]:
+                    return state
+                return None
+            wait_for(still_modal, 15, f"{role}: the dialog is not the focused modal child after unlock")
+            self.frame(f"picker-locked-{role}-unlocked.png")
+            self.qmp.keys("esc")
+
+            def answered():
+                state = self.picker_state(role, caller_key)
+                if (len(state["client"]["responses"]) > len(before["client"]["responses"])
+                        and state["scene"]["focused"] == parent["id"]):
+                    return state
+                return None
+            done = wait_for(answered, 30, f"{role}: no Response and focus return after unlock")
+            response = done["client"]["responses"][-1]
+            if response["response"] != 1 or response["uris"]:
+                fail(f"{role}: cancel after unlock answered {response['response']} with {response['uris']}")
+            self.qmp.keys("a")
+            self.qmp.click(px, py)
+            time.sleep(1)
+            final = self.picker_state(role, caller_key)
+            if (final["client"]["keys"] != done["client"]["keys"] + 1
+                    or final["client"]["clicks"] != done["client"]["clicks"] + 1):
+                fail(f"{role}: input did not reach the caller after unlock and cancel")
+            if final["client"]["errors"]:
+                fail(f"{role}: caller errors: {final['client']['errors']}")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            if locked:
+                try:
+                    self.app("unlock-session")
+                except AppError as error:
+                    failures.append(f"{role} unlock cleanup: {error}")
+            for r, key in ((role, caller_key), ("bystander", bystander_key)):
+                try:
+                    self.app("app-picker-stop", r, key)
+                except AppError as error:
+                    failures.append(f"{r} stop: {error}")
+            self.save(f"picker-locked-{role}.json", evidence)
+        return failures
+
     # ---- V-INTROSPECT ScreenSize ----------------------------------------
     @staticmethod
     def layout_size(layout):
@@ -739,8 +839,38 @@ class Lane:
         return failures
 
 
-GATES = ("V-XWAYLAND", "V-PICKER", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT", "V-INTROSPECT-SANDBOX",
-         "V-SWITCH-MONITOR")
+
+GATES = ("V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
+         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-SWITCH-MONITOR")
+
+
+def boundary_problems(report):
+    """Failures in one tuna-vm-service-boundary report. A forged name that the
+    bus refused or that was already owned never ran its capture controls; it is
+    recorded as such and is not a pass for that name's acquired case."""
+    problems = []
+    expected = {"org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
+                "org.gnome.Nautilus"}
+    if not report.get("uid"):
+        problems.append("the boundary client ran as root")
+    baseline = report.get("baseline") or []
+    if len(baseline) != 7:
+        problems.append(f"{len(baseline)} of 7 baseline denial controls ran")
+    problems.extend(f"{row.get('call')} was not denied: {row.get('error')}" for row in baseline if not row.get("denied"))
+    if not (report.get("ordinary") or {}).get("ok"):
+        problems.append(f"two ordinary tagged displays did not complete wl_display.sync: {report.get('ordinary')}")
+    forged = {row.get("name"): row for row in report.get("forged") or []}
+    if set(forged) != expected:
+        problems.append(f"forged-name cases {sorted(forged)} are not exactly {sorted(expected)}")
+    for name, row in forged.items():
+        if "outcome" not in row:
+            problems.append(f"{name}: no recorded acquisition outcome")
+        for control in row.get("controls_while_owned") or []:
+            if not control.get("denied"):
+                problems.append(f"{name}: owning it let {control.get('call')} through")
+        if row.get("acquired") and len(row.get("controls_while_owned") or []) != 7:
+            problems.append(f"{name}: acquired but its controls did not all run")
+    return problems
 
 
 def run(qmp, connect, out, record, display_bus):
@@ -765,6 +895,18 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland GTK callers: 1100x700 allocation, Nautilus OpenFile/SaveFile "
                "cancel/accept centred modal children, exposed-parent clicks blocked, focus and input "
                "returned to the caller, bystander untouched (app-integration/picker-*.json)")
+        locked = []
+        for role in ("x11", "wayland"):
+            try:
+                locked.extend(lane.run_picker_locked(role))
+            except AppError as error:
+                locked.append(f"{role}: {error}")
+        record("V-PICKER-LOCKED", not locked,
+               "; ".join(locked)[:900] if locked else
+               "X11 and native Wayland callers with an open Nautilus dialog: after loginctl lock-session real "
+               "pointer and key input reaches neither the caller nor answers the picker; after unlock-session "
+               "the dialog is still the focused modal child, Escape answers 1 and input returns "
+               "(app-integration/picker-locked-*.json)")
         multi = []
         size = lane.run_screen_size(multi)
         sandbox = lane.run_sandbox()
@@ -781,6 +923,20 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "
                "unsandboxed client claiming its app ID, and drops it on exit (app-integration/introspect-sandbox.json)")
+        try:
+            report = lane.app("app-service-boundary", timeout=120)
+            lane.save("service-boundary.json", report)
+            boundary = boundary_problems(report)
+            acquired = sorted(r["name"] for r in report.get("forged", []) if r.get("acquired"))
+            outcomes = ", ".join(f"{r['name']}={r.get('outcome')}" for r in report.get("forged", []))
+        except AppError as error:
+            boundary, acquired, outcomes = [str(error)], [], ""
+        record("V-SERVICE-BOUNDARY", not boundary,
+               "; ".join(boundary)[:900] if boundary else
+               "the session user's ordinary app is denied typed ServiceChannel bootstrap (roles 1-3) and "
+               "Introspect, ScreenCast, Screenshot and Screencast; two ordinary tagged displays complete "
+               f"wl_display.sync; forged-name outcomes recorded: {outcomes}; names actually acquired "
+               f"{acquired or 'none'}, each re-run against all capture controls (app-integration/service-boundary.json)")
         switch = lane.run_switch_monitor()
         record("V-SWITCH-MONITOR", not switch,
                "; ".join(switch)[:900] if switch else

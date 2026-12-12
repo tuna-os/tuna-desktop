@@ -45,10 +45,17 @@ env:
 jobs:
   select-lanes:
     timeout-minutes: 10
-    # Seconds of Python and git, but every other job waits on it: on the
-    # self-hosted pool it sat queued 35 min on average (26-27 Nov 2026), so
-    # it always runs on a GitHub-hosted runner (docs/ci-runners.md).
-    runs-on: ubuntu-24.04
+    # Runner routing lives in one place: this anchor (&runner-24) and
+    # &runner-26 on the 26.04 lanes. Every job that can run on the karnataka
+    # scale sets uses one of them, so CI_RUNNERS (repository variable) moves
+    # them together; merge groups stay hosted. Only jobs that need something
+    # the runner pods lack stay pinned to a hosted label: /dev/kvm or
+    # /dev/dri (drm-smoke, hotplug, colour-native, gdm51-native-package,
+    # marlin-vm), a job container (arch-package) or a large image build
+    # (marlin-image). See check's comment below for the routing rules.
+    # select-lanes is seconds of Python and git, but every job waits on it:
+    # pinned to hosted it sat behind org-wide hosted queues for hours (Dec 2026).
+    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
       vm_matrix: ${{ steps.lanes.outputs.vm_matrix }}
@@ -75,6 +82,11 @@ jobs:
           STACK_POSITION: ${{ github.event.pull_request.stack.position }}
           STACK_SIZE: ${{ github.event.pull_request.stack.size }}
           STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
+          # Where the proof lanes run (repository variable, docs/ci-runners.md):
+          # unset or `pull_request` keeps them on every pull request push;
+          # `merge_group` runs them once per queued pull request instead.
+          PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -100,6 +112,26 @@ jobs:
               DRAFT=true
             fi
             BASE_SHA=$STACK_BASE_SHA
+          fi
+          # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+          # merge queue's fast battery (check and gtk-shell-smoke), and the
+          # merge group runs the proof lanes that its diff against main
+          # selects, as a pull request would. A pull request is pushed about
+          # four times (Dec 2026: 708 ci runs for 176 branches, half of them
+          # cancelled by the next push after ~95 runner-minutes); the queue
+          # builds each pull request once. The push to main still runs every
+          # lane.
+          if [ "$PROOF_LANES_AT" = merge_group ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
+              echo "CI_PROOF_LANES_AT=merge_group: the merge queue's battery here; proof lanes run in the merge group" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              scripts/ci-select-lanes --event merge_group >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+              git fetch --no-tags --quiet origin "$MERGE_GROUP_BASE_SHA"
+              git diff --name-only "$MERGE_GROUP_BASE_SHA...HEAD" | scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
@@ -135,7 +167,7 @@ jobs:
     # (check, gtk-shell-smoke) always run hosted so the queue never waits
     # for a self-hosted slot. The draft flag and labels are the event's: a
     # label takes effect from the next push.
-    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    runs-on: *runner-24
     permissions:
       contents: read
       actions: read
@@ -213,6 +245,8 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      # The locked wayland-protocols XML stager's integrity checks (#1744).
+      - run: python3 scripts/tests/test_protocol_xml_stage.py
       # Relative links and repo paths in the Markdown this change edits
       # resolve (#1219); a schedule run has no base and checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
@@ -233,6 +267,9 @@ jobs:
       - run: python3 scripts/tests/test_vm_reference_login.py
       # The gdm51 overlay may update only gdm.service in the shipped-payload receipt.
       - run: python3 scripts/tests/test_gdm51_payload_reconcile.py
+      # The GeoClue agent hook's image-build path for images without a
+      # package database (#1498); the pacman controls skip without root.
+      - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
@@ -469,7 +506,7 @@ jobs:
 
   journey:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
-    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
+    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
     # Runs beside check: runner minutes are free here, and a red check still
     # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
     # behind check: they check out its tested_sha output.)
@@ -1115,7 +1152,17 @@ jobs:
     # GTK4/libadwaita shell (ADR 0006) in the nested session: panel,
     # calendar and quick-settings popovers (xdg popups on a layer
     # surface), and the AT-SPI tree a screen reader sees (#71).
-    runs-on: *runner-24
+    # This job does not use the *runner-24 anchor: it always runs on the
+    # karnataka pool. Its shellcheck of the 15,305-line
+    # scripts/tuna-gtk-shell-proof peaks near 14 GiB even in the light
+    # `-S warning` form, and on 2026-12-08 that starved the GitHub-hosted
+    # runner agent until it died, in every hosted attempt, before any
+    # proof ran; the pool is the documented home of the full `-x` check.
+    # The anchor's safeguards stay: fork pull requests never reach the
+    # pool, merge groups stay hosted (this lane is skipped there anyway),
+    # and CI_RUNNERS=hosted still keeps the job hosted, so the rollback
+    # switch in docs/ci-runners.md covers this job too.
+    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     # Authentication callback admission requires this run's successful check.
     needs: [select-lanes, check]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
@@ -1171,19 +1218,16 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      # On GitHub's 16 GB runners `shellcheck -x scripts/tuna-gtk-shell-proof`
-      # (14,800 lines, with what it sources) starved the runner until it shut
-      # down or lost communication, three runs in a row. There, that script
-      # gets the check desktop-proofs already gives it on every run
-      # (`-S warning`, without following sources, which passes in under a
-      # minute); the karnataka pool (opt-in) keeps the full `-x` check.
+      # `shellcheck -x scripts/tuna-gtk-shell-proof` (14,800 lines with the
+      # parts it sources) starved GitHub's 16 GB runners until they lost
+      # communication, and on the karnataka scale set it grew past 24 GB and
+      # was OOM-killed at the pod's 24 GiB limit, taking the runner with it
+      # (Dec 2026). Every pool gives that script the check desktop-proofs
+      # already gives it (`-S warning`, without following sources, which
+      # passes in under a minute).
       - name: Shellcheck the gtk-shell proof scripts
         run: |
-          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
-            shellcheck -S warning scripts/tuna-gtk-shell-proof
-          else
-            shellcheck -x scripts/tuna-gtk-shell-proof
-          fi
+          shellcheck -S warning scripts/tuna-gtk-shell-proof
           shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/lib/tuna-fade-match
       # docs/walkthrough.md must match its manifest (docs/walkthrough.tsv).
       - run: scripts/tuna-walkthrough check
@@ -1283,6 +1327,46 @@ jobs:
         run: cargo test -p tuna-shell-gtk --bin tuna-shell-gtk privacy::tests::live_pw::live_native_executor_mutes_restores_and_refuses_wrong_identity -- --exact --nocapture
         env:
           TUNA_REQUIRE_NATIVE_PRIVACY: "1"
+      # Ahead of GNOME (#1723, gnome-shell!4461): the Automatic Screen
+      # Brightness switch in Quick Settings, off by default, against the
+      # mock iio-sensor-proxy on a private system bus.
+      - name: Prove the automatic brightness switch
+        run: |
+          /usr/bin/python3 scripts/tuna-auto-brightness-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/auto-brightness" --display :118
+          mkdir -p gtk-shell-artifacts/auto-brightness
+          cp "$RUNNER_TEMP/auto-brightness/assertions.txt" "$RUNNER_TEMP/auto-brightness/manifest.json" gtk-shell-artifacts/auto-brightness/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: auto-brightness-proof
+          path: ${{ runner.temp }}/auto-brightness/
+      # Ahead of GNOME (#1727, gnome-shell!4353): Super+Shift+scroll zooms
+      # the magnifier, off by default; the shell stores the factor from
+      # the compositor's zoom request file.
+      - name: Prove magnifier scroll zoom
+        run: |
+          /usr/bin/python3 scripts/tuna-magnifier-scroll-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/magnifier-scroll" --display :120
+          mkdir -p gtk-shell-artifacts/magnifier-scroll
+          cp "$RUNNER_TEMP/magnifier-scroll/assertions.txt" "$RUNNER_TEMP/magnifier-scroll/manifest.json" gtk-shell-artifacts/magnifier-scroll/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: magnifier-scroll-proof
+          path: ${{ runner.temp }}/magnifier-scroll/
+      # Ahead of GNOME (#1724, os-mockups battery-status): the battery
+      # gauge in the top bar and the quick-settings pill, off by default,
+      # against the UPower stub on a private system bus.
+      - name: Prove the battery gauge
+        run: |
+          /usr/bin/python3 scripts/tuna-battery-gauge-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/battery-gauge" --display :119
+          mkdir -p gtk-shell-artifacts/battery-gauge
+          cp "$RUNNER_TEMP/battery-gauge/assertions.txt" "$RUNNER_TEMP/battery-gauge/manifest.json" gtk-shell-artifacts/battery-gauge/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: battery-gauge-proof
+          path: ${{ runner.temp }}/battery-gauge/
+          retention-days: 14
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
       # installed schema.
@@ -1394,7 +1478,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502) and a settled lock screen's idle frame clock (#1122) and remote access indicator (#1162 F2)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2) and quick-settings dimming (#1615)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -1414,6 +1498,8 @@ jobs:
               ('grid-page-dots', 'TUNA_REQUIRE_GRID_ZOOM=1', 'overview::gtk_page_dot_tests::actual_gtk_page_dot_samples_observe_stored_look', 'GRID-PAGE-DOTS pass ', 'actual GTK page indicator samples read stored Zoom scale/opacity after simultaneous updates, including hover and pressed looks; callback coverage is G-GRID-PAGE-ANIM'),
               ('grid-tick-trace', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_page_tick_trace_records_real_clock_and_thread_scheduler', 'GRID-TICK-TRACE pass ', 'actual GTK frame-clock ticks log monotonic and populated, monotonic Linux main-thread CPU/runqueue/timeslice counters; scheduling attribution uses nested traces'),
               ('lock-idle-frames', 'TUNA_REQUIRE_LOCK_IDLE_FRAMES=1', 'lock::auth_transport_ui_tests::actual_gtk_settled_lock_screen_requests_no_frames', 'LOCK-IDLE-FRAMES pass ', 'actual GTK lock window, frame clock and layout under private X11; the session-lock surface and compositor-side frame callbacks are measured on the vkms replica (#1122)'),
+              ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
+              ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
           ]
           for name, admit, test, marker, scope in proofs:
@@ -1454,6 +1540,7 @@ jobs:
       - run: /usr/bin/python3 scripts/lib/panel-dash-check-tests.py
       - run: /usr/bin/python3 scripts/lib/gtk-folder-watch-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/lock-curtain-proof-tests.py
+      - run: /usr/bin/python3 scripts/lib/lock-fade-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/ws-anim-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/gsd-media-keys-bus-tests.py
       # The binaries the proof builds, in a step of their own: the slices
@@ -1486,10 +1573,11 @@ jobs:
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
-      # G-INITIAL-SETUP (#1430, #1442): tuna-compositor --initial-setup
+      # G-INITIAL-SETUP (#1430, #1442, #1503): tuna-compositor --initial-setup
       # hosts GNOME Initial Setup's session with only GNOME's initial-setup
       # panel (tuna-greeter): its accessibility menu and effects,
-      # Super+Alt+S, and nothing that launches a program. Its own
+      # Super+Alt+S, the session on-screen keyboard typing into the
+      # client (G-INITIAL-SETUP-OSK), and nothing that launches a program. Its own
       # assertions file: the walkthrough's assertions.txt is sealed by hash.
       - name: Prove GNOME Initial Setup's restricted session
         run: /usr/bin/python3 scripts/tuna-initial-setup-proof --artifacts gtk-shell-artifacts/initial-setup
@@ -1520,6 +1608,15 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
+      # Clipboard history (#1556): off by default as GNOME 51 has none; on,
+      # GTK copies are listed, searched and picked, and a concealed copy
+      # is never shown.
+      - name: Clipboard history
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --clipboard-only --artifacts gtk-shell-artifacts/clipboard
       # GNOME 51's GtkNotificationDaemon (#1531): org.gtk.Notifications from
       # a host GApplication, a sandboxed app through the installed
       # Notification portal, and what xdg-desktop-portal-gnome 51 forwards.
@@ -1642,6 +1739,36 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
+      # Tuna's colour-vision filters (#1643, docs/color-filters.md): the
+      # Accessibility menu turns the filter on, every filter's matrix draws
+      # the probe window's bands as the reference predicts, a screenshot
+      # carries it, and off restores GNOME 51's picture.
+      - name: Colour-vision filters
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --color-filter-only --artifacts gtk-shell-artifacts/color-filter
+      # Tuna's shake to find the pointer (#1647, docs/shake-to-find.md): off
+      # by default; enabled, a quick shake grows the proof cursor to 3x in
+      # actual pixels and back, not while dragging, and at once with
+      # animations off.
+      - name: Shake to find the pointer
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --shake-only --artifacts gtk-shell-artifacts/shake
+      # GNOME 51's Airplane Mode and keyboard backlight tiles (P-PN-05,
+      # #1038), emulated: real clicks against a gsd-rfkill and gsd-power
+      # stand-in over UPower's KbdBacklight, each write read back from the
+      # daemon with the shell as its writer.
+      - name: Airplane Mode and keyboard backlight tiles
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts gtk-shell-artifacts/airplane-kbd
       # Mutter 51's protocols (#364, #588), each answering a real client:
       # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
       # background blur drawn behind a clear window and an X11 client's
@@ -2106,6 +2233,56 @@ jobs:
           path: blur-parity-artifacts/
           retention-days: 90
 
+  # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
+  # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
+  # public API until GTK 4.26), so the gate builds GTK 4.23.2, pinned by
+  # tag commit and tarball SHA-256 (tests/session-restore-gtk/build-gtk.sh),
+  # in a Fedora 45 container, about 3 to 8 minutes cold. The build is
+  # cached under the hash of its script and image recipe; only main saves
+  # the cache, as the ci-tool action does, so a pull request never seeds
+  # it. The candidate package's compositor then restores a GTK 4.23.2
+  # app's windows after a SIGTERM and after the app quits, and places the
+  # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
+  # (G-SESSION-RESTORE-GTK*).
+  session-restore-gtk:
+    runs-on: *runner-26
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: session-restore-package
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      - run: shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - run: |
+          mkdir -p session-restore-candidate
+          tar --zstd -xf session-restore-package/tuna-desktop-*.pkg.tar.zst -C session-restore-candidate
+          scripts/tuna-session-restore-gtk-proof --candidate session-restore-candidate \
+            --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
+          printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
+      - uses: actions/cache/save@v6.1.0
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - if: always()
+        run: scripts/ci-prepare-artifacts session-restore-gtk-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: session-restore-gtk
+          path: session-restore-gtk-artifacts/
+          retention-days: 90
+
   arch-package:
     # TunaOS Marlin is Arch-based: build, check, and install the Arch
     # package in a clean archlinux container (#69).
@@ -2193,7 +2370,7 @@ jobs:
     runs-on: ubuntu-latest
     # Do not publish a package image before the workspace check succeeds.
     needs: [select-lanes, check, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request'
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     timeout-minutes: 40
     permissions:
       contents: read
@@ -2873,12 +3050,12 @@ jobs:
   native-reference-context:
     # Artifact-only consumer of the two DEV members, not another VM producer.
     timeout-minutes: 10
-    # Artifact-only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact-only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
     # (select-lanes' vm_matrix).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -2912,9 +3089,9 @@ jobs:
     # passed in this run. `needs: marlin-vm` waits for every leg of its
     # matrix, including the primary lifecycle leg whose assertions carry the
     # V-ORCA-* gates the ledger cites.
-    # Artifact and Python only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
-    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity]
+    # Artifact and Python only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
+    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity, session-restore-gtk]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
     steps:
       - uses: actions/checkout@v7.0.1
@@ -2972,6 +3149,10 @@ jobs:
         with:
           name: blur-parity
           path: ledger-in/blur-parity
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: session-restore-gtk
+          path: ledger-in/session-restore-gtk
       - run: >-
           scripts/tuna-ledger check --tests ledger-in/test-list.txt
           --assertions ledger-in/journey/assertions.txt
@@ -2979,6 +3160,7 @@ jobs:
           --assertions ledger-in/gtk-shell/a11y/assertions.txt
           --assertions ledger-in/gtk-shell/scale/assertions.txt
           --assertions ledger-in/gtk-shell/magnifier/assertions.txt
+          --assertions ledger-in/gtk-shell/magnifier-scroll/assertions.txt
           --assertions ledger-in/gtk-shell/session-restore/assertions.txt
           --assertions ledger-in/gtk-shell/motion-pairing/assertions.txt
           --assertions ledger-in/gtk-shell/modal-dim/assertions.txt
@@ -2986,15 +3168,21 @@ jobs:
           --assertions ledger-in/gtk-shell/initial-setup/assertions.txt
           --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt
           --assertions ledger-in/gtk-shell/osk/assertions.txt
+          --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
+          --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt
           --assertions ledger-in/gtk-shell/lock-auth/assertions.txt
           --assertions ledger-in/gtk-shell/colour/assertions.txt
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt
           --assertions ledger-in/gtk-shell/panel-dash/assertions.txt
           --assertions ledger-in/gtk-shell/dock/assertions.txt
           --assertions ledger-in/gtk-shell/blur-apps/assertions.txt
+          --assertions ledger-in/gtk-shell/color-filter/assertions.txt
+          --assertions ledger-in/gtk-shell/shake/assertions.txt
+          --assertions ledger-in/gtk-shell/airplane-kbd/assertions.txt
           --assertions ledger-in/gtk-shell/app-menu/assertions.txt
           --assertions ledger-in/gtk-shell/window-attention/assertions.txt
+          --assertions ledger-in/gtk-shell/clipboard/assertions.txt
           --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt
           --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt
           --assertions ledger-in/gtk-shell/preview-close/assertions.txt
@@ -3002,6 +3190,8 @@ jobs:
           --assertions ledger-in/gtk-shell/greeter/assertions.txt
           --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt
           --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt
+          --assertions ledger-in/gtk-shell/qs-dim/assertions.txt
+          --assertions ledger-in/gtk-shell/notify-stack/assertions.txt
           --assertions ledger-in/journey/greeter/assertions.txt
           --assertions ledger-in/gtk-shell/welcome/assertions.txt
           --assertions ledger-in/orca-speech/assertions.txt
@@ -3020,11 +3210,12 @@ jobs:
           --assertions ledger-in/marlin-vm-autotz/assertions.txt
           --assertions ledger-in/remote-security/assertions.txt
           --assertions ledger-in/blur-parity/assertions.txt
+          --assertions ledger-in/session-restore-gtk/assertions.txt
 
   docs-shots:
     timeout-minutes: 20
-    # Artifact and shellcheck only; hosted so it never waits for a self-hosted slot.
-    runs-on: ubuntu-24.04
+    # Artifact and shellcheck only; routed with &runner-24 (see select-lanes).
+    runs-on: *runner-24
     needs: [select-lanes, journey, desktop-proofs]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'docs-shots')
     steps:
@@ -3061,12 +3252,12 @@ jobs:
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. A superseded run
-    # (cancel-in-progress) needs no gate. It runs on a GitHub-hosted runner:
-    # on the self-hosted pool this seconds-long job waited 80 min on average
-    # for a slot, which held the required check (and the merge queue) open.
+    # (cancel-in-progress) needs no gate. Routed with &runner-24 (see
+    # select-lanes): in a merge group it stays hosted; pinned to hosted on
+    # pull requests it waited hours behind org-wide hosted queues (Dec 2026).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
-    runs-on: ubuntu-24.04
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
+    runs-on: *runner-24
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}

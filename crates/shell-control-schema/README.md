@@ -144,8 +144,22 @@ before decoding.
 - Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
   a hidden dock's edge strip a pointer barrier; the compositor answers a
   push past it with `Message::DockPressure { output }` (peers >=73).
-- Switch monitor (0.74): `Message::MonitorSwitch { can_switch,
-  has_builtin, current }` (peers >=74 only) is what GNOME's switch-monitor
+- Colour filter (0.74): `InputSettings.color_filter` carries Tuna's
+  colour-vision filter (`org.tuna.shell.color-filter`, #1643), drawn by
+  the compositor as a screen-wide colour transform.
+- Clipboard history (0.75): `CommandKind::SetClipboardHistory { enabled,
+  max_items, max_age_secs, sensitive_max_age_secs }` and
+  `CommandKind::ClipboardHistory { action }` (activate, remove, clear,
+  clear the clipboard, reveal); the compositor sends
+  `Message::ClipboardHistory { current, items }`, `ClipItem` previews of
+  at most 1 KiB and never a sensitive item's text, and answers a reveal
+  with `Message::ClipboardRevealed { id, text }` (a `Secret`, at most
+  4 KiB) (peers >=75).
+- Shake to find the pointer (0.76): `InputSettings.shake_to_find` carries
+  `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
+  the shake and enlarges the cursor it draws.
+- Switch monitor (0.77): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=77 only) is what GNOME's switch-monitor
   popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
   `get_switch_config`), sent on connect and on change; the shell answers
   `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the

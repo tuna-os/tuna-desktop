@@ -1,0 +1,287 @@
+#!/usr/bin/python3
+"""tuna-magnifier-scroll-proof — zooming the screen magnifier by scrolling
+(ahead of GNOME, #1727; gnome-shell!4353) in the nested session.
+
+Usage: scripts/tuna-magnifier-scroll-proof --bin-dir TARGET/debug --artifacts DIR [--display :N]
+
+Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
+there). Starts a private Xvfb, settings (keyfile backend) with the
+magnifier on at 2x, the nested compositor with tuna-shell-gtk, and a
+libadwaita test window that logs every scroll it receives
+(TUNA_TEST_SCROLL_LOG). Wheel input is xdotool's buttons 4 and 5 with
+Super and Shift held; the factor is read from TUNA_COMPOSITOR_STATE's
+magnifier object and from gsettings.
+
+Gates (assertions.txt):
+  G-MAGSCROLL-OFF        with org.tuna.shell.magnifier scroll-zoom at its
+                         default (false), Super+Shift+scroll reaches the
+                         window and the factor stays 2.0 (GNOME 51)
+  G-MAGSCROLL-ZOOM       with the key on, three clicks up zoom x1.125 per
+                         wheel event (Xvfb's winit backend sends two per
+                         click: 2.0 -> 4.05) and the window receives none
+                         of them; a plain scroll still reaches the window
+  G-MAGSCROLL-WRITEBACK  the shell stores that factor in
+                         org.gnome.desktop.a11y.magnifier mag-factor from
+                         the compositor's zoom request file
+  G-MAGSCROLL-SETTINGS   an outside mag-factor write still applies, and
+                         zooming out stops at 1.0, which is stored too
+Exits nonzero on any failure. Screenshots land in the artifacts dir.
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    # One owned session on a private bus: nothing this run starts outlives it (#1082).
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+state.unlink(missing_ok=True)
+(art / "assertions.txt").unlink(missing_ok=True)
+SOCKET = "magnifier-scroll-proof"
+WIDTH, HEIGHT = 1280, 800
+bin_dir = a.bin_dir.resolve()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+manifest = {
+    "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+    "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()),
+    "binaries": {name: {"path": str(bin_dir / name), "sha256": digest(bin_dir / name)}
+                 for name in ("tuna-compositor", "tuna-shell-gtk")},
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "backend": "winit/Xvfb/llvmpipe", "gnome_comparison": False,
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"),
+           XDG_DATA_HOME=str(art / "data"), XDG_STATE_HOME=str(art / "state"),
+           GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(state), TUNA_XWAYLAND="0",
+           LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo")
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+
+processes = []
+logs = []
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(args, env=env | (extra or {}), stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, **kw)
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def wait_state(check, label, timeout=30):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            data = json.loads(state.read_text())
+            if check(data):
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(.05)
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+def screenshot(name):
+    subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
+
+
+MAG = "org.gnome.desktop.a11y.magnifier"
+
+
+def gget(schema, key):
+    return subprocess.run(["gsettings", "get", schema, key], env=env, capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
+def gset(schema, key, value):
+    subprocess.run(["gsettings", "set", schema, key, value], env=env, check=True)
+
+
+def scroll_lines():
+    return len((art / "scroll.log").read_text().splitlines()) if (art / "scroll.log").exists() else 0
+
+
+def scroll(button, times, mods=True):
+    """Wheel detents over the window (button 4 up, 5 down), with
+    Super+Shift held when `mods`."""
+    args = ["xdotool"]
+    if mods:
+        args += ["keydown", "Super_L", "keydown", "Shift_L"]
+    for _ in range(times):
+        args += ["click", str(button)]
+    if mods:
+        args += ["keyup", "Shift_L", "keyup", "Super_L"]
+    subprocess.run(args, env=env, check=True)
+    time.sleep(.8)
+
+
+def factor(d):
+    return d["magnifier"]["mag_factor"]
+
+
+success = False
+results = []
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(["Xvfb", a.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb")
+        env["DISPLAY"] = a.display
+    else:
+        # tuna-xvfb picks a free display and locks it, so concurrent proofs never collide.
+        r, w = os.pipe()
+        spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0",
+               f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(.05)
+
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+    # The magnifier on at GNOME's default 2x, following the pointer.
+    gset("org.gnome.desktop.a11y.applications", "screen-magnifier-enabled", "true")
+    gset(MAG, "mag-factor", "2.0")
+
+    spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+           "--shell-bin", str(bin_dir / "tuna-shell-gtk")], "compositor")
+    wait_state(lambda d: d["rendered_frames"] >= 5 and d["magnifier"]["active"] and factor(d) == 2.0,
+               "magnifier on", timeout=60)
+    wid = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                         capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
+    # A window under the pointer that logs every scroll it receives.
+    spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), "Scrolls", "#3584e4"],
+          "window", {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland", "TUNA_TEST_SIZE": "900x600",
+                     "TUNA_TEST_SCROLL_LOG": str(art / "scroll.log")})
+    win = wait_state(lambda d: any(w["app_id"] == "tuna-test-scrolls" for w in d["windows"]),
+                     "window", timeout=30)
+    rect = next(w["rect"] for w in win["windows"] if w["app_id"] == "tuna-test-scrolls")
+    subprocess.run(["xdotool", "mousemove", str(rect[0] + rect[2] // 2), str(rect[1] + rect[3] // 2)],
+                   env=env, check=True)
+    time.sleep(1)
+    # The window gets scrolls at all (plain wheel). The nested winit
+    # backend may turn one xdotool click into several wheel events (two
+    # on Xvfb): count them, as the zoom steps once per event.
+    scroll(5, 1, mods=False)
+    per_click = scroll_lines()
+    assert per_click >= 1, "the test window received no scroll"
+    zoomed = round(2.0 * 1.125 ** (3 * per_click), 2)
+
+    # Key off: GNOME 51. Super+Shift+wheel reaches the window, no zoom.
+    before = scroll_lines()
+    scroll(4, 3)
+    d = wait_state(lambda d: True, "off")
+    assert factor(d) == 2.0 and not d["magnifier"]["scroll_zoom"], f"zoomed with the key off: {d['magnifier']}"
+    assert scroll_lines() > before, "Super+Shift+scroll did not reach the window with the key off"
+    results.append(f"G-MAGSCROLL-OFF pass key default false: factor stays 2.0, "
+                   f"{scroll_lines() - before} scroll events reach the window")
+    screenshot("01-off")
+
+    # Key on: three detents up zoom 2 x 1.125^3 = 2.85; the window hears none.
+    gset("org.tuna.shell.magnifier", "scroll-zoom", "true")
+    wait_state(lambda d: d["magnifier"]["scroll_zoom"], "key on", timeout=10)
+    before = scroll_lines()
+    scroll(4, 3)
+    d = wait_state(lambda d: factor(d) == zoomed, "zoomed", timeout=10)
+    assert scroll_lines() == before, "Super+Shift+scroll reached the window while zooming"
+    screenshot("02-zoomed")
+    before = scroll_lines()
+    scroll(4, 1, mods=False)
+    d = wait_state(lambda d: True, "plain")
+    assert factor(d) == zoomed and scroll_lines() > before, "a plain scroll zoomed or never arrived"
+    results.append(f"G-MAGSCROLL-ZOOM pass key on: 3 clicks ({3 * per_click} wheel detents) up zoom "
+                   f"2.0 -> {zoomed} (x1.125 each) and reach no window; a plain scroll still reaches it")
+
+    # The shell stores the factor: Settings shows it, and the hold ends.
+    end = time.monotonic() + 10
+    while float(gget(MAG, "mag-factor")) != zoomed:
+        assert time.monotonic() < end, f"mag-factor stayed {gget(MAG, 'mag-factor')}"
+        time.sleep(.2)
+    wait_state(lambda d: d["magnifier"]["zoom_pending"] is None and factor(d) == zoomed, "stored", timeout=10)
+    results.append(f"G-MAGSCROLL-WRITEBACK pass org.gnome.desktop.a11y.magnifier mag-factor is {zoomed} "
+                   "through the zoom request file; the compositor's hold ended")
+
+    # Settings still rules: an outside write wins; zooming out stops at 1.
+    gset(MAG, "mag-factor", "3.0")
+    wait_state(lambda d: factor(d) == 3.0, "settings 3.0", timeout=10)
+    scroll(5, 20)
+    wait_state(lambda d: factor(d) == 1.0, "clamped at 1", timeout=10)
+    end = time.monotonic() + 10
+    while float(gget(MAG, "mag-factor")) != 1.0:
+        assert time.monotonic() < end, f"mag-factor stayed {gget(MAG, 'mag-factor')}"
+        time.sleep(.2)
+    screenshot("03-zoomed-out-1.0")
+    results.append("G-MAGSCROLL-SETTINGS pass an outside mag-factor 3.0 applies; 20 clicks down "
+                   "stop at 1.0, stored in mag-factor")
+
+    log = (art / "compositor.log").read_text(errors="replace")
+    assert "panicked" not in log, "compositor or shell panicked"
+    success = True
+finally:
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"magnifier scroll proof passed: {art}")

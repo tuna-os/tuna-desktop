@@ -1063,7 +1063,7 @@ fn hub_replays_shown_close_dialogs_to_newcomers_and_gates_minor50() {
 }
 
 /// What GNOME's switch-monitor popup reads (#1195): broadcast when it
-/// changes, replayed to a newcomer, never sent to a peer older than 0.74;
+/// changes, replayed to a newcomer, never sent to a peer older than 0.77;
 /// the popup's choice reaches the runtime.
 #[test]
 fn hub_carries_the_switch_monitor_state_and_choices() {

@@ -32,7 +32,7 @@ gio.workspace = true
 jiff.workspace = true
 libc = "0.2"
 rustix.workspace = true
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 serde_json.workspace = true
 # The opt-in shell blur asks the compositor whether it offers
 # ext-background-effect-v1 blur (blur.rs); GDK keeps that to itself.

@@ -49,7 +49,12 @@
 //! name even when no window holds it this run, as the protocol text asks;
 //! the staging protocol's `already_added`, `invalid_reason` and `rename`
 //! are honoured, which Mutter 51 does not check or implement; a floating
-//! rectangle no output shows any more is moved onto one.
+//! rectangle no output shows any more is moved onto one; and a session is
+//! bound to the sandbox that created it ([`SessionOwner`], #1633): Mutter
+//! lets any client that presents an id take the session over, Tuna only a
+//! client of the same `wp_security_context_v1` engine and app id (or, for
+//! a session created outside any sandbox, an unsandboxed client), and
+//! treats every other id as unknown.
 //!
 //! What users see matches Mutter 51: state is recorded only when a window
 //! is unmanaged while its session is live, and at compositor exit. A
@@ -57,7 +62,10 @@
 //! (`xdg_session_destructor` clears each toplevel's session, and
 //! `on_window_unmanaging` records only while it is set), so neither a
 //! session the client destroys nor a client that disconnects records its
-//! open windows again. `is-minimized` is written but, as in Mutter (whose
+//! open windows again. A window whose toplevel the client destroyed first
+//! is recorded, as Mutter unmanages it in that request; here the window
+//! manager unmanages it on its next pass, so the binding outlives a
+//! session that goes in between (GTK closes its last window and exits). `is-minimized` is written but, as in Mutter (whose
 //! parser tests the wrong variant and never reads it back), a restored
 //! window is never minimized.
 
@@ -277,12 +285,121 @@ fn toplevel_value(state: &ToplevelState) -> Value {
     Value::Object(out)
 }
 
+/// Who may open a stored session again (#1633). Mutter 51 lets any
+/// client that presents an id take the session over; Tuna binds a
+/// session created inside a `wp_security_context_v1` context to that
+/// context's sandbox engine and app id, so a Flatpak app that learns
+/// another app's id cannot take over its window layout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SessionOwner {
+    /// Created by a client outside any security context: only such a
+    /// client may open it.
+    #[default]
+    Host,
+    /// Created inside a security context: only a client of a context with
+    /// the same engine and app id may open it.
+    Sandbox {
+        /// The context's sandbox engine (`org.flatpak`), when it named one.
+        engine: Option<String>,
+        /// The context's app id.
+        app_id: String,
+    },
+    /// Nobody may open it: created inside a context that named no app id,
+    /// or its stored owner is unreadable. Its client still uses it while
+    /// connected.
+    Nobody,
+}
+
+impl SessionOwner {
+    /// The owner a client inside `context` (or outside any, `None`)
+    /// gives the sessions it creates, and claims when it presents an id.
+    pub fn of_context(
+        context: Option<&smithay::wayland::security_context::SecurityContext>,
+    ) -> Self {
+        match context {
+            None => SessionOwner::Host,
+            Some(context) => {
+                Self::of_sandbox(context.sandbox_engine.as_deref(), context.app_id.as_deref())
+            }
+        }
+    }
+
+    /// The owner for a security context naming this sandbox engine and
+    /// app id: [`SessionOwner::Nobody`] when it names no app id.
+    pub fn of_sandbox(engine: Option<&str>, app_id: Option<&str>) -> Self {
+        match app_id {
+            Some(app_id) if !app_id.is_empty() => SessionOwner::Sandbox {
+                engine: engine.filter(|e| !e.is_empty()).map(str::to_owned),
+                app_id: app_id.to_owned(),
+            },
+            _ => SessionOwner::Nobody,
+        }
+    }
+
+    /// Whether a client claiming `claimant` may open a session this owns.
+    /// A refused claim is treated as an unknown id: a new session, no
+    /// error, so the claimant learns nothing about the id.
+    pub fn admits(&self, claimant: &SessionOwner) -> bool {
+        match (self, claimant) {
+            (SessionOwner::Host, SessionOwner::Host) => true,
+            (SessionOwner::Sandbox { .. }, SessionOwner::Sandbox { .. }) => self == claimant,
+            _ => false,
+        }
+    }
+
+    /// The stored `sandbox` key: none for a host session (the store stays
+    /// readable as before #1633), else the engine and app id; `{}` for
+    /// [`SessionOwner::Nobody`].
+    fn value(&self) -> Option<Value> {
+        match self {
+            SessionOwner::Host => None,
+            SessionOwner::Sandbox { engine, app_id } => {
+                let mut out = Map::new();
+                if let Some(engine) = engine {
+                    out.insert("engine".into(), json!(engine));
+                }
+                out.insert("app-id".into(), json!(app_id));
+                Some(Value::Object(out))
+            }
+            SessionOwner::Nobody => Some(json!({})),
+        }
+    }
+
+    /// Read the `sandbox` key; anything but a well-formed one fails closed
+    /// ([`SessionOwner::Nobody`]).
+    fn from_value(value: Option<&Value>) -> Self {
+        let Some(value) = value else {
+            return SessionOwner::Host;
+        };
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty() && text.len() <= 256)
+        };
+        let engine_ok = value.get("engine").is_none_or(|engine| {
+            engine
+                .as_str()
+                .is_some_and(|e| !e.is_empty() && e.len() <= 256)
+        });
+        match (value.as_object(), text("app-id")) {
+            (Some(_), Some(app_id)) if engine_ok => SessionOwner::Sandbox {
+                engine: text("engine").map(str::to_owned),
+                app_id: app_id.to_owned(),
+            },
+            _ => SessionOwner::Nobody,
+        }
+    }
+}
+
 /// One stored session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionRecord {
     /// When it was last opened or updated (microseconds since the epoch,
     /// Mutter's `last-used`).
     pub last_used: i64,
+    /// Who may open it again.
+    pub owner: SessionOwner,
     /// Toplevel states by the names the client gave them.
     pub toplevels: BTreeMap<String, ToplevelState>,
 }
@@ -311,7 +428,10 @@ impl SessionStore {
             .ok_or("no sessions")?;
         let mut store = SessionStore::default();
         for (id, data) in sessions {
-            let mut record = SessionRecord::default();
+            let mut record = SessionRecord {
+                owner: SessionOwner::from_value(data.get("sandbox")),
+                ..SessionRecord::default()
+            };
             let current = data
                 .get("version")
                 .and_then(Value::as_i64)
@@ -344,14 +464,15 @@ impl SessionStore {
                 .iter()
                 .map(|(name, state)| (name.clone(), toplevel_value(state)))
                 .collect();
-            sessions.insert(
-                id.clone(),
-                json!({
-                    "version": FORMAT_VERSION,
-                    "last-used": record.last_used,
-                    "toplevels": toplevels,
-                }),
-            );
+            let mut session = json!({
+                "version": FORMAT_VERSION,
+                "last-used": record.last_used,
+                "toplevels": toplevels,
+            });
+            if let (Some(owner), Some(fields)) = (record.owner.value(), session.as_object_mut()) {
+                fields.insert("sandbox".into(), owner);
+            }
+            sessions.insert(id.clone(), session);
         }
         let mut text = serde_json::to_string_pretty(&json!({
             "version": FORMAT_VERSION,
@@ -421,6 +542,25 @@ impl SessionStore {
         self.evict(&|other| other == id || keep(other));
     }
 
+    /// Whether a client claiming `claimant` may open the stored session
+    /// `id` (#1633): it exists and its owner admits the claimant.
+    pub fn admits(&self, id: &str, claimant: &SessionOwner) -> bool {
+        self.sessions
+            .get(id)
+            .is_some_and(|record| record.owner.admits(claimant))
+    }
+
+    /// Set who may open a session again; whether it exists.
+    pub fn set_owner(&mut self, id: &str, owner: SessionOwner) -> bool {
+        match self.sessions.get_mut(id) {
+            Some(record) => {
+                record.owner = owner;
+                true
+            }
+            None => false,
+        }
+    }
+
     fn evict(&mut self, keep: &dyn Fn(&str) -> bool) {
         while self.sessions.len() > MAX_SESSIONS {
             let Some(oldest) = self
@@ -440,8 +580,16 @@ impl SessionStore {
 
     /// Record a toplevel's state. A session already holding
     /// [`MAX_TOPLEVELS`] other names records no more.
+    /// A session this creates (it was never opened) has no owner anyone
+    /// can claim.
     pub fn record(&mut self, id: &str, name: &str, state: ToplevelState, now: i64) -> bool {
-        let record = self.sessions.entry(id.to_owned()).or_default();
+        let record = self
+            .sessions
+            .entry(id.to_owned())
+            .or_insert_with(|| SessionRecord {
+                owner: SessionOwner::Nobody,
+                ..SessionRecord::default()
+            });
         if record.toplevels.len() >= MAX_TOPLEVELS && !record.toplevels.contains_key(name) {
             return false;
         }
@@ -569,6 +717,10 @@ pub(crate) struct Binding {
     session: String,
     serial: u64,
     name: String,
+    /// The client destroyed the toplevel: its window is about to be
+    /// unmanaged, and records its state then even if the session goes
+    /// first (#1631).
+    closed: bool,
 }
 
 /// A restore the window manager applies when it maps the toplevel (or
@@ -803,12 +955,27 @@ impl WindowSessions {
     }
 
     /// Drop a live session without recording its toplevels again (it was
-    /// replaced or removed).
-    fn forget_live(&mut self, id: &str) {
+    /// replaced or removed). With `keep_closed`, toplevels the client
+    /// already destroyed stay bound until their window is unmanaged.
+    fn forget_live(&mut self, id: &str, keep_closed: bool) {
         if let Some(live) = self.live.remove(id) {
             for surface in live.toplevels.values() {
-                self.bindings.remove(surface);
+                if !(keep_closed && self.bindings.get(surface).is_some_and(|b| b.closed)) {
+                    self.bindings.remove(surface);
+                }
             }
+        }
+    }
+
+    /// The client destroyed this toplevel (`xdg_toplevel.destroy`). Mutter
+    /// unmanages the window right there, recording its state while the
+    /// session is live; here the window manager unmanages it on its next
+    /// pass, so remember that the close came first: a client that exits
+    /// right after closing its last window (GTK's quit) still has the
+    /// close recorded (#1631).
+    pub(crate) fn toplevel_closed(&mut self, surface: &WlSurface) {
+        if let Some(binding) = self.bindings.get_mut(surface) {
+            binding.closed = true;
         }
     }
 
@@ -897,8 +1064,14 @@ impl WindowSessions {
         requested: Option<String>,
         data_init: &mut DataInit<'_, State>,
     ) {
-        // An id that names no stored session is the same as none.
-        let requested = requested.filter(|id| self.store.contains(id));
+        // An id that names no stored session is the same as none, and so
+        // is one whose owner does not admit this client (#1633): a
+        // sandboxed client opens only sessions created under its own
+        // sandbox engine and app id, an unsandboxed client only sessions
+        // created outside any sandbox. Nothing tells the client which.
+        let claimant =
+            SessionOwner::of_context(crate::ClientState::security_context_of(client).as_ref());
+        let requested = requested.filter(|id| self.store.admits(id, &claimant));
         let created = requested.is_none();
         if let Some(existing) = requested.as_deref() {
             if let Some(previous) = self.live.get(existing) {
@@ -912,7 +1085,7 @@ impl WindowSessions {
                 }
                 // Another client takes it over.
                 previous.resource.replaced();
-                self.forget_live(existing);
+                self.forget_live(existing, false);
             }
         }
         let name = requested.unwrap_or_else(|| loop {
@@ -924,6 +1097,9 @@ impl WindowSessions {
         let live = &self.live;
         self.store
             .open(&name, now_micros(), &|other| live.contains_key(other));
+        if created {
+            self.store.set_owner(&name, claimant);
+        }
         self.dirty = true;
         self.next_serial += 1;
         let serial = self.next_serial;
@@ -1014,6 +1190,7 @@ impl WindowSessions {
                 session: handle.id.clone(),
                 serial: handle.serial,
                 name: name.clone(),
+                closed: false,
             },
         );
         if !restore {
@@ -1062,7 +1239,7 @@ impl WindowSessions {
             self.restores
                 .retain(|pending| !surfaces.contains(&pending.surface));
         }
-        self.forget_live(&handle.id);
+        self.forget_live(&handle.id, false);
         if self.store.delete(&handle.id) {
             self.changed();
         }
@@ -1070,10 +1247,12 @@ impl WindowSessions {
 
     /// The client destroyed its session object (or went away): the state
     /// stays as recorded, and its toplevels become inert without being
-    /// recorded again (Mutter's `xdg_session_destructor`).
+    /// recorded again (Mutter's `xdg_session_destructor`). Toplevels the
+    /// client destroyed before are recorded when their window goes, as
+    /// Mutter recorded them in their destructor.
     fn session_gone(&mut self, handle: &SessionHandle) {
         if self.live_session(handle).is_some() {
-            self.forget_live(&handle.id);
+            self.forget_live(&handle.id, true);
         }
     }
 
@@ -1474,6 +1653,199 @@ mod tests {
             ))
         );
         assert_eq!(store_path_in(None, Some("rel".into())), None);
+    }
+
+    fn sandbox(engine: &str, app_id: &str) -> SessionOwner {
+        SessionOwner::Sandbox {
+            engine: Some(engine.into()),
+            app_id: app_id.into(),
+        }
+    }
+
+    #[test]
+    fn a_session_opens_only_for_the_sandbox_that_created_it() {
+        let host = SessionOwner::of_context(None);
+        let notes = SessionOwner::of_sandbox(Some("org.flatpak"), Some("org.example.Notes"));
+        let mail = SessionOwner::of_sandbox(Some("org.flatpak"), Some("org.example.Mail"));
+        let other_engine =
+            SessionOwner::of_sandbox(Some("io.snapcraft"), Some("org.example.Notes"));
+        let anonymous = SessionOwner::of_sandbox(Some("org.flatpak"), None);
+        let empty_id = SessionOwner::of_sandbox(Some("org.flatpak"), Some(""));
+        assert_eq!(host, SessionOwner::Host);
+        assert_eq!(notes, sandbox("org.flatpak", "org.example.Notes"));
+        assert_eq!(
+            (anonymous.clone(), empty_id),
+            (SessionOwner::Nobody, SessionOwner::Nobody)
+        );
+
+        // The owner itself, and only it.
+        assert!(host.admits(&host));
+        assert!(notes.admits(&notes));
+        // Spoof: another app (B) presents A's id.
+        assert!(!notes.admits(&mail));
+        // Same app id under another sandbox engine.
+        assert!(!notes.admits(&other_engine));
+        // A sandboxed client presents an unsandboxed session's id, and the
+        // reverse.
+        assert!(!host.admits(&notes));
+        assert!(!notes.admits(&host));
+        // A context naming no app id creates sessions nobody reopens, and
+        // claims nothing.
+        for owner in [&host, &notes, &SessionOwner::Nobody] {
+            assert!(!SessionOwner::Nobody.admits(owner));
+            assert!(!owner.admits(&anonymous));
+        }
+        // An engine that names itself only by the empty string is none.
+        assert_eq!(
+            SessionOwner::of_sandbox(Some(""), Some("org.example.Notes")),
+            SessionOwner::Sandbox {
+                engine: None,
+                app_id: "org.example.Notes".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_sandbox_owner_is_stored_and_fails_closed_when_unreadable() {
+        let mut store = SessionStore::default();
+        for (id, owner) in [
+            ("host", SessionOwner::Host),
+            ("notes", sandbox("org.flatpak", "org.example.Notes")),
+            (
+                "bare",
+                SessionOwner::Sandbox {
+                    engine: None,
+                    app_id: "org.example.Bare".into(),
+                },
+            ),
+            ("nobody", SessionOwner::Nobody),
+        ] {
+            store.open(id, 1, &|_| false);
+            assert!(store.set_owner(id, owner));
+        }
+        assert!(!store.set_owner("missing", SessionOwner::Host));
+        let text = store.to_json();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            value["sessions"]["host"].get("sandbox").is_none(),
+            "a host session keeps the pre-#1633 keys"
+        );
+        assert_eq!(
+            value["sessions"]["notes"]["sandbox"],
+            json!({"engine": "org.flatpak", "app-id": "org.example.Notes"})
+        );
+        assert_eq!(
+            value["sessions"]["bare"]["sandbox"],
+            json!({"app-id": "org.example.Bare"})
+        );
+        assert_eq!(value["sessions"]["nobody"]["sandbox"], json!({}));
+        assert_eq!(SessionStore::parse(&text).unwrap(), store);
+
+        let notes = sandbox("org.flatpak", "org.example.Notes");
+        assert!(store.admits("notes", &notes) && !store.admits("notes", &SessionOwner::Host));
+        assert!(store.admits("host", &SessionOwner::Host) && !store.admits("host", &notes));
+        assert!(!store.admits("missing", &SessionOwner::Host));
+
+        // A store from before #1633 has no owner: its sessions are host
+        // sessions. A malformed owner opens for nobody.
+        let text = r#"{"version":1,"sessions":{
+            "old":{"version":1,"toplevels":{}},
+            "a":{"version":1,"sandbox":"org.example.Notes","toplevels":{}},
+            "b":{"version":1,"sandbox":{"app-id":7},"toplevels":{}},
+            "c":{"version":1,"sandbox":{"engine":3,"app-id":"org.example.Notes"},"toplevels":{}},
+            "d":{"version":1,"sandbox":null,"toplevels":{}},
+            "e":{"version":2,"sandbox":{"engine":"org.flatpak","app-id":"org.example.Notes"}}}}"#;
+        let store = SessionStore::parse(text).unwrap();
+        assert_eq!(store.session("old").unwrap().owner, SessionOwner::Host);
+        for id in ["a", "b", "c", "d"] {
+            assert_eq!(
+                store.session(id).unwrap().owner,
+                SessionOwner::Nobody,
+                "{id}"
+            );
+            assert!(
+                !store.admits(id, &SessionOwner::Host) && !store.admits(id, &notes),
+                "{id}"
+            );
+        }
+        // Newer session data restores nothing, but keeps its owner.
+        assert!(store.admits("e", &notes) && !store.admits("e", &SessionOwner::Host));
+    }
+
+    #[test]
+    fn a_session_recorded_without_being_opened_opens_for_nobody() {
+        let mut store = SessionStore::default();
+        assert!(store.record("stray", "main", floating(), 1));
+        assert_eq!(store.session("stray").unwrap().owner, SessionOwner::Nobody);
+        assert!(!store.admits("stray", &SessionOwner::Host));
+    }
+
+    #[test]
+    fn a_truncated_store_restores_nothing_and_the_next_write_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tuna/window-sessions.json");
+        let mut store = SessionStore::default();
+        store.open("s", 1, &|_| false);
+        assert!(store.record("s", "main", floating(), 2));
+        let whole = store.to_json();
+        let writer = Writer::default();
+        writer.write(1, &path, whole.as_bytes());
+        assert_eq!(SessionStore::load(&path), store);
+        // Every cut of the file (a crash mid-write on a filesystem without
+        // the rename guarantee, or a hand edit) loads as nothing.
+        for cut in [0, 1, whole.len() / 3, whole.len() / 2, whole.len() - 2] {
+            std::fs::write(&path, &whole.as_bytes()[..cut]).unwrap();
+            let loaded = SessionStore::load(&path);
+            assert!(loaded.is_empty(), "cut at {cut} restored {loaded:?}");
+        }
+        std::fs::write(&path, b"\x00\xff garbage").unwrap();
+        assert!(SessionStore::load(&path).is_empty());
+        // The next save replaces the broken file whole.
+        let mut fresh = SessionStore::default();
+        fresh.open("t", 3, &|_| false);
+        assert!(fresh.record("t", "aux", floating(), 4));
+        writer.write(2, &path, fresh.to_json().as_bytes());
+        assert_eq!(SessionStore::load(&path), fresh);
+    }
+
+    #[test]
+    fn a_rectangle_across_two_outputs_stays_where_its_centre_is_shown() {
+        let outputs = [
+            output("DP-1", (0, 0), 1280, 800, true),
+            output("HDMI-1", (1280, 0), 1920, 1080, false),
+        ];
+        // Straddling both outputs, centre on HDMI-1: kept as saved, even
+        // though it was saved on DP-1 (Mutter picks the monitor from the
+        // rectangle too).
+        let straddling = rect(1000, 100, 800, 600);
+        assert_eq!(
+            output_at(&outputs, straddling).map(|o| o.name.as_str()),
+            Some("HDMI-1")
+        );
+        assert_eq!(
+            constrain_restored(&outputs, straddling, Some("DP-1"), 32),
+            straddling
+        );
+        // Off every output with no saved output: onto the primary.
+        let lost = rect(5000, 5000, 400, 300);
+        assert_eq!(
+            constrain_restored(&outputs, lost, None, 32),
+            rect(880, 500, 400, 300)
+        );
+        // Off every output, saved on one that is unplugged now: the primary.
+        assert_eq!(
+            constrain_restored(&outputs, lost, Some("DP-9"), 32),
+            rect(880, 500, 400, 300)
+        );
+        // No primary flagged: the first output.
+        let unflagged = [
+            output("DP-1", (0, 0), 1280, 800, false),
+            output("HDMI-1", (1280, 0), 1920, 1080, false),
+        ];
+        assert_eq!(
+            constrain_restored(&unflagged, lost, None, 32),
+            rect(880, 500, 400, 300)
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Mock iio-sensor-proxy for tuna-drm-smoke's D-ORIENT (P-DS-04, #345).
+"""Mock iio-sensor-proxy for tuna-drm-smoke's D-ORIENT (P-DS-04, #345) and
+tuna-auto-brightness-proof's light sensor (#1723).
 
 Owns net.hadess.SensorProxy on the system bus (DBUS_SYSTEM_BUS_ADDRESS,
 a private bus in the proof) and serves /net/hadess/SensorProxy with
@@ -15,6 +16,7 @@ line on stdin, replying "ok" or "error ..." per line:
 
   orientation normal|bottom-up|left-up|right-up|undefined
   accel 1|0         an accelerometer appears / disappears
+  light 1|0         an ambient light sensor appears / disappears
   quit
 """
 
@@ -110,6 +112,8 @@ class SensorProxy:
             self.set("AccelerometerOrientation", GLib.Variant("s", words[1]))
         elif cmd == "accel":
             self.set("HasAccelerometer", GLib.Variant("b", words[1] == "1"))
+        elif cmd == "light":
+            self.set("HasAmbientLight", GLib.Variant("b", words[1] == "1"))
         else:
             raise ValueError(f"unknown command {cmd}")
 

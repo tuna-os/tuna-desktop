@@ -1555,14 +1555,15 @@ fn main() -> glib::ExitCode {
             }
             gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Greeter/icons");
         }
+        // GNOME Shell's on-screen keyboard layouts and emoji list: the
+        // prompt's keyboard, or GNOME Initial Setup's session keyboard.
+        tuna_osk::register_layouts();
         if mode == initial_setup::Mode::InitialSetup {
             let panel = initial_setup::SetupPanel::new(app);
             panel.window.present();
             SETUP_PANEL.with(|p| *p.borrow_mut() = Some(panel));
             return;
         }
-        // GNOME Shell's on-screen keyboard layouts and emoji list.
-        tuna_osk::register_layouts();
         let greeter = Greeter::new(app);
         greeter.window.present();
         greeter.connect();

@@ -60,6 +60,41 @@ fn activation_vars<'a>(socket: &'a str, desktop: &'a str) -> [(&'static str, &'a
     ]
 }
 
+/// The logind session identity gnome-session 51 uploads with the rest of
+/// its environment (`gsm_util_export_user_environment`, `gsm-util.c`).
+/// Units gate on it: `localsearch-3.service` and GNOME Initial Setup's
+/// first-login units carry `ConditionEnvironment=XDG_SESSION_CLASS=user`,
+/// so without it systemd skips LocalSearch and every activation of
+/// `org.freedesktop.Tracker3.Miner.Files` waits out the bus timeout.
+const SESSION_IDENTITY: [&str; 2] = ["XDG_SESSION_CLASS", "XDG_SESSION_DESKTOP"];
+
+/// gnome-session 51's `variable_blacklist` (less `NOTIFY_SOCKET`, which is
+/// never imported): values of one logind session that the user manager,
+/// shared by all of the user's sessions, must not carry. gnome-session
+/// unsets them there; so does Tuna.
+const PER_SESSION: [&str; 3] = ["XDG_SEAT", "XDG_SESSION_ID", "XDG_VTNR"];
+
+/// The session identity variables set in this session (by `pam_systemd`
+/// and the display manager), as `get` reports them; empty values are
+/// left out rather than imported.
+fn session_identity(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    SESSION_IDENTITY
+        .iter()
+        .filter_map(|&name| {
+            get(name)
+                .filter(|value| !value.is_empty())
+                .map(|value| (name, value))
+        })
+        .collect()
+}
+
+/// `systemctl --user unset-environment` of [`PER_SESSION`].
+fn systemd_unset_args() -> Vec<String> {
+    let mut args = argv(&["--user", "unset-environment"]);
+    args.extend(PER_SESSION.iter().map(|name| (*name).to_owned()));
+    args
+}
+
 /// systemd's user manager starts the portals and every unit-backed D-Bus
 /// service. `systemctl` ships with systemd; `dbus-update-activation-environment`
 /// does not (Fedora and EL put it in dbus-tools, which images need not carry).
@@ -140,9 +175,10 @@ const SHUTDOWN_GNOME_SESSION: &[&str] = &[
 /// `gnome-session-ctl.c`.
 const LEADER_FIFO: &str = "gnome-session-leader-fifo";
 
-/// The session leader's end of GNOME's session monitor. tuna-session.target
-/// pulls in gnome-session.target (for the settings daemon plugins, whose
-/// units require gnome-session-initialized.target); that target binds to
+/// The session leader's end of GNOME's session monitor.
+/// tuna-session-services.target pulls in gnome-session.target (for the
+/// settings daemon plugins, whose units require
+/// gnome-session-initialized.target); that target binds to
 /// gnome-session-monitor.service, which runs `gnome-session-ctl --monitor`
 /// on the read end of the FIFO and starts gnome-session-shutdown.target
 /// when the writer hangs up. gnome-session 51's leader holds the write end
@@ -321,9 +357,11 @@ fn send_notify(socket: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> 
 /// graphical-session.target exists blocks for the whole D-Bus timeout
 /// instead of failing fast as on dbus-broker, so gating the target on the
 /// shell's bus name could skip it, and with it the portals, for good.
-/// GDM is told the session is ready only once the shell owns its name;
-/// then the Inhibit portal's backend is started again over the shell's
-/// screen saver ([`refresh_inhibit_portal`]).
+/// GDM is told the session is ready only once the shell owns its name.
+/// Once the shell also owns its screen saver, GNOME's session and the
+/// settings daemon plugins start ([`start_session_services`]) and the
+/// Inhibit portal's backend is started again over it
+/// ([`refresh_inhibit_portal`]).
 fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Duration)) {
     if !start_graphical_session(alive, run) {
         return;
@@ -331,10 +369,37 @@ fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Dura
     if wait_for_name(alive, run, sleep, SHELL_NAME) {
         register_with_gdm(run);
         if wait_for_name(alive, run, sleep, SCREEN_SAVER_NAME) {
+            start_session_services(run);
             refresh_inhibit_portal(run);
         }
     }
 }
+
+/// GNOME 51 orders the shell (`org.gnome.Shell@.service`, `Type=notify`)
+/// `Before=gnome-session-initialized.target`, and every settings daemon
+/// plugin after it, so the shell's names are on the bus before any plugin
+/// asks for them: gsd-usb-protection reads `org.gnome.ScreenSaver`'s
+/// `GetActive` once, when it starts, and logged "was not provided by any
+/// .service files" when Tuna started it with the display (#1624). The
+/// graphical session cannot wait on the shell ([`bring_up`]); this
+/// second target can, so it starts once the shell's screen saver is up.
+fn start_session_services(run: &mut Runner<'_>) {
+    if run("systemctl", &argv(QUEUE_SERVICES)) {
+        eprintln!(
+            "tuna-compositor: session services: GNOME session services started after the shell"
+        );
+    } else {
+        eprintln!("tuna-compositor: session services: GNOME session services failed to start");
+    }
+}
+
+/// Enqueue the session services without waiting for them.
+const QUEUE_SERVICES: &[&str] = &[
+    "--user",
+    "--no-block",
+    "start",
+    "tuna-session-services.target",
+];
 
 /// The shell's bus name, which GDM's registration waits for.
 const SHELL_NAME: &str = "org.gnome.Shell";
@@ -489,10 +554,14 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "Tuna:GNOME".into());
+    let identity = session_identity(|name| std::env::var(name).ok());
     publish_with(
         socket,
         greeter,
-        &desktop,
+        SessionEnv {
+            desktop: &desktop,
+            identity: &identity,
+        },
         std::env::var_os("XDG_RUNTIME_DIR"),
         run,
         &HARDWARE_SESSION,
@@ -502,12 +571,22 @@ pub fn publish(socket: &str, greeter: bool) -> SessionServices {
     )
 }
 
+/// What [`publish_with`] imports besides the display: the desktop name and
+/// the [`session_identity`].
+#[derive(Clone, Copy)]
+struct SessionEnv<'a> {
+    desktop: &'a str,
+    identity: &'a [(&'static str, String)],
+}
+
 /// [`publish`] with its environment, utilities, hardware-session flag and
-/// session worker (`start_worker` runs [`bring_up`]) explicit.
+/// session worker (`start_worker` runs [`bring_up`]) explicit. `identity`
+/// is [`session_identity`]; only a user session imports it (gnome-session
+/// has already uploaded the login screen's own).
 fn publish_with(
     socket: &str,
     greeter: bool,
-    desktop: &str,
+    env: SessionEnv<'_>,
     runtime_dir: Option<std::ffi::OsString>,
     run: Utility,
     hardware: &'static AtomicBool,
@@ -521,9 +600,19 @@ fn publish_with(
         run,
         hardware,
     };
-    let vars = activation_vars(socket, desktop);
+    let mut vars = activation_vars(socket, env.desktop).to_vec();
+    if !greeter {
+        vars.extend(
+            env.identity
+                .iter()
+                .map(|(name, value)| (*name, value.as_str())),
+        );
+    }
     let systemd = run("systemctl", &systemd_import_args(&vars));
     let bus = run("gdbus", &bus_import_args(&vars));
+    if systemd && !greeter && !run("systemctl", &systemd_unset_args()) {
+        eprintln!("tuna-compositor: session services: per-session variables not cleared");
+    }
     if !systemd && !bus {
         eprintln!("tuna-compositor: session services: display environment import failed");
         return guard;
@@ -610,6 +699,36 @@ mod tests {
     }
 
     #[test]
+    fn the_session_identity_is_what_gnome_session_uploads_and_set() {
+        let env = |name: &str| match name {
+            "XDG_SESSION_CLASS" => Some("user".to_owned()),
+            "XDG_SESSION_DESKTOP" => Some(String::new()),
+            "XDG_SESSION_ID" => Some("2".to_owned()),
+            "XDG_SEAT" => Some("seat0".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            session_identity(env),
+            [("XDG_SESSION_CLASS", "user".to_owned())],
+            "set, non-empty identity only; never the per-session ID or seat"
+        );
+        assert!(session_identity(|_| None).is_empty());
+        for name in PER_SESSION {
+            assert!(!SESSION_IDENTITY.contains(&name));
+        }
+        assert_eq!(
+            systemd_unset_args(),
+            [
+                "--user",
+                "unset-environment",
+                "XDG_SEAT",
+                "XDG_SESSION_ID",
+                "XDG_VTNR"
+            ]
+        );
+    }
+
+    #[test]
     fn the_bus_import_quotes_values_as_gvariant_strings() {
         let bus = bus_import_args(&[("XDG_CURRENT_DESKTOP", r"it's\here")]);
         assert_eq!(
@@ -652,6 +771,7 @@ mod tests {
 
     const INHIBIT_PORTAL: &str =
         "systemctl --user --no-block try-restart xdg-desktop-portal-gtk.service";
+    const SERVICES: &str = "systemctl --user --no-block start tuna-session-services.target";
 
     /// [`session`], with `org.gnome.ScreenSaver` claimed after
     /// `screen_saver_after`.
@@ -737,16 +857,46 @@ mod tests {
         );
     }
 
+    /// #1624: GNOME's session and the settings daemon plugins start once,
+    /// only after the shell owns `org.gnome.ScreenSaver` (gsd-usb-protection
+    /// reads it when it starts), and long after the graphical session.
+    #[test]
+    fn the_settings_daemon_plugins_start_once_the_shells_screen_saver_is_up() {
+        let calls = session_names(
+            Some(Duration::from_secs(2)),
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(60),
+        );
+        let start = position(&calls, START);
+        let saver_polls: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.contains("org.gnome.ScreenSaver"))
+            .map(|(i, _)| i)
+            .collect();
+        let services = position(&calls, SERVICES);
+        let restart = position(&calls, INHIBIT_PORTAL);
+        assert!(start < services, "{calls:#?}");
+        // Right after the poll that found the name, before the portal.
+        assert_eq!(services, saver_polls.last().unwrap() + 1, "{calls:#?}");
+        assert!(services < restart, "{calls:#?}");
+        assert_eq!(calls.iter().filter(|c| c.contains(SERVICES)).count(), 1);
+    }
+
     #[test]
     fn a_session_that_ends_before_the_screen_saver_leaves_the_backend_alone() {
         let calls = session_names(Some(Duration::from_secs(1)), None, Duration::from_secs(30));
         assert!(calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(
-            !calls.iter().any(|c| c.contains(INHIBIT_PORTAL)),
+            !calls
+                .iter()
+                .any(|c| c.contains(INHIBIT_PORTAL) || c.contains(SERVICES)),
             "{calls:#?}"
         );
         let never = session(None, Duration::from_secs(30));
-        assert!(!never.iter().any(|c| c.contains(INHIBIT_PORTAL)));
+        assert!(!never
+            .iter()
+            .any(|c| c.contains(INHIBIT_PORTAL) || c.contains(SERVICES)));
     }
 
     #[test]
@@ -844,13 +994,42 @@ mod tests {
         );
     }
 
-    /// `Wants=` units of the shipped session target.
-    fn wanted() -> Vec<String> {
-        include_str!("../../../share/systemd/user/tuna-session.target")
-            .lines()
-            .filter_map(|line| line.strip_prefix("Wants="))
+    const SESSION_TARGET: &str = include_str!("../../../share/systemd/user/tuna-session.target");
+    const SERVICES_TARGET: &str =
+        include_str!("../../../share/systemd/user/tuna-session-services.target");
+
+    /// Values of `key=` in a unit, space-separated lists split.
+    fn unit_values(unit: &str, key: &str) -> Vec<String> {
+        let prefix = format!("{key}=");
+        unit.lines()
+            .filter_map(|line| line.strip_prefix(prefix.as_str()))
             .flat_map(|units| units.split_whitespace().map(str::to_owned))
             .collect()
+    }
+
+    /// `Wants=` units of the shipped session services target.
+    fn wanted() -> Vec<String> {
+        unit_values(SERVICES_TARGET, "Wants")
+    }
+
+    /// #1624: the graphical session starts with the display, before the
+    /// shell; nothing that needs the shell's names may come with it.
+    #[test]
+    fn the_graphical_session_target_leaves_gnomes_session_to_the_services_target() {
+        let early = unit_values(SESSION_TARGET, "Wants");
+        assert_eq!(early, ["graphical-session-pre.target"], "{early:?}");
+        assert_eq!(
+            unit_values(SESSION_TARGET, "BindsTo"),
+            ["graphical-session.target"]
+        );
+        // The services target lives and dies with the session.
+        for key in ["Requisite", "PartOf", "After"] {
+            assert_eq!(
+                unit_values(SERVICES_TARGET, key),
+                ["tuna-session.target"],
+                "{key}="
+            );
+        }
     }
 
     #[test]
@@ -909,10 +1088,14 @@ mod tests {
     #[test]
     fn the_greeter_publishes_only_its_display() {
         let dir = tempfile::tempdir().unwrap();
+        let identity = [("XDG_SESSION_CLASS", "greeter".to_owned())];
         let guard = publish_with(
             "wayland-tuna",
             true,
-            "Tuna:GNOME",
+            SessionEnv {
+                desktop: "Tuna:GNOME",
+                identity: &identity,
+            },
             Some(dir.path().as_os_str().to_owned()),
             greeter_utility,
             &GREETER_HARDWARE,
@@ -958,16 +1141,49 @@ mod tests {
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
         let dir = tempfile::tempdir().unwrap();
         let worker = std::cell::Cell::new(false);
+        let identity = session_identity(|name| {
+            [
+                ("XDG_SESSION_CLASS", "user"),
+                ("XDG_SESSION_DESKTOP", "tuna"),
+                ("XDG_SESSION_ID", "2"),
+                ("XDG_SEAT", "seat0"),
+            ]
+            .into_iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_owned())
+        });
         let guard = publish_with(
             "wayland-tuna",
             false,
-            "Tuna:GNOME",
+            SessionEnv {
+                desktop: "Tuna:GNOME",
+                identity: &identity,
+            },
             Some(dir.path().as_os_str().to_owned()),
             user_utility,
             &USER_HARDWARE,
             |_, _| worker.set(true),
         );
         assert!(worker.get(), "the session worker starts (target, then GDM)");
+        // The session identity reaches the user manager and the bus before
+        // tuna-session.target is queued, so units gated on
+        // ConditionEnvironment=XDG_SESSION_CLASS=user (localsearch-3) start;
+        // the per-session values are cleared there as gnome-session does.
+        assert_eq!(
+            USER_CALLS.lock().unwrap()[..],
+            [
+                "systemctl --user set-environment WAYLAND_DISPLAY=wayland-tuna \
+                 XDG_CURRENT_DESKTOP=Tuna:GNOME XDG_SESSION_TYPE=wayland DISPLAY= \
+                 XDG_SESSION_CLASS=user XDG_SESSION_DESKTOP=tuna",
+                "gdbus call --session --dest org.freedesktop.DBus --object-path \
+                 /org/freedesktop/DBus --method org.freedesktop.DBus.UpdateActivationEnvironment \
+                 {'WAYLAND_DISPLAY': 'wayland-tuna', 'XDG_CURRENT_DESKTOP': 'Tuna:GNOME', \
+                 'XDG_SESSION_TYPE': 'wayland', 'DISPLAY': '', 'XDG_SESSION_CLASS': 'user', \
+                 'XDG_SESSION_DESKTOP': 'tuna'}",
+                "systemctl --user unset-environment XDG_SEAT XDG_SESSION_ID XDG_VTNR",
+                "systemctl --user --no-block start tuna-session.target",
+            ]
+        );
         assert_eq!(
             USER_CALLS.lock().unwrap().last().map(String::as_str),
             Some("systemctl --user --no-block start tuna-session.target")
