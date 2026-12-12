@@ -3605,8 +3605,31 @@ tailscale_gate() {
     # A Unix socket path is limited to 107 bytes; the installed-package run's
     # artifacts directory is too deep for one under $ARTIFACTS, so the socket
     # lives in a short directory of its own (the data files stay in $TS_DIR).
-    TS_SOCK_DIR="$(mktemp -d /tmp/tuna-ts.XXXXXX)"
-    TS_SOCK="$TS_SOCK_DIR/tailscaled.sock"
+    # Installed, the package's own manifest in /usr/share shadows the user
+    # copy written below (discovery lets the system copy win, so a user file
+    # cannot replace a granted extension), so the wrapper that points the
+    # port at the stand-in never runs: the installed extension reads the
+    # default socket path. Serve the stand-in there instead, which also
+    # qualifies the real manifest and exec. Refuse to stand in for a daemon
+    # that is actually there.
+    TS_SOCK_DIR=""
+    TS_RUN_DIR_CREATED=0
+    if [ "$INSTALLED_PACKAGE" = 1 ]; then
+        TS_SOCK=/run/tailscale/tailscaled.sock
+        [ -e "$TS_SOCK" ] &&
+            fail G-TAILSCALE-INDICATOR "a tailscaled socket already exists at $TS_SOCK; not standing in for a real daemon"
+        if [ -d /run/tailscale ]; then
+            [ -w /run/tailscale ] ||
+                fail G-TAILSCALE-INDICATOR "/run/tailscale exists but is not writable; cannot place the LocalAPI stand-in socket"
+        else
+            sudo -n install -d -o "$(id -un)" -m 0755 /run/tailscale ||
+                fail G-TAILSCALE-INDICATOR "cannot create /run/tailscale for the LocalAPI stand-in (passwordless sudo required)"
+            TS_RUN_DIR_CREATED=1
+        fi
+    else
+        TS_SOCK_DIR="$(mktemp -d /tmp/tuna-ts.XXXXXX)"
+        TS_SOCK="$TS_SOCK_DIR/tailscaled.sock"
+    fi
     TS_WRAP="$ARTIFACTS/ext-tailscale-wrapper"
     TS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Tailscale.toml"
     TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
@@ -3618,21 +3641,34 @@ tailscale_gate() {
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
     "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
     TS_PID=$!
+    ts_cleanup_sock() {
+        if [ -n "$TS_SOCK_DIR" ]; then
+            rm -rf "$TS_SOCK_DIR"
+        else
+            rm -f "$TS_SOCK"
+            [ "$TS_RUN_DIR_CREATED" = 1 ] &&
+                { sudo -n rmdir /run/tailscale 2>/dev/null || true; }
+        fi
+    }
     ts_fail() {
         # The top bar as it failed, before the extension goes.
         scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
-        rm -rf "$TS_SOCK_DIR"
+        ts_cleanup_sock
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
         fail G-TAILSCALE-INDICATOR "$1"
     }
     for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
     grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
-    # The shell passes extensions no environment of their own: point the
-    # port at the stand-in through its exec.
-    printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
-    chmod +x "$TS_WRAP"
-    sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    if [ "$INSTALLED_PACKAGE" != 1 ]; then
+        # The shell passes extensions no environment of their own: point the
+        # port at the stand-in through its exec. Installed, the system
+        # manifest shadows this copy and the stand-in is at the default
+        # socket path, so there is nothing to point.
+        printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
+        chmod +x "$TS_WRAP"
+        sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    fi
     # The logo, where an image installs it under its data dir.
     mkdir -p "$TS_ICONS"
     cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
@@ -3674,7 +3710,8 @@ tailscale_gate() {
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
     kill "$TS_PID" 2>/dev/null || true
-    rm -rf "$TS_MANIFEST" "$TS_ICONS" "$TS_SOCK_DIR"
+    ts_cleanup_sock
+    rm -rf "$TS_MANIFEST" "$TS_ICONS"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 
