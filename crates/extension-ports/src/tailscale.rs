@@ -13,9 +13,15 @@
 //! its tray icon hides while this toggle is shown and returns when the
 //! extension stops.
 //!
+//! In the top bar it shows upstream's `TailscaleIndicator`, a Quick
+//! Settings system indicator ([`IndicatorArea::QuickSettings`]): the
+//! Tailscale logo while Tailscale runs, and `network-vpn-symbolic` next
+//! to it while traffic also goes through an exit node. Neither shows
+//! otherwise ([`Icons`]).
+//!
 //! The pure part ([`view`], [`toggle_action`], [`menu_action`]) turns
-//! LocalAPI JSON into the toggle and user input into PATCH bodies; [`run`]
-//! is the polling loop over a [`LocalApi`].
+//! LocalAPI JSON into the toggle, the top-bar icons and PATCH bodies;
+//! [`run`] is the polling loop over a [`LocalApi`].
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,8 +29,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tuna_extension::limits::{MAX_MENU_ITEMS, MAX_TEXT};
-use tuna_extension::protocol::{Event, MenuItem, Request};
+use tuna_extension::protocol::{Event, IndicatorArea, MenuItem, Request};
 use tuna_extension::sdk::Extension;
+use tuna_extension::Capability;
 
 use crate::http;
 
@@ -35,6 +42,15 @@ pub const SETUP_APP: &str = "org.projectbluefin.dakota.TailscaleSetup.desktop";
 pub const POLL: Duration = Duration::from_secs(5);
 const KEY: &str = "toggle";
 const ICON: &str = "network-vpn-symbolic";
+/// Upstream's `icons/tailscale-symbolic.svg`, installed in the
+/// extensions' icon theme (`share/tuna/extensions/icons`).
+pub const LOGO_ICON: &str = "tailscale-symbolic";
+/// Upstream's exit-node icon, from the icon theme.
+pub const EXIT_NODE_ICON: &str = "network-vpn-symbolic";
+/// The indicators' keys: the shell keeps one extension's icons in key
+/// order, so the logo comes first, as in upstream's indicator.
+pub const LOGO_KEY: &str = "indicator";
+pub const EXIT_NODE_KEY: &str = "indicator-exit-node";
 const HOST: &str = "local-tailscaled.sock";
 const MULLVAD_TAG: &str = "tag:mullvad-exit-node";
 
@@ -67,10 +83,51 @@ pub enum Poll {
     },
 }
 
+/// The top-bar icons upstream's `TailscaleIndicator` shows: the logo
+/// while `running` (Ohio's patch: `WantRunning` and `BackendState`
+/// `Running`; an unreachable daemon is not running), and the VPN icon
+/// while running through an exit node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Icons {
+    pub logo: bool,
+    pub exit_node: bool,
+}
+
+impl Icons {
+    /// Each indicator key with its request, `None` for a hidden one.
+    pub fn requests(self) -> [(&'static str, Option<Request>); 2] {
+        let icon = |key: &str, show: bool, icon: &str, name: &str| {
+            show.then(|| Request::SetIndicator {
+                key: key.into(),
+                icon: icon.into(),
+                label: String::new(),
+                // The icon's accessible name: the shell shows no tooltip
+                // among Quick Settings' indicators, as GNOME shows none.
+                tooltip: name.into(),
+                area: IndicatorArea::QuickSettings,
+            })
+        };
+        [
+            (LOGO_KEY, icon(LOGO_KEY, self.logo, LOGO_ICON, "Tailscale")),
+            (
+                EXIT_NODE_KEY,
+                icon(
+                    EXIT_NODE_KEY,
+                    self.exit_node,
+                    EXIT_NODE_ICON,
+                    "Tailscale exit node",
+                ),
+            ),
+        ]
+    }
+}
+
 /// What the toggle shows and what input means.
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     pub request: Request,
+    /// The top-bar icons.
+    pub icons: Icons,
     pub needs_setup: bool,
     /// The current exit node's ID, empty for none.
     pub exit_node: String,
@@ -294,6 +351,10 @@ fn build(
     items.push(MenuItem::separator());
     items.push(MenuItem::action("setup", "Set up Tailscale…"));
     View {
+        icons: Icons {
+            logo: active,
+            exit_node: active && !exit.is_empty(),
+        },
         request: Request::SetToggle {
             key: KEY.into(),
             title: "Tailscale".into(),
@@ -434,8 +495,23 @@ fn setup(ext: &Extension) -> io::Result<()> {
     })
 }
 
-/// The extension's loop: poll every [`POLL`], publish the toggle when
-/// it changes, act on input and re-poll at once.
+/// Show, update or remove the top-bar icons that changed.
+fn publish_icons(ext: &Extension, old: Icons, new: Icons) -> io::Result<()> {
+    if !ext.granted(Capability::AddIndicator) {
+        return Ok(());
+    }
+    for ((key, was), (_, now)) in old.requests().into_iter().zip(new.requests()) {
+        match (was, now) {
+            (was, Some(now)) if was.as_ref() != Some(&now) => ext.send(&now)?,
+            (Some(_), None) => ext.send(&Request::Remove { key: key.into() })?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The extension's loop: poll every [`POLL`], publish the toggle and
+/// the top-bar icons when they change, act on input and re-poll at once.
 pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
     let mut shown: Option<View> = None;
     let mut force = false;
@@ -450,6 +526,8 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
                 (None, Some(_)) => ext.send(&Request::Remove { key: KEY.into() })?,
                 (None, None) => {}
             }
+            let icons = |v: &Option<View>| v.as_ref().map(|v| v.icons).unwrap_or_default();
+            publish_icons(ext, icons(&shown), icons(&view))?;
             shown = view;
             force = false;
             next = now + POLL;

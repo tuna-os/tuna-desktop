@@ -334,6 +334,8 @@ pub struct Session<'a> {
     shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` keeps), drained by the hub.
     display_change: Vec<bool>,
+    /// Switch-monitor popup choices, drained by the hub.
+    switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -362,6 +364,8 @@ pub struct Session<'a> {
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
     dock_pressure: Option<u32>,
+    clipboard_settings: Option<(bool, u32, u32, u32)>,
+    clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -480,6 +484,7 @@ impl<'a> Session<'a> {
             window_actions: Vec::new(),
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
+            switch_monitor: Vec::new(),
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -493,6 +498,8 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             dock_pressure: None,
+            clipboard_settings: None,
+            clipboard_actions: Vec::new(),
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -763,6 +770,34 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send the clipboard and its history (#1556). Peers older than 0.75
+    /// cannot decode it and receive nothing.
+    pub fn send_clipboard_history(
+        &mut self,
+        current: &Option<tuna_shell_control::ClipItem>,
+        items: &[tuna_shell_control::ClipItem],
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 74 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardHistory {
+            current: current.clone(),
+            items: items.to_vec(),
+        })
+    }
+
+    /// Send a sensitive clipboard entry's text the shell asked to show.
+    /// Peers older than 0.75 cannot decode it and receive nothing.
+    pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 74 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardRevealed {
+            id,
+            text: tuna_shell_control::Secret(text.to_owned()),
+        })
+    }
+
     /// Send whether a window reaches the GTK shell's top bar. Peers older
     /// than 0.63 cannot decode it and receive nothing.
     pub fn send_window_near_panel(&mut self, near: bool) -> Result<(), ControlError> {
@@ -841,6 +876,19 @@ impl<'a> Session<'a> {
         }
         self.conn.write_frame(&Message::RemoteAccess {
             handles: handles.to_vec(),
+        })
+    }
+
+    /// Send what GNOME's switch-monitor popup reads (#1195). Peers older
+    /// than 0.77 cannot decode it and receive nothing.
+    pub fn send_monitor_switch(&mut self, state: MonitorSwitchState) -> Result<(), ControlError> {
+        if self.peer_minor < 77 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::MonitorSwitch {
+            can_switch: state.can_switch,
+            has_builtin: state.has_builtin,
+            current: state.current,
         })
     }
 
@@ -1089,6 +1137,35 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind:
+                    CommandKind::SetClipboardHistory {
+                        enabled,
+                        max_items,
+                        max_age_secs,
+                        sensitive_max_age_secs,
+                    },
+            } => {
+                self.clipboard_settings =
+                    Some((enabled, max_items, max_age_secs, sensitive_max_age_secs));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::ClipboardHistory { action },
+            } => {
+                self.clipboard_actions.push(action);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::SetBlurWindows { apps, all, except },
             } => {
                 self.blur_windows =
@@ -1293,6 +1370,19 @@ impl<'a> Session<'a> {
             } => {
                 if !self.locked.get() {
                     self.display_change.push(keep);
+                }
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SwitchMonitor { config },
+            } => {
+                if !self.locked.get() {
+                    self.switch_monitor.push(config);
                 }
                 self.conn.write_frame(&Message::CommandResult {
                     id,
@@ -1642,6 +1732,8 @@ impl<'a> Session<'a> {
             | Message::OverviewWindowDrag { .. }
             | Message::DockOverlap { .. }
             | Message::DockPressure { .. }
+            | Message::ClipboardHistory { .. }
+            | Message::ClipboardRevealed { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1658,6 +1750,7 @@ impl<'a> Session<'a> {
             | Message::LockScreenShown { .. }
             | Message::RemoteAccess { .. }
             | Message::OskGesture { .. }
+            | Message::MonitorSwitch { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -1719,6 +1812,8 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
         Message::DockOverlap { .. } => "DockOverlap",
         Message::DockPressure { .. } => "DockPressure",
+        Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -1731,6 +1826,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::OskGesture { .. } => "OskGesture",
+        Message::MonitorSwitch { .. } => "MonitorSwitch",
     }
 }
 
@@ -1902,6 +1998,7 @@ fn apply_command(
         | CommandKind::WindowAction { .. }
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
+        | CommandKind::SwitchMonitor { .. }
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -1919,6 +2016,8 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetDockPressure { .. }
+        | CommandKind::SetClipboardHistory { .. }
+        | CommandKind::ClipboardHistory { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1982,6 +2081,11 @@ pub struct PollOutcome {
     pub blur_style: Option<(u32, u32)>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
+    /// `org.tuna.shell.clipboard`: enabled, max items, max age and
+    /// sensitive max age (s), when the shell sent them.
+    pub clipboard_settings: Option<(bool, u32, u32, u32)>,
+    /// What the user did in the clipboard history popover, in order.
+    pub clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -1995,6 +2099,8 @@ pub struct PollOutcome {
     pub shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` = Keep Changes), in order.
     pub display_change: Vec<bool>,
+    /// Switch-monitor choices (#1195), in order.
+    pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -2034,6 +2140,19 @@ pub struct OskBroadcast {
     pub panel: Option<InputPanel>,
     /// Touch-mode auto-show.
     pub touch_auto: bool,
+}
+
+/// What GNOME's switch-monitor popup reads from mutter's monitor manager
+/// (`Message::MonitorSwitch`, #1195). The default is what a shell assumes
+/// before any message: nothing to switch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorSwitchState {
+    /// `can_switch_config`: more than one available monitor.
+    pub can_switch: bool,
+    /// `has_builtin_panel`.
+    pub has_builtin: bool,
+    /// `get_switch_config`: `None` when any other configuration is in effect.
+    pub current: Option<tuna_shell_control::MonitorSwitchConfig>,
 }
 
 /// Peers accepted but not yet handshaken are capped so a same-user
@@ -2224,10 +2343,23 @@ pub struct ControlHub {
     /// the value every live session holds.
     lock_shown: bool,
     lock_shown_sent: Option<bool>,
+    /// The clipboard and its history (#1556) as last set by the runtime,
+    /// and whether every live session has it.
+    clipboard: (
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    ),
+    clipboard_sent: bool,
+    /// Sensitive clipboard texts to show once, not yet sent.
+    clipboard_reveals: Vec<(u64, String)>,
     /// The active remote access grants as last set by the runtime, and
     /// the list every live session holds (#1162 F2).
     remote_access: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
     remote_access_sent: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    /// What the switch-monitor popup reads, as last set by the runtime,
+    /// and the value every live session holds (#1195).
+    monitor_switch: MonitorSwitchState,
+    monitor_switch_sent: Option<MonitorSwitchState>,
     /// Output inventory last handed to [`set_outputs`](Self::set_outputs)
     /// (multi-monitor): the runtime refreshes this every tick from the
     /// compositor's tracking, and [`poll`](Self::poll) broadcasts it
@@ -2344,8 +2476,13 @@ impl ControlHub {
             docks_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
+            clipboard: (None, Vec::new()),
+            clipboard_sent: true,
+            clipboard_reveals: Vec::new(),
             remote_access: std::rc::Rc::default(),
             remote_access_sent: std::rc::Rc::default(),
+            monitor_switch: MonitorSwitchState::default(),
+            monitor_switch_sent: Some(MonitorSwitchState::default()),
             outputs: Vec::new(),
             native_outputs: Vec::new(),
             pointer_output: None,
@@ -2528,7 +2665,10 @@ impl ControlHub {
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
             || self.lock_shown_sent != Some(self.lock_shown)
+            || !self.clipboard_sent
+            || !self.clipboard_reveals.is_empty()
             || self.remote_access != self.remote_access_sent
+            || self.monitor_switch_sent != Some(self.monitor_switch)
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
             || self.sessions.iter().any(|s| s.owes_deltas(model));
@@ -2658,11 +2798,34 @@ impl ControlHub {
         self.lock_shown = shown;
     }
 
+    /// The clipboard or its history changed (#1556); the next
+    /// [`poll`](Self::poll) broadcasts it.
+    pub fn set_clipboard_history(
+        &mut self,
+        current: Option<tuna_shell_control::ClipItem>,
+        items: Vec<tuna_shell_control::ClipItem>,
+    ) {
+        self.clipboard = (current, items);
+        self.clipboard_sent = false;
+    }
+
+    /// A sensitive clipboard entry's text the shell asked to show; the
+    /// next [`poll`](Self::poll) sends it once to every live session.
+    pub fn push_clipboard_reveal(&mut self, id: u64, text: String) {
+        self.clipboard_reveals.push((id, text));
+    }
+
     /// Refresh the active remote access grants (#1162 F2); the next
     /// [`poll`](Self::poll) broadcasts a change, and every newcomer gets
     /// them right after the handshake.
     pub fn set_remote_access(&mut self, handles: Vec<tuna_shell_control::RemoteAccessHandle>) {
         self.remote_access = std::rc::Rc::new(handles);
+    }
+
+    /// Refresh what the switch-monitor popup reads (#1195); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_monitor_switch(&mut self, state: MonitorSwitchState) {
+        self.monitor_switch = state;
     }
 
     /// Set the session environment (#59); the next [`poll`](Self::poll)
@@ -2979,6 +3142,9 @@ impl ControlHub {
                         .display_change
                         .extend(std::mem::take(&mut session.display_change));
                     outcome
+                        .switch_monitor
+                        .extend(std::mem::take(&mut session.switch_monitor));
+                    outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));
                     outcome
@@ -3069,6 +3235,12 @@ impl ControlHub {
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);
                     }
+                    if let Some(settings) = session.clipboard_settings.take() {
+                        outcome.clipboard_settings = Some(settings);
+                    }
+                    outcome
+                        .clipboard_actions
+                        .append(&mut session.clipboard_actions);
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);
                     }
@@ -3300,6 +3472,25 @@ impl ControlHub {
                 self.attention_sent = self.attention.clone();
             }
         }
+        if !self.clipboard_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session
+                    .send_clipboard_history(&self.clipboard.0, &self.clipboard.1)
+                    .is_err()
+                {
+                    all_sent = false;
+                }
+            }
+            self.clipboard_sent = all_sent;
+        }
+        // Shown once, never retried: a reveal the shell missed is asked
+        // for again.
+        for (id, text) in std::mem::take(&mut self.clipboard_reveals) {
+            for session in &mut self.sessions {
+                let _ = session.send_clipboard_revealed(id, &text);
+            }
+        }
         if self.lock_shown_sent != Some(self.lock_shown) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3320,6 +3511,17 @@ impl ControlHub {
             }
             if all_sent {
                 self.remote_access_sent = self.remote_access.clone();
+            }
+        }
+        if self.monitor_switch_sent != Some(self.monitor_switch) {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_monitor_switch(self.monitor_switch).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.monitor_switch_sent = Some(self.monitor_switch);
             }
         }
         if self.outputs != self.outputs_sent {
@@ -3462,6 +3664,12 @@ impl ControlHub {
                 }
                 if !self.remote_access.is_empty() {
                     let _ = session.send_remote_access(&self.remote_access);
+                }
+                if self.clipboard.0.is_some() || !self.clipboard.1.is_empty() {
+                    let _ = session.send_clipboard_history(&self.clipboard.0, &self.clipboard.1);
+                }
+                if self.monitor_switch != MonitorSwitchState::default() {
+                    let _ = session.send_monitor_switch(self.monitor_switch);
                 }
                 if self.pointer_output.is_some() {
                     let _ = session.send_window_menu(&Message::PointerOutput {

@@ -914,14 +914,26 @@ pub fn power_mode_checked(profile: &str) -> bool {
     profile != BALANCED
 }
 
-/// Profile a Power Mode tile click switches to: back to balanced when
-/// checked, else to power saver (GNOME's quick toggle shape).
-pub fn power_mode_after_click(profile: &str) -> &'static str {
+/// `last-selected-power-profile`'s schema default (GNOME's
+/// `org.gnome.shell` key): what the tile switches to until the user has
+/// picked another non-balanced profile.
+pub const LAST_SELECTED_DEFAULT: &str = "power-saver";
+
+/// Profile a Power Mode tile click switches to (powerProfiles.js
+/// `clicked`): back to balanced when checked, else the last non-balanced
+/// profile the user had active.
+pub fn power_mode_after_click(profile: &str, last_selected: &str) -> String {
     if power_mode_checked(profile) {
-        BALANCED
+        BALANCED.to_owned()
     } else {
-        "power-saver"
+        last_selected.to_owned()
     }
+}
+
+/// The profile to remember in `last-selected-power-profile` after the
+/// daemon reports `profile` (powerProfiles.js `_sync`): any checked one.
+pub fn power_mode_remembered(profile: &str) -> Option<&str> {
+    power_mode_checked(profile).then_some(profile)
 }
 
 /// Alt+Tab icon size (altTab.js `_setIconSize`): the largest of 96, 64,
@@ -991,21 +1003,27 @@ pub fn time_span(seconds: u64) -> String {
     }
 }
 
-/// Icon for a power profile, as GNOME's Power Mode toggle shows it.
+/// Icon for a power profile, as GNOME's Power Mode toggle shows it
+/// (`PROFILE_PARAMS`, else `FALLBACK_PARAMS`).
 pub fn power_mode_icon(profile: &str) -> &'static str {
     match profile {
         "power-saver" => "power-profile-power-saver-symbolic",
         "performance" => "power-profile-performance-symbolic",
-        _ => "power-profile-balanced-symbolic",
+        "balanced" => "power-profile-balanced-symbolic",
+        // powerProfiles.js FALLBACK_PARAMS.
+        _ => "gnome-power-manager-symbolic",
     }
 }
 
-/// Tile subtitle for a power profile, in GNOME's words.
+/// Tile subtitle for a power profile, in GNOME's words: the active
+/// profile's name, `Custom` for one the shell does not know.
 pub fn power_mode_label(profile: &str) -> &'static str {
     match profile {
         "power-saver" => "Power Saver",
         "performance" => "Performance",
-        _ => "Balanced",
+        "balanced" => "Balanced",
+        // A profile GNOME has no name for (powerProfiles.js FALLBACK_PARAMS).
+        _ => "Custom",
     }
 }
 
@@ -1097,12 +1115,14 @@ pub fn brightness_step(percent: f64, up: bool) -> f64 {
     (next * step).clamp(0.0, 100.0)
 }
 
-/// Backlight value for a slider percentage. Never zero: a black
-/// screen is not a brightness level. GNOME 51's sysfs backlight minimum
-/// is max(1, max_brightness / 100), so zero percent selects that floor.
-pub fn brightness_value(percent: f64, max: u32) -> u32 {
+/// Backlight value for a slider percentage, never below `minimum`, the
+/// floor's value (`tuna_backlight::floor_value`). GNOME 51's is
+/// max(1, max_brightness / 100), so zero percent selects that floor and
+/// the screen never goes black; `org.tuna.shell.brightness` `floor` can
+/// lower it to 1 or 0.
+pub fn brightness_value(percent: f64, max: u32, minimum: u32) -> u32 {
     let raw = (percent.clamp(0.0, 100.0) * max as f64 / 100.0).round() as u32;
-    raw.clamp((max / 100).max(1).min(max), max)
+    raw.clamp(minimum.min(max), max)
 }
 
 #[cfg(test)]
@@ -1122,11 +1142,39 @@ mod service_tests {
         assert!(!power_mode_checked("balanced"));
         assert!(power_mode_checked("power-saver"));
         assert!(power_mode_checked("performance"));
-        assert_eq!(power_mode_after_click("balanced"), "power-saver");
-        assert_eq!(power_mode_after_click("power-saver"), "balanced");
-        assert_eq!(power_mode_after_click("performance"), "balanced");
         assert_eq!(power_mode_label("power-saver"), "Power Saver");
-        assert_eq!(power_mode_label("unknown"), "Balanced");
+        assert_eq!(power_mode_label("balanced"), "Balanced");
+        assert_eq!(power_mode_label("unknown"), "Custom");
+        assert_eq!(power_mode_icon("unknown"), "gnome-power-manager-symbolic");
+        assert_eq!(
+            power_mode_icon("balanced"),
+            "power-profile-balanced-symbolic"
+        );
+    }
+
+    #[test]
+    fn power_mode_click_returns_to_the_last_non_balanced_profile() {
+        // Balanced -> the key's value; any other profile -> balanced.
+        assert_eq!(
+            power_mode_after_click("balanced", "performance"),
+            "performance"
+        );
+        assert_eq!(
+            power_mode_after_click("balanced", LAST_SELECTED_DEFAULT),
+            "power-saver"
+        );
+        assert_eq!(
+            power_mode_after_click("performance", "performance"),
+            "balanced"
+        );
+        assert_eq!(
+            power_mode_after_click("power-saver", "performance"),
+            "balanced"
+        );
+        // Only checked (non-balanced) profiles are remembered.
+        assert_eq!(power_mode_remembered("performance"), Some("performance"));
+        assert_eq!(power_mode_remembered("power-saver"), Some("power-saver"));
+        assert_eq!(power_mode_remembered("balanced"), None);
     }
 
     #[test]
@@ -1178,12 +1226,38 @@ mod service_tests {
     fn brightness_round_trips_and_never_goes_black() {
         assert_eq!(brightness_percent(512, 1024), 50.0);
         assert_eq!(brightness_percent(5, 0), 0.0);
-        assert_eq!(brightness_value(50.0, 1024), 512);
-        assert_eq!(brightness_value(0.0, 1024), 10);
-        assert_eq!(brightness_value(0.0, 1000), 10);
-        assert_eq!(brightness_value(0.0, 20), 1);
-        assert_eq!(brightness_value(100.0, 1024), 1024);
-        assert_eq!(brightness_value(30.0, 0), 0);
+        let gnome = |max: u32| {
+            tuna_backlight::floor_value(
+                tuna_backlight::BacklightKind::Firmware,
+                max,
+                tuna_backlight::Floor::Gnome,
+            )
+        };
+        assert_eq!(brightness_value(50.0, 1024, gnome(1024)), 512);
+        assert_eq!(brightness_value(0.0, 1024, gnome(1024)), 10);
+        assert_eq!(brightness_value(0.0, 1000, gnome(1000)), 10);
+        assert_eq!(brightness_value(0.0, 20, gnome(20)), 1);
+        assert_eq!(brightness_value(100.0, 1024, gnome(1024)), 1024);
+        assert_eq!(brightness_value(30.0, 0, gnome(0)), 0);
+    }
+
+    #[test]
+    fn brightness_value_reaches_each_floor_and_steps_back_up() {
+        use tuna_backlight::{floor_value, BacklightKind, Floor};
+        for kind in [BacklightKind::Raw, BacklightKind::Firmware] {
+            for (floor, bottom) in [(Floor::Gnome, 4), (Floor::Minimum, 1), (Floor::Off, 0)] {
+                let min = floor_value(kind, 400, floor);
+                assert_eq!(brightness_value(0.0, 400, min), bottom);
+                assert_eq!(brightness_value(0.1, 400, min), bottom);
+                assert_eq!(brightness_value(100.0, 400, min), 400);
+                // A key press up from the bottom lights the panel again.
+                let up = brightness_step(brightness_percent(bottom, 400), true);
+                assert_eq!(brightness_value(up, 400, min), 20);
+                // And down from the first step lands on the floor.
+                let down = brightness_step(brightness_percent(20, 400), false);
+                assert_eq!(brightness_value(down, 400, min), bottom);
+            }
+        }
     }
 }
 

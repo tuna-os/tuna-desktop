@@ -1,0 +1,2061 @@
+# Sourced by tuna-gtk-shell-proof, in place, as its fourth part:
+# the sections that follow part 3, to the end of the proof. Not a
+# standalone script: it runs in the parent script's shell, with
+# its variables, functions and traps.
+probe_center="$(jq -r '.windows[] | select(.app_id == "tuna-cursor-probe") | .rect | "\(((.[0] + .[2] / 2) * 5 / 4) | floor) \(((.[1] + .[3] / 2) * 5 / 4) | floor)"' "$CSTATE")"
+# shellcheck disable=SC2086 # two physical coordinates
+xdotool mousemove --window "$WID" $probe_center
+cstate '.cursor.name == "default" and .cursor.source == "client" and .cursor.scale == 1.25 and .cursor.image_theme == "TunaProofBase" and .cursor.image == [48, 48] and .cursor.logical == [24, 24]' "48px image at 125%" ||
+    fail G-CURSOR-SCALE "at 125% size 24 did not load the theme's 48px image drawn at 24 logical px: $(jq -c .cursor "$CSTATE")"
+cp "$CSTATE" "$ARTIFACTS/cursor-scale-125.json"
+"$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-scale-125.png" 30 0.625 0.625 25,173,125 --tolerance 1 ||
+    fail G-CURSOR-SCALE "the 48px legacy image is not drawn as 30 physical px at its scaled hotspot"
+gsettings set org.gnome.desktop.interface cursor-theme TunaProofSvg
+cstate '.cursor.image_theme == "TunaProofSvg" and .cursor.image == [30, 30] and .cursor.logical == [24, 24]' "scalable cursor at 125%" ||
+    fail G-CURSOR-SCALE "at 125% the scalable theme did not rasterize directly at 30 physical px: $(jq -c .cursor "$CSTATE")"
+"$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-scale-125-svg.png" 30 5 7.5 49,95,199 --tolerance 1 ||
+    fail G-CURSOR-SCALE "the SVG cursor is not drawn as 30 physical px at its scaled hotspot"
+ripple_scale_probe_id="$(jq '.windows[] | select(.app_id == "tuna-cursor-probe") | .id' "$CSTATE")"
+kill "$CURSOR_PID" 2>/dev/null || true
+wait "$CURSOR_PID" 2>/dev/null || true
+CURSOR_PID=""
+cstate ".windows | length == $cursor_windows" "scale cursor probe closed" ||
+    fail G-CURSOR-SCALE "the cursor probe did not close"
+# Unmapping removes the live window before its 150 ms destroy snapshot
+# disappears. Let that exact effect complete on the real clock before
+# ripple_pixels freezes time; otherwise the magenta ghost contaminates
+# BEFORE and vanishes when the ripple clock advances to 415 ms.
+cstate "(.animation_clock_manual | not) and (.window_lifecycle.history | any(.window == $ripple_scale_probe_id and .effect == \"destroy\" and .outcome == \"completed\"))" "scale cursor destroy completed" 5 ||
+    fail G-LOCATE-RIPPLE-PIXELS "the scale cursor's destroy effect did not finish before freezing the ripple baseline"
+gsettings set org.gnome.desktop.interface cursor-theme "$cursor_theme_before"
+gsettings set org.gnome.desktop.interface cursor-size "$cursor_size_before"
+pass G-CURSOR-SCALE "at 125% a size-24 cursor uses a 48px legacy image or a 30px SVG raster; both draw 30 physical px at the scaled hotspot"
+ripple_pixels 1.25
+cursor_scale 1 "$WIDTH"
+pass G-LOCATE-RIPPLE-PIXELS "locate-pointer ripples draw GNOME's 1.1875x first ring at 415 ms (32 px at 100%, 40 px at 125%) towards the lightened accent and leave no residue"
+gsettings set org.gnome.desktop.interface locate-pointer false
+cstate '.cursor.locate_pointer.enabled | not' "locate-pointer off after 125%" ||
+    fail G-LOCATE-RIPPLE-PIXELS "locate-pointer false did not reach the compositor"
+
+# Power (#62), against the logind stub (restarted: G-QS-ABSENT stopped
+# it). The proof runs the shell as a hardware session for the full menu.
+POWER_LOG="$ARTIFACTS/power-log"
+: >"$POWER_LOG"
+"$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" "$POWER_LOG" >>"$ARTIFACTS/stubs.log" 2>&1 &
+STUBS_PID=$!
+
+# GNOME Shell's brightness keys step the backlight through logind (back
+# on the bus now) and show the brightness OSD.
+sleep 2
+before="$(cat "$BACKLIGHT/brightness")"
+xdotool key XF86MonBrightnessUp
+end=$(($(date +%s) + 5))
+until [ "$(cat "$BACKLIGHT/brightness")" != "$before" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+after="$(cat "$BACKLIGHT/brightness")"
+[ "$after" -gt "$before" ] ||
+    fail G-KEY-BRIGHTNESS "the brightness key left the backlight at $after (was $before)"
+# Let the OSD's 100 ms fade-in settle before the frame.
+sleep 0.3
+scrot "$ARTIFACTS/24c-brightness-osd.png" >/dev/null
+pass G-KEY-BRIGHTNESS "the brightness key steps the backlight by a twentieth through logind"
+# Per-monitor keys must identify the pointer's connector, even with a
+# different backlight sorting first. The fake device mirrors sysfs.
+mkdir -p "$ARTIFACTS/devices/card0-tuna-0" "$ARTIFACTS/devices/card0-other" "$ARTIFACTS/backlight/aaa-other"
+ln -s "$ARTIFACTS/devices/card0-tuna-0" "$BACKLIGHT/device"
+ln -s "$ARTIFACTS/devices/card0-other" "$ARTIFACTS/backlight/aaa-other/device"
+echo 1000 >"$ARTIFACTS/backlight/aaa-other/max_brightness"
+echo 700 >"$ARTIFACTS/backlight/aaa-other/brightness"
+echo 1010 >"$BACKLIGHT/max_brightness"
+echo raw >"$BACKLIGHT/type"
+echo raw >"$ARTIFACTS/backlight/aaa-other/type"
+"$PY" - "$ARTIFACTS/devices/card0-tuna-0" "$ARTIFACTS/devices/card0-other" "$TUNA_BACKLIGHT_TEST_CONNECTORS" <<'PYFIXTURE'
+import json,os,pathlib,sys
+path0=pathlib.Path(sys.argv[1]).resolve()
+path1=pathlib.Path(sys.argv[2]).resolve()
+for path,cid in [(path0,'1'),(path1,'2')]:
+    for name,value in [('connector_id',cid),('status','connected'),('enabled','enabled')]:
+        (path/name).write_text(value+'\n')
+m0=path0.stat()
+m1=path1.stat()
+pathlib.Path(sys.argv[3]).write_text(json.dumps([
+    dict(name='tuna-0',drm_device=0,connector_id=1,connector_sysfs=str(path0),connector_device=m0.st_dev,connector_inode=m0.st_ino),
+    dict(name='other-0',drm_device=0,connector_id=2,connector_sysfs=str(path1),connector_device=m1.st_dev,connector_inode=m1.st_ino),
+]))
+PYFIXTURE
+echo 510 >"$BACKLIGHT/brightness"
+# The per-monitor actions stay on their GNOME defaults
+# (Shift+XF86MonBrightness*): custom chords are covered by
+# SWITCHER-REBIND, and startup grabs avoid mid-run re-grab races.
+sleep 1.5
+xdotool mousemove --window "$WID" 600 450
+# Real GNOME floor..max normalization: 10..1010 gives twenty exact 50-unit steps.
+for spec in 'XF86MonBrightnessUp:560' 'XF86MonBrightnessDown:510' 'XF86MonBrightnessCycle:560'; do
+    # One press can land before a grab reaches the compositor; press
+    # until the file moves, at most one step per press.
+    end=$(($(date +%s) + 15))
+    until [ "$(cat "$BACKLIGHT/brightness")" = "${spec#*:}" ] || [ "$(date +%s)" -gt "$end" ]; do
+        xdotool key "shift+${spec%%:*}"
+        sleep 1
+    done
+    [ "$(cat "$BACKLIGHT/brightness")" = "${spec#*:}" ] || fail G-MONITOR-BRIGHTNESS-KEYS "${spec%%:*} did not set ${spec#*:} on the pointer's monitor"
+    [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] || fail G-MONITOR-BRIGHTNESS-KEYS "a different monitor's backlight changed"
+done
+echo 1010 >"$BACKLIGHT/brightness"
+# Cycle through the default chord like up/down above: the custom Super+F3
+# this step used to tap is no longer bound (see the loop comment).
+end=$(($(date +%s) + 15))
+until [ "$(cat "$BACKLIGHT/brightness")" = 10 ] || [ "$(date +%s)" -gt "$end" ]; do
+    xdotool key "shift+XF86MonBrightnessCycle"
+    sleep 1
+done
+# GNOME normalized zero maps to the hardware minimum, not a powered-off
+# panel: Mutter's sysfs floor is max(1, max_brightness / 100).
+[ "$(cat "$BACKLIGHT/brightness")" = 10 ] || fail G-MONITOR-BRIGHTNESS-KEYS "cycle did not wrap to the GNOME hardware minimum"
+# Tuna's opt-in lower floor (org.tuna.shell.brightness floor, #1650):
+# "minimum" reaches raw 1 and "off" raw 0 through the same keys; the first
+# step up lights the panel again; idle dimming never goes below "minimum";
+# turning the key back to "gnome" lifts a black panel to GNOME's floor at
+# once. Synthetic raw 0..1010 fixture through the logind stub.
+floor_press() { # KEY EXPECTED-TEST
+    end=$(($(date +%s) + 15))
+    until eval "$2" || [ "$(date +%s)" -gt "$end" ]; do
+        xdotool key "shift+$1"
+        sleep 1
+    done
+    eval "$2"
+}
+floor_wait() { # PRIMARY OTHER
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ] ||
+        [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ]
+}
+floor_dimming() {
+    end=$(($(date +%s) + 10))
+    until gdbus call --session --dest org.gnome.Shell.Brightness \
+        --object-path /org/gnome/Shell/Brightness \
+        --method org.gnome.Shell.Brightness.SetDimming "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -gt "$end" ] && return 1
+        sleep 0.1
+    done
+}
+gsettings set org.tuna.shell.brightness floor minimum ||
+    fail G-BRIGHTNESS-FLOOR "org.tuna.shell.brightness floor is not installed"
+echo 1010 >"$BACKLIGHT/brightness"
+floor_press XF86MonBrightnessCycle '[ "$(cat "$BACKLIGHT/brightness")" = 1 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=minimum: cycle wrapped to $(cat "$BACKLIGHT/brightness"), not raw 1"
+gsettings set org.tuna.shell.brightness floor off
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down left $(cat "$BACKLIGHT/brightness"), not 0"
+[ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] ||
+    fail G-BRIGHTNESS-FLOOR "a different monitor's backlight changed"
+floor_press XF86MonBrightnessUp '[ "$(cat "$BACKLIGHT/brightness")" != 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-up did not bring the backlight back from 0"
+floor_lit="$(cat "$BACKLIGHT/brightness")"
+[ "$floor_lit" = 51 ] || fail G-BRIGHTNESS-FLOOR "floor=off: one step up from 0 is $floor_lit, not 51 (a twentieth of 0..1010)"
+floor_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness 0
+floor_dimming true || fail G-BRIGHTNESS-FLOOR "SetDimming(true) refused"
+floor_wait 1 1 ||
+    fail G-BRIGHTNESS-FLOOR "floor=off, idle-brightness 0: dimming reached $(cat "$BACKLIGHT/brightness")/$(cat "$ARTIFACTS/backlight/aaa-other/brightness"), not the minimum 1/1"
+floor_dimming false || fail G-BRIGHTNESS-FLOOR "SetDimming(false) refused"
+floor_wait "$floor_lit" 700 ||
+    fail G-BRIGHTNESS-FLOOR "undimming did not restore $floor_lit/700"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
+floor_wait "$floor_lit" 700 || fail G-BRIGHTNESS-FLOOR "restoring idle-brightness moved the backlight"
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down did not return to 0"
+gsettings set org.tuna.shell.brightness floor gnome
+floor_wait 10 700 ||
+    fail G-BRIGHTNESS-FLOOR "floor=gnome did not lift a black panel to GNOME's floor 10 at once (left $(cat "$BACKLIGHT/brightness"))"
+gsettings reset org.tuna.shell.brightness floor
+pass G-BRIGHTNESS-FLOOR "opt-in floor: minimum cycles to raw 1, off steps to 0 and back up, dimming stops at 1, gnome lifts 0 to GNOME's floor live; synthetic sysfs/logind only"
+for key in screen-brightness-up-monitor screen-brightness-down-monitor screen-brightness-cycle-monitor; do
+    gsettings reset org.gnome.shell.keybindings "$key"
+done
+# Controlled backlight/logind policy test; no physical brightness claim.
+# Global brightness is the maximum user level across outputs. The controller
+# preserves each output's ratio, so with the second fixture at 700/1000 the
+# primary's 50% slider request is intentionally below 50% of its range.
+# Wait for both readbacks: the primary can already equal its floor while the other output is still applying.
+expected_levels="$("$PY" - "$BACKLIGHT" "$ARTIFACTS/backlight/aaa-other" <<'PY_EXPECTED'
+import pathlib
+import sys
+
+def scalar(path):
+    return int(path.read_text().strip())
+
+def reading(path):
+    maximum = scalar(path / "max_brightness")
+    minimum = max(1, maximum // 100)
+    relative = (scalar(path / "brightness") - minimum) / (maximum - minimum)
+    return maximum, minimum, relative
+
+primary_max, primary_min, primary_relative = reading(pathlib.Path(sys.argv[1]))
+other_max, other_min, other_relative = reading(pathlib.Path(sys.argv[2]))
+global_relative = max(primary_relative, other_relative)
+scale = 0.5 / global_relative if global_relative > 0 else 0
+primary_target = primary_min + int((primary_max - primary_min) * primary_relative * scale + 0.5)
+other_target = other_min + int((other_max - other_min) * other_relative * scale + 0.5)
+print(primary_target, other_target)
+PY_EXPECTED
+)"
+expected_primary="$(printf '%s\n' "$expected_levels" | cut -d ' ' -f1)"
+expected_other="$(printf '%s\n' "$expected_levels" | cut -d ' ' -f2)"
+# Close whatever the monitor-key sequence left open (the corner click
+# toggles), then open quick settings so the Brightness slider is showing.
+xdotool key Escape
+sleep 1
+open_qs
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-brightness-policy.json" 20 \
+    --set Brightness 50 || fail G-BRIGHTNESS-CONTRACT "could not set associated user brightness"
+end=$(($(date +%s) + 10))
+until [ "$(cat "$BACKLIGHT/brightness")" = "$expected_primary" ] &&
+    [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$expected_other" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+if [ "$(cat "$BACKLIGHT/brightness")" != "$expected_primary" ] ||
+    [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" != "$expected_other" ]; then
+    fail G-BRIGHTNESS-CONTRACT "actual associated user baseline missing (expected $expected_primary/$expected_other)"
+fi
+"$PY" "$ROOT/scripts/lib/gnome-brightness-proof.py" --out "$ARTIFACTS/brightness-controlled.json" \
+    --controlled-root "$ARTIFACTS/backlight" --device tuna-bl --other-device aaa-other \
+    --shell-executable "$privacy_expected_shell" >"$ARTIFACTS/brightness-controlled.log" 2>&1 ||
+    fail G-BRIGHTNESS-CONTRACT "controlled policy/readback contract rejected; see retained JSON/log"
+pass G-BRIGHTNESS-CONTRACT "actual original shell wire schema and controlled associated dim/restore/auto/reset readbacks; synthetic sysfs/logind only"
+# GNOME Settings Daemon 51's idle transitions (gsd-power-manager.c
+# idle_set_mode): DIM calls org.gnome.Shell.Brightness SetDimming(true),
+# BLANK writes Mutter DisplayConfig PowerSaveMode 3 (disable_monitors) and
+# NORMAL writes 0 (enable_monitors) then SetDimming(false). Blanking stops
+# scanout even while the pointer moves; unblanking repaints, and undimming
+# restores the exact user baseline. Nested: no CRTC is switched off here.
+power_save_set() {
+    gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig \
+        --method org.freedesktop.DBus.Properties.Set \
+        org.gnome.Mutter.DisplayConfig PowerSaveMode "<int32 $1>" >/dev/null
+}
+power_save_get() {
+    gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig \
+        --method org.freedesktop.DBus.Properties.Get \
+        org.gnome.Mutter.DisplayConfig PowerSaveMode
+}
+shell_dimming() {
+    # A live idle-brightness change owns an asynchronous write/readback.
+    # Like the undim boundary, admit this request only after that owner
+    # completes; every error other than its explicit busy reply is fatal.
+    dim_deadline=$(($(date +%s) + 10))
+    until dim_error="$(gdbus call --session --dest org.gnome.Shell.Brightness \
+        --object-path /org/gnome/Shell/Brightness \
+        --method org.gnome.Shell.Brightness.SetDimming "$1" 2>&1 >/dev/null)"; do
+        case "$dim_error" in
+            *"brightness update already pending"*) ;;
+            *) fail G-POWER-SAVE-MODE "SetDimming($1) refused: $dim_error" ;;
+        esac
+        [ "$(date +%s)" -le "$dim_deadline" ] ||
+            fail G-POWER-SAVE-MODE "SetDimming($1) stayed pending"
+        sleep 0.2
+    done
+}
+# The monitor-key cycle above wrapped the primary to its hardware floor and
+# the slider kept its zero ratio (CI 40815468357: tuna-bl 10/1010), so only
+# the second output (aaa-other, ratio-scaled above its floor) can show a
+# dim. GNOME 51 clips each output to min(idle, level); expect exact values.
+power_baseline="$(cat "$BACKLIGHT/brightness")"
+power_other="$ARTIFACTS/backlight/aaa-other"
+power_other_baseline="$(cat "$power_other/brightness")"
+power_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
+power_idle="${power_idle##* }"
+power_dimmed="$("$PY" - "$power_idle" "$BACKLIGHT" "$power_other" <<'PY_DIMMED'
+import pathlib
+import sys
+
+def dimmed(path, idle):
+    maximum = int((path / "max_brightness").read_text().strip())
+    minimum = max(1, maximum // 100)
+    level = (int((path / "brightness").read_text().strip()) - minimum) / (maximum - minimum)
+    return minimum + int((maximum - minimum) * min(idle, level) + 0.5)
+
+paths = [pathlib.Path(arg) for arg in sys.argv[2:]]
+print(*(dimmed(path, idle) for idle in (0.01, int(sys.argv[1]) / 100) for path in paths))
+PY_DIMMED
+)"
+read -r power_dimmed_primary power_dimmed_other power_restored_primary power_restored_other <<EOF
+$power_dimmed
+EOF
+[ "$power_dimmed_other" -lt "$power_other_baseline" ] ||
+    fail G-POWER-SAVE-MODE "no output above the 1% idle level to dim ($power_other_baseline)"
+# Restoring idle-brightness while dimmed must visibly move the dim level, so
+# the shell's live idle transaction is observed to land before teardown.
+[ "$power_restored_other" != "$power_dimmed_other" ] ||
+    fail G-POWER-SAVE-MODE "idle-brightness $power_idle and 1 dim aaa-other alike ($power_dimmed_other)"
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness 1
+[ "$(power_save_get)" = "(<0>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not start on"
+end=$(($(date +%s) + 10))
+until power_dim_error="$(gdbus call --session --dest org.gnome.Shell.Brightness \
+    --object-path /org/gnome/Shell/Brightness \
+    --method org.gnome.Shell.Brightness.SetDimming true 2>&1 >/dev/null)"; do
+    case "$power_dim_error" in
+        *"brightness update already pending"*) ;;
+        *) fail G-POWER-SAVE-MODE "SetDimming(true) refused: $power_dim_error" ;;
+    esac
+    [ "$(date +%s)" -le "$end" ] || fail G-POWER-SAVE-MODE "SetDimming(true) stayed pending"
+    sleep 0.2
+done
+end=$(($(date +%s) + 10))
+until [ "$(cat "$power_other/brightness")" = "$power_dimmed_other" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+if ! { [ "$(cat "$power_other/brightness")" = "$power_dimmed_other" ] &&
+    [ "$(cat "$BACKLIGHT/brightness")" = "$power_dimmed_primary" ]; }; then
+    fail G-POWER-SAVE-MODE "idle dim did not clip to $power_dimmed_primary/$power_dimmed_other (from $power_baseline/$power_other_baseline)"
+fi
+power_save_set 3 || fail G-POWER-SAVE-MODE "PowerSaveMode 3 refused"
+[ "$(power_save_get)" = "(<3>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not read back 3"
+cstate '.power_save_mode == 3' "power save off" 5 || fail G-POWER-SAVE-MODE "compositor did not apply PowerSaveMode 3"
+sleep 1
+power_frames="$(jq .rendered_frames "$CSTATE")"
+for _ in 1 2 3 4 5; do
+    xdotool mousemove_relative -- 7 5
+    sleep 0.3
+done
+sleep 1
+[ "$(jq .rendered_frames "$CSTATE")" = "$power_frames" ] ||
+    fail G-POWER-SAVE-MODE "frames were scanned out while PowerSaveMode was 3"
+# Mutter ignores the unknown mode; the blank stays.
+power_save_set -1 || fail G-POWER-SAVE-MODE "PowerSaveMode -1 refused"
+[ "$(power_save_get)" = "(<3>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode -1 was not ignored"
+power_save_set 0 || fail G-POWER-SAVE-MODE "PowerSaveMode 0 refused"
+[ "$(power_save_get)" = "(<0>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not read back 0"
+cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "unblanked repaint" 5 ||
+    fail G-POWER-SAVE-MODE "unblanking did not repaint"
+# Restore idle-brightness while still dimmed: the shell follows the key live
+# and rewrites every backlight. Waiting for the restored dim level means that
+# write landed before the fixture is removed below (CI 40822050751 removed
+# aaa-other while that write's brightness.tmp was being created).
+gsettings set org.gnome.settings-daemon.plugins.power idle-brightness "$power_idle"
+end=$(($(date +%s) + 10))
+until [ "$(cat "$power_other/brightness")" = "$power_restored_other" ] &&
+    [ "$(cat "$BACKLIGHT/brightness")" = "$power_restored_primary" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+if ! { [ "$(cat "$power_other/brightness")" = "$power_restored_other" ] &&
+    [ "$(cat "$BACKLIGHT/brightness")" = "$power_restored_primary" ]; }; then
+    fail G-POWER-SAVE-MODE "restoring idle-brightness $power_idle did not clip to $power_restored_primary/$power_restored_other"
+fi
+# The reply completes its own write/readback, so no write remains in
+# flight when the controlled second output is removed below.
+shell_dimming false || fail G-POWER-SAVE-MODE "SetDimming(false) refused"
+if ! { [ "$(cat "$BACKLIGHT/brightness")" = "$power_baseline" ] &&
+    [ "$(cat "$power_other/brightness")" = "$power_other_baseline" ]; }; then
+    fail G-POWER-SAVE-MODE "undimming did not restore the user baseline $power_baseline/$power_other_baseline"
+fi
+pass G-POWER-SAVE-MODE "gsd idle sequence: Shell.Brightness dim, DisplayConfig PowerSaveMode 3 stops scanout (-1 ignored), 0 repaints, live idle restore and undim restore baseline; nested, no CRTC off"
+rm -rf "$ARTIFACTS/backlight/aaa-other"
+pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
+# A rebound notification key focuses the active banner itself, as GNOME's
+# FocusGrabber navigates into the focusable message before its buttons.
+# The earlier DND proof intentionally leaves banners disabled. Restore
+# them through the actual quick-settings control before testing focus.
+if [ "$(gsettings get org.gnome.desktop.notifications show-banners)" = false ]; then
+    # The brightness sequence leaves quick settings open, and the corner
+    # click toggles: close anything first so open_qs genuinely reopens.
+    xdotool key Escape
+    sleep 1
+    open_qs
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notification-enable.json" 20 --press "Do Not Disturb" || fail G-NOTIFICATION-FOCUS-KEY "could not turn off Do Not Disturb"
+    xdotool key Escape
+    sleep 0.5
+fi
+[ "$(gsettings get org.gnome.desktop.notifications show-banners)" = true ] || fail G-NOTIFICATION-FOCUS-KEY "banners remain disabled"
+gsettings set org.gnome.shell.keybindings focus-active-notification "['<Super>F6']"
+sleep 1.5
+notify "Focus Proof Banner" "Keyboard focus" || fail G-NOTIFICATION-FOCUS-KEY "Notify failed"
+for _attempt in 1 2 3 4 5 6 7 8 9 10; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notification-focus-before.json" 20 || fail G-NOTIFICATION-FOCUS-KEY "banner baseline dump failed"
+    if showing "$ARTIFACTS/a11y-notification-focus-before.json" "Focus Proof Banner"; then break; fi
+    sleep 0.1
+done
+showing "$ARTIFACTS/a11y-notification-focus-before.json" "Focus Proof Banner" || fail G-NOTIFICATION-FOCUS-KEY "no active banner to focus"
+fkey_tap Super_L ffc3 || fail G-NOTIFICATION-FOCUS-KEY "Super+F6 tap failed"
+# The layer keyboard-enter and AT-SPI focus events can trail presentation
+# under load. Observe the exact card rather than assuming a fixed delay.
+kr_until 'any(.[]; .showing and .focused and .name == "Focus Proof Banner")' 5 \
+    "$ARTIFACTS/a11y-notification-focus.json" ||
+    fail G-NOTIFICATION-FOCUS-KEY "the banner did not get keyboard focus"
+xdotool key Escape
+gsettings reset org.gnome.shell.keybindings focus-active-notification
+pass G-NOTIFICATION-FOCUS-KEY "the rebound key focuses the active banner; Escape restores client input"
+keyboard_notification_proof
+
+# With animations off the transient surfaces (#501) appear and go at
+# once: the OSD, a banner and a panel menu each log "instant".
+transient_off_start=$(($(wc -l < "$LOG") + 1))
+menu_close_before="$(jq -c '.menu_close.history[-1]' "$CSTATE")"
+gsettings set org.gnome.desktop.interface enable-animations false
+sleep 1
+xdotool key XF86MonBrightnessUp
+notify "Instant Banner" "Animations off" || fail G-TRANSIENT-OFF "Notify failed"
+open_calendar
+xdotool key Escape
+sleep 0.5
+sed -n "${transient_off_start},\$p" "$LOG" > "$ARTIFACTS/transient-off.log"
+for name in osd banner menu; do
+    grep -q "tuna-shell-gtk: transient $name instant" "$ARTIFACTS/transient-off.log" ||
+        fail G-TRANSIENT-OFF "the $name animation still ran with animations off"
+    if grep -q "tuna-shell-gtk: transient $name settled" "$ARTIFACTS/transient-off.log"; then
+        fail G-TRANSIENT-OFF "the $name animation played with animations off"
+    fi
+done
+# The compositor draws no menu close either.
+[ "$(jq -c '.menu_close.history[-1]' "$CSTATE")" = "$menu_close_before" ] ||
+    fail G-TRANSIENT-OFF "a panel menu close was drawn with animations off"
+gsettings set org.gnome.desktop.interface enable-animations true
+sleep 1
+# Reduced Motion keeps the fades (GNOME 51): the OSD still fades in,
+# and a panel menu fades in without BoxPointer's rise and growth.
+transient_reduced_start=$(($(wc -l < "$LOG") + 1))
+gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+sleep 1
+xdotool key XF86MonBrightnessUp
+open_calendar
+xdotool key Escape
+sleep 0.5
+sed -n "${transient_reduced_start},\$p" "$LOG" > "$ARTIFACTS/transient-reduced.log"
+grep -q "tuna-shell-gtk: transient osd settled after [0-9]* ms of 100 ms" "$ARTIFACTS/transient-reduced.log" ||
+    fail G-TRANSIENT-OFF "Reduced Motion dropped the OSD's fade"
+grep -q "tuna-shell-gtk: transient menu open motion=false" "$ARTIFACTS/transient-reduced.log" ||
+    fail G-TRANSIENT-OFF "Reduced Motion did not open the panel menu fade-only"
+if grep -q "tuna-shell-gtk: transient menu open motion=true" "$ARTIFACTS/transient-reduced.log"; then
+    fail G-TRANSIENT-OFF "the panel menu still rose under Reduced Motion"
+fi
+grep -q "tuna-shell-gtk: transient menu settled after [0-9]* ms of 150 ms" "$ARTIFACTS/transient-reduced.log" ||
+    fail G-TRANSIENT-OFF "Reduced Motion dropped the panel menu's fade"
+cstate '.menu_close.history[-1] | .outcome == "started" and (.motion | not) and (.fade_only | not) and .duration_ms == 150' "reduced menu close" 5 ||
+    fail G-TRANSIENT-OFF "Reduced Motion did not close the panel menu with BoxPointer's fade alone"
+gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+sleep 1
+pass G-TRANSIENT-OFF "with animations off the OSD, banners and panel menus show and close at once; Reduced Motion keeps the OSD and panel-menu open/close fades and drops the menu's rise"
+
+# GNOME Shell as the polkit agent: polkit (the Authority stub, back on
+# the bus) asks the agent to authenticate; a wrong password says so and
+# asks again, the right one authorizes.
+end=$(($(date +%s) + 15))
+until [ -s "$TUNA_STUB_POLKIT_LOG" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+[ -s "$TUNA_STUB_POLKIT_LOG" ] || fail G-POLKIT "the shell never registered a polkit agent"
+polkit_focus_log_start=$(($(wc -l < "$LOG") + 1))
+read -r agent_name agent_path <"$TUNA_STUB_POLKIT_LOG"
+gdbus call --system --dest "$agent_name" --object-path "$agent_path" \
+    --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+    org.tuna.proof "Authentication is required to run the Tuna Desktop proof." "" "{}" cookie-1 \
+    "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$ARTIFACTS/polkit-reply" 2>&1 &
+end=$(($(date +%s) + 15))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-polkit.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-polkit.json" "Authenticate" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+showing "$ARTIFACTS/a11y-polkit.json" "Authenticate" || fail G-POLKIT "no Authentication Required dialog"
+sleep 1
+scrot "$ARTIFACTS/24g-polkit.png" >/dev/null
+xdotool type --delay 30 "not-it"
+xdotool key Return
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-polkit-failed.json" 20 ||
+    fail G-POLKIT "accessibility dump failed"
+showing "$ARTIFACTS/a11y-polkit-failed.json" "Sorry, that didn’t work. Please try again." ||
+    fail G-POLKIT "a wrong password did not say so"
+xdotool type --delay 30 "tuna-proof"
+xdotool key Return
+end=$(($(date +%s) + 10))
+until grep -q "^()" "$ARTIFACTS/polkit-reply" 2>/dev/null || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q "^()" "$ARTIFACTS/polkit-reply" ||
+    fail G-POLKIT "the right password did not authorize: $(cat "$ARTIFACTS/polkit-reply")"
+pass G-POLKIT "polkit's request shows GNOME's dialog; a wrong password is refused, the right one authorizes"
+sleep 2
+sed -n "${polkit_focus_log_start},\$p" "$LOG" > "$ARTIFACTS/polkit-focus.log"
+if grep -q 'GtkText - did not receive a focus-out event' "$ARTIFACTS/polkit-focus.log"; then
+    fail G-POLKIT-FOCUS "authentication entry lost focus without clearing its cursor blink callback"
+fi
+pass G-POLKIT-FOCUS "polkit rejection and acceptance leave no GtkText focus-out warning"
+open_power_menu() {
+    open_qs
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1.json" 20 --press "Power Off Menu"
+}
+open_power_menu power-menu || fail G-POWER-MENU "could not press the power button"
+scrot "$ARTIFACTS/21-power-menu.png" >/dev/null
+for label in "Suspend" "Restart…" "Power Off…" "Log Out…"; do
+    showing "$ARTIFACTS/a11y-power-menu.json" "$label" ||
+        fail G-POWER-MENU "no '$label' row in the power menu"
+done
+pass G-POWER-MENU "the power button opens Suspend, Restart…, Power Off…, Log Out…"
+
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-power-dialog.json" 20 \
+    --press "Power Off…" || fail G-POWER-DIALOG "could not press Power Off…"
+scrot "$ARTIFACTS/22-end-session.png" >/dev/null
+jq -e 'any(.[]; .showing and (.name | test("will power off automatically in [0-9]+ seconds")))' \
+    "$ARTIFACTS/a11y-power-dialog.json" >/dev/null ||
+    fail G-POWER-DIALOG "no end-session countdown showing"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-power-cancel.json" 20 \
+    --press "Cancel" || fail G-POWER-DIALOG "could not press Cancel"
+if jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-power-cancel.json" >/dev/null; then
+    fail G-POWER-DIALOG "the dialog stayed open after Cancel"
+fi
+[ ! -s "$POWER_LOG" ] || fail G-POWER-DIALOG "Cancel still called logind: $(cat "$POWER_LOG")"
+pass G-POWER-DIALOG "Power Off… opens the countdown dialog and Cancel does nothing"
+
+# Escape cancels too, as in GNOME: the dialog holds the keyboard
+# (layer-shell keyboard exclusivity).
+open_power_menu power-menu-esc || fail G-POWER-ESCAPE "could not reopen the power menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-power-esc.json" 20 \
+    --press "Log Out…" || fail G-POWER-ESCAPE "could not press Log Out…"
+sleep 1
+xdotool key Escape
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-power-esc-after.json" 20 ||
+    fail G-POWER-ESCAPE "accessibility dump failed"
+if jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-power-esc-after.json" >/dev/null; then
+    fail G-POWER-ESCAPE "Escape left the end-session dialog up"
+fi
+pass G-POWER-ESCAPE "Escape dismisses the end-session dialog"
+
+open_power_menu power-menu-2 || fail G-POWER-OFF "could not reopen the power menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-power-dialog-2.json" 20 \
+    --press "Power Off…" || fail G-POWER-OFF "could not press Power Off…"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-power-confirm.json" 20 \
+    --press "Power Off" || fail G-POWER-OFF "could not confirm"
+end=$(($(date +%s) + 10))
+until grep -q PowerOff "$POWER_LOG" 2>/dev/null || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q PowerOff "$POWER_LOG" || fail G-POWER-OFF "logind never got PowerOff"
+pass G-POWER-OFF "confirming the dialog asks logind to power off"
+
+# End session through org.gnome.SessionManager (#589, P-SY-07). As GNOME
+# Shell 51's systemActions.js, Restart…, Power Off… and Log Out… ask the
+# session manager (here the compositor's) for Reboot, Shutdown and
+# Logout(0); the manager opens the shell's EndSessionDialog with the 60 s
+# countdown and its logout inhibitors, and carries the confirmed end of the
+# session out itself. dbus-monitor records the session bus traffic, and the
+# logind stub records which process asked it.
+bus_owner() {
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetNameOwner "$1" 2>/dev/null | sed -n "s/^('\(.*\)',)$/\1/p"
+}
+bus_pid() {
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$1" 2>/dev/null |
+        sed -n 's/^(uint32 \([0-9]*\),)$/\1/p'
+}
+# Poll the shell's tree until the jq filter holds: the dialog opens after
+# the session manager's round trip.
+end_dump_until() {
+    end_until=$(($(date +%s) + $3))
+    while :; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1.json" 5 >/dev/null 2>&1 &&
+            jq -e "$2" "$ARTIFACTS/a11y-$1.json" >/dev/null && return 0
+        [ "$(date +%s)" -gt "$end_until" ] && return 1
+        sleep 0.5
+    done
+}
+end_bus() {
+    "$PY" "$ROOT/scripts/lib/tuna-end-session-bus.py" "$END_BUS_LOG" "$end_bus_mark" \
+        "$END_SHELL" "$END_MANAGER" "$@" 2>>"$ARTIFACTS/end-session-bus-checks.log"
+}
+end_monitor() {
+    END_BUS_LOG="$ARTIFACTS/end-session-bus-$1.log"
+    dbus-monitor --session "type='method_call',interface='org.gnome.SessionManager'" \
+        "type='method_call',interface='org.gnome.SessionManager.EndSessionDialog'" \
+        "type='signal',interface='org.gnome.SessionManager.EndSessionDialog'" \
+        "type='method_return'" "type='error'" >"$END_BUS_LOG" 2>&1 &
+    END_MONITOR_PID=$!
+    sleep 1
+}
+END_MANAGER=$(bus_owner org.gnome.SessionManager)
+END_SHELL=$(bus_owner org.gnome.Shell)
+MANAGER_PID=$(bus_pid "$END_MANAGER")
+if [ -z "$MANAGER_PID" ] || [ "$(cat "/proc/$MANAGER_PID/comm" 2>/dev/null)" != tuna-compositor ]; then
+    fail G-END-SESSION-RESTART "org.gnome.SessionManager is not the compositor's (pid '${MANAGER_PID}')"
+fi
+[ "$MANAGER_PID" != "$(bus_pid "$END_SHELL")" ] ||
+    fail G-END-SESSION-RESTART "the shell owns org.gnome.SessionManager"
+# An installed application holds a logout inhibitor (listed), a service a
+# logout inhibitor and the application an idle one (both left out, as
+# endSessionDialog.js _onInhibitorLoaded).
+printf '[Desktop Entry]\nName=Proof Editor\nExec=true\nIcon=text-editor\nType=Application\n' \
+    >"$XDG_DATA_HOME/applications/tuna-end-session-editor.desktop"
+"$PY" -c '
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+for app, reason, flags in (("tuna-end-session-editor", "Unsaved document", 1),
+                           ("tuna-end-session-sync", "Background sync", 1),
+                           ("tuna-end-session-editor", "Playing video", 8)):
+    bus.call_sync("org.gnome.SessionManager", "/org/gnome/SessionManager",
+                  "org.gnome.SessionManager", "Inhibit",
+                  GLib.Variant("(susu)", (app, 0, reason, flags)), None, 0, 5000, None)
+print("ready", flush=True)
+GLib.MainLoop().run()
+' >"$ARTIFACTS/end-session-inhibitors.log" 2>&1 &
+END_INHIBITOR_PID=$!
+for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/end-session-inhibitors.log" && break; sleep 0.3; done
+grep -q ready "$ARTIFACTS/end-session-inhibitors.log" ||
+    fail G-END-SESSION-RESTART "the inhibiting application did not inhibit: $(cat "$ARTIFACTS/end-session-inhibitors.log")"
+end_monitor dialogs
+# $1 gate, $2 tag, $3 menu row, $4 manager method, $5 Open type, $6 the
+# countdown's verb phrase, $7 the confirm button (empty: Cancel only).
+end_session_gate() {
+    end_bus_mark=$(($(wc -l <"$END_BUS_LOG") + 1))
+    power_mark=$(wc -l <"$POWER_LOG")
+    open_power_menu "end-$2" || fail "$1" "could not open the power menu"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-$2-press.json" 20 \
+        --press "$3" || fail "$1" "could not press $3"
+    end_dump_until "end-$2-open" "any(.[]; .showing and (.name | test(\"$6 automatically in 60 seconds\")))" 10 ||
+        fail "$1" "$3 showed no 60 s countdown"
+    end_dump_until "end-$2-apps" 'any(.[]; .showing and .name == "Some applications are busy or have unsaved work")
+        and any(.[]; .showing and .name == "Proof Editor") and any(.[]; .showing and .name == "Unsaved document")' 10 ||
+        fail "$1" "the dialog does not list the inhibiting application"
+    for left_out in "Background sync" "Playing video"; do
+        hidden "$ARTIFACTS/a11y-end-$2-apps.json" "$left_out" ||
+            fail "$1" "the dialog lists '$left_out', which inhibits no logout of an application"
+    done
+    end_bus open "$4" "$5" some ||
+        fail "$1" "$3 did not reach $4 on org.gnome.SessionManager and its Open($5, 0, 60, inhibitors)"
+    # GNOME shows the countdown in steps of ten until the last ten seconds.
+    end_dump_until "end-$2-50" "any(.[]; .showing and (.name | test(\"$6 automatically in 50 seconds\")))" 15 ||
+        fail "$1" "the countdown did not step from 60 to 50 seconds"
+    scrot "$ARTIFACTS/22-end-session-$2.png" >/dev/null
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-$2-cancel.json" 20 \
+        --press "Cancel" || fail "$1" "could not press Cancel"
+    end_dump_until "end-$2-cancelled" '(any(.[]; .showing and (.name | test("automatically in"))) | not)' 5 ||
+        fail "$1" "the dialog stayed open after Cancel"
+    end_bus signal Canceled || fail "$1" "Cancel emitted no Canceled"
+    if [ "$4" = Logout ]; then
+        end_bus returned Logout || fail "$1" "Logout(0) was not answered once the dialog opened"
+    else
+        end_bus cancelled "$4" || fail "$1" "the manager did not fail $4 as cancelled"
+    fi
+    sleep 1
+    [ "$(wc -l <"$POWER_LOG")" = "$power_mark" ] || fail "$1" "Cancel still reached logind: $(tail -n 1 "$POWER_LOG")"
+    kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail "$1" "Cancel ended the session"
+    [ "$(bus_owner org.gnome.SessionManager)" = "$END_MANAGER" ] || fail "$1" "the session manager left after Cancel"
+    [ -n "$7" ] || return 0
+    end_bus_mark=$(($(wc -l <"$END_BUS_LOG") + 1))
+    open_power_menu "end-$2-again" || fail "$1" "could not reopen the power menu"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-$2-press-again.json" 20 \
+        --press "$3" || fail "$1" "could not press $3 again"
+    end_dump_until "end-$2-reopened" "any(.[]; .showing and (.name | test(\"$6 automatically in\")))" 10 ||
+        fail "$1" "$3 did not reopen the dialog"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-$2-confirm.json" 20 \
+        --press "$7" || fail "$1" "could not press $7"
+}
+
+end_session_gate G-END-SESSION-RESTART restart "Restart…" Reboot 2 "will restart" Restart
+end=$(($(date +%s) + 10))
+until grep -q "^Reboot True pid=$MANAGER_PID$" "$POWER_LOG" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q "^Reboot True pid=$MANAGER_PID$" "$POWER_LOG" ||
+    fail G-END-SESSION-RESTART "the session manager never asked logind to reboot: $(cat "$POWER_LOG")"
+end_bus signal ConfirmedReboot || fail G-END-SESSION-RESTART "Restart emitted no ConfirmedReboot"
+end_bus returned Reboot || fail G-END-SESSION-RESTART "the manager did not answer Reboot once confirmed"
+pass G-END-SESSION-RESTART "Restart… asks org.gnome.SessionManager.Reboot, whose dialog lists the inhibiting app and counts down from 60; Cancel leaves the session, Restart has the manager ask logind Reboot(true)"
+
+end_session_gate G-END-SESSION-POWEROFF poweroff "Power Off…" Shutdown 1 "will power off" "Power Off"
+end=$(($(date +%s) + 10))
+until grep -q "^PowerOff True pid=$MANAGER_PID$" "$POWER_LOG" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q "^PowerOff True pid=$MANAGER_PID$" "$POWER_LOG" ||
+    fail G-END-SESSION-POWEROFF "the session manager never asked logind to power off: $(cat "$POWER_LOG")"
+end_bus signal ConfirmedShutdown || fail G-END-SESSION-POWEROFF "Power Off emitted no ConfirmedShutdown"
+end_bus returned Shutdown || fail G-END-SESSION-POWEROFF "the manager did not answer Shutdown once confirmed"
+pass G-END-SESSION-POWEROFF "Power Off… asks org.gnome.SessionManager.Shutdown, whose dialog lists the inhibiting app and counts down from 60; Cancel leaves the session, Power Off has the manager ask logind PowerOff(true)"
+
+# The rest of GNOME 51's endSessionDialog.js (P-SY-07): other users'
+# sessions, the real name, the low-battery warning with offline updates,
+# and Restart's Alt Boot Options. AccountsService answers for this gate
+# only (the stub's opt-in "accounts"), so the rest of the proof keeps
+# GNOME's no-AccountsService strings.
+TUNA_STUB_SERVICES=accounts "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" \
+    >"$ARTIFACTS/stubs-accounts.log" 2>&1 &
+ACCOUNTS_PID=$!
+for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs-accounts.log" && break; sleep 0.3; done
+grep -q ready "$ARTIFACTS/stubs-accounts.log" || fail G-END-SESSION-REALNAME "the AccountsService stub did not start"
+# $1 tag, $2 menu row, $3 jq filter the open dialog must meet.
+end_open() {
+    end_bus_mark=$(($(wc -l <"$END_BUS_LOG") + 1))
+    open_power_menu "end-$1" || return 1
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-$1-press.json" 20 \
+        --press "$2" || return 1
+    end_dump_until "end-$1" "$3" 10
+}
+end_cancel() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-$1-cancel.json" 20 \
+        --press "Cancel" || return 1
+    end_dump_until "end-$1-cancelled" '(any(.[]; .showing and (.name | test("automatically"))) | not)' 5
+}
+me=$(id -un)
+for row in "Restart…" "Power Off…"; do
+    tag=users-$([ "$row" = "Restart…" ] && echo restart || echo poweroff)
+    end_open "$tag" "$row" 'any(.[]; .showing and .name == "Other users are logged in")
+        and any(.[]; .showing and .name == "alice") and any(.[]; .showing and .name == "Bob Builder (console)")
+        and any(.[]; .showing and .name == "carol (remote)")' ||
+        fail G-END-SESSION-USERS "$row did not list the other users' sessions"
+    for left_out in dave gdm-greeter "$me" "dave (console)" "Proof Person"; do
+        hidden "$ARTIFACTS/a11y-end-$tag.json" "$left_out" ||
+            fail G-END-SESSION-USERS "$row lists '$left_out' (closing, greeter or this session)"
+    done
+    scrot "$ARTIFACTS/22-end-session-$tag.png" >/dev/null
+    end_cancel "$tag" || fail G-END-SESSION-USERS "could not cancel $row"
+done
+pass G-END-SESSION-USERS "Restart… and Power Off… list alice, Bob Builder (console) and carol (remote) under \"Other users are logged in\", not the greeter, the closing session or this one"
+
+end_open realname "Log Out…" 'any(.[]; .showing and .name == "Log Out Proof Person")
+    and any(.[]; .showing and (.name | test("^Proof Person will be logged out automatically in 60 seconds$")))' ||
+    fail G-END-SESSION-REALNAME "Log Out… did not name the user by their real name"
+hidden "$ARTIFACTS/a11y-end-realname.json" "Other users are logged in" ||
+    fail G-END-SESSION-REALNAME "Log Out… lists other users' sessions"
+scrot "$ARTIFACTS/22-end-session-realname.png" >/dev/null
+end_cancel realname || fail G-END-SESSION-REALNAME "could not cancel Log Out…"
+kill "$ACCOUNTS_PID" 2>/dev/null || true
+wait "$ACCOUNTS_PID" 2>/dev/null || true
+end_open no-accounts "Log Out…" 'any(.[]; .showing and .name == "Log Out")
+    and any(.[]; .showing and (.name | test("^You will be logged out automatically in")))' ||
+    fail G-END-SESSION-REALNAME "without AccountsService Log Out… did not fall back to GNOME's plain strings"
+end_cancel no-accounts || fail G-END-SESSION-REALNAME "could not cancel Log Out…"
+pass G-END-SESSION-REALNAME "Log Out… reads \"Log Out Proof Person\" from AccountsService and falls back to \"Log Out\" without it"
+
+# gnome-software's OfflineUpdates on the session bus: GetState answers
+# the state file; SetAction and Cancel are logged.
+SOFTWARE_STATE="$ARTIFACTS/offline-update-state"
+SOFTWARE_LOG="$ARTIFACTS/offline-update.log"
+SOFTWARE_DELAY="$ARTIFACTS/offline-update-delay"
+SOFTWARE_TRACE="$ARTIFACTS/offline-update-trace"
+: >"$SOFTWARE_DELAY"
+: >"$SOFTWARE_TRACE"
+: >"$SOFTWARE_LOG"
+echo prepared >"$SOFTWARE_STATE"
+"$PY" - "$SOFTWARE_STATE" "$SOFTWARE_LOG" "$SOFTWARE_DELAY" "$SOFTWARE_TRACE" >"$ARTIFACTS/offline-update-stub.log" 2>&1 <<'PYSOFT' &
+import sys
+from gi.repository import Gio, GLib
+state_file, log_file, delay_file, trace_file = sys.argv[1:5]
+node = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.gnome.Software.OfflineUpdates">
+<method name="GetState"><arg type="s" direction="out"/></method><method name="Cancel"/>
+<method name="SetAction"><arg type="s" direction="in"/></method></interface></node>""")
+def call(c, sender, path, iface, method, params, invocation):
+    with open(trace_file, "a") as fh:
+        fh.write(method + "\n")
+    result = None
+    if method == "GetState":
+        result = GLib.Variant("(s)", (open(state_file).read().strip(),))
+    else:
+        with open(log_file, "a") as fh:
+            fh.write(f"{method} {' '.join(map(str, params.unpack()))}".rstrip() + "\n")
+    delay = open(delay_file).read().split()
+    if delay and delay[0] == method:
+        def reply():
+            invocation.return_value(result)
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(int(delay[1]), reply)
+    else:
+        invocation.return_value(result)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+bus.register_object("/org/gnome/Software/OfflineUpdates", node.interfaces[0], call, None, None)
+Gio.bus_own_name_on_connection(bus, "org.gnome.Software", Gio.BusNameOwnerFlags.NONE, None, None)
+print("ready", flush=True)
+GLib.MainLoop().run()
+PYSOFT
+SOFTWARE_PID=$!
+for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/offline-update-stub.log" && break; sleep 0.3; done
+grep -q ready "$ARTIFACTS/offline-update-stub.log" || fail G-END-SESSION-BATTERY "the gnome-software stub did not start"
+upower_set() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower \
+        --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+        --method org.freedesktop.DBus.Properties.Set org.freedesktop.UPower.Device "$1" "$2" >/dev/null
+}
+upower_set Percentage '<20.0>'
+upower_set State '<uint32 2>'
+upower_set IsPresent '<true>'
+WARNING="Low battery power: please plug in before installing updates"
+end_open battery-prepared "Power Off…" 'any(.[]; .showing and .name == "Install pending software updates" and (.checked | not))
+    and any(.[]; .showing and .name == "Power Off")' ||
+    fail G-END-SESSION-BATTERY "with a prepared update and a low battery Power Off… did not offer the unchecked update box"
+hidden "$ARTIFACTS/a11y-end-battery-prepared.json" "$WARNING" ||
+    fail G-END-SESSION-BATTERY "the warning showed with no update to install"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-battery-check.json" 20 \
+    --press "Install pending software updates" || fail G-END-SESSION-BATTERY "could not check the update box"
+end_dump_until end-battery-checked "any(.[]; .showing and .name == \"$WARNING\")
+    and any(.[]; .showing and .name == \"Install Updates & Power Off\")" 5 ||
+    fail G-END-SESSION-BATTERY "checking the update box did not show the low-battery warning and GNOME's title"
+scrot "$ARTIFACTS/22-end-session-battery.png" >/dev/null
+end_cancel battery-prepared || fail G-END-SESSION-BATTERY "could not cancel Power Off…"
+echo scheduled >"$SOFTWARE_STATE"
+end_open battery-scheduled "Restart…" "any(.[]; .showing and .name == \"Restart & Install Updates\")
+    and any(.[]; .showing and (.name | test(\"^The system will automatically restart and install updates in 60 seconds$\")))
+    and any(.[]; .showing and .name == \"Restart & Install\") and any(.[]; .showing and .name == \"$WARNING\")" ||
+    fail G-END-SESSION-BATTERY "a scheduled update did not open GNOME's Restart & Install Updates with the warning"
+hidden "$ARTIFACTS/a11y-end-battery-scheduled.json" "Install pending software updates" ||
+    fail G-END-SESSION-BATTERY "Restart & Install Updates offered the update box"
+upower_set State '<uint32 1>'
+end_dump_until end-battery-charging "(any(.[]; .showing and .name == \"$WARNING\") | not)
+    and any(.[]; .showing and .name == \"Restart & Install Updates\")" 5 ||
+    fail G-END-SESSION-BATTERY "the warning stayed once the battery charged"
+end_cancel battery-scheduled || fail G-END-SESSION-BATTERY "could not cancel Restart & Install Updates"
+upower_set State '<uint32 2>'
+echo none >"$SOFTWARE_STATE"
+end_open battery-none "Restart…" 'any(.[]; .showing and .name == "Restart") and any(.[]; .showing and (.name | test("will restart automatically in 60")))' ||
+    fail G-END-SESSION-BATTERY "without updates Restart… did not open plainly"
+for absent in "$WARNING" "Install pending software updates"; do
+    hidden "$ARTIFACTS/a11y-end-battery-none.json" "$absent" ||
+        fail G-END-SESSION-BATTERY "without updates the dialog shows '$absent'"
+done
+end_cancel battery-none || fail G-END-SESSION-BATTERY "could not cancel Restart…"
+[ ! -s "$SOFTWARE_LOG" ] || fail G-END-SESSION-BATTERY "cancelling told gnome-software: $(cat "$SOFTWARE_LOG")"
+
+# Exercise outstanding service replies, not just a pure generation
+# helper: neither Close nor a newer Open may be undone by an old one.
+# The stub traces method receipt before delaying its reply.
+end_direct() {
+    direct_method=$1
+    shift
+    timeout 15 gdbus call --session --dest org.gnome.Shell \
+        --object-path /org/gnome/SessionManager/EndSessionDialog \
+        --method "org.gnome.SessionManager.EndSessionDialog.$direct_method" "$@"
+}
+software_received() {
+    received_until=$(($(date +%s) + 5))
+    until [ "$(grep -c "^$1$" "$SOFTWARE_TRACE")" -gt "$2" ]; do
+        [ "$(date +%s)" -le "$received_until" ] || return 1
+        sleep 0.1
+    done
+}
+echo 'GetState 2000' >"$SOFTWARE_DELAY"
+trace_mark=$(grep -c '^GetState$' "$SOFTWARE_TRACE")
+end_direct Open 1 0 60 '[]' >"$ARTIFACTS/end-async-close-call.log" 2>&1 &
+END_OPEN_PID=$!
+software_received GetState "$trace_mark" || fail G-END-SESSION-ASYNC "GetState never reached the stub"
+end_direct Close >/dev/null || fail G-END-SESSION-ASYNC "Close failed during GetState"
+if wait "$END_OPEN_PID"; then fail G-END-SESSION-ASYNC "the invalidated Open succeeded after Close"; fi
+end_dump_until end-async-closed '(any(.[]; .showing and (.name | test("automatically"))) | not)' 5 ||
+    fail G-END-SESSION-ASYNC "the delayed Open reopened after Close"
+trace_mark=$(grep -c '^GetState$' "$SOFTWARE_TRACE")
+end_direct Open 1 0 60 '[]' >"$ARTIFACTS/end-async-old-open.log" 2>&1 &
+END_OPEN_PID=$!
+software_received GetState "$trace_mark" || fail G-END-SESSION-ASYNC "the old Open never reached GetState"
+: >"$SOFTWARE_DELAY"
+end_direct Open 2 0 60 '[]' >/dev/null || fail G-END-SESSION-ASYNC "the newer Open failed"
+if wait "$END_OPEN_PID"; then fail G-END-SESSION-ASYNC "the older Open superseded the newer one"; fi
+end_dump_until end-async-newer 'any(.[]; .showing and (.name | test("^The system will restart automatically in")))' 5 ||
+    fail G-END-SESSION-ASYNC "the delayed Power Off replaced the newer Restart"
+end_direct Close >/dev/null || fail G-END-SESSION-ASYNC "Close failed after overlapping Opens"
+
+# A confirmed Power Off awaits Cancel of a prepared update. Replace it
+# with Restart before Cancel returns: no old ConfirmedShutdown (nor any
+# other confirmation) may answer that new dialog.
+echo prepared >"$SOFTWARE_STATE"
+end_direct Open 1 0 60 '[]' >/dev/null || fail G-END-SESSION-ASYNC "Power Off Open failed"
+end_dump_until end-async-confirm-open 'any(.[]; .showing and .name == "Install pending software updates" and (.checked | not))' 5 ||
+    fail G-END-SESSION-ASYNC "Power Off did not offer the unchecked prepared update"
+echo 'Cancel 2000' >"$SOFTWARE_DELAY"
+trace_mark=$(grep -c '^Cancel$' "$SOFTWARE_TRACE" || true)
+end_bus_mark=$(($(wc -l <"$END_BUS_LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-async-confirm.json" 20 \
+    --press "Power Off" || fail G-END-SESSION-ASYNC "could not confirm Power Off"
+software_received Cancel "$trace_mark" || fail G-END-SESSION-ASYNC "the confirmation did not reach Cancel"
+echo none >"$SOFTWARE_STATE"
+end_direct Open 2 0 60 '[]' >/dev/null || fail G-END-SESSION-ASYNC "the replacement Restart failed"
+sleep 3
+end_dump_until end-async-confirm-newer 'any(.[]; .showing and (.name | test("^The system will restart automatically in")))' 5 ||
+    fail G-END-SESSION-ASYNC "the old confirmation dismissed the newer Restart"
+for signal in ConfirmedShutdown ConfirmedReboot ConfirmedLogout; do
+    if end_bus signal "$signal"; then fail G-END-SESSION-ASYNC "the old confirmation emitted $signal for the newer dialog"; fi
+done
+end_direct Close >/dev/null || fail G-END-SESSION-ASYNC "Close failed after the stale confirmation"
+# Close while a confirmation awaits its service reply still answers the
+# manager with Closed, rather than leaving Shutdown/Reboot waiting.
+echo prepared >"$SOFTWARE_STATE"
+end_direct Open 1 0 60 '[]' >/dev/null || fail G-END-SESSION-ASYNC "Power Off Open failed before Close"
+trace_mark=$(grep -c '^Cancel$' "$SOFTWARE_TRACE")
+end_bus_mark=$(($(wc -l <"$END_BUS_LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-async-confirm-close.json" 20 \
+    --press "Power Off" || fail G-END-SESSION-ASYNC "could not confirm Power Off before Close"
+software_received Cancel "$trace_mark" || fail G-END-SESSION-ASYNC "the closing confirmation did not reach Cancel"
+end_direct Close >/dev/null || fail G-END-SESSION-ASYNC "Close failed during the confirmation"
+sleep 3
+end_bus signal Closed || fail G-END-SESSION-ASYNC "Close during confirmation emitted no Closed"
+if end_bus signal ConfirmedShutdown; then fail G-END-SESSION-ASYNC "the closed confirmation emitted ConfirmedShutdown"; fi
+end_dump_until end-async-confirm-closed '(any(.[]; .showing and (.name | test("automatically"))) | not)' 5 ||
+    fail G-END-SESSION-ASYNC "the dialog survived Close during confirmation"
+: >"$SOFTWARE_DELAY"
+pass G-END-SESSION-ASYNC "delayed update calls cannot reopen after Close, replace a newer Open or confirm its dialog"
+upower_set IsPresent '<false>'
+upower_set Percentage '<37.0>'
+kill "$SOFTWARE_PID" 2>/dev/null || true
+pass G-END-SESSION-BATTERY "below 30 % discharging, a prepared update's box starts unchecked and checking it warns; a scheduled one opens Restart & Install Updates warned until charging; no updates, no warning"
+
+end_open boot-poweroff "Power Off…" 'any(.[]; .showing and (.name | test("will power off automatically in 60")))' ||
+    fail G-END-SESSION-BOOT-OPTIONS "Power Off… did not open"
+xdotool keydown Alt_L
+sleep 0.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-boot-poweroff-alt.json" 20 ||
+    { xdotool keyup Alt_L; fail G-END-SESSION-BOOT-OPTIONS "accessibility dump failed"; }
+xdotool keyup Alt_L
+{ button_showing "$ARTIFACTS/a11y-end-boot-poweroff-alt.json" "Power Off" &&
+    hidden "$ARTIFACTS/a11y-end-boot-poweroff-alt.json" "Boot Options"; } ||
+    fail G-END-SESSION-BOOT-OPTIONS "Alt on Power Off… offered Boot Options"
+end_cancel boot-poweroff || fail G-END-SESSION-BOOT-OPTIONS "could not cancel Power Off…"
+end_open boot "Restart…" 'any(.[]; .showing and (.name | test("will restart automatically in 60")))' ||
+    fail G-END-SESSION-BOOT-OPTIONS "Restart… did not open"
+{ button_showing "$ARTIFACTS/a11y-end-boot.json" "Restart" && hidden "$ARTIFACTS/a11y-end-boot.json" "Boot Options"; } ||
+    fail G-END-SESSION-BOOT-OPTIONS "Boot Options showed without Alt"
+xdotool keydown Alt_L
+end_dump_until end-boot-alt 'any(.[]; .showing and .name == "Boot Options")
+    and (any(.[]; .showing and .name == "Restart" and (.role == "push button" or .role == "button")) | not)' 5 ||
+    { xdotool keyup Alt_L; fail G-END-SESSION-BOOT-OPTIONS "holding Alt did not swap Restart for Boot Options"; }
+scrot "$ARTIFACTS/22-end-session-boot-options.png" >/dev/null
+xdotool keyup Alt_L
+end_dump_until end-boot-released '(any(.[]; .showing and .name == "Boot Options") | not)
+    and any(.[]; .showing and .name == "Restart" and (.role == "push button" or .role == "button"))' 5 ||
+    fail G-END-SESSION-BOOT-OPTIONS "releasing Alt did not bring Restart back"
+power_mark=$(wc -l <"$POWER_LOG")
+xdotool keydown Alt_L
+end_dump_until end-boot-alt-again 'any(.[]; .showing and .name == "Boot Options")' 5 ||
+    { xdotool keyup Alt_L; fail G-END-SESSION-BOOT-OPTIONS "holding Alt again did not show Boot Options"; }
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-boot-press.json" 20 \
+    --press "Boot Options" || { xdotool keyup Alt_L; fail G-END-SESSION-BOOT-OPTIONS "could not press Boot Options"; }
+xdotool keyup Alt_L
+end=$(($(date +%s) + 10))
+until tail -n +"$((power_mark + 1))" "$POWER_LOG" | grep -q "^Reboot True pid=$MANAGER_PID$" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+boot_calls=$(tail -n +"$((power_mark + 1))" "$POWER_LOG")
+{ [ "$(printf '%s\n' "$boot_calls" | sed -n 1p)" = "SetRebootToBootLoaderMenu 60000000 pid=$(bus_pid "$END_SHELL")" ] &&
+    [ "$(printf '%s\n' "$boot_calls" | sed -n 2p)" = "Reboot True pid=$MANAGER_PID" ]; } ||
+    fail G-END-SESSION-BOOT-OPTIONS "Boot Options did not set the boot loader menu before the manager's Reboot: $boot_calls"
+end_bus signal ConfirmedReboot || fail G-END-SESSION-BOOT-OPTIONS "Boot Options emitted no ConfirmedReboot"
+pass G-END-SESSION-BOOT-OPTIONS "holding Alt swaps Restart for Boot Options (not on Power Off…), which sets logind's 60 s boot loader menu before the manager's Reboot(true)"
+
+# Log Out…'s confirmation ends the session, so it runs last (below).
+end_session_gate G-END-SESSION-LOGOUT logout "Log Out…" Logout 0 "logged out" ""
+kill "$END_INHIBITOR_PID" 2>/dev/null || true
+kill "$END_MONITOR_PID" 2>/dev/null || true
+rm -f "$XDG_DATA_HOME/applications/tuna-end-session-editor.desktop"
+
+# Administrative lockdown (#357, P-ST-05): GNOME 51's org.gnome.desktop.lockdown
+# keys flipped live, the shell's real behaviour observed, then restored.
+lockdown_dump() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-$1.json" 20
+}
+# disable-log-out: Log Out…, Restart… and Power Off… leave the open power menu
+# live (gnome-session refuses CanShutdown/CanReboot/Logout); Suspend stays.
+open_power_menu lockdown-menu || fail G-LOCKDOWN-LOG-OUT "could not open the power menu"
+for label in "Suspend" "Restart…" "Power Off…" "Log Out…"; do
+    showing "$ARTIFACTS/a11y-lockdown-menu.json" "$label" ||
+        fail G-LOCKDOWN-LOG-OUT "baseline power menu lacks '$label'"
+done
+gsettings set org.gnome.desktop.lockdown disable-log-out true
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-logout.json" 20 ||
+    fail G-LOCKDOWN-LOG-OUT "accessibility dump failed"
+scrot "$ARTIFACTS/22l-lockdown-log-out.png" >/dev/null
+for label in "Restart…" "Power Off…" "Log Out…"; do
+    hidden "$ARTIFACTS/a11y-lockdown-logout.json" "$label" ||
+        fail G-LOCKDOWN-LOG-OUT "'$label' still offered with disable-log-out"
+done
+showing "$ARTIFACTS/a11y-lockdown-logout.json" "Suspend" ||
+    fail G-LOCKDOWN-LOG-OUT "disable-log-out hid Suspend, which GNOME keeps"
+gsettings reset org.gnome.desktop.lockdown disable-log-out
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-logout-restored.json" 20 ||
+    fail G-LOCKDOWN-LOG-OUT "accessibility dump failed"
+for label in "Suspend" "Restart…" "Power Off…" "Log Out…"; do
+    showing "$ARTIFACTS/a11y-lockdown-logout-restored.json" "$label" ||
+        fail G-LOCKDOWN-LOG-OUT "'$label' did not return when disable-log-out was reset"
+done
+open_qs
+pass G-LOCKDOWN-LOG-OUT "disable-log-out removes Log Out…, Restart… and Power Off… from the open menu live, keeps Suspend, and restores them"
+
+# disable-lock-screen: idle never locks, the compositor backstop denies Lock,
+# the Lock button hides, Super+L and ScreenSaver.Lock leave the session unlocked.
+gsettings set org.gnome.desktop.lockdown disable-lock-screen true
+cstate '(.lock_screen_allowed | not) and .idle_timeout_ms > 1e18 and (.locked | not)' "lock screen disabled" ||
+    fail G-LOCKDOWN-LOCK "disable-lock-screen did not reach the idle lock and the compositor backstop"
+open_qs
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-lock.json" 20 ||
+    fail G-LOCKDOWN-LOCK "accessibility dump failed"
+! button_showing "$ARTIFACTS/a11y-lockdown-lock.json" "Lock Screen" ||
+    fail G-LOCKDOWN-LOCK "the Lock button still shows with disable-lock-screen"
+showing "$ARTIFACTS/a11y-lockdown-lock.json" "Power Off Menu" ||
+    fail G-LOCKDOWN-LOCK "quick settings did not open for the Lock check"
+open_qs
+lockdown_mark=$(log_mark)
+xdotool key super+l
+log_wait "$lockdown_mark" "lock refused by administrator policy" 10 ||
+    fail G-LOCKDOWN-LOCK "Super+L was not refused by the shell"
+if gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >"$ARTIFACTS/lockdown-screensaver-lock.log" 2>&1; then
+    fail G-LOCKDOWN-LOCK "org.gnome.ScreenSaver.Lock succeeded with disable-lock-screen"
+fi
+sleep 2
+jq -e '(.locked | not) and (.lock_screen_allowed | not)' "$CSTATE" >/dev/null ||
+    fail G-LOCKDOWN-LOCK "the session locked with disable-lock-screen: $(jq -c '{locked, lock_screen_allowed}' "$CSTATE")"
+gsettings reset org.gnome.desktop.lockdown disable-lock-screen
+cstate '.lock_screen_allowed and .idle_timeout_ms < 1e18 and (.locked | not)' "lock screen allowed again" ||
+    fail G-LOCKDOWN-LOCK "resetting disable-lock-screen did not restore the idle lock and the backstop"
+open_qs
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-lock-restored.json" 20 ||
+    fail G-LOCKDOWN-LOCK "accessibility dump failed"
+button_showing "$ARTIFACTS/a11y-lockdown-lock-restored.json" "Lock Screen" ||
+    fail G-LOCKDOWN-LOCK "the Lock button did not return"
+open_qs
+pass G-LOCKDOWN-LOCK "disable-lock-screen turns the idle lock and compositor Lock off, hides Lock, refuses Super+L and ScreenSaver.Lock without locking, and restores"
+
+# disable-command-line: Alt+F2 opens GNOME's Run a Command dialog and runs a
+# line; denied, Alt+F2 shows nothing; reset, it opens again.
+run_marker="/tmp/tuna-run-dialog-$$"
+rm -f "$run_marker"
+xdotool key alt+F2
+sleep 1.5
+lockdown_dump run-open || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
+scrot "$ARTIFACTS/22m-run-dialog.png" >/dev/null
+showing "$ARTIFACTS/a11y-lockdown-run-open.json" "Run a Command" ||
+    fail G-LOCKDOWN-COMMAND-LINE "Alt+F2 did not open the Run a Command dialog"
+xdotool type --delay 30 "touch $run_marker"
+xdotool key Return
+end=$(($(date +%s) + 10))
+until [ -e "$run_marker" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+[ -e "$run_marker" ] || fail G-LOCKDOWN-COMMAND-LINE "the run dialog did not run its command line"
+rm -f "$run_marker"
+sleep 1
+lockdown_dump run-ran || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-lockdown-run-ran.json" "Run a Command" ||
+    fail G-LOCKDOWN-COMMAND-LINE "the dialog stayed open after a successful run"
+gsettings set org.gnome.desktop.lockdown disable-command-line true
+sleep 1.5
+lockdown_mark=$(log_mark)
+xdotool key alt+F2
+log_wait "$lockdown_mark" "run dialog refused by administrator policy" 10 ||
+    fail G-LOCKDOWN-COMMAND-LINE "Alt+F2 was not refused with disable-command-line"
+sleep 1
+lockdown_dump run-denied || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-lockdown-run-denied.json" "Run a Command" ||
+    fail G-LOCKDOWN-COMMAND-LINE "Alt+F2 opened the dialog with disable-command-line"
+gsettings reset org.gnome.desktop.lockdown disable-command-line
+sleep 1.5
+xdotool key alt+F2
+sleep 1.5
+lockdown_dump run-restored || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
+showing "$ARTIFACTS/a11y-lockdown-run-restored.json" "Run a Command" ||
+    fail G-LOCKDOWN-COMMAND-LINE "Alt+F2 did not open the dialog after the reset"
+xdotool key Escape
+sleep 1
+lockdown_dump run-closed || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-lockdown-run-closed.json" "Run a Command" ||
+    fail G-LOCKDOWN-COMMAND-LINE "Escape did not close the run dialog"
+pass G-LOCKDOWN-COMMAND-LINE "Alt+F2 opens Run a Command and runs a line; disable-command-line refuses it live; reset restores it"
+
+# disable-save-to-disk: the screenshot key keeps the shot on the clipboard
+# only (screenshot.js _storeScreenshot), never in Pictures/Screenshots.
+shots_before="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null | wc -l)"
+gsettings set org.gnome.desktop.lockdown disable-save-to-disk true
+sleep 1.5
+lockdown_mark=$(log_mark)
+xdotool key shift+Print
+log_wait "$lockdown_mark" "screenshot kept on the clipboard (disable-save-to-disk)" 15 ||
+    fail G-LOCKDOWN-SAVE-TO-DISK "the screenshot key did not capture to the clipboard"
+sleep 1
+[ "$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null | wc -l)" = "$shots_before" ] ||
+    fail G-LOCKDOWN-SAVE-TO-DISK "a screenshot file was written with disable-save-to-disk"
+[ ! -e "${XDG_RUNTIME_DIR:?}/tuna-screenshot-clip.png" ] ||
+    fail G-LOCKDOWN-SAVE-TO-DISK "the private capture file was left behind"
+gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
+pass G-LOCKDOWN-SAVE-TO-DISK "disable-save-to-disk keeps the screenshot key's shot on the clipboard and writes no file"
+
+# Monitor confirmed lock transitions over GNOME's public screen-saver API.
+gdbus monitor --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    >"$ARTIFACTS/screensaver-signals.log" 2>&1 &
+SCREENSAVER_PID=$!
+sleep 1
+screen_active() {
+    gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+        --method org.gnome.ScreenSaver.GetActive
+}
+# A manual lock's short lightbox (screenShield.js MANUAL_FADE_TIME) is
+# black 600 ms after its curtain lands; input lights it off
+# (`_onUserBecameActive`). Wait for it to settle, then move the pointer
+# (twice: one of the two is a real motion).
+manual_fade_off() {
+    cstate '.transitions.manual_fade.phase | IN("landing", "beat", "fading") | not' "manual fade settled" 10 ||
+        return 1
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+    xdotool mousemove --window "$WID" $((WIDTH / 2 + 1)) $((HEIGHT / 2))
+    cstate '(.transitions.manual_fade.value // 0) == 0' "manual lightbox off" 5
+}
+# The lock screen's lower-left pixel, shot as $1, is the landed lock
+# screen ($fade_ref) under black at opacity $2.
+manual_fade_pixel() {
+    fade_end=$(($(date +%s) + 5))
+    while :; do
+        scrot -o "$ARTIFACTS/$1.png" >/dev/null
+        fade_rgb=$(px "$ARTIFACTS/$1.png" 10 $((HEIGHT - 10)))
+        "$PY" "$ROOT/scripts/lib/lock-fade-proof.py" shade "$fade_rgb" "$fade_ref" "$2" && return 0
+        [ "$(date +%s)" -ge "$fade_end" ] && return 1
+        sleep 0.2
+    done
+}
+screen_active | grep -q false || fail G-SCREENSAVER "screen saver started active"
+
+# A distinct solid background makes the screen-saver URI observable.
+ffmpeg -loglevel error -y -f lavfi -i color=c=0x00ff00:s=64x64 -frames:v 1 -threads 1 \
+    "$ARTIFACTS/lock café %20.png"
+lock_background_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$ARTIFACTS/lock café %20.png")
+printf '%s\n' "$lock_background_uri" > "$ARTIFACTS/lock-background-file-uri.txt"
+gsettings set org.gnome.desktop.screensaver picture-uri "$lock_background_uri"
+sleep 1
+# A live, explicitly consented recording must be revoked when lock engages.
+if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
+    xdotool key Print
+    end=$(($(date +%s) + 20))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-cast-ready.json" 5 >/dev/null 2>&1 &&
+        showing "$ARTIFACTS/a11y-lock-cast-ready.json" "Capture" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.5; done
+    showing "$ARTIFACTS/a11y-lock-cast-ready.json" "Capture" || fail G-CAPTURE-LOCK-REVOKE "Print did not open the screenshot UI"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-cast-open.json" 20 \
+        --press "Record Screen" || fail G-CAPTURE-LOCK-REVOKE "could not request recording"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-cast-grant.json" 20 \
+        --press "Capture" || fail G-CAPTURE-LOCK-REVOKE "could not grant recording"
+    cstate '.capture_streams > 0' "consented recording started" 15 || fail G-CAPTURE-LOCK-REVOKE "recording did not start"
+fi
+# Scope this regression to the lock journey; polkit has its own entry.
+lock_focus_log_start=$(($(wc -l < "$LOG") + 1))
+open_power_menu power-menu-3 || fail G-SUSPEND-LOCK "could not reopen the power menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-suspend.json" 20 \
+    --press "Suspend" || fail G-SUSPEND-LOCK "could not press Suspend"
+end=$(($(date +%s) + 10))
+until grep -q Suspend "$POWER_LOG" 2>/dev/null || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q Suspend "$POWER_LOG" || fail G-SUSPEND-LOCK "logind never got Suspend"
+# GNOME Shell 51 suspends through org.gnome.SessionManager.Suspend, which
+# asks logind SuspendWithFlags(SD_LOGIND_SKIP_INHIBITORS) (#589).
+grep -q "^SuspendWithFlags 16 pid=$MANAGER_PID$" "$POWER_LOG" ||
+    fail G-SUSPEND-LOCK "Suspend did not reach logind through the session manager: $(cat "$POWER_LOG")"
+cstate '.locked' "locked" 10 || fail G-SUSPEND-LOCK "PrepareForSleep did not lock the session"
+cstate 'has("pointer_position") and has("pointer_fullscreen_blocked") and .pointer_position == null and .pointer_fullscreen_blocked == null and has("cursor") and .cursor == null' "locked pointer diagnostics redacted" ||
+    fail G-POINTER-TRACE-PRIVATE "credential input retained pointer diagnostics"
+pass G-POINTER-TRACE-PRIVATE "actual locked scene omits pointer coordinates and fullscreen observations"
+"$PY" "$ROOT/scripts/lib/tuna-capture-security-client.py" >"$ARTIFACTS/capture-locked-denial.log" 2>&1 ||
+    fail G-CAPTURE-LOCKED "capture accepted while locked"
+pass G-CAPTURE-LOCKED "locked session denies all untrusted and forged portal capture requests"
+if [ -n "$PORTAL_PIDS" ]; then
+    "$PY" "$ROOT/scripts/lib/tuna-portal-capture-client.py" "$ARTIFACTS/portal-locked.png" locked >"$ARTIFACTS/portal-locked.log" 2>&1 &
+    PORTAL_CLIENT=$!
+    sleep 2
+    if [ ! -f "$ARTIFACTS/portal-locked.response.json" ]; then
+        "$PY" "$ROOT/scripts/lib/tuna-portal-consent.py" "$ARTIFACTS/a11y-portal-locked.json" grant ||
+            fail G-PORTAL-LOCKED "locked portal picker failed"
+    fi
+    wait "$PORTAL_CLIENT" || fail G-PORTAL-LOCKED "locked frontend accepted: $(tail -3 "$ARTIFACTS/portal-locked.log")"
+    [ ! -f "$ARTIFACTS/portal-locked.png" ] || fail G-PORTAL-LOCKED "locked frontend wrote frame"
+    pass G-PORTAL-LOCKED "genuine installed portal cannot grant a locked session"
+fi
+if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
+    cstate '.locked and .capture_streams == 0' "locked capture revoked" 2 || fail G-CAPTURE-LOCK-REVOKE "locked session retained capture stream"
+    pw-dump >"$ARTIFACTS/pipewire-lock-revoked.json"
+    jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] // "" | contains("tuna-screen-cast") | not))' "$ARTIFACTS/pipewire-lock-revoked.json" >/dev/null ||
+        fail G-CAPTURE-LOCK-REVOKE "locked session left PipeWire capture node"
+    pass G-CAPTURE-LOCK-REVOKE "lock revokes active consented recording and removes PipeWire node"
+fi
+scrot "$ARTIFACTS/23-locked-after-suspend.png" >/dev/null
+# The shell locks before sleep as GNOME's `_prepareForSleep` does
+# (`lock(true)`): its lightbox may have faded the lock screen to black.
+manual_fade_off || fail G-LOCK-BACKGROUND "the suspend lock's lightbox did not light off"
+# Wait for asynchronous decode and test the unobscured lower-left pixel.
+end=$(($(date +%s) + 15))
+while :; do
+    scrot -o "$ARTIFACTS/23b-lock-background.png" >/dev/null
+    rgb=$(px "$ARTIFACTS/23b-lock-background.png" 10 $((HEIGHT - 10)))
+    # shellcheck disable=SC2086 # three RGB channels
+    set -- $rgb
+    [ "${1:-255}" -lt 20 ] && [ "${2:-0}" -gt 150 ] && [ "${2:-255}" -lt 180 ] && [ "${3:-255}" -lt 20 ] && break
+    [ "$(date +%s)" -ge "$end" ] && fail G-LOCK-BACKGROUND "custom screen-saver background not drawn: $rgb"
+    sleep 0.3
+done
+pass G-LOCK-BACKGROUND "picture-uri supplies the blurred, dimmed lock background"
+pass G-SUSPEND-LOCK "Suspend asks logind, and PrepareForSleep locks the session"
+screen_active | grep -q true || fail G-SCREENSAVER "GetActive did not reflect the lock"
+xdotool key XF86AudioRaiseVolume
+media_volume 0.4800 || fail G-MEDIA-LOCK "volume up did not work while locked"
+xdotool key XF86AudioLowerVolume
+media_volume 0.4200 || fail G-MEDIA-LOCK "volume down did not work while locked"
+cstate '.locked' "still locked after media keys" 5 || fail G-MEDIA-LOCK "media keys unlocked the session"
+pass G-MEDIA-LOCK "volume keys work on the lock screen without unlocking"
+gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.SetActive false >/dev/null || fail G-SCREENSAVER "SetActive failed"
+cstate '.locked' "still locked after SetActive(false)" 5 || fail G-SCREENSAVER "D-Bus unlocked without authentication"
+pass G-SCREENSAVER "GetActive reports the compositor lock; SetActive(false) cannot bypass PAM"
+
+# GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
+# wrong password is refused and the session stays locked, the right one
+# unlocks it and the windows come back.
+if [ -n "$PAM_ON" ]; then
+    sleep 1
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    sleep 1
+    scrot "$ARTIFACTS/24-unlock-prompt.png" >/dev/null
+    xdotool type --delay 30 "not-the-password"
+    # Keypad Enter uses the same fail-closed submission as Return.
+    xdotool key KP_Enter
+    sleep 2
+    cstate '.locked' "still locked after a wrong password" 5 ||
+        fail G-UNLOCK "a wrong password unlocked the session"
+    scrot "$ARTIFACTS/25-unlock-denied.png" >/dev/null
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not) and (.windows | length) > 0' "unlocked" 15 ||
+        fail G-UNLOCK "the right password did not unlock the session"
+    scrot "$ARTIFACTS/26-unlocked.png" >/dev/null
+    pass G-UNLOCK "a wrong password is refused, the right one unlocks through PAM"
+    sleep 0.5
+    screen_active | grep -q false || fail G-LOCK-KEY "GetActive stayed locked after authentication"
+    curtain_started=$(tval lock_curtain started)
+    curtain_frames=$(tval lock_curtain animated_frames)
+    # GNOME's curtain on the frozen animation clock: it lowers over
+    # 250 ms once the lock surface maps; the session stays hidden.
+    anim_clock 0
+    cstate '.animation_clock_manual' "frozen lock clock" ||
+        fail G-LOCK-SLIDE "the clock file did not freeze animation time"
+    xdotool key super+l
+    cstate '.locked' "Super+L locked" 10 || fail G-LOCK-KEY "Super+L did not lock"
+    cstate ".locked and .transitions.lock_curtain.started > $curtain_started" "curtain lowering" 10 ||
+        fail G-LOCK-SLIDE "the lock curtain did not start lowering"
+    tvalue lock_curtain 1 || fail G-LOCK-SLIDE "the curtain did not start off the top of the screen"
+    anim_clock 125
+    tvalue lock_curtain 0.25 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% down 125 ms in"
+    scrot "$ARTIFACTS/25a-lock-curtain-125ms.png" >/dev/null
+    # gnome-shell sets the screen saver active only once the curtain has
+    # landed (`_lockScreenShown`): gnome-settings-daemon blanks the
+    # screen on ActiveChanged(true), which mid-slide froze the curtain.
+    screen_active | grep -q false ||
+        fail G-LOCK-SLIDE "the screen saver went active before the curtain landed"
+    anim_clock 250
+    tsettled lock_curtain "$curtain_started" "$curtain_frames" ||
+        fail G-LOCK-SLIDE "the lock curtain did not lower and settle"
+    tvalue lock_curtain 0 || fail G-LOCK-SLIDE "the settled curtain does not cover the screen"
+    cstate '.locked' "still locked after the curtain" 2 || fail G-LOCK-SLIDE "the curtain unlocked the session"
+    curtain_started=$(tval lock_curtain started)
+    curtain_frames=$(tval lock_curtain animated_frames)
+    # A manual lock (screenShield.js `lock(true)`, MANUAL_FADE_TIME): the
+    # landed curtain takes a 300 ms beat, then the short lightbox eases
+    # the lock screen to black over 300 ms (ease-out quad), and only then
+    # does the screen saver go active. The session was locked throughout.
+    cstate '.transitions.manual_fade.phase == "beat" and .transitions.manual_fade.value == 0' "manual lock beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "Super+L's landed curtain did not start the beat"
+    fade_started=$(tval manual_fade started)
+    scrot -o "$ARTIFACTS/25c-manual-fade-landed.png" >/dev/null
+    fade_ref=$(px "$ARTIFACTS/25c-manual-fade-landed.png" 10 $((HEIGHT - 10)))
+    anim_clock 549
+    cstate '.transitions.manual_fade.phase == "beat" and .transitions.manual_fade.value == 0' "still the beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "the lock screen darkened during the 300 ms beat"
+    screen_active | grep -q false ||
+        fail G-LOCK-MANUAL-FADE "the screen saver went active during the beat"
+    anim_clock 550
+    cstate ".transitions.manual_fade.phase == \"fading\" and .transitions.manual_fade.started > $fade_started" "fade begun" 5 ||
+        fail G-LOCK-MANUAL-FADE "the fade did not begin 300 ms after the curtain landed"
+    anim_clock 700
+    tvalue manual_fade "$("$PY" "$ROOT/scripts/lib/lock-fade-proof.py" alpha 450)" ||
+        fail G-LOCK-MANUAL-FADE "150 ms into the fade the lightbox was not at ease-out quad 75%"
+    manual_fade_pixel 25d-manual-fade-150ms 0.75 ||
+        fail G-LOCK-MANUAL-FADE "150 ms into the fade the lock screen was not 75% black"
+    cstate '.locked' "locked under the fade" 2 || fail G-LOCK-MANUAL-FADE "the fade unlocked the session"
+    screen_active | grep -q false ||
+        fail G-LOCK-MANUAL-FADE "the screen saver went active before the fade ended"
+    anim_clock 850
+    cstate '.transitions.manual_fade.phase == "lit" and .transitions.manual_fade.value == 1' "black" 5 ||
+        fail G-LOCK-MANUAL-FADE "the lightbox was not black 300 ms into the fade"
+    manual_fade_pixel 25e-manual-fade-black 1 ||
+        fail G-LOCK-MANUAL-FADE "the faded lock screen is not black"
+    sleep 0.5
+    screen_active | grep -q true || fail G-LOCK-KEY "GetActive missed Super+L"
+    # Input lights it off at once (`_onUserBecameActive`); the shield
+    # stays active and locked.
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+    cstate '.transitions.manual_fade.phase == "off" and .transitions.manual_fade.value == 0 and .locked' "lightbox off" 5 ||
+        fail G-LOCK-MANUAL-FADE "pointer motion did not light the lightbox off"
+    manual_fade_pixel 25f-manual-fade-off 0 ||
+        fail G-LOCK-MANUAL-FADE "the lit-off lock screen is not the landed one"
+    screen_active | grep -q true || fail G-LOCK-MANUAL-FADE "lighting off deactivated the screen saver"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    sleep 1
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "shortcut lock unlocked through PAM" 15 || fail G-LOCK-KEY "shortcut lock did not unlock"
+    # Only after PAM: the curtain lifts off the session over 300 ms, from
+    # the frozen clock where the unlock happened (850 ms after the lock
+    # landed, once the manual lock's fade has run its course).
+    cstate ".transitions.lock_curtain.started > $curtain_started" "curtain lifting" 10 ||
+        fail G-LOCK-SLIDE "the curtain did not start lifting after unlocking"
+    tvalue lock_curtain 0 || fail G-LOCK-SLIDE "the lift did not start from the covering curtain"
+    anim_clock 1000
+    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 150 ms into the lift"
+    scrot "$ARTIFACTS/25b-unlock-curtain-150ms.png" >/dev/null
+    anim_clock 1150
+    tsettled lock_curtain "$curtain_started" "$curtain_frames" ||
+        fail G-LOCK-SLIDE "the curtain did not lift and settle after unlocking"
+    cstate '.transitions.lock_curtain.value == null' "curtain gone" 5 ||
+        fail G-LOCK-SLIDE "the lifted curtain is still drawn"
+    real_clock || fail G-LOCK-SLIDE "removing the clock file did not resume real time"
+    sleep 0.5
+    grep -q 'ActiveChanged.*true' "$ARTIFACTS/screensaver-signals.log" || fail G-LOCK-KEY "no active signal"
+    grep -q 'ActiveChanged.*false' "$ARTIFACTS/screensaver-signals.log" || fail G-LOCK-KEY "no inactive signal"
+    # gnome-settings-daemon unblanks only on input or WakeUpScreen, which
+    # gnome-shell's `_continueDeactivate` emits on every unlock before the
+    # screen saver goes inactive: `loginctl unlock-session` after the blank
+    # otherwise left the unlocked session dark (marlin-vm V-ORCA-ACTIVATION).
+    wake_line=$(grep -n 'WakeUpScreen' "$ARTIFACTS/screensaver-signals.log" | tail -1 | cut -d: -f1)
+    inactive_line=$(grep -n 'ActiveChanged.*false' "$ARTIFACTS/screensaver-signals.log" | tail -1 | cut -d: -f1)
+    if [ -z "$wake_line" ] || [ "$wake_line" -gt "$inactive_line" ]; then
+        fail G-LOCK-KEY "the unlock did not emit WakeUpScreen before ActiveChanged(false)"
+    fi
+    pass G-LOCK-KEY "Super+L locks; PAM unlocks; ActiveChanged publishes both transitions; the unlock wakes the screen first"
+    # With animations off the curtain moves at once, both ways.
+    gsettings set org.gnome.desktop.interface enable-animations false
+    cstate '(.animations_enabled | not)' "still curtain" ||
+        fail G-LOCK-SLIDE "enable-animations false did not reach the compositor"
+    curtain_started=$(tval lock_curtain started)
+    curtain_frames=$(tval lock_curtain animated_frames)
+    # Freeze only the animation clock so a genuine rendered Ctrl ripple
+    # remains in flight until the real D-Bus lock. No synthetic frames/time.
+    anim_clock 20000
+    cstate '.animation_clock_manual and (.locked | not)' "locate privacy clock" ||
+        fail G-POINTER-TRACE-PRIVATE "could not freeze the unlocked animation clock"
+    gsettings set org.gnome.desktop.interface locate-pointer true
+    cstate '.cursor.locate_pointer.enabled' "locate privacy enabled" ||
+        fail G-POINTER-TRACE-PRIVATE "locate-pointer did not enable"
+    locate_lock_frames=$(jq '.cursor.locate_pointer.frames' "$CSTATE")
+    xdotool key Control_L
+    cstate ".cursor.locate_pointer.active and .cursor.locate_pointer.at != null and .cursor.locate_pointer.frames > $locate_lock_frames" "rendered ripple before D-Bus lock" ||
+        fail G-POINTER-TRACE-PRIVATE "no actual active rendered ripple before locking"
+    snapshot_state "$CSTATE" "$ARTIFACTS/locate-before-dbus-lock.json"
+    # Lock returns once the screen saver is active: after the manual
+    # lock's beat, which the frozen clock holds.
+    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/ScreenSaver \
+        --method org.gnome.ScreenSaver.Lock >"$ARTIFACTS/dbus-lock-reply.log" 2>&1 &
+    dbus_lock_pid=$!
+    cstate '.locked' "D-Bus locked" 5 || fail G-DBUS-LOCK "D-Bus Lock did not lock"
+    tsettled lock_curtain "$curtain_started" "$curtain_frames" same ||
+        fail G-LOCK-SLIDE "with animations off the curtain did not lower at once"
+    # The beat is a GLib timeout, not an animation: it stays with
+    # animations off, and the fade after it is instant.
+    cstate '.transitions.manual_fade.phase == "beat" and .transitions.manual_fade.value == 0' "D-Bus lock beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "with animations off the D-Bus lock did not take its beat"
+    anim_clock 20300
+    cstate '.transitions.manual_fade.phase == "lit" and .transitions.manual_fade.value == 1' "black at once" 5 ||
+        fail G-LOCK-MANUAL-FADE "with animations off the lightbox was not black at once after the beat"
+    wait "$dbus_lock_pid" || fail G-DBUS-LOCK "D-Bus Lock failed: $(cat "$ARTIFACTS/dbus-lock-reply.log")"
+    curtain_started=$(tval lock_curtain started)
+    cstate '.locked and .animation_clock_manual and has("cursor") and .cursor == null and .pointer_position == null and .pointer_fullscreen_blocked == null' "D-Bus lock redacts active ripple" ||
+        fail G-POINTER-TRACE-PRIVATE "D-Bus lock retained cursor activity or pointer coordinates"
+    snapshot_state "$CSTATE" "$ARTIFACTS/locate-dbus-locked-private.json"
+    rm -f "$TUNA_ANIMATION_CLOCK"
+    cstate '.locked and (.animation_clock_manual | not)' "locked real clock restored" ||
+        fail G-POINTER-TRACE-PRIVATE "animation proof clock remained active"
+
+    # The first printable key lifts the curtain and becomes exactly one
+    # password character. Do not click, clear, or replace the entry here:
+    # PAM acceptance proves the wake key was neither lost nor inserted twice.
+    sleep 0.5
+    first_password_char=${UNLOCK_PASSWORD%"${UNLOCK_PASSWORD#?}"}
+    xdotool type --delay 30 "$first_password_char"
+    sleep 0.3
+    xdotool type --delay 30 "${UNLOCK_PASSWORD#?}"
+    xdotool key Return
+    cstate '(.locked | not)' "first-printable lock wake authenticated through PAM" 15 ||
+        fail G-LOCK-FIRST-PRINTABLE "first wake character was lost, duplicated, or could not authenticate"
+    tsettled lock_curtain "$curtain_started" "$curtain_frames" same ||
+        fail G-LOCK-SLIDE "with animations off the curtain did not lift at once"
+    gsettings set org.gnome.desktop.interface enable-animations true
+    cstate '.motion_policy == "full"' "curtain motion restored" ||
+        fail G-LOCK-SLIDE "enable-animations true did not reach the compositor"
+    pass G-LOCK-FIRST-PRINTABLE "a printable wake key becomes exactly one password character and PAM unlocks"
+    cstate '(.locked | not) and (.cursor.locate_pointer.active | not) and .cursor.locate_pointer.at == null and .cursor.locate_pointer.count == 0 and .cursor.locate_pointer.frames == 0' "unlock retains no prior ripple" ||
+        fail G-POINTER-TRACE-PRIVATE "unlock resurrected pre-lock cursor activity/history"
+    snapshot_state "$CSTATE" "$ARTIFACTS/locate-after-dbus-unlock.json"
+    gsettings set org.gnome.desktop.interface locate-pointer false
+    pass G-POINTER-TRACE-PRIVATE "D-Bus lock during an actual rendered frozen-clock ripple redacts cursor diagnostics; unlock retains no activity/history"
+    lock_with_menu_gate
+    # Reduced Motion keeps GNOME's opacity change and drops the slide.
+    gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+    cstate '.motion_policy == "fade-only"' "reduced curtain" ||
+        fail G-LOCK-SLIDE "Reduced Motion did not reach the compositor"
+    curtain_started=$(tval lock_curtain started)
+    anim_clock 0
+    cstate '.animation_clock_manual' "frozen reduced lock clock" ||
+        fail G-LOCK-SLIDE "the clock file did not freeze animation time"
+    xdotool key super+l
+    cstate ".locked and .transitions.lock_curtain.started > $curtain_started" "reduced curtain lowering" 10 ||
+        fail G-LOCK-SLIDE "the reduced-motion lock did not start its curtain"
+    anim_clock 125
+    tvalue lock_curtain 0 || fail G-LOCK-SLIDE "the curtain slid under Reduced Motion"
+    tvalue lock_curtain 0.75 alpha || fail G-LOCK-SLIDE "the curtain did not fade in on ease-out-quad under Reduced Motion"
+    anim_clock 250
+    tvalue lock_curtain 1 alpha || fail G-LOCK-SLIDE "the reduced-motion curtain did not settle opaque"
+    # Reduced Motion keeps the lightbox's fade (an opacity ease).
+    cstate '.transitions.manual_fade.phase == "beat"' "reduced beat" 5 ||
+        fail G-LOCK-MANUAL-FADE "the reduced-motion lock did not take its beat"
+    anim_clock 700
+    tvalue manual_fade "$("$PY" "$ROOT/scripts/lib/lock-fade-proof.py" alpha 450)" ||
+        fail G-LOCK-MANUAL-FADE "under Reduced Motion the lightbox did not fade on ease-out quad"
+    anim_clock 850
+    cstate '.transitions.manual_fade.phase == "lit"' "reduced black" 5 ||
+        fail G-LOCK-MANUAL-FADE "under Reduced Motion the lightbox did not reach black"
+    real_clock || fail G-LOCK-SLIDE "removing the clock file did not resume real time"
+    sleep 0.5
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    sleep 1
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "reduced-motion lock unlocked through PAM" 15 ||
+        fail G-LOCK-SLIDE "the reduced-motion lock did not unlock"
+    cstate '(.transitions.lock_curtain.active | not) and .transitions.lock_curtain.value == null' "reduced curtain gone" 5 ||
+        fail G-LOCK-SLIDE "the reduced-motion curtain did not fade off"
+    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+    cstate '.motion_policy == "full"' "full motion after the curtain" ||
+        fail G-LOCK-SLIDE "the full motion policy did not return"
+    pass G-LOCK-SLIDE "the curtain lowers on lock and lifts only after PAM on GNOME's exact curves; fades only under Reduced Motion; instant with animations off"
+    pass G-LOCK-MANUAL-FADE "a manual lock's landed curtain takes a 300 ms beat, then the lock screen eases to black over 300 ms ease-out quad (75% black at 150 ms, black at 300 ms, by pixel); the screen saver goes active only then; motion lights it off; the beat stays with animations off and the fade under Reduced Motion"
+
+    pass G-DBUS-LOCK "org.gnome.Shell exposes the screen-saver object and Lock waits for confirmation"
+
+    # GNOME's unlock dialog (unlockDialog.js and swipeTracker.js, 51.0).
+    # A key lifts the clock curtain over CROSSFADE_TIME 300 ms ease-out
+    # quad: the clock fades, rises 200 px and shrinks toward 30% while the
+    # prompt fades in from 200 px below at 30%; Escape brings the clock
+    # back the same way. The shell reads this proof's animation clock, so
+    # its traced frames are sampled at exact delays and checked against
+    # GNOME's formulas (scripts/lib/lock-curtain-proof.py).
+    curtain_here() { curtain_from=$(($(wc -l < "$LOG") + 1)); }
+    curtain() {
+        curtain_command=$1
+        shift
+        "$PY" "$ROOT/scripts/lib/lock-curtain-proof.py" "$curtain_command" "$LOG" "$curtain_from" "$@"
+    }
+    curtain_clock=0
+    # Move the frozen animation clock on by $1 ms.
+    curtain_after() {
+        curtain_clock=$((curtain_clock + $1))
+        anim_clock "$curtain_clock"
+    }
+    curtain_x=$((WIDTH / 2))
+    curtain_y=$((HEIGHT * 3 / 4))
+    # Move the held pointer through steps $1..$2 of 10 px up from the
+    # press, slowly.
+    curtain_move() {
+        for curtain_step in $(seq "$1" "$2"); do
+            xdotool mousemove --window "$WID" "$curtain_x" $((curtain_y - curtain_step * 10))
+            sleep 0.05
+        done
+    }
+    xdotool key super+l
+    cstate '.locked' "unlock dialog locked" 10 || fail G-LOCK-CURTAIN-CLOCK "Super+L did not lock"
+    sleep 1
+    # Freeze the clock only once the manual lock's lightbox is black, so
+    # its beat or fade is not held under the curtain's frames.
+    cstate '.transitions.manual_fade.phase | IN("landing", "beat", "fading") | not' "manual fade settled" 10 ||
+        fail G-LOCK-CURTAIN-CLOCK "the manual lock's lightbox did not settle"
+    anim_clock 0
+    cstate '.animation_clock_manual' "frozen unlock dialog clock" ||
+        fail G-LOCK-CURTAIN-CLOCK "the clock file did not freeze animation time"
+    first_password_char=${UNLOCK_PASSWORD%"${UNLOCK_PASSWORD#?}"}
+    curtain_here
+    xdotool type --delay 30 "$first_password_char"
+    curtain line "ease to=prompt from=0.0000 duration=300 nominal=300 mode=ease-out-quad motion=true clock=manual" ||
+        fail G-LOCK-CURTAIN-CLOCK "a printable key did not start GNOME's 300 ms ease-out quad on the frozen clock"
+    curtain_after 150
+    curtain frame 0.75 true ||
+        fail G-LOCK-CURTAIN-CLOCK "150 ms in, the curtain was not at ease-out quad 75% (clock 150 px up at 47.5%, prompt 50 px below at 82.5%)"
+    scrot "$ARTIFACTS/29a-unlock-dialog-150ms.png" >/dev/null
+    curtain_after 150
+    curtain line "settled page=prompt progress=1.0000" ||
+        fail G-LOCK-CURTAIN-CLOCK "the prompt did not settle 300 ms after the key"
+    curtain_here
+    xdotool key Escape
+    curtain line "ease to=clock from=1.0000 duration=300 nominal=300 mode=ease-out-quad motion=true clock=manual" ||
+        fail G-LOCK-CURTAIN-CLOCK "Escape did not ease the clock back over 300 ms"
+    curtain_after 150
+    curtain frame 0.25 true ||
+        fail G-LOCK-CURTAIN-CLOCK "150 ms after Escape, the curtain was not at ease-out quad 25%"
+    scrot "$ARTIFACTS/29b-unlock-dialog-escape-150ms.png" >/dev/null
+    curtain_after 150
+    curtain line "settled page=clock progress=0.0000" ||
+        fail G-LOCK-CURTAIN-CLOCK "the clock did not settle 300 ms after Escape"
+    cstate '.locked' "still locked after the unlock dialog" 2 ||
+        fail G-LOCK-CURTAIN-CLOCK "the curtain unlocked the session"
+    pass G-LOCK-CURTAIN-CLOCK "a key lifts the curtain and Escape lowers it over 300 ms ease-out quad; frames at 0, 150 and 300 ms on the frozen clock match unlockDialog.js 51"
+
+    # Reduced Motion keeps the opacity change and drops the translation
+    # and scale; with animations off the pages switch at once.
+    gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+    cstate '.motion_policy == "fade-only"' "reduced unlock dialog" ||
+        fail G-LOCK-CURTAIN-POLICY "Reduced Motion did not reach the session"
+    curtain_here
+    xdotool key Return
+    curtain line "ease to=prompt from=0.0000 duration=300 nominal=300 mode=ease-out-quad motion=false clock=manual" ||
+        fail G-LOCK-CURTAIN-POLICY "Reduced Motion did not keep the 300 ms fade"
+    curtain_after 150
+    curtain frame 0.75 false ||
+        fail G-LOCK-CURTAIN-POLICY "under Reduced Motion the pages moved or scaled, or did not fade"
+    curtain_after 150
+    curtain line "settled page=prompt progress=1.0000" ||
+        fail G-LOCK-CURTAIN-POLICY "the reduced-motion prompt did not settle"
+    curtain_here
+    xdotool key Escape
+    curtain line "ease to=clock from=1.0000 duration=300 nominal=300 mode=ease-out-quad motion=false clock=manual" ||
+        fail G-LOCK-CURTAIN-POLICY "under Reduced Motion Escape did not start the 300 ms fade back"
+    curtain_after 150
+    curtain frame 0.25 false ||
+        fail G-LOCK-CURTAIN-POLICY "under Reduced Motion Escape did not fade the clock back in place"
+    curtain_after 150
+    curtain line "settled page=clock progress=0.0000" ||
+        fail G-LOCK-CURTAIN-POLICY "the reduced-motion clock did not settle"
+    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+    cstate '.motion_policy == "full"' "full unlock dialog motion" ||
+        fail G-LOCK-CURTAIN-POLICY "the full motion policy did not return"
+    gsettings set org.gnome.desktop.interface enable-animations false
+    cstate '(.animations_enabled | not)' "unlock dialog without animations" ||
+        fail G-LOCK-CURTAIN-POLICY "enable-animations false did not reach the session"
+    curtain_here
+    xdotool key Return
+    curtain line "ease to=prompt from=0.0000 duration=0 nominal=300 mode=ease-out-quad motion=false clock=instant" ||
+        fail G-LOCK-CURTAIN-POLICY "with animations off the prompt did not come at once"
+    curtain line "settled page=prompt progress=1.0000" ||
+        fail G-LOCK-CURTAIN-POLICY "with animations off the prompt did not settle at once"
+    curtain_here
+    xdotool key Escape
+    curtain line "ease to=clock from=1.0000 duration=0 nominal=300 mode=ease-out-quad motion=false clock=instant" ||
+        fail G-LOCK-CURTAIN-POLICY "with animations off the clock did not come back at once"
+    curtain line "settled page=clock progress=0.0000" ||
+        fail G-LOCK-CURTAIN-POLICY "with animations off the clock did not settle at once"
+    gsettings set org.gnome.desktop.interface enable-animations true
+    cstate '.motion_policy == "full"' "unlock dialog motion restored" ||
+        fail G-LOCK-CURTAIN-POLICY "enable-animations true did not reach the session"
+    pass G-LOCK-CURTAIN-POLICY "Reduced Motion keeps the unlock dialog's 300 ms fade without motion; with animations off it switches at once"
+
+    # A real pointer drag (xdotool through the nested compositor): once
+    # past Clutter's 16 px the curtain follows the pointer over a page of
+    # the stack's height; a slow release settles on the nearer page and a
+    # flick reaches the prompt from a short drag, both on swipeTracker.js's
+    # projection and ease-out cubic duration, sampled on the frozen clock.
+    curtain_here
+    xdotool mousemove --window "$WID" "$curtain_x" "$curtain_y" mousedown 1
+    curtain_move 1 3
+    curtain_distance=$(curtain distance) ||
+        fail G-LOCK-CURTAIN-DRAG "a 30 px drag did not take the curtain"
+    # 30% of the page, then held still so no velocity remains.
+    curtain_steps=$((curtain_distance * 3 / 100))
+    [ "$curtain_steps" -ge 3 ] || curtain_steps=3
+    curtain_move 4 "$curtain_steps"
+    sleep 0.4
+    curtain follow $((curtain_steps * 10)) 10 >/dev/null ||
+        fail G-LOCK-CURTAIN-DRAG "the curtain did not follow the held pointer"
+    scrot "$ARTIFACTS/29c-unlock-dialog-drag-held.png" >/dev/null
+    xdotool mouseup 1
+    curtain_result=$(curtain release) ||
+        fail G-LOCK-CURTAIN-DRAG "the slow release did not follow swipeTracker.js"
+    # shellcheck disable=SC2086 # END DURATION PROGRESS VELOCITY
+    set -- $curtain_result
+    curtain_end=$1 curtain_ms=$2
+    [ "$curtain_end" = 0 ] ||
+        fail G-LOCK-CURTAIN-DRAG "a slow release short of half way did not fall back to the clock ($curtain_result)"
+    curtain line "mode=ease-out-cubic motion=true clock=manual" ||
+        fail G-LOCK-CURTAIN-DRAG "the release did not ease out cubic on the frozen clock"
+    curtain_after 100
+    curtain eased 100 true >/dev/null ||
+        fail G-LOCK-CURTAIN-DRAG "100 ms into the release the curtain was off GNOME's ease-out cubic"
+    curtain_after $((${curtain_ms%.*} + 1))
+    curtain line "settled page=clock progress=0.0000" ||
+        fail G-LOCK-CURTAIN-DRAG "the released curtain did not settle on the clock"
+    # A flick: about a third of the page in 20 px steps 25 ms apart,
+    # released at once. The release velocity comes from the compositor's
+    # event times, so a loaded runner may merge events; every attempt must
+    # still follow GNOME, and one must be fast enough to project.
+    curtain_flick_steps=$((curtain_distance * 35 / 2000))
+    [ "$curtain_flick_steps" -ge 2 ] || curtain_flick_steps=2
+    curtain_flicked=
+    for _ in 1 2 3; do
+        curtain_here
+        set -- mousemove --window "$WID" "$curtain_x" "$curtain_y" mousedown 1
+        for curtain_step in $(seq 1 "$curtain_flick_steps"); do
+            set -- "$@" sleep 0.025 mousemove --window "$WID" "$curtain_x" $((curtain_y - curtain_step * 20))
+        done
+        xdotool "$@" mouseup 1
+        curtain_result=$(curtain release) ||
+            fail G-LOCK-CURTAIN-DRAG "a flick's release did not follow swipeTracker.js"
+        # shellcheck disable=SC2086 # END DURATION PROGRESS VELOCITY
+        set -- $curtain_result
+        curtain_end=$1 curtain_ms=$2 curtain_progress=$3 curtain_velocity=$4
+        curtain line "mode=ease-out-cubic motion=true clock=manual" ||
+            fail G-LOCK-CURTAIN-DRAG "a flick's release did not ease out cubic on the frozen clock"
+        curtain_after $((${curtain_ms%.*} + 1))
+        if [ "$curtain_end" = 1 ] &&
+            "$PY" -c 'import sys; sys.exit(not (float(sys.argv[1]) >= 0.3 and float(sys.argv[2]) < 0.5))' \
+                "$curtain_velocity" "$curtain_progress"; then
+            curtain line "settled page=prompt progress=1.0000" ||
+                fail G-LOCK-CURTAIN-DRAG "the flicked prompt did not settle"
+            curtain_flicked=1
+            break
+        fi
+        echo "tuna-gtk-shell-proof: G-LOCK-CURTAIN-DRAG flick too slow to project ($curtain_result), again"
+        curtain line "settled page=" || fail G-LOCK-CURTAIN-DRAG "a flick did not settle"
+        if [ "$curtain_end" = 1 ]; then
+            curtain_here
+            xdotool key Escape
+            curtain line "ease to=clock from=1.0000 duration=300 nominal=300 mode=ease-out-quad motion=true clock=manual" ||
+                fail G-LOCK-CURTAIN-DRAG "Escape did not start the clock back after a flick"
+            curtain_after 300
+            curtain line "settled page=clock progress=0.0000" ||
+                fail G-LOCK-CURTAIN-DRAG "Escape did not bring the clock back after a flick"
+        fi
+    done
+    [ -n "$curtain_flicked" ] ||
+        fail G-LOCK-CURTAIN-DRAG "no flick from a third of the page reached the prompt on its velocity"
+    scrot "$ARTIFACTS/29d-unlock-dialog-flicked.png" >/dev/null
+    curtain_here
+    xdotool key Escape
+    curtain line "ease to=clock from=1.0000 duration=300 nominal=300 mode=ease-out-quad motion=true clock=manual" ||
+        fail G-LOCK-CURTAIN-DRAG "Escape did not start the clock back after the flick"
+    curtain_after 300
+    curtain line "settled page=clock progress=0.0000" ||
+        fail G-LOCK-CURTAIN-DRAG "Escape did not bring the clock back after the flick"
+    # Past half way and held: released, the prompt comes up and takes the
+    # password; PAM unlocks as ever.
+    curtain_here
+    xdotool mousemove --window "$WID" "$curtain_x" "$curtain_y" mousedown 1
+    curtain_steps=$((curtain_distance * 7 / 100))
+    curtain_move 1 "$curtain_steps"
+    sleep 0.4
+    curtain follow $((curtain_steps * 10)) 10 >/dev/null ||
+        fail G-LOCK-CURTAIN-DRAG "the curtain did not follow the pointer past half way"
+    xdotool mouseup 1
+    curtain_result=$(curtain release) ||
+        fail G-LOCK-CURTAIN-DRAG "the release past half way did not follow swipeTracker.js"
+    # shellcheck disable=SC2086 # END DURATION PROGRESS VELOCITY
+    set -- $curtain_result
+    curtain_end=$1 curtain_ms=$2
+    [ "$curtain_end" = 1 ] ||
+        fail G-LOCK-CURTAIN-DRAG "a slow release past half way did not settle on the prompt ($curtain_result)"
+    curtain line "mode=ease-out-cubic motion=true clock=manual" ||
+        fail G-LOCK-CURTAIN-DRAG "the release past half way did not ease out cubic on the frozen clock"
+    curtain_after 100
+    curtain eased 100 true >/dev/null ||
+        fail G-LOCK-CURTAIN-DRAG "100 ms into the release the prompt was off GNOME's ease-out cubic"
+    curtain_after $((${curtain_ms%.*} + 1))
+    curtain line "settled page=prompt progress=1.0000" ||
+        fail G-LOCK-CURTAIN-DRAG "the dragged prompt did not settle"
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "unlock dialog drag unlocked through PAM" 15 ||
+        fail G-LOCK-CURTAIN-DRAG "the prompt a drag lifted did not unlock through PAM"
+    real_clock || fail G-LOCK-CURTAIN-DRAG "removing the clock file did not resume real time"
+    pass G-LOCK-CURTAIN-DRAG "a real pointer drag moves the curtain with the pointer past 16 px; slow releases settle on the nearer page and a flick on its velocity, on swipeTracker.js's projection and ease-out cubic; the dragged prompt unlocks through PAM"
+
+    # GNOME's global swipe trackers are not allowed on the lock screen:
+    # a three-finger swipe under way when the lock engages ends cancelled
+    # (the overview falls back closed), and its tail goes nowhere.
+    cstate '(.locked | not) and .overview_open == false and .overview_progress == 0' "desktop before the locked swipe" 10 ||
+        fail G-LOCK-SWIPE-SECURITY "the session was not back on the desktop"
+    lock_ws=$(jq .active_workspace "$CSTATE")
+    swipe_phase begin 0 0
+    swipe_phase update 0 -60
+    cstate '.overview_progress > 0' "overview following the swipe" 5 ||
+        fail G-LOCK-SWIPE-SECURITY "a vertical three-finger swipe did not move the overview"
+    xdotool key super+l
+    cstate ".locked and .overview_open == false and .overview_progress == 0 and .active_workspace == $lock_ws" "lock cancelled the swipe" 10 ||
+        fail G-LOCK-SWIPE-SECURITY "the swipe under way at lock did not end cancelled"
+    swipe_phase update 0 -300
+    swipe_phase end 0 0
+    cstate ".locked and .overview_open == false and .overview_progress == 0 and .active_workspace == $lock_ws" "the swipe's tail went nowhere" 5 ||
+        fail G-LOCK-SWIPE-SECURITY "the tail of a pre-lock swipe moved the session"
+
+    # The clock's hint (unlockDialog.js 51 UnlockDialogClock): hidden
+    # until the idle monitor's HINT_TIMEOUT (4 s) watch fires, then eased
+    # in over CROSSFADE_TIME on Clutter's default ease-out cubic.
+    curtain_here
+    curtain_clock=0
+    anim_clock 0
+    cstate '.animation_clock_manual' "frozen hint clock" ||
+        fail G-LOCK-CURTAIN-HINT "the clock file did not freeze animation time"
+    curtain absent 2.5 "hint ease" ||
+        fail G-LOCK-CURTAIN-HINT "the hint showed before 4 s of idle"
+    curtain line "hint ease to=1 from=0.000 duration=300 nominal=300 mode=ease-out-cubic clock=manual" ||
+        fail G-LOCK-CURTAIN-HINT "4 s of idle did not start the hint's 300 ms fade"
+    curtain_after 150
+    curtain line "hint frame opacity=0.875" ||
+        fail G-LOCK-CURTAIN-HINT "150 ms in, the hint was not at ease-out cubic 87.5%"
+    curtain_after 150
+    curtain line "hint settled opacity=1.000" ||
+        fail G-LOCK-CURTAIN-HINT "the hint did not settle 300 ms after the watch"
+    # power-save-mode-changed hides it at once; it shows again only after
+    # the next input and another 4 s.
+    gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+    cstate '.motion_policy == "fade-only"' "reduced hint" ||
+        fail G-LOCK-CURTAIN-HINT "Reduced Motion did not reach the session"
+    curtain_here
+    power_save_set 3
+    power_save_set 0
+    curtain line "hint hidden" ||
+        fail G-LOCK-CURTAIN-HINT "a power-save change did not hide the hint"
+    curtain_here
+    xdotool key Shift_L
+    curtain line "hint ease to=1 from=0.000 duration=300 nominal=300 mode=ease-out-cubic clock=manual" ||
+        fail G-LOCK-CURTAIN-HINT "under Reduced Motion the hint did not keep its 300 ms fade"
+    curtain_after 150
+    curtain line "hint frame opacity=0.875" ||
+        fail G-LOCK-CURTAIN-HINT "under Reduced Motion the hint was off ease-out cubic"
+    curtain_after 150
+    curtain line "hint settled opacity=1.000" ||
+        fail G-LOCK-CURTAIN-HINT "under Reduced Motion the hint did not settle"
+    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+    gsettings set org.gnome.desktop.interface enable-animations false
+    cstate '(.animations_enabled | not)' "hint without animations" ||
+        fail G-LOCK-CURTAIN-HINT "enable-animations false did not reach the session"
+    curtain_here
+    power_save_set 3
+    power_save_set 0
+    curtain line "hint hidden" ||
+        fail G-LOCK-CURTAIN-HINT "a power-save change did not hide the hint"
+    curtain_here
+    xdotool key Shift_L
+    curtain line "hint ease to=1 from=0.000 duration=0 nominal=300 mode=ease-out-cubic clock=instant" ||
+        fail G-LOCK-CURTAIN-HINT "with animations off the hint did not show at once"
+    curtain line "hint settled opacity=1.000" ||
+        fail G-LOCK-CURTAIN-HINT "with animations off the hint did not settle at once"
+    gsettings set org.gnome.desktop.interface enable-animations true
+    cstate '.motion_policy == "full"' "hint motion restored" ||
+        fail G-LOCK-CURTAIN-HINT "the full motion policy did not return"
+    pass G-LOCK-CURTAIN-HINT "the hint stays hidden until 4 s of idle, then fades in over 300 ms ease-out cubic on the frozen clock; a power-save change hides it at once; Reduced Motion keeps the fade and animations off show it at once"
+
+    # swipeTracker.js's touchpad gestures on the unlock dialog: a
+    # three-finger swipe (natural scrolling: fingers up lift the curtain)
+    # and a two-finger scroll ended by the axis stop, over
+    # TOUCHPAD_BASE_HEIGHT, released on the touchpad thresholds.
+    gsettings set org.gnome.desktop.peripherals.touchpad natural-scroll true
+    scroll_phase() {
+        swipe_sequence=$((swipe_sequence + 1))
+        printf '{"phase":"scroll","dx":0,"dy":%s,"stop":%s,"sequence":%s}\n' \
+            "$1" "$2" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+        mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+        swipe_consumed "$swipe_sequence"
+        sleep 0.2
+    }
+    curtain_here
+    swipe_phase begin 0 0
+    swipe_phase update 0 -20
+    swipe_phase update 0 -100
+    swipe_phase update 0 -100
+    curtain line "swipe begin source=swipe progress=0.0000 distance=300" ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "a three-finger swipe did not take the curtain"
+    curtain frame 0.7333 true ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the curtain did not follow the swipe over 300 px"
+    swipe_phase end 0 0
+    curtain_result=$(curtain release) ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the swipe's release did not follow swipeTracker.js"
+    # shellcheck disable=SC2086 # END DURATION PROGRESS VELOCITY
+    set -- $curtain_result
+    [ "$1" = 1 ] || fail G-LOCK-CURTAIN-TOUCHPAD "a swipe two thirds up did not reach the prompt ($curtain_result)"
+    curtain_after $((${2%.*} + 1))
+    curtain line "settled page=prompt progress=1.0000" ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the swiped prompt did not settle"
+    cstate ".locked and .overview_open == false and .overview_progress == 0 and .active_workspace == $lock_ws" "locked swipe left the session alone" 5 ||
+        fail G-LOCK-SWIPE-SECURITY "a swipe while locked moved the overview or the workspace"
+    pass G-LOCK-SWIPE-SECURITY "a swipe under way at lock ends cancelled; swipes while locked reach only the lock screen, the overview stays closed and the workspace unchanged"
+    curtain_here
+    xdotool key Escape
+    curtain line "ease to=clock from=1.0000 duration=300 nominal=300 mode=ease-out-quad motion=true clock=manual" ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "Escape did not start the clock back after the swipe"
+    curtain_after 300
+    curtain line "settled page=clock progress=0.0000" ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the clock did not come back after the swipe"
+    curtain_here
+    for _ in 1 2 3 4; do
+        scroll_phase 40 false
+    done
+    curtain line "swipe begin source=scroll progress=0.0000 distance=300" ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "a two-finger scroll did not take the curtain"
+    curtain frame 0.5333 true ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the curtain did not follow the scroll"
+    curtain absent 0.5 "swipe end " ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the scroll ended before the axis stop"
+    scroll_phase 0 true
+    curtain_result=$(curtain release) ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the axis stop did not end the scroll on swipeTracker.js's release"
+    # shellcheck disable=SC2086 # END DURATION PROGRESS VELOCITY
+    set -- $curtain_result
+    [ "$1" = 1 ] || fail G-LOCK-CURTAIN-TOUCHPAD "a scroll past half way did not reach the prompt ($curtain_result)"
+    curtain_after $((${2%.*} + 1))
+    curtain line "settled page=prompt progress=1.0000" ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the scrolled prompt did not settle"
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "touchpad-lifted prompt unlocked through PAM" 15 ||
+        fail G-LOCK-CURTAIN-TOUCHPAD "the prompt a touchpad scroll lifted did not unlock through PAM"
+    real_clock || fail G-LOCK-CURTAIN-TOUCHPAD "removing the clock file did not resume real time"
+    gsettings reset org.gnome.desktop.peripherals.touchpad natural-scroll
+    pass G-LOCK-CURTAIN-TOUCHPAD "an injected three-finger swipe and a two-finger scroll ended by the axis stop lift the curtain and settle on swipeTracker.js's touchpad projection; the lifted prompt unlocks through PAM"
+
+    # A short idle policy must fade, cancel on activity, then latch only
+    # after the configured lock delay. Waking the blank stage cannot unlock.
+    gsettings set org.gnome.desktop.interface enable-animations true
+    gsettings set org.gnome.desktop.screensaver lock-delay 15
+    gsettings set org.gnome.desktop.session idle-delay 2
+    cstate '.idle_timeout_ms == 17000' "short idle policy" 5 || fail G-IDLE-FADE "idle policy not applied"
+    xdotool mousemove --window "$WID" 20 $((HEIGHT - 20))
+    cstate '(.locked | not) and .idle_blank_alpha > 0.25 and .idle_blank_alpha < 0.95' "idle fade" 10 ||
+        fail G-IDLE-FADE "no cancellable fade before lock"
+    scrot "$ARTIFACTS/27-idle-fade.png" >/dev/null
+    xdotool mousemove --window "$WID" 30 $((HEIGHT - 30))
+    cstate '(.locked | not) and .idle_blank_alpha == 0' "fade cancelled" 5 ||
+        fail G-IDLE-FADE "activity did not cancel fade"
+    cstate '(.locked | not) and .idle_blank_alpha == 1' "blank before lock delay" 15 ||
+        fail G-IDLE-FADE "blank stage did not precede delayed lock"
+    cstate '.locked and .idle_blank_alpha == 1' "idle locked" 10 ||
+        fail G-IDLE-FADE "lock-delay did not latch"
+    scrot "$ARTIFACTS/28-idle-blank-locked.png" >/dev/null
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    cstate '.locked and .idle_blank_alpha == 0' "woke while still locked" 5 ||
+        fail G-IDLE-FADE "waking the blank stage bypassed the lock"
+    sleep 1
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "idle lock authenticated" 15 || fail G-IDLE-FADE "idle lock failed to unlock through PAM"
+    gsettings set org.gnome.desktop.session idle-delay 300
+    gsettings set org.gnome.desktop.screensaver lock-delay 0
+    gsettings reset org.gnome.desktop.screensaver picture-uri
+    pass G-IDLE-FADE "idle fade cancels on activity, blanks before lock-delay, and wake keeps PAM mandatory"
+    # Include every lock wake, rejection and accepted unlock above, while
+    # keeping the evidence separate from unrelated authentication dialogs.
+    sed -n "${lock_focus_log_start},\$p" "$LOG" > "$ARTIFACTS/lock-focus.log"
+    if grep -q 'GtkText - did not receive a focus-out event' "$ARTIFACTS/lock-focus.log"; then
+        fail G-LOCK-FOCUS "password entry lost focus without clearing its cursor blink callback"
+    fi
+    pass G-LOCK-FOCUS "password rejection and acceptance leave no GtkText focus-out warning"
+
+    # GNOME's lock-screen notifications and notification sounds (#348).
+    notify_lock_proof
+
+else
+    echo "tuna-gtk-shell-proof: G-UNLOCK skipped (no pam_wrapper)"
+fi
+
+# Insert a workspace from a thumbnail gap. Keep a window in the old
+# home and one to its right, so the dynamic count must grow by one.
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-insert-right.json" 20 \
+    --press "Move to Workspace Right" || fail G-WS-INSERT "could not seed a second workspace"
+xdotool key Super_L
+cstate '.overview_open and (.thumbnails | length) >= 3' "insertion overview" ||
+    fail G-WS-INSERT "no workspace thumbnails"
+sleep 1
+insert_count="$(jq '.thumbnails | length' "$CSTATE")"
+insert_window="$(jq -r '.previews[0].id' "$CSTATE")"
+insert_at="$(jq -r '.thumbnails[1].workspace' "$CSTATE")"
+read -r sx sy tx ty <<EOF2
+$(jq -r '[.previews[0].rect, .thumbnails[0].rect] | "\(.[0][0] + .[0][2] / 2 | floor) \(.[0][1] + .[0][3] / 2 | floor) \(.[1][0] + .[1][2] + 3) \(.[1][1] + .[1][3] / 2 | floor)"' "$CSTATE")
+EOF2
+xdotool mousemove --window "$WID" "$sx" "$sy" mousedown 1
+for step in $(seq 1 12); do
+    xdotool mousemove --window "$WID" $((sx + (tx - sx) * step / 12)) $((sy + (ty - sy) * step / 12))
+    sleep 0.05
+done
+cstate ".workspace_placeholder.workspace == $insert_at" "placeholder" ||
+    fail G-WS-INSERT "thumbnail gap did not show an insertion placeholder"
+scrot "$ARTIFACTS/27-workspace-insertion-placeholder.png" >/dev/null
+xdotool mouseup 1
+cstate "(.thumbnails | length) == $insert_count + 1 and any(.windows[]; .id == $insert_window and .workspace == $insert_at)" "workspace inserted" ||
+    fail G-WS-INSERT "placeholder drop did not insert and move the window"
+pass G-WS-INSERT "thumbnail gap shows a placeholder and inserts a dynamic workspace on drop"
+xdotool key Escape
+
+# A real Wayland requester drives the GTK consent UI and PermissionStore,
+# rather than injecting an answer into the compositor's test state.
+for app in allow deny; do
+    cat >"$XDG_DATA_HOME/applications/tuna-consent-$app.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Consent $app
+Exec=true
+NoDisplay=true
+DESKTOP
+done
+for scenario in allow remembered-allow deny remembered-deny unknown; do
+    case "$scenario" in
+        *allow) consent_app=tuna-consent-allow ;;
+        *deny) consent_app=tuna-consent-deny ;;
+        unknown) consent_app=tuna-consent-unknown ;;
+    esac
+    trigger="$ARTIFACTS/consent-$scenario.request"
+    consent_log="$ARTIFACTS/consent-$scenario.log"
+    rm -f "$trigger"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/shortcut-inhibit-client" "$consent_app" "$trigger" >"$consent_log" 2>&1 &
+    INHIBITOR_PID=$!
+    cstate ".focused_app_id == \"$consent_app\"" "consent client focused" || fail G-SHORTCUT-CONSENT "requester did not focus"
+    touch "$trigger"
+    end=$(($(date +%s) + 10))
+    until grep -q INACTIVE "$consent_log" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    grep -q INACTIVE "$consent_log" || fail G-SHORTCUT-CONSENT "request did not start inactive"
+    sleep 0.7
+    case "$scenario" in
+        remembered-allow)
+            end=$(($(date +%s) + 10))
+            until grep -q '^ACTIVE' "$consent_log" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+            grep -q '^ACTIVE' "$consent_log" || fail G-SHORTCUT-CONSENT "remembered grant did not activate"
+            ;;
+        remembered-deny) ;;
+        *)
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-consent-$scenario.json" 20 || fail G-SHORTCUT-CONSENT "dialog dump failed"
+            case "$scenario" in
+                allow) expected_title="Allow Consent allow to inhibit shortcuts?" ;;
+                deny) expected_title="Allow Consent deny to inhibit shortcuts?" ;;
+                unknown) expected_title="Allow this app to inhibit shortcuts?" ;;
+            esac
+            showing "$ARTIFACTS/a11y-consent-$scenario.json" "$expected_title" || fail G-SHORTCUT-CONSENT "application display name missing from consent"
+            showing "$ARTIFACTS/a11y-consent-$scenario.json" Allow || fail G-SHORTCUT-CONSENT "Allow missing"
+            showing "$ARTIFACTS/a11y-consent-$scenario.json" Deny || fail G-SHORTCUT-CONSENT "Deny missing"
+            showing "$ARTIFACTS/a11y-consent-$scenario.json" "You can restore shortcuts by pressing Super+Escape" || fail G-SHORTCUT-CONSENT "escape hint missing"
+            grep -q '^ACTIVE' "$consent_log" && fail G-SHORTCUT-CONSENT "request auto-granted before the user answered"
+            answer=Deny
+            [ "$scenario" = allow ] && answer=Allow
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-consent-answer-$scenario.json" 20 --press "$answer" || fail G-SHORTCUT-CONSENT "could not answer"
+            sleep 0.7
+            ;;
+    esac
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-consent-after-$scenario.json" 20 || fail G-SHORTCUT-CONSENT "post-answer dump failed"
+    showing "$ARTIFACTS/a11y-consent-after-$scenario.json" "Allow inhibiting shortcuts" && fail G-SHORTCUT-CONSENT "dialog remained visible or remembered decision prompted"
+    case "$scenario" in
+        *allow)
+            grep -q '^ACTIVE' "$consent_log" || fail G-SHORTCUT-CONSENT "Allow did not activate"
+            xdotool key super+Escape
+            end=$(($(date +%s) + 5))
+            until [ "$(grep -c '^INACTIVE' "$consent_log" || true)" -ge 2 ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+            [ "$(grep -c '^INACTIVE' "$consent_log" || true)" -ge 2 ] || fail G-SHORTCUT-CONSENT "emergency escape did not restore shortcuts"
+            ;;
+        *) if grep -q '^ACTIVE' "$consent_log"; then fail G-SHORTCUT-CONSENT "Deny granted inhibition"; fi ;;
+    esac
+    kill "$INHIBITOR_PID" 2>/dev/null || true
+    wait "$INHIBITOR_PID" 2>/dev/null || true
+    INHIBITOR_PID=""
+    sleep 0.3
+done
+jq -e '."tuna-consent-allow.desktop" == ["GRANTED"] and ."tuna-consent-deny.desktop" == ["DENIED"] and (has("tuna-consent-unknown.desktop") | not)' "$ARTIFACTS/shortcut-permissions.json" >/dev/null || fail G-SHORTCUT-CONSENT "PermissionStore did not remember exactly the known apps"
+pass G-SHORTCUT-CONSENT "live requests require Allow, Deny stays inactive, known app decisions persist without prompting, unknown apps are not remembered, Super+Escape restores input"
+
+# Bells, input-feedback-sounds and the slider's feedback (#353).
+sound_alerts_proof
+
+# Every transient animation (#501) that ran with animations on played
+# for its full GNOME duration and settled: the OSD and its level, the
+# banners, the panel menus, the quick-settings submenus, the modals and
+# the window menu (BoxPointer fade in, full close; windowMenu.js:239).
+for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 modal:100 window-menu:150; do
+    name="${spec%%:*}"
+    grep -q "tuna-shell-gtk: transient $name settled after [0-9]* ms of ${spec#*:} ms" "$LOG" ||
+        fail G-TRANSIENT-SETTLE "no $name animation settled over ${spec#*:} ms"
+done
+# Panel menus open as BoxPointer does: rising 6px and growing from 96%.
+grep -q "tuna-shell-gtk: transient menu open motion=true rise=6 scale=0.96" "$LOG" ||
+    fail G-TRANSIENT-SETTLE "no panel menu opened with BoxPointer's 6px rise and 96% growth"
+pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, modals and the window menu animate over GNOME's durations and settle"
+
+"$ROOT/scripts/tuna-a11y-golden" check "$ARTIFACTS" ||
+    fail A11Y-GOLDEN "accessible trees differ from tests/a11y/ (see above)"
+pass A11Y-GOLDEN "panel, calendar, quick settings and overview trees match their goldens"
+
+# P-A11Y-05 (#351) runs last: its restart is the one G-SHELL-STABLE
+# admits. The installed run keeps its original shell for
+# G-INSTALLED-STABLE, so it proves only the focus indication.
+a11y_focus_ring_proof
+if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
+if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
+
+grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+shell_stable_gate
+if grep -q 'g_variant_get_variant: assertion' "$LOG"; then
+    fail G-IME-VARIANT-TYPES "IBus focus/composition emitted a native variant type critical"
+fi
+pass G-IME-VARIANT-TYPES "IBus focus/composition decoded variants without native type criticals"
+
+# TUNA_IBUS_DEBUG is enabled throughout this actual IME and PAM journey.
+# Require real bridge observations, then reject value-bearing records even
+# when the input context was inactive while forwarding password keys.
+if grep -q 'tuna-ibus-bridge: ready' "$LOG"; then
+    grep -Eq 'tuna-ibus-bridge: key pressed (true|false): IBus took it: (true|false)' "$LOG" ||
+        fail G-IME-TRACE-PRIVATE "the real bridge did not retain redacted key diagnostics"
+    if grep -Eq 'tuna-ibus-bridge: key [0-9]+|tuna-ibus-bridge:.*sym 0x' "$LOG"; then
+        fail G-IME-TRACE-PRIVATE "IBus diagnostics disclosed an actual key value"
+    fi
+    pass G-IME-TRACE-PRIVATE "real IME and PAM keyboard diagnostics omit keycodes and key symbols"
+elif [ "${TUNA_REQUIRE_IBUS:-0}" = 1 ]; then
+    fail G-IME-TRACE-PRIVATE "the required real IBus bridge did not run"
+fi
+
+
+
+
+# A hard shell crash must not leave a persistent monitor behind. Do this
+# after the normal journey's stability assertion, then require supervision
+# to start a new shell with its own monitor.
+monitor_count=$(wc -l <"$ARTIFACTS/audio-monitor-pids")
+read -r monitor_pid audio_shell_pid <<EOF
+$(tail -n 1 "$ARTIFACTS/audio-monitor-pids")
+EOF
+if [ "$INSTALLED_PACKAGE" = 1 ]; then
+    python3 "$ROOT/scripts/lib/installed-deb-proof.py" stable "$COMPOSITOR_PID" "tuna-gtk-proof-$$" "$ARTIFACTS/installed-package.json" "$ARTIFACTS/installed-start.json" "$ARTIFACTS/installed-stable.json"
+    [ "$audio_shell_pid" = "$(jq -r '.shell.pid' "$ARTIFACTS/installed-stable.json")" ] || fail G-INSTALLED-STABLE "crash target is not the authenticated original GTK child"
+    pass G-INSTALLED-STABLE "original installed compositor and GTK shell survived every original control assertion"
+fi
+kill -KILL "$audio_shell_pid"
+end=$(($(date +%s) + 15))
+while [ "$(date +%s)" -lt "$end" ]; do
+    monitor_state="$(ps -o stat= -p "$monitor_pid" 2>/dev/null || true)"
+    if { [ -z "$monitor_state" ] || echo "$monitor_state" | grep -q '^Z'; } &&
+        [ "$(wc -l <"$ARTIFACTS/audio-monitor-pids")" -gt "$monitor_count" ]; then break; fi
+    sleep 0.1
+done
+monitor_state="$(ps -o stat= -p "$monitor_pid" 2>/dev/null || true)"
+{ [ -z "$monitor_state" ] || echo "$monitor_state" | grep -q '^Z'; } ||
+    fail G-AUDIO-HELPER-EXIT "audio monitor survived its shell's hard crash"
+[ "$(wc -l <"$ARTIFACTS/audio-monitor-pids")" -gt "$monitor_count" ] ||
+    fail G-AUDIO-HELPER-EXIT "the supervised replacement shell did not start an audio monitor"
+pass G-AUDIO-HELPER-EXIT "a hard shell crash terminates its monitor; the replacement starts a fresh one"
+if [ "$INSTALLED_PACKAGE" = 1 ]; then
+    python3 "$ROOT/scripts/lib/installed-deb-proof.py" replacement "$COMPOSITOR_PID" "tuna-gtk-proof-$$" "$ARTIFACTS/installed-package.json" "$ARTIFACTS/installed-stable.json" "$ARTIFACTS/installed-replacement.json"
+    pass G-INSTALLED-RECOVERY "original installed compositor recovers with a new package-owned GTK shell"
+fi
+
+# G-END-SESSION-LOGOUT, last: confirming Log Out… has the session manager
+# end the compositor, the session leader, through its orderly shutdown,
+# as gnome-session's exit ends a GNOME session (#589).
+end_monitor logout-confirm
+end_bus_mark=1
+END_SHELL=$(bus_owner org.gnome.Shell)
+logout_mark=$(log_mark)
+open_power_menu end-logout-final || fail G-END-SESSION-LOGOUT "could not open the power menu to log out"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-logout-final.json" 20 \
+    --press "Log Out…" || fail G-END-SESSION-LOGOUT "could not press Log Out…"
+end_dump_until end-logout-final-open 'any(.[]; .showing and (.name | test("logged out automatically in 60 seconds")))' 10 ||
+    fail G-END-SESSION-LOGOUT "Log Out… showed no 60 s countdown"
+end_bus open Logout 0 none || fail G-END-SESSION-LOGOUT "Log Out… did not reach Logout(0) and Open(0, 0, 60, [])"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-end-logout-confirm.json" 20 \
+    --press "Log Out" >/dev/null 2>&1 || true
+end=$(($(date +%s) + 20))
+while kill -0 "$COMPOSITOR_PID" 2>/dev/null && [ "$(date +%s)" -le "$end" ]; do sleep 0.3; done
+kill -0 "$COMPOSITOR_PID" 2>/dev/null && fail G-END-SESSION-LOGOUT "confirming Log Out did not end the session"
+wait "$COMPOSITOR_PID" || fail G-END-SESSION-LOGOUT "the compositor did not exit gracefully on Log Out"
+COMPOSITOR_PID=""
+kill "$END_MONITOR_PID" 2>/dev/null || true
+end_bus signal ConfirmedLogout || fail G-END-SESSION-LOGOUT "Log Out emitted no ConfirmedLogout"
+log_wait "$logout_mark" "session manager: Logout confirmed" 1 ||
+    fail G-END-SESSION-LOGOUT "the session manager never took the confirmation"
+log_wait "$logout_mark" "session manager: ending the session" 1 ||
+    fail G-END-SESSION-LOGOUT "the session manager did not end the session"
+pass G-END-SESSION-LOGOUT "Log Out… asks org.gnome.SessionManager.Logout(0), answered once its dialog opens (listing the inhibiting app, counting down from 60); Cancel leaves the session; Log Out has the manager end the compositor gracefully"
+
+if [ -n "${x11_display:-}" ]; then
+    # Log Out above ended the compositor through its orderly shutdown.
+    display_number="${x11_display#:}"
+    if [ -e "/tmp/.X11-unix/X$display_number" ] || [ -e "/tmp/.X$display_number-lock" ]; then
+        fail G-X11-CLEANUP "owned socket or display lock survived shutdown"
+    fi
+    pass G-X11-CLEANUP "graceful shutdown removes owned listening sockets and display lock"
+fi
+
+if [ "$MEDIA_SOURCE" = 1 ]; then
+    "$PY" "$ROOT/scripts/lib/gtk_media_source.py" finish "$ROOT" "$ARTIFACTS"
+fi
+
+echo "tuna-gtk-shell-proof: OK, artifacts in $ARTIFACTS"

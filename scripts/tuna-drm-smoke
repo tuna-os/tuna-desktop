@@ -121,6 +121,10 @@
 #   D-WALLPAPER-GNOME-XML the same KMS session given Bluefin's settings live
 #              (picture-uri/-dark a timed XML slideshow over 6300x2700 ICC
 #              JPEG XL): the scanout becomes its day picture, not the colour
+#   D-KEYBOARD-LEDS the same uinput keyboard's Caps Lock LED (EV_LED, read
+#              back with EVIOCGLED) follows Caps Lock, a hotplugged second
+#              keyboard takes it lit (the first stays lit), and its own
+#              Caps Lock darkens both
 # All-format DMA-BUF YUV sampling and live capture run after this script in
 # scripts/tuna-color-yuv-proof (surfaceless/Xvfb llvmpipe maps the DMA-heap
 # dma-bufs itself), not through this incompatible imported-GEM fixture.
@@ -139,7 +143,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,115p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,119p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -2923,6 +2927,46 @@ done
 ! grep -q 'wallpaper picture .* unreadable' "$EXIT_LOG" ||
     fail D-WALLPAPER-GNOME-XML "the compositor reported an unreadable picture: $(grep -m1 'wallpaper picture .* unreadable' "$EXIT_LOG")"
 pass D-WALLPAPER-GNOME-XML "Bluefin-shaped picture-uri/-dark XML slideshow on KMS: $wallpaper_report"
+
+# D-KEYBOARD-LEDS (#1619): the same session's uinput keyboard declares
+# Num, Caps and Scroll Lock LEDs. Caps Lock lights its LED through
+# libinput_device_led_update, as Mutter's meta_seat_impl_sync_leds_in_impl
+# does; a keyboard plugged in while it is on takes the lit LED at once,
+# and the first keeps it (the kernel's console handler resets every
+# keyboard's LEDs when one connects);
+# Caps Lock pressed on that second keyboard darkens both (one seat, one
+# XKB lock state). The LEDs are read back from the kernel (EVIOCGLED).
+# kb_command WORDS...: one emulator command, waiting for its reply line.
+kb_command() {
+    kb_lines=$(wc -l <"$KB_OUT")
+    echo "$*" >&7
+    end=$(($(date +%s) + 5))
+    while [ "$(wc -l <"$KB_OUT")" -le "$kb_lines" ]; do
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.05
+    done
+    tail -n 1 "$KB_OUT"
+}
+# wait_leds WANT: within 5 s the emulator reports "leds WANT".
+wait_leds() {
+    end=$(($(date +%s) + 5))
+    while :; do
+        leds_reply="$(kb_command leds)" || return 1
+        [ "$leds_reply" = "leds $1" ] && return 0
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.1
+    done
+}
+wait_leds "- absent" || fail D-KEYBOARD-LEDS "the keyboard's LEDs are not dark before Caps Lock: $leds_reply"
+[ "$(kb_command tap capslock)" = ok ] || fail D-KEYBOARD-LEDS "the keyboard emulator did not press Caps Lock: $(cat "$KB_OUT")"
+wait_leds "capsl absent" || fail D-KEYBOARD-LEDS "Caps Lock did not light the keyboard's Caps Lock LED: $leds_reply"
+[ "$(kb_command plug)" = ok ] || fail D-KEYBOARD-LEDS "the keyboard emulator could not add a second keyboard: $(cat "$KB_OUT")"
+state '.input_devices | any(.name == "Tuna Smoke Keyboard 2")' 15 ||
+    fail D-KEYBOARD-LEDS "libinput did not add the second keyboard: $(cat "$KB_OUT")"
+wait_leds "capsl capsl" || fail D-KEYBOARD-LEDS "the hotplugged keyboard did not take the lit Caps Lock LED: $leds_reply"
+[ "$(kb_command tap2 capslock)" = ok ] || fail D-KEYBOARD-LEDS "the second keyboard did not press Caps Lock: $(cat "$KB_OUT")"
+wait_leds "- -" || fail D-KEYBOARD-LEDS "Caps Lock on the second keyboard did not darken both LEDs: $leds_reply"
+pass D-KEYBOARD-LEDS "Caps Lock lights the uinput keyboard's LED (EV_LED), a hotplugged keyboard takes it with the first kept lit, and either keyboard's Caps Lock darkens both ($(sed -n 1p "$KB_OUT"))"
 
 exec 7>&-
 wait "$KEYBOARD_EMU_PID" 2>/dev/null || true

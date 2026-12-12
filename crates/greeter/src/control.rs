@@ -8,9 +8,12 @@
 //! the lock screen), `SetInputSettings` (the greeter user's keymap,
 //! keyboard and pointer aids and bell), `SwitchInputSource` and
 //! `SetAcceleratorGrabs` (gsd-media-keys' screen reader key, which GNOME
-//! grabs in every session mode). Of what the compositor sends only
-//! `AcceleratorActivated` is used; every other frame is read and dropped
-//! so the socket never backs up.
+//! grabs in every session mode). In GNOME Initial Setup's session the
+//! panel's on-screen keyboard types into gnome-initial-setup through the
+//! compositor as the shell's does (`OskInput`, #1503). Of what the
+//! compositor sends only `AcceleratorActivated` and the on-screen
+//! keyboard's frames ([`OskEvent`]) are used; every other frame is read
+//! and dropped so the socket never backs up.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -20,10 +23,55 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gtk4::glib;
-use tuna_shell_control::{AcceleratorGrab, CommandKind, InputSettings, Message, CURRENT_VERSION};
+use tuna_shell_control::{
+    AcceleratorGrab, CommandKind, InputSettings, Message, OskGesturePhase, OskInput,
+    TextFieldFocus, CURRENT_VERSION,
+};
 
 /// What runs when a grabbed accelerator fires: its action id.
 type AcceleratorHandler = Box<dyn Fn(u32)>;
+/// What runs on each of the compositor's on-screen keyboard frames.
+type OskHandler = Box<dyn Fn(OskEvent)>;
+
+/// What the compositor tells the on-screen keyboard (#349), as the shell
+/// hears it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OskEvent {
+    /// `OnScreenKeyboard`: input-method focus, the input-panel request
+    /// and touch-mode auto-show.
+    State {
+        focus: Option<TextFieldFocus>,
+        show: bool,
+        touch_auto: bool,
+    },
+    /// `HideInputPanel`.
+    HidePanel,
+    /// `OskAutoShift`.
+    AutoShift(Option<bool>),
+    /// `OskGesture`.
+    Gesture(OskGesturePhase),
+}
+
+impl OskEvent {
+    /// The on-screen keyboard's event in `message`, if it is one.
+    pub fn from_message(message: &Message) -> Option<Self> {
+        match message {
+            Message::OnScreenKeyboard {
+                focus,
+                show,
+                touch_auto,
+            } => Some(Self::State {
+                focus: *focus,
+                show: *show,
+                touch_auto: *touch_auto,
+            }),
+            Message::HideInputPanel => Some(Self::HidePanel),
+            Message::OskAutoShift { shift } => Some(Self::AutoShift(*shift)),
+            Message::OskGesture { phase } => Some(Self::Gesture(*phase)),
+            _ => None,
+        }
+    }
+}
 
 pub struct Control {
     stream: RefCell<Option<UnixStream>>,
@@ -31,6 +79,7 @@ pub struct Control {
     /// The compositor's bytes not yet a whole frame.
     frames: RefCell<Frames>,
     on_accelerator: RefCell<Option<AcceleratorHandler>>,
+    on_osk: RefCell<Option<OskHandler>>,
 }
 
 /// Length-prefixed frames as they arrive in pieces.
@@ -77,6 +126,7 @@ impl Control {
             next_id: Cell::new(1),
             frames: RefCell::default(),
             on_accelerator: RefCell::default(),
+            on_osk: RefCell::default(),
         });
         if let Some(path) = path {
             match dial(Path::new(&path)) {
@@ -154,6 +204,10 @@ impl Control {
                 if let Some(handler) = self.on_accelerator.borrow().as_ref() {
                     handler(action);
                 }
+            } else if let Some(event) = OskEvent::from_message(&message) {
+                if let Some(handler) = self.on_osk.borrow().as_ref() {
+                    handler(event);
+                }
             }
         }
         open
@@ -163,6 +217,18 @@ impl Control {
     /// compositor reports.
     pub fn connect_accelerator(&self, handler: impl Fn(u32) + 'static) {
         *self.on_accelerator.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Run `handler` on every on-screen keyboard frame the compositor
+    /// sends.
+    pub fn connect_osk(&self, handler: impl Fn(OskEvent) + 'static) {
+        *self.on_osk.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Type one action of the on-screen keyboard into the focused client
+    /// (the shell's `OskInput`).
+    pub fn osk_input(&self, input: OskInput) {
+        self.send(CommandKind::OskInput { input });
     }
 
     /// The accelerators the compositor keeps from clients and reports.
@@ -448,5 +514,64 @@ mod tests {
         }
         assert!(control.drain());
         assert_eq!(*heard.borrow(), [1]);
+    }
+
+    #[test]
+    fn the_on_screen_keyboard_hears_the_compositor_and_types_through_it() {
+        // #1503: in GNOME Initial Setup's session the panel's keyboard
+        // follows the compositor's input-method focus and types into
+        // gnome-initial-setup with the shell's `OskInput`.
+        let (control, mut compositor) = pair();
+        assert_eq!(read_message(&mut compositor), hello());
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let sink = heard.clone();
+        control.connect_osk(move |event| sink.borrow_mut().push(event));
+        let password = TextFieldFocus {
+            purpose: 8,
+            hints: 0x40 | 0x80,
+        };
+        for frame in [
+            Message::OnScreenKeyboard {
+                focus: Some(password),
+                show: true,
+                touch_auto: false,
+            },
+            Message::Overview { open: false },
+            Message::OskAutoShift { shift: Some(true) },
+            Message::HideInputPanel,
+            Message::OskGesture {
+                phase: OskGesturePhase::Activate,
+            },
+        ] {
+            compositor
+                .write_all(&tuna_shell_control::encode_frame(&frame))
+                .unwrap();
+        }
+        assert!(control.drain());
+        assert_eq!(
+            *heard.borrow(),
+            [
+                OskEvent::State {
+                    focus: Some(password),
+                    show: true,
+                    touch_auto: false,
+                },
+                OskEvent::AutoShift(Some(true)),
+                OskEvent::HidePanel,
+                OskEvent::Gesture(OskGesturePhase::Activate),
+            ]
+        );
+        let input = OskInput::Commit {
+            text: "a".into(),
+            modifiers: Vec::new(),
+        };
+        control.osk_input(input.clone());
+        assert_eq!(
+            read_message(&mut compositor),
+            Message::Command {
+                id: 1,
+                kind: CommandKind::OskInput { input },
+            }
+        );
     }
 }

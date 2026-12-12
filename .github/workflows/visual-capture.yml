@@ -21,13 +21,9 @@ on:
       - 'scripts/lib/tuna-visual-*'
       - 'docs/visual-capture-*'
       - '.github/workflows/visual-capture.yml'
-  push:
-    branches: [w3-visual-capture]
-    paths:
-      - 'scripts/tuna-visual-capture*'
-      - 'scripts/lib/tuna-visual-*'
-      - 'docs/visual-capture-*'
-      - '.github/workflows/visual-capture.yml'
+  # No `push` trigger: it listed only the w3-visual-capture feature branch
+  # (last commit 2026-10-12), where a push ran this beside the pull_request
+  # run for the same head. Pull requests and dispatch cover it.
 
 permissions:
   contents: read
