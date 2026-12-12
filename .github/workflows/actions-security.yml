@@ -7,12 +7,9 @@ name: actions-security
 # manual runs are unfiltered. Not a required check, so a skipped run blocks
 # nothing.
 on:
-  pull_request:
-    paths:
-      - '.github/**'
-      - '**/.github/**'
-      - '**/action.yml'
-      - '**/action.yaml'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
   push:
     branches:
       - main
@@ -23,7 +20,8 @@ permissions: {}
 # A newer push to the same pull request supersedes the stale run; main and
 # dispatch runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: actions-security-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

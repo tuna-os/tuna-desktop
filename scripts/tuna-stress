@@ -905,8 +905,15 @@ class Stress:
         self.xdotool("type", "--delay", "15", "tunastress")
         self.wait_for(lambda: calls["GetResultMetas"] > 0, "search results requested from the provider", 20)
         queries = calls["GetInitialResultSet"] + calls["GetSubsearchResultSet"]
+        # Each Escape acts only once the compositor has observed the
+        # previous one: under load two back-to-back key events can reach
+        # the shell before overview_search drops, so the second clears the
+        # search too and never closes the overview (#1516).
         self.key("Escape")
-        self.key("Escape")
+        self.wait_state(lambda s: not s["overview_open"] or not s["overview_search"],
+                        "search cleared", 15)
+        if self.state()["overview_open"]:
+            self.key("Escape")
         self.overview(False)
         self.input_path()
         Gio.bus_unown_name(owner)

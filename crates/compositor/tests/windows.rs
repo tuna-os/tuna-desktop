@@ -7712,11 +7712,34 @@ fn strip_edge_family_world_invariant(fractional_admission: bool) {
         .unwrap()
         .id;
     assert!(f.manager.grab_active());
+    // The modal floats: it takes no column and moves no neighbor.
+    assert_eq!(f.manager.window_layout(child), Some(WindowLayout::Floating));
+    assert_eq!(
+        [f.id_a, f.id_b, f.id_c].map(|id| f.manager.geometry(id).unwrap()),
+        original_rectangles
+    );
+    // An ordinary window mapping now does add a column.
+    let (live_conn, mut live_queue, mut live_client) = connect(&mut f.comp);
+    map_toplevel(
+        &mut f.comp,
+        &live_conn,
+        &mut live_queue,
+        &mut live_client,
+        "full-motion-live-column",
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    let column = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == "full-motion-live-column")
+        .unwrap()
+        .id;
     let mut c_target = f.manager.geometry(f.id_c).unwrap();
     c_target.loc.x += original_offset.round() as i32;
     assert!(
         c_target.loc.x > c_before_map.loc.x,
-        "new family column changes actual neighbor slot"
+        "a new column changes the actual neighbor slot"
     );
     let mut retained = ColumnSpring::new(c_before_map, c_target);
     assert!(f.manager.step_strip_view_with_pointer_dt(0.005, 0.02));
@@ -7832,10 +7855,10 @@ fn strip_edge_family_world_invariant(fractional_admission: bool) {
     if fractional_admission {
         assert_eq!(&restored[..2], &original_rectangles[..2]);
     } else {
-        // The new modal legitimately inserts after A and moves B's slot.
+        // The new window legitimately inserts after A and moves B's slot.
         assert_eq!(restored[0], original_rectangles[0]);
         let mut b_after_map = original_rectangles[1];
-        b_after_map.loc.x += f.manager.geometry(child).unwrap().size.w + 16;
+        b_after_map.loc.x += f.manager.geometry(column).unwrap().size.w + 16;
         assert_eq!(restored[1], b_after_map);
     }
     let mut c_after_map = c_target;
@@ -7844,6 +7867,7 @@ fn strip_edge_family_world_invariant(fractional_admission: bool) {
     assert!(f.manager.geometry(child).is_some());
     assert!(f.manager.tile_preview(&f.comp.state).is_none());
     let _keep = (surface, xdg, top, dialog, kept_neighbor);
+    let _column = (live_conn, live_queue, live_client);
 }
 
 #[test]
@@ -8826,4 +8850,292 @@ fn move_to_monitor_follows_the_neighbouring_output() {
     let back = f.manager.geometry(id).unwrap();
     assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Maximized));
     assert_eq!((back.loc.x, back.size.w), (0, primary.w));
+}
+
+/// Mosaic (experiment, `org.tuna.shell.mosaic`): the manager moves its
+/// floating windows to `mosaic_layout`'s arrangement, keeps their sizes,
+/// floats the newest one when it does not fit, and stands aside in
+/// scroll mode.
+#[test]
+fn mosaic_arranges_floating_windows_without_overlap() {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(!f.manager.mosaic_enabled());
+    let before = f.manager.geometry(f.id_a);
+    f.manager.reconcile(&mut f.comp.state);
+    // Off by default: GNOME placement stands.
+    assert_eq!(f.manager.geometry(f.id_a), before);
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    // Work area 1280x768 from y 32; one row 500 + 8 + 300 wide, centred
+    // inside an 8px margin, the shorter window centred in the row.
+    let (first, second) = (f.id_a.min(f.id_b), f.id_a.max(f.id_b));
+    let rect = |m: &WindowManager, id| {
+        let g = m.geometry(id).unwrap();
+        (g.loc.x, g.loc.y, g.size.w, g.size.h)
+    };
+    let (wide, narrow) = if first == f.id_a {
+        ((236, 216, 500, 400), (744, 316, 300, 200))
+    } else {
+        ((544, 216, 500, 400), (236, 316, 300, 200))
+    };
+    assert_eq!(rect(&f.manager, f.id_a), wide);
+    assert_eq!(rect(&f.manager, f.id_b), narrow);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([first, second]));
+    assert_eq!(summary["work_area"], serde_json::json!([0, 32, 1280, 768]));
+
+    // Too wide to fit: the newest window floats centred, the other is
+    // laid out alone.
+    assert!(f.manager.resize_window(second, 1300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([second]));
+    assert_eq!(rect(&f.manager, second), (0, 316, 1300, 200));
+    let alone = f.manager.geometry(first).unwrap();
+    assert_eq!(
+        (
+            alone.loc.x * 2 + alone.size.w,
+            alone.loc.y * 2 + alone.size.h
+        ),
+        (1280, 2 * 32 + 768),
+        "a lone window is centred in the work area"
+    );
+
+    // Scroll mode wins while it is on.
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_summary()["active"], false);
+}
+
+/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
+/// the parent, and a window on another output is left where it is.
+#[test]
+fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let qh = f.queue_b.handle();
+    let surface = f
+        .client_b
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let dialog_xdg = f
+        .client_b
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let dialog_top = dialog_xdg.get_toplevel(&qh, ());
+    dialog_top.set_title("dialog".to_owned());
+    dialog_top.set_parent(f.client_b.toplevel.as_ref());
+    surface.commit();
+    f.conn_b.display().sync(&qh, ());
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let _keep_alive = (surface, dialog_xdg, dialog_top);
+    let dialog = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "dialog")
+        .unwrap()
+        .id;
+    let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
+    let dialog_before = f.manager.geometry(dialog).unwrap().loc;
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    let tiled = summary["tiled"].as_array().unwrap();
+    assert!(!tiled.contains(&serde_json::json!(dialog)), "{summary}");
+    let parent_after = f.manager.geometry(f.id_b).unwrap().loc;
+    let dialog_after = f.manager.geometry(dialog).unwrap().loc;
+    assert_ne!(parent_after, parent_before, "Mosaic moved the parent");
+    assert_eq!(
+        dialog_after - dialog_before,
+        parent_after - parent_before,
+        "the dialog moved with its parent"
+    );
+
+    // Alpha moves to a second output: Mosaic arranges the primary's
+    // windows only and leaves alpha where the move put it.
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let secondary = f
+        .comp
+        .state
+        .output_slices()
+        .into_iter()
+        .find(|(n, _)| n == "secondary")
+        .unwrap()
+        .1;
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        WindowAction::MoveToMonitor {
+            direction: Direction::Right
+        }
+    ));
+    let moved = f.manager.geometry(f.id_a).unwrap();
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), moved);
+    assert!(secondary.contains_rect(moved), "{moved:?} in {secondary:?}");
+    assert_eq!(
+        f.manager.mosaic_summary()["tiled"],
+        serde_json::json!([f.id_b])
+    );
+}
+
+/// Map a parented toplevel of alpha's client, as a file chooser does.
+fn map_strip_dialog(
+    f: &mut ThreeFixture,
+    title: &str,
+) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = f
+        .client_a
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title(title.into());
+    top.set_parent(f.client_a.toplevel.as_ref());
+    surface.commit();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == title)
+        .unwrap()
+        .id;
+    (id, surface, xdg, top)
+}
+
+fn assert_centered_on(manager: &WindowManager, dialog: u64, parent: u64) {
+    let d = manager.geometry(dialog).unwrap();
+    let p = manager.geometry(parent).unwrap();
+    // Centered, but on the 1280px output while the parent is.
+    let x = (p.loc.x + (p.size.w - d.size.w) / 2)
+        .min((p.loc.x + p.size.w).max(1280) - d.size.w)
+        .max(p.loc.x.min(0));
+    assert_eq!(d.loc.x, x);
+    // Vertically too, but never under the top bar (32px).
+    assert_eq!(d.loc.y, (p.loc.y + (p.size.h - d.size.h) / 2).max(32));
+}
+
+#[test]
+fn scroll_dialog_floats_over_its_parent_and_takes_no_column() {
+    let mut f = three_windows();
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let ids = [f.id_a, f.id_b, f.id_c];
+    let columns = ids.map(|id| f.manager.geometry(id).unwrap());
+    let (dialog, ..) = map_strip_dialog(&mut f, "chooser");
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+    assert_eq!(ids.map(|id| f.manager.geometry(id).unwrap()), columns);
+    assert_centered_on(&f.manager, dialog, f.id_a);
+    // The unsized 800px dialog is wider than its 616px column.
+    assert_eq!(f.manager.geometry(dialog).unwrap().loc.x, 0);
+    assert_eq!(f.manager.render_entries().last().unwrap().0, dialog);
+
+    // It follows its parent as the strip scrolls. A plain wheel event
+    // would go to the client, so pan the view directly.
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_ne!(f.manager.geometry(f.id_a).unwrap(), columns[0]);
+    assert_centered_on(&f.manager, dialog, f.id_a);
+
+    // Maximize and unmaximize requests never turn it into a column.
+    f.manager.set_maximized(&mut f.comp.state, dialog, false);
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+}
+
+#[test]
+fn scroll_column_keys_start_from_the_dialogs_parent() {
+    let mut f = three_windows();
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let (dialog, ..) = map_strip_dialog(&mut f, "chooser");
+    let chord = |f: &mut ThreeFixture, shift: bool, key: u32| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        if shift {
+            press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+        }
+        press(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, key);
+        if shift {
+            release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+        }
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    // Left of the first column there is nothing: the dialog keeps focus.
+    chord(&mut f, false, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+    chord(&mut f, false, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    f.manager.focus(&mut f.comp.state, Some(dialog));
+    chord(&mut f, true, ARROW_RIGHT_KEYCODE);
+    let a = f.manager.geometry(f.id_a).unwrap();
+    let b = f.manager.geometry(f.id_b).unwrap();
+    assert!(a.loc.x > b.loc.x, "the parent's column moved");
+    assert_centered_on(&f.manager, dialog, f.id_a);
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+}
+
+#[test]
+fn scroll_toggle_keeps_a_dialog_floating_and_restores_its_place() {
+    let mut f = three_windows();
+    let (dialog, ..) = map_strip_dialog(&mut f, "chooser");
+    let before = f.manager.geometry(dialog).unwrap();
+    f.manager.set_scroll(&mut f.comp.state, true);
+    // A repeated enable (settings echo) must not lose the stash.
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    assert_centered_on(&f.manager, dialog, f.id_a);
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert_eq!(f.manager.geometry(dialog).unwrap(), before);
+}
+
+#[test]
+fn scroll_dialog_follows_parent_changes_after_mapping() {
+    let mut f = three_windows();
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let (dialog, _surface, _xdg, top) = map_strip_dialog(&mut f, "chooser");
+    top.set_parent(None);
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.window_layout(dialog), Some(WindowLayout::Strip));
+    top.set_parent(f.client_a.toplevel.as_ref());
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    assert_centered_on(&f.manager, dialog, f.id_a);
 }

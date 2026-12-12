@@ -59,6 +59,7 @@ jobs:
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
       vm_matrix: ${{ steps.lanes.outputs.vm_matrix }}
+      workflows: ${{ steps.workflows.outputs.workflows }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -147,6 +148,21 @@ jobs:
             git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-lanes --changed - --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
           else
             scripts/ci-select-lanes >> "$GITHUB_OUTPUT"
+          fi
+      # Which reusable workflows a pull request runs
+      # (scripts/ci-select-workflows): the jobs before ci-gate that call
+      # them. Other events run none here; those workflows trigger on push,
+      # schedule and dispatch themselves.
+      - name: Select reusable workflows
+        id: workflows
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --quiet origin "$BASE_SHA"
+            git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-workflows >> "$GITHUB_OUTPUT"
+          else
+            echo 'workflows=[]' >> "$GITHUB_OUTPUT"
           fi
 
   check:
@@ -273,6 +289,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
+      - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
       - run: python3 scripts/tests/test_overview_recording.py
       - run: python3 scripts/lib/maintained-media-tests.py
@@ -319,6 +336,7 @@ jobs:
       - run: python3 scripts/lib/ledger-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
+      - run: python3 scripts/lib/ci-select-workflows-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
@@ -1308,7 +1326,9 @@ jobs:
           dbus-run-session -- /usr/bin/python3 scripts/tuna-modal-dim-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/modal-dim" --display :114
           dbus-run-session -- /usr/bin/python3 scripts/tuna-window-lifecycle-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/window-lifecycle" --display :115
           dbus-run-session -- /usr/bin/python3 scripts/tuna-x11-icon-geometry-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/x11-icon-geometry" --display :116
-          for proof in motion-pairing modal-dim window-lifecycle x11-icon-geometry; do
+          # Mosaic (experiment): GTK windows of different sizes tile disjoint.
+          /usr/bin/python3 scripts/tuna-mosaic-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/mosaic" --display :117
+          for proof in motion-pairing modal-dim window-lifecycle x11-icon-geometry mosaic; do
             mkdir -p "gtk-shell-artifacts/$proof"
             cp "$RUNNER_TEMP/$proof/assertions.txt" "$RUNNER_TEMP/$proof/manifest.json" "gtk-shell-artifacts/$proof/"
           done
@@ -1322,6 +1342,7 @@ jobs:
             ${{ runner.temp }}/modal-dim/
             ${{ runner.temp }}/window-lifecycle/
             ${{ runner.temp }}/x11-icon-geometry/
+            ${{ runner.temp }}/mosaic/
           retention-days: 14
       - name: Bound native privacy executor proof
         run: cargo test -p tuna-shell-gtk --bin tuna-shell-gtk privacy::tests::live_pw::live_native_executor_mutes_restores_and_refuses_wrong_identity -- --exact --nocapture
@@ -1610,8 +1631,9 @@ jobs:
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
       # Clipboard history (#1556): off by default as GNOME 51 has none; on,
       # GTK copies are listed, searched and picked, and a concealed copy
-      # is never shown.
-      - name: Clipboard history
+      # is never shown. Then G-CLIPBOARD-PERSIST (#1207): real GTK apps
+      # copy text and an image, quit, and another app pastes both.
+      - name: Clipboard history and persistence
         if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 8
         env:
@@ -3176,6 +3198,7 @@ jobs:
           --assertions ledger-in/gtk-shell/window-lifecycle/assertions.txt
           --assertions ledger-in/gtk-shell/initial-setup/assertions.txt
           --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt
+          --assertions ledger-in/gtk-shell/mosaic/assertions.txt
           --assertions ledger-in/gtk-shell/osk/assertions.txt
           --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
@@ -3257,6 +3280,96 @@ jobs:
           path: /tmp/tuna-docs/shots/
           retention-days: 90
 
+  # Reusable workflows a pull request runs behind ci-gate, one job each,
+  # picked by scripts/ci-select-workflows from the changed paths. Each was a
+  # separate pull_request workflow outside the gate. Push, schedule and
+  # dispatch still start the workflow files directly. A called workflow's
+  # permissions can only narrow its caller's, so each caller grants what
+  # the called jobs declare; the jobs that write (deploys, signing,
+  # publishing) skip pull requests.
+  actions-security:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/actions-security.yml
+
+  ratchet:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/ratchet.yml
+
+  coverage:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/measured-coverage.yml
+
+  visual-capture:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/visual-capture.yml
+
+  site:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'site') }}
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    uses: $/.github/workflows/pages.yml
+
+  vm-release:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'vm-release') }}
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    uses: $/.github/workflows/vm-release.yml
+
+  perf-baseline:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'perf-baseline') }}
+    permissions:
+      actions: read
+      contents: read
+    uses: $/.github/workflows/performance-baseline.yml
+
+  stress:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'stress') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/stress.yml
+
+  fuzz:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'fuzz') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/fuzz.yml
+
+  bench:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'bench') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/bench-vs-gnome.yml
+
+  corral-tools:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'corral-tools') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/corral-visual-tools.yml
+
   ci-gate:
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
@@ -3265,7 +3378,7 @@ jobs:
     # select-lanes): in a merge group it stays hosted; pinned to hosted on
     # pull requests it waited hours behind org-wide hosted queues (Dec 2026).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-24
     steps:
       - env:

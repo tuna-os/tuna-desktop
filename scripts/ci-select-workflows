@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""ci-select-workflows — choose which reusable workflows a pull request runs.
+
+Usage:
+  git diff --name-only BASE...HEAD | scripts/ci-select-workflows
+
+Prints `workflows=<JSON array>` for $GITHUB_OUTPUT. ci.yml calls each
+selected workflow as a job behind ci-gate, so a pull request has one
+workflow run and one required check. These workflows used to trigger on
+pull_request themselves, outside the gate: a red one blocked nothing and
+a green pull request could still look broken. baseline.yml (the GNOME 51
+reference capture) is not a check of the pull request and runs on its
+schedule and on dispatch only.
+
+WORKFLOWS keeps each workflow's former `pull_request.paths` filter, in
+GitHub's glob syntax (`*` stops at `/`, `**` does not). None means every
+pull request. Push, schedule and dispatch still trigger each workflow
+file directly.
+"""
+import json
+import re
+import sys
+
+# ci.yml job id -> paths that select it (None: every pull request).
+WORKFLOWS = {
+    "actions-security": [".github/**", "**/.github/**", "**/action.yml", "**/action.yaml"],
+    "ratchet": None,
+    "coverage": [
+        "crates/**", "Cargo.*", "tests/coverage-floors.json", "scripts/tuna-coverage-report",
+        "scripts/tuna-security-artifacts", "scripts/tuna-test-strategy",
+        "scripts/lib/tuna-coverage-tests.py", "scripts/lib/tuna-security-artifact-tests.py",
+        ".github/workflows/measured-coverage.yml", ".github/actions/ci-tool/**",
+        "scripts/ci-install-gtk4-layer-shell",
+    ],
+    "visual-capture": [
+        "scripts/tuna-visual-capture*", "scripts/lib/tuna-visual-*", "docs/visual-capture-*",
+        ".github/workflows/visual-capture.yml",
+    ],
+    "site": [".github/workflows/pages.yml", "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/**"],
+    "vm-release": [
+        ".github/workflows/vm-release.yml", "scripts/lib/vm_release.py", "scripts/lib/vm_release_disk.go",
+        "scripts/lib/vm-release-tests.py",
+    ],
+    "perf-baseline": [
+        ".github/workflows/performance-baseline.yml", "scripts/tuna-vm-perf", "scripts/tuna-benchmark-disk-export",
+        "scripts/lib/tuna_benchmark_esp.py", "scripts/lib/tuna-benchmark-esp-tests.py",
+        "scripts/lib/tuna_benchmark_disk.py", "scripts/lib/tuna-benchmark-disk-tests.py",
+        "scripts/tuna-perf-profile-pairs", "scripts/tuna-frame-pacer-build", "scripts/lib/tuna-frame-pacer.c",
+        "scripts/lib/tuna-perf-*.py", "scripts/lib/perf_vm_lifetime.py", "scripts/lib/perf_budget.py",
+        "scripts/tuna-perf-gate", "scripts/lib/gnome_sysprof.py", "scripts/lib/gnome_reference.py",
+        "scripts/lib/fixtures/sysprof-mark.*", "scripts/lib/fixtures/gnome51-*", "packaging/marlin/perf/**",
+    ],
+    "stress": [
+        "scripts/tuna-stress", "scripts/tuna-hotplug-stress", "scripts/tuna-wayland-adversary-build",
+        "scripts/lib/tuna-wayland-adversary.c", "scripts/lib/tuna-service-stubs.py",
+        "scripts/lib/tuna_process_metrics.py", "scripts/lib/tuna_display_state_watch.py",
+        ".github/workflows/stress.yml",
+    ],
+    "fuzz": ["fuzz/**", "crates/shell-control-schema/**", ".github/workflows/fuzz.yml"],
+    "bench": [
+        ".github/workflows/bench-vs-gnome.yml", "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+        "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py", "scripts/lib/bench-vs-gnome-tests.py",
+    ],
+    "corral-tools": [
+        "scripts/tuna-corral-visual-capture", "scripts/tuna-corral-journey", "scripts/tuna-corral-guest-cpu",
+        "scripts/tuna-vm-perf", "scripts/tuna-corral-perf-pairs", "scripts/tuna-corral-benchmark-import",
+        "scripts/lib/corral_*.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
+    ],
+}
+
+# Editing this selector runs every workflow, so a change to what selects
+# them is proven on the pull request that makes it. A ci.yml edit does not:
+# each workflow's own file is in its paths above.
+SHARED = ["scripts/ci-select-workflows"]
+
+
+def glob_regex(pattern):
+    """GitHub's path filter glob: `**` crosses `/`, `*` and `?` do not."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def matches(path, patterns):
+    return any(glob_regex(pattern).match(path) for pattern in patterns)
+
+
+def select(changed):
+    changed = [path for path in changed if path]
+    if any(matches(path, SHARED) for path in changed):
+        return list(WORKFLOWS)
+    return [name for name, patterns in WORKFLOWS.items()
+            if patterns is None or any(matches(path, patterns) for path in changed)]
+
+
+def main():
+    chosen = select(line.strip() for line in sys.stdin)
+    print("workflows=" + json.dumps(chosen, separators=(",", ":")))
+    print("ci-select-workflows: " + (", ".join(chosen) or "none"), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

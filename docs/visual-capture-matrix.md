@@ -1,7 +1,7 @@
 # Visual capture coverage matrix
 
 Per-feature visual capture of Tuna Desktop v1 from the frozen Wave 3
-integration head. Every one of the 83 parity-ledger rows
+integration head. Every one of the 103 parity-ledger rows
 (`docs/parity-ledger.md`) and all 46 walkthrough entries
 (`docs/walkthrough.tsv`) maps below to the capture stage(s) that collect
 it, or to an explicit reason nested fixtures cannot show it. Checked by
@@ -138,6 +138,15 @@ state records its state observation next to its stills and clips.
 | P-ST-09 | Apps panel: permissions, defaults, media | `unsupported-in-nested` | No adequate capture | Apps-panel journeys need installed-image Corral |
 | P-ST-10 | Service-backed Settings panels on image | `unsupported-in-nested` | No adequate capture | network/BT/accounts/printers/sharing/users/region/updates need installed-image Corral item-by-item |
 | P-ST-11 | Legacy/app-owned settings classified | `nonvisual` | No adequate capture | inventory disposition, checked by scripts/tuna-settings-inventory-check |
+| P-EX-01 | Dash to Dock | `unsupported-in-nested` | No adequate capture | dock frames (`gtk-shell-artifacts/dock/dock-*.png`) come from the GTK shell proof lane, not a visual-capture stage; multi-monitor and pressure-barrier visuals need vkms or a laptop with an external monitor |
+| P-EX-02 | Blur my Shell | `unsupported-in-nested` | No adequate capture | blur is pixel-checked in the blur-parity lane (G-SHELL-BLUR-*, GTK 4.24), not captured by a visual-capture stage; overview and app-folder blur are not yet built |
+| P-EX-03 | Colour-vision filters | `unproven` | No adequate capture | G-COLOR-FILTER-* pixel-checks the nested framebuffer in the GTK shell proof lane; no visual-capture stage state shows the Accessibility menu filter or the transformed screen yet, and installed DRM/HDR, a performance-lane comparison and translucent-edge filtering stay open ([#1643](https://github.com/tuna-os/tuna-desktop/issues/1643)) |
+| P-EX-04 | Clipboard history | `unproven` | No adequate capture | G-CLIPBOARD-OFF/HISTORY/SENSITIVE drive the indicator and history in the nested GTK proof; no visual-capture stage state shows them, and the Edit sub-view, indicator flash, picture thumbnails and lock-screen gate stay open (#1556) |
+| P-EX-05 | Tailscale QS indicator | `unproven` | No adequate capture | G-TAILSCALE-INDICATOR drives the logo and exit-node icon in the nested proof against a stand-in LocalAPI; no visual-capture stage state shows them, the Quick Settings toggle and menu are unit-tested only, and there is no paired GNOME pixel capture |
+| P-EX-06 | Shake to find the pointer | `unproven` | No adequate capture | G-SHAKE-OFF/GROW/DRAG/REDUCED exercise the cursor in the nested proof; no visual-capture stage state films a shake, and the nested locked/confined-pointer gate and an installed DRM gate stay open ([#1647](https://github.com/tuna-os/tuna-desktop/issues/1647)) |
+| P-EX-07 | Automatic Screen Brightness switch in Quick Settings | `unproven` | No adequate capture | G-AUTOBRIGHT-OFF/SWITCH/SENSOR drive the slider menu in the nested proof against a mock iio-sensor-proxy; no visual-capture stage state shows it, and a real light sensor stays open ([#1723](https://github.com/tuna-os/tuna-desktop/issues/1723)) |
+| P-EX-08 | Zoom the screen magnifier by scrolling | `unproven` | No adequate capture | `scripts/tuna-magnifier-scroll-proof` checks the factor and writeback in the nested session; no visual-capture stage state films the zoom, and a real touchpad stays open ([#1727](https://github.com/tuna-os/tuna-desktop/issues/1727)) |
+| P-EX-09 | Battery gauge from GNOME Design's battery status mockup | `unproven` | No adequate capture | G-BATGAUGE-OFF/STATES/A11Y/PILL draw the gauge in the nested proof against the UPower stub; no visual-capture stage state shows it, and high-contrast styling, the mockup's low-battery pop-ups and a real battery stay open ([#1724](https://github.com/tuna-os/tuna-desktop/issues/1724)) |
 | P-LK-02 | Fingerprint, smartcard, multi-step login | `missing-product` | No adequate capture | one password entry only; distinct challenges need product work plus Corral hardware |
 | P-LK-03 | Tuna Desktop's own greeter on GDM's daemon | `missing-product` | No adequate capture | the greeter is not shipped yet ([#1164](https://github.com/tuna-os/tuna-desktop/issues/1164)); its screens need product work plus a Corral boot to GDM |
 | P-AN-01 | Motion preferences | stage:transitions `partial` | Transition clip required | full-speed clips captured; animations-off/reduced-motion/slowdown variants unproven |
@@ -150,7 +159,7 @@ state records its state observation next to its stills and clips.
 | P-AN-08 | App grid animations | `unproven` | Transition clip required | folder zoom, launch zoom, page switch, page dots and arrows implemented and trace-gated (G-FOLDER-ZOOM, G-LAUNCH-ZOOM, G-GRID-PAGE-ANIM); no capture state or transition clip yet |
 | P-AN-09 | Menu, OSD, banner, switcher transitions | stage:transitions `clip` + stage:notifications `nested` | Transition clip required | switcher-fade clip + banner stills; popover/submenu/OSD/banner/modal transitions unproven |
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
-| P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`); a real-app journey needs installed-image Corral |
+| P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
 | P-WM-11 | "Not responding" dialog | `unproven` | No adequate capture | dialog implemented; no capture state with a hung client yet |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
@@ -168,7 +177,9 @@ state records its state observation next to its stills and clips.
 | P-OV-08 | App drag-and-drop through the overview | `unproven` | No adequate capture | the G-DND-* gates drive real GTK drags in the nested proof and read compositor state; no capture state films a drag held over the hot corner, Activities, a preview or a thumbnail yet |
 | P-WM-13 | Demands-attention flag and "is ready" notice | `unproven` | No adequate capture | the refused activation, flag and notice are proof-gated in the nested session; no capture state films the notice yet |
 | P-ST-13 | Camera-in-use indicator in the top bar | `unproven` | No adequate capture | the camera-stream detection is cargo-tested; no capture state has a running camera stream yet |
+| P-ST-14 | Lowest screen brightness | `unproven` | No adequate capture | G-BRIGHTNESS-FLOOR drives the slider, keys and dimming against the synthetic raw fixture; no visual-capture stage state films the panel at the floor, and no physical panel is available (#1049) |
 | P-IN-08 | Scrolling: touchpad, wheel and high-resolution wheel events | `nonvisual` | No adequate capture | what a client is sent per scroll has no pixels of its own; G-SCROLL-PARITY proves the events in the nested session |
+| P-IN-09 | Keyboard lock LEDs follow the seat's lock state, also on hotplug and after a VT switch back | `nonvisual` | No adequate capture | the LED mask and kernel LED state D-KEYBOARD-LEDS reads back have no pixels of their own; the VT switch-back path is code and unit tests only ([#1619](https://github.com/tuna-os/tuna-desktop/issues/1619)) |
 | P-NT-06 | org.gtk.Notifications: GApplication and portal notifications | stage:notifications `nested` | No adequate capture | the banners and list entries are the P-NT-01/P-NT-02 stills; the org.gtk intake, action routing and buttons are proven by the nested G-GTK-NOTIFY proofs and have no capture state of their own |
 | P-PN-06 | Power Mode tile returns to the last profile | `unproven` | No adequate capture | G-QS-POWER-LAST checks the daemon's active profile and `last-selected-power-profile`; no capture state for the toggled tile yet |
 | P-PN-07 | Welcome dialog on first login | `unproven` | No adequate capture | the --welcome-only gates read the dialog from the accessibility tree; no capture state yet |
