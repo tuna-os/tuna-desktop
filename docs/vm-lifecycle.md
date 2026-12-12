@@ -1157,6 +1157,7 @@ feature tour:
 
 | Gate | Actual operation and evidence |
 | --- | --- |
+| V-PANEL-LAYOUT | Before the tour starts on the clean desktop (`scripts/lib/vm_shell_gates.py` `run_panel_layout`, reusing `scripts/lib/tuna-panel-dash-check.py`): reads the `Top Bar` AT-SPI tree (`Activities`, `Date and Time`, `System` in LTR order) and moves the QMP HID tablet pointer to each control to capture its hover pill (`screendump`) at 100% scale (`1280x800`) and 125% fractional scale (`1024x640` logical via temporary `DisplayConfig.ApplyMonitorsConfig` through `packaging/marlin/vm-lane/tuna-vm-desktop-gates` `gates-scale`, restored afterward). Asserts Activities within GNOME's 3 px border of the left edge, System within 3 px of the right edge, and the clock's accessible and pill centres within 1 physical px of the output's centre (panel-layout/panel-layout.json, panel-layout-*.png) |
 | V-LIFECYCLE-OWNER | Root probe, non-root `gdm-password` login session, three application surfaces/processes |
 | V-NORMAL-INPUT / V-NORMAL-INPUT-FAIL-CLOSED | A real GTK client receives ordinary QMP keys while unlocked, then receives none while locked; artifacts contain only counts and PID, never key values |
 | V-MOUSE-HANDEDNESS | Nine physical QMP clicks pass through native libinput to the same non-root GTK client while the real GNOME mouse setting changes false→true→false; left/right swap, middle stays unchanged, exact before/after counters retained in lifecycle/mouse-handedness.json |

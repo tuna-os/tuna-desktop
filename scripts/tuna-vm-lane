@@ -4380,6 +4380,28 @@ def restore_corner_mouse(qmp, original):
     return {"original": original, "before": before, "after": after}
 
 
+def run_with_tablet(qmp, receipt_path, body):
+    """Run BODY with QMP routed to the HID tablet, then restore the prior handler."""
+    mice = qmp.cmd("query-mice")
+    original = [mouse for mouse in mice if mouse.get("current") is True] if isinstance(mice, list) else []
+    if len(original) != 1 or type(original[0].get("index")) is not int:
+        raise RuntimeError("actual original QMP mouse handler is unavailable")
+    original_mouse = original[0]
+    selection = {"selected": select_corner_mouse(qmp, False)}
+    try:
+        body()
+    finally:
+        primary = sys.exc_info()[1]
+        try:
+            selection["restored"] = restore_corner_mouse(qmp, original_mouse)
+        except Exception as error:
+            if primary is None:
+                raise
+            selection["restoration_error"] = str(error)
+        with open(receipt_path, "w") as stream:
+            json.dump(selection, stream, indent=2)
+
+
 def finish_orca_activation(agent, evidence, observations):
     """Keep the activation failure and observations when reset also fails."""
     primary = sys.exc_info()[1]
@@ -5201,6 +5223,13 @@ def main():
                          a.soak_revision)
             if a.tour:
                 try:
+                    from vm_shell_gates import run_panel_layout
+                    panel_agent = guest_agent.GuestAgent(agent_path)
+                    try:
+                        run_with_tablet(qmp, os.path.join(out, "panel-layout-input-mouse.json"),
+                                        lambda: run_panel_layout(qmp, panel_agent, out, record, read_ppm))
+                    finally:
+                        panel_agent.close()
                     if strip_image is not None and os.environ.get("GITHUB_RUN_ID"):
                         native_media_source(out, strip_image, owner)
                     tour_info = run_tour(qmp, out, serial_path,
@@ -5275,7 +5304,7 @@ def main():
     if a.tour:
         from vm_desktop_gates import GATES as DESKTOP_GATES
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
-        from vm_shell_gates import GATES as SHELL_GATES
+        from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE
         for gate in DESKTOP_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed desktop gates"))
         for gate in WM_GATES:
@@ -5283,6 +5312,7 @@ def main():
         results.setdefault(CLEANUP_GATE, (False, "the lifecycle never reached its Log Out"))
         for gate in SHELL_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
+        results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
     if a.soak:
