@@ -1388,6 +1388,20 @@ jobs:
           name: battery-gauge-proof
           path: ${{ runner.temp }}/battery-gauge/
           retention-days: 14
+      # GNOME 51 runStartupAnimation (#1452, overviewControls.js:798-860):
+      # search falls and controls fade over 500 ms, then dash rises over
+      # 500 ms (ease-out-quad), sampled on the frozen clock by pixels.
+      - name: Prove overview startup animation
+        run: |
+          /usr/bin/python3 scripts/tuna-startup-animation-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/startup-animation" --display :121
+          mkdir -p gtk-shell-artifacts/startup-animation
+          cp "$RUNNER_TEMP/startup-animation/assertions.txt" "$RUNNER_TEMP/startup-animation/manifest.json" gtk-shell-artifacts/startup-animation/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: startup-animation-proof
+          path: ${{ runner.temp }}/startup-animation/
+          retention-days: 14
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
       # installed schema.
@@ -1563,6 +1577,7 @@ jobs:
       - run: /usr/bin/python3 scripts/lib/lock-curtain-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/lock-fade-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/ws-anim-proof-tests.py
+      - run: /usr/bin/python3 scripts/lib/startup-anim-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/gsd-media-keys-bus-tests.py
       # The binaries the proof builds, in a step of their own: the slices
       # below run whenever the job is not cancelled and use target/debug,
@@ -3203,6 +3218,7 @@ jobs:
           --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
           --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt
+          --assertions ledger-in/gtk-shell/startup-animation/assertions.txt
           --assertions ledger-in/gtk-shell/lock-auth/assertions.txt
           --assertions ledger-in/gtk-shell/colour/assertions.txt
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt

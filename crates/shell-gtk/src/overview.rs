@@ -3620,6 +3620,25 @@ impl OverviewUi {
                 * 1000.0;
             startup::frame(elapsed, crate::motion::current(), search_from, dash_from)
         };
+        let last_traced = Cell::new(None::<(i32, i32, i32)>);
+        let trace_frame = move |frame: startup::Frame| {
+            let key = (
+                (frame.opacity * 10_000.0).round() as i32,
+                frame.search_y.round() as i32,
+                frame.dash_y.round() as i32,
+            );
+            let changed = last_traced.replace(Some(key)) != Some(key);
+            if changed {
+                crate::grid_animation::trace(
+                    "startup",
+                    format_args!(
+                        "frame opacity={:.4} search_y={:.2} dash_y={:.2}",
+                        frame.opacity, frame.search_y, frame.dash_y
+                    ),
+                );
+            }
+            changed
+        };
         let first = sample();
         apply(first);
         crate::grid_animation::trace(
@@ -3629,6 +3648,7 @@ impl OverviewUi {
                 crate::motion::current().level.as_str()
             ),
         );
+        trace_frame(first);
         if first.done {
             crate::grid_animation::trace("startup", format_args!("instant"));
             return;
@@ -3636,7 +3656,9 @@ impl OverviewUi {
         let slot = Rc::downgrade(&self.startup_tick);
         let id = self.search.add_tick_callback(move |_, _| {
             let frame = sample();
-            apply(frame);
+            if trace_frame(frame) || frame.done {
+                apply(frame);
+            }
             if !frame.done {
                 return glib::ControlFlow::Continue;
             }
