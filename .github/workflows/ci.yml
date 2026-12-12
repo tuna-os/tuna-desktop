@@ -1629,8 +1629,9 @@ jobs:
         run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
       # Clipboard history (#1556): off by default as GNOME 51 has none; on,
       # GTK copies are listed, searched and picked, and a concealed copy
-      # is never shown.
-      - name: Clipboard history
+      # is never shown. Then G-CLIPBOARD-PERSIST (#1207): real GTK apps
+      # copy text and an image, quit, and another app pastes both.
+      - name: Clipboard history and persistence
         if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 8
         env:

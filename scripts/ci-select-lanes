@@ -227,6 +227,9 @@ OWNED = [
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
+    # Sourced by it: G-CLIPBOARD-PERSIST (#1207), real GTK apps whose
+    # copied text and image outlive them.
+    ("scripts/lib/tuna-clipboard-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
     # they drive.
     ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
