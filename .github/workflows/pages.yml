@@ -10,12 +10,9 @@ name: pages
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - '.github/workflows/pages.yml'
-      - 'scripts/tuna-site'
-      - 'scripts/lib/tuna-site-tests.py'
-      - 'site/**'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
@@ -23,7 +20,8 @@ permissions: {}
 # Deployments never overlap; a newer push to a pull request supersedes its
 # stale build.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'main' }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: pages-${{ github.event.pull_request.number || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

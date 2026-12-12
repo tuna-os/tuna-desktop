@@ -1,0 +1,306 @@
+#!/usr/bin/python3
+"""tuna-mosaic-proof — Mosaic layout (experiment) inside the nested session.
+
+Usage: scripts/tuna-mosaic-proof --bin-dir TARGET/debug --artifacts DIR [--display :N]
+                                 [--shell tuna-shell-gtk|tuna-shell-host]
+
+Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
+there). Starts a private Xvfb, settings (keyfile backend with
+org.tuna.shell.mosaic enabled=true) and runtime directory, the nested
+compositor with its shell (tuna-shell-gtk by default), then opens libadwaita test windows of
+different sizes (scripts/lib/tuna-test-window.py) and reads the
+compositor's TUNA_COMPOSITOR_STATE.
+
+Gates (assertions.txt):
+  G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
+  G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
+                     own size, none overlapping, all inside the work area
+  G-MOSAIC-OVERFLOW  a fifth window too big to fit floats (overflow) and the
+                     four tiled windows do not move
+  G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
+                     its place on release; the overflowing window dragged
+                     aside stays where it is dropped
+  G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
+                     re-arranges the rest, still valid
+Exits nonzero on any failure. Screenshots land in the artifacts dir.
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    # One owned session on a private bus: nothing this run starts outlives it (#1082).
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+p.add_argument("--shell", default="tuna-shell-gtk", choices=["tuna-shell-gtk", "tuna-shell-host"])
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+state.unlink(missing_ok=True)
+(art / "assertions.txt").unlink(missing_ok=True)
+SOCKET = "mosaic-proof"
+bin_dir = a.bin_dir.resolve()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+manifest = {
+    "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+    "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()),
+    "binaries": {name: {"path": str(bin_dir / name), "sha256": digest(bin_dir / name)}
+                 for name in ("tuna-compositor", a.shell)},
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "backend": "winit/Xvfb/llvmpipe", "gnome_comparison": False,
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"),
+           XDG_DATA_HOME=str(art / "data"), XDG_STATE_HOME=str(art / "state"),
+           GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(state), TUNA_XWAYLAND="0",
+           LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo")
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+
+processes = []
+logs = []
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(args, env=env | (extra or {}), stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, **kw)
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def wait(check, label, timeout=30):
+    end = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < end:
+        try:
+            data = json.loads(state.read_text())
+            last = data
+            if check(data):
+                (art / f"{label}.json").write_text(json.dumps(data, indent=2))
+                return data
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            pass
+        time.sleep(.05)
+    if last is not None:
+        (art / f"{label}-timeout.json").write_text(json.dumps(last, indent=2))
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+def screenshot(name):
+    subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
+
+
+def open_window(title, size, color):
+    return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
+                 f"window-{title.lower()}",
+                 {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
+                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}"})
+
+
+def rects(data):
+    return {w["id"]: w["rect"] for w in data["windows"]}
+
+
+def overlaps(r, s):
+    return r[0] < s[0] + s[2] and s[0] < r[0] + r[2] and r[1] < s[1] + s[3] and s[1] < r[1] + r[3]
+
+
+def inside(r, work):
+    return (r[0] >= work[0] and r[1] >= work[1]
+            and r[0] + r[2] <= work[0] + work[2] and r[1] + r[3] <= work[1] + work[3])
+
+
+def valid_arrangement(data, label):
+    """The tiled windows' drawn rectangles: inside the work area, disjoint."""
+    mosaic = data["mosaic"]
+    work = mosaic["work_area"]
+    by_id = rects(data)
+    tiled = [by_id[i] for i in mosaic["tiled"]]
+    for i, r in enumerate(tiled):
+        assert inside(r, work), f"{label}: {r} leaves work area {work}"
+        for s in tiled[i + 1:]:
+            assert not overlaps(r, s), f"{label}: {r} overlaps {s}"
+    return work, tiled
+
+
+def drag(wid, rect, dx, dy):
+    """Drag window `wid` by its header bar, as a user would; its rect
+    just before the button is released."""
+    x, y = rect[0] + rect[2] // 2, rect[1] + 20
+    subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], env=env, check=True)
+    time.sleep(.2)
+    for step in range(1, 11):
+        subprocess.run(["xdotool", "mousemove", str(x + dx * step // 10), str(y + dy * step // 10)],
+                       env=env, check=True)
+        time.sleep(.05)
+    held = wait(lambda d: d["interactive_move_window"] == wid and rects(d)[wid][:2] != rect[:2],
+                f"dragging-{wid}", timeout=5)
+    subprocess.run(["xdotool", "mouseup", "1"], env=env, check=True)
+    return rects(held)[wid]
+
+
+def settled(count):
+    """`count` windows mapped and the last layout covers all of them."""
+    def check(d):
+        m = d["mosaic"]
+        ids = {w["id"] for w in d["windows"]}
+        return len(ids) == count and set(m["tiled"]) | set(m["overflow"]) == ids
+    return check
+
+
+success = False
+results = []
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(["Xvfb", a.display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"], "xvfb")
+        env["DISPLAY"] = a.display
+    else:
+        # tuna-xvfb picks a free display and locks it, so concurrent proofs never collide.
+        r, w = os.pipe()
+        spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0",
+               "1280x800x24", "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(.05)
+
+    # Tuna's schemas beside the system's, and the experiment turned on.
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"], env=env, check=True)
+
+    spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+           "--shell-bin", str(bin_dir / a.shell)], "compositor")
+    wait(lambda d: d["rendered_frames"] >= 5 and d["mosaic"]["enabled"] and d["mosaic"]["active"],
+         "ready", timeout=60)
+    results.append("G-MOSAIC-SETTING pass org.tuna.shell.mosaic enabled read; mosaic active")
+
+    # Sizes chosen to fit 1280x768 only as two rows of two (rows [2, 2]).
+    sizes = {"Alpha": (560, 380), "Bravo": (360, 440), "Charlie": (480, 280), "Delta": (320, 260)}
+    colors = ["#3584e4", "#2ec27e", "#e66100", "#9141ac"]
+    clients = {}
+    for (title, size), color in zip(sizes.items(), colors):
+        clients[title] = open_window(title, size, color)
+        # Map one at a time so the open order (the layout order) is fixed.
+        wait(settled(len(clients)), f"open-{title.lower()}")
+    four = wait(lambda d: settled(4)(d) and len(d["mosaic"]["tiled"]) == 4, "four-tiled")
+    time.sleep(.5)
+    four = wait(lambda d: settled(4)(d) and len(d["mosaic"]["tiled"]) == 4, "four-tiled")
+    screenshot("01-four-tiled")
+    work, tiled = valid_arrangement(four, "four")
+    got = sorted((r[2], r[3]) for r in tiled)
+    want = sorted(sizes.values())
+    for (gw, gh), (ww, wh) in zip(got, want):
+        assert abs(gw - ww) <= 4 and abs(gh - wh) <= 4, f"window sizes {got} are not their own {want}"
+    results.append(f"G-MOSAIC-ARRANGE pass 4 windows {got} disjoint inside work area {work}")
+
+    before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
+    # Drag a tiled window away: Mosaic waits out the grab, then puts it back.
+    alpha = next(w["id"] for w in four["windows"] if w["app_id"] == "tuna-test-alpha")
+    drag(alpha, before[alpha], 150, 120)
+    wait(lambda d: d["interactive_move_window"] is None and rects(d)[alpha] == before[alpha],
+         "drag-tiled-back", timeout=10)
+    clients["Echo"] = open_window("Echo", (1100, 700), "#c01c28")
+    five = wait(lambda d: settled(5)(d) and len(d["mosaic"]["overflow"]) == 1, "five-overflow")
+    time.sleep(.5)
+    five = wait(lambda d: settled(5)(d) and len(d["mosaic"]["overflow"]) == 1, "five-overflow")
+    screenshot("02-overflow")
+    valid_arrangement(five, "five")
+    echo = five["mosaic"]["overflow"][0]
+    assert echo not in before, "an old window overflowed instead of the newest"
+    after = {i: rects(five)[i] for i in five["mosaic"]["tiled"]}
+    assert after == before, f"tiled windows moved when one overflowed: {before} -> {after}"
+    results.append(f"G-MOSAIC-OVERFLOW pass window {echo} overflows; 4 tiled windows unmoved")
+
+    # Drag the overflowing window aside: it stays where it is dropped.
+    echo_rect = rects(five)[echo]
+    drag(echo, echo_rect, -60, 50)
+    time.sleep(1)
+    moved = wait(lambda d: d["interactive_move_window"] is None and rects(d)[echo][:2] != echo_rect[:2],
+                 "drag-overflow-aside", timeout=10)
+    time.sleep(.5)
+    moved = wait(lambda d: rects(d)[echo] == rects(moved)[echo], "drag-overflow-stays", timeout=5)
+    screenshot("02b-dragged")
+    valid_arrangement(moved, "dragged")
+    assert {i: rects(moved)[i] for i in moved["mosaic"]["tiled"]} == before, "tiled windows moved after drags"
+    results.append(f"G-MOSAIC-DRAG pass tiled window {alpha} dropped back to {before[alpha]}; "
+                   f"overflow window {echo} stays at {rects(moved)[echo][:2]}")
+
+    stop(clients.pop("Echo"))
+    stop(clients.pop("Bravo"))
+    three = wait(lambda d: settled(3)(d) and len(d["mosaic"]["tiled"]) == 3, "three-relayout")
+    time.sleep(.5)
+    three = wait(lambda d: settled(3)(d) and len(d["mosaic"]["tiled"]) == 3, "three-relayout")
+    screenshot("03-relayout")
+    valid_arrangement(three, "three")
+    results.append("G-MOSAIC-RELAYOUT pass closing 2 windows re-arranges 3, disjoint inside work area")
+
+    log = (art / "compositor.log").read_text(errors="replace")
+    assert "panicked" not in log, "compositor panicked"
+    assert "tuna-compositor: mosaic layout" in log, "no mosaic layout line in the compositor log"
+    success = True
+finally:
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"mosaic proof passed: {art}")

@@ -1,10 +1,8 @@
 name: Measured test coverage
 on:
-  pull_request:
-    # Draft pull requests skip the coverage run (about 25 hosted minutes);
-    # marking one ready starts it, and every push to main still runs it.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: ['crates/**', 'Cargo.*', 'tests/coverage-floors.json', 'scripts/tuna-coverage-report', 'scripts/tuna-security-artifacts', 'scripts/tuna-test-strategy', 'scripts/lib/tuna-coverage-tests.py', 'scripts/lib/tuna-security-artifact-tests.py', '.github/workflows/measured-coverage.yml', '.github/actions/ci-tool/**', 'scripts/ci-install-gtk4-layer-shell']
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
   push:
     branches: [main]
     paths: ['crates/**', 'Cargo.*', 'tests/coverage-floors.json', 'scripts/tuna-coverage-report', 'scripts/tuna-security-artifacts', 'scripts/tuna-test-strategy', 'scripts/lib/tuna-coverage-tests.py', 'scripts/lib/tuna-security-artifact-tests.py', '.github/workflows/measured-coverage.yml', '.github/actions/ci-tool/**', 'scripts/ci-install-gtk4-layer-shell']

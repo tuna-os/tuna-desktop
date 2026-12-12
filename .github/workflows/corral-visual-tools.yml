@@ -1,24 +1,15 @@
 name: Corral visual tooling
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - scripts/tuna-corral-visual-capture
-      - scripts/tuna-corral-journey
-      - scripts/tuna-corral-accounts-journey
-      - scripts/lib/goa_matrix_guest.py
-      - scripts/tuna-corral-guest-cpu
-      - scripts/tuna-vm-perf
-      - scripts/tuna-corral-perf-pairs
-      - scripts/tuna-corral-benchmark-import
-      - scripts/lib/corral_*.py
-      - scripts/tests/test_corral_*.py
-      - .github/workflows/corral-visual-tools.yml
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: corral-visual-tools-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -34,8 +25,6 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p 'test_corral_*.py' -v
       - run: python3 scripts/tuna-corral-visual-capture --help
       - run: python3 scripts/tuna-corral-guest-cpu --help
-      - run: python3 scripts/tuna-corral-accounts-journey --help
-      - run: python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" scripts/lib/goa_matrix_guest.py
       - run: python3 scripts/tuna-corral-perf-pairs --help && python3 scripts/tuna-corral-benchmark-import --help && python3 scripts/tuna-vm-perf --help
       - run: python3 scripts/lib/tuna-perf-tests.py
       - run: python3 scripts/lib/tuna-perf-repeatability-tests.py

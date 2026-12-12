@@ -2410,6 +2410,11 @@ sleep 1
 dnd_overview_proof
 sleep 1
 
+# GNOME keeps a copy after its app quits (#1207): real GTK apps copy text
+# and an image, quit, and a second app pastes both.
+clipboard_proof
+sleep 1
+
 # Direct callers may not bypass capture consent by calling Shell interfaces.
 reply="$(gdbus call --session --dest org.gnome.Shell.Screenshot \
     --object-path /org/gnome/Shell/Screenshot \

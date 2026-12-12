@@ -164,6 +164,9 @@ before decoding.
   `get_switch_config`), sent on connect and on change; the shell answers
   `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
   compositor applies mutter's layout for it as a temporary configuration.
+- Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
+  width }` tells the compositor where the shell drew Activities, so its
+  overview press follows the button when an extension menu sits first.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

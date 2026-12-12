@@ -9,11 +9,15 @@ name: Ratchet
 #   count < budget   fails: write the new, lower budget (the error names it),
 #                    so an improvement stays locked in.
 #   budget raised    fails on a pull request unless it has the
-#                    `ratchet-raise` label (labeled/unlabeled re-run it).
+#                    `ratchet-raise` label. The check reads the labels the
+#                    run's event carried, so after adding the label push
+#                    again (or close and reopen the pull request); a re-run
+#                    replays the old event.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+  # Pull requests: ci.yml calls this workflow behind ci-gate on every
+  # pull request (scripts/ci-select-workflows).
+  workflow_call:
   push:
     branches: [main]
   workflow_dispatch:
@@ -27,7 +31,8 @@ permissions:
 # its own, so it cannot cancel a run in progress for the same pull request.
 # Same pattern as tuna-os/tunaOS's ratchet.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ratchet-raise' && format('-other-label-{0}', github.run_id) || '' }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: ratchet-${{ github.event.pull_request.number || github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ratchet-raise' && format('-other-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

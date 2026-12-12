@@ -361,9 +361,12 @@ class Wiring(unittest.TestCase):
         self.assertIn("python3 scripts/lib/tuna-site-tests.py", pages)
         self.assertIn("scripts/tuna-site fetch", pages)
         self.assertIn("actions/deploy-pages@", pages)
+        # Pull requests run pages.yml from ci.yml when they touch these
+        # paths (scripts/ci-select-workflows).
+        selector = (ROOT / "scripts/ci-select-workflows").read_text()
         for path in (".github/workflows/pages.yml", "scripts/tuna-site",
                      "scripts/lib/tuna-site-tests.py", "site/**"):
-            self.assertIn(f"- '{path}'", pages)
+            self.assertIn(f'"{path}"', selector)
         # No ci.yml lane runs the site tooling (ci-select-lanes NO_LANE).
         self.assertNotIn("tuna-site", (ROOT / ".github/workflows/ci.yml").read_text())
 

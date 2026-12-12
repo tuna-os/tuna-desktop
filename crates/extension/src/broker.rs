@@ -16,7 +16,8 @@ use crate::capability::Capability;
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
-    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, Request,
+    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, PanelPlacement,
+    Request,
 };
 use crate::API_VERSION;
 
@@ -34,6 +35,8 @@ pub enum Contribution {
         label: String,
         tooltip: String,
         items: Vec<MenuItem>,
+        /// Where it goes; `None` is with the other extension items.
+        placement: Option<PanelPlacement>,
     },
     Toggle {
         title: String,
@@ -308,6 +311,7 @@ impl Session {
                 label,
                 tooltip,
                 items,
+                placement,
             } => self.upsert(
                 kind,
                 key,
@@ -316,6 +320,7 @@ impl Session {
                     label,
                     tooltip,
                     items,
+                    placement,
                 },
             ),
             Request::SetToggle {
@@ -481,6 +486,7 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
             label,
             tooltip,
             items,
+            ..
         } => {
             check_icon(icon, true)?;
             check_text(label)?;

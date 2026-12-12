@@ -300,10 +300,13 @@ lane (a shared CI input) or edits its job.
 
 ## Queue supersession and closed pull requests
 
-Every PR-triggered workflow already has native workflow/ref (or PR-number)
-`concurrency`: a new push supersedes the older run for that PR without
-requiring an Actions write token in PR jobs. Keep those groups separate
-between workflows. The `ci` and measured-coverage workflows deliberately do
+`ci` is the only workflow a pull request triggers; it calls the other
+PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
+Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
+push supersedes the older run for that PR without requiring an Actions write
+token in PR jobs. Keep those groups separate between workflows; a called
+workflow names its group with a literal prefix, since `github.workflow` is
+the caller's name there. The `ci` and measured-coverage workflows deliberately do
 not cancel an in-progress `main` run: successful main CI supplies the
 performance baseline. Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
