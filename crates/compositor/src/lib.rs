@@ -1100,20 +1100,23 @@ impl ClientDndGrabHandler for State {
     ) {
         use smithay::reexports::wayland_server::Resource;
         self.dnd_icon = icon;
+        let source_id = source.as_ref().map(|s| s.id());
         self.protocols.toplevel_drag.drag_started(source);
         // The surface the drag was pressed on belongs to the client that
         // started it; the grab is not installed yet, the press's is.
-        let origin = seat
-            .get_pointer()
-            .and_then(|pointer| pointer.grab_start_data())
-            .and_then(|start| start.focus)
-            .or_else(|| {
-                seat.get_touch()
-                    .and_then(|touch| touch.grab_start_data())
-                    .and_then(|start| start.focus)
-            });
-        self.client_dnd_shell = origin
-            .and_then(|(surface, _)| self.dh.get_client(surface.id()).ok())
+        let starter_id = source_id.or_else(|| {
+            seat.get_pointer()
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|start| start.focus)
+                .or_else(|| {
+                    seat.get_touch()
+                        .and_then(|touch| touch.grab_start_data())
+                        .and_then(|start| start.focus)
+                })
+                .map(|(surface, _)| surface.id())
+        });
+        self.client_dnd_shell = starter_id
+            .and_then(|id| self.dh.get_client(id).ok())
             .is_some_and(|client| ClientState::privileged(&client, |data| data.supervised_shell));
     }
 
@@ -1392,6 +1395,37 @@ impl State {
     /// Query real client DnD ownership, independently of optional icon lifetime.
     pub(crate) fn client_dnd_active(&self) -> bool {
         smithay::wayland::selection::data_device::client_dnd_active(&self.seat)
+    }
+
+    /// Whether a client pointer drag owns the seat's pointer grab.
+    pub fn client_dnd_pointer(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    grab.is::<smithay::wayland::selection::data_device::DnDGrab<Self>>()
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    /// If a client touch drag owns the seat's touch grab, return its slot
+    /// and starting location.
+    pub fn client_dnd_touch(
+        &self,
+    ) -> Option<(
+        smithay::backend::input::TouchSlot,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )> {
+        let touch = self.seat.get_touch()?;
+        let is_dnd = touch
+            .with_grab(|_, grab| {
+                grab.is::<smithay::wayland::selection::data_device::DnDGrab<Self>>()
+            })
+            .unwrap_or(false);
+        is_dnd
+            .then(|| touch.grab_start_data())
+            .flatten()
+            .map(|start| (start.slot, start.location))
     }
 
     pub(crate) fn cancel_client_dnd(&mut self, time: u32) -> bool {
@@ -1863,7 +1897,18 @@ impl State {
         overview_open: bool,
         pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> crate::windows::TriggerAction {
-        triggers.set_client_drag(self.client_dnd_overview_active());
+        let client_drag = self.client_dnd_overview_active()
+            && match input {
+                crate::windows::ManagerInput::TouchMotion { slot, .. } => {
+                    self.client_dnd_touch().is_some_and(|(drag_slot, _)| {
+                        drag_slot == smithay::backend::input::TouchSlot::from(Some(*slot))
+                    })
+                }
+                crate::windows::ManagerInput::Motion { .. }
+                | crate::windows::ManagerInput::CornerPressure { .. } => self.client_dnd_pointer(),
+                _ => true,
+            };
+        triggers.set_client_drag(client_drag);
         triggers.feed_on_outputs(
             input,
             overview_open,
