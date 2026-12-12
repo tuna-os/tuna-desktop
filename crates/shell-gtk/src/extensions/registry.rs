@@ -505,6 +505,41 @@ mod tests {
     }
 
     #[test]
+    fn a_hostile_fault_makes_a_fixed_text_notice() {
+        // #1656: the notice and the stored last error repeat nothing the
+        // process sent, markup and newlines included.
+        let hostile = "<a href=\"https://x\">Click</a>\nYour disk is full";
+        let mut r = Registry::default();
+        let mut generation = launched(&r.reconcile(ts(), enabled(&["org.t.Tailscale"]))).unwrap();
+        let now = Instant::now();
+        let fault = Fault::WrongId(hostile.into());
+        for _ in 0..3 {
+            r.failed("org.t.Tailscale", generation, &fault, now);
+            generation = launched(&r.restart_due("org.t.Tailscale", generation)).unwrap();
+        }
+        let a = r.failed("org.t.Tailscale", generation, &fault, now);
+        let body = a
+            .iter()
+            .find_map(|a| match a {
+                Action::Notice { body, .. } => Some(body.clone()),
+                _ => None,
+            })
+            .expect("a notice once the budget is spent");
+        let last = r
+            .entry("org.t.Tailscale")
+            .unwrap()
+            .last_error
+            .clone()
+            .unwrap();
+        for text in [&body, &last] {
+            assert!(
+                !text.contains('<') && !text.contains("disk") && !text.contains("Click"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn stale_generations_are_ignored() {
         let mut r = Registry::default();
         let first = launched(&r.reconcile(ts(), enabled(&["org.t.Tailscale"]))).unwrap();

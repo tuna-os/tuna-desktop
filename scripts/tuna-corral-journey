@@ -595,6 +595,13 @@ class Journey:
             check('console size', c.size() == [WIDTH, HEIGHT], c.size())
             check('GDM greeter session on seat0', g.greeter_session(), g.greeter_session())
             check('no user session yet', g.seat_session() is None, g.seat_session())
+            # The overview step reads the compositor's `overview focus parked`,
+            # a TUNA_WINDOW_TRACE line (#1613). /run/environment.d reaches the
+            # session through the user manager GDM imports, lasts only this
+            # boot and leaves the image and the account's home untouched.
+            code, _, err = g.sh('mkdir -p /run/environment.d && printf "TUNA_WINDOW_TRACE=1\\n" '
+                                '> /run/environment.d/90-tuna-journey-trace.conf')
+            check('window trace enabled for the session', code == 0, err or 'TUNA_WINDOW_TRACE=1')
             # #1050: the first login of an account that never chose a session
             # must start Tuna through GDM's own default (tunaOS#4055).
             fresh = g.session_defaults()
@@ -632,8 +639,9 @@ class Journey:
                   [p for p in procs if p.startswith('tuna')])
             check('no gnome-shell for the user', 'gnome-shell' not in procs, 'gnome-shell' in procs)
             env = g.out(f'tr "\\0" "\\n" < /proc/$(pgrep -u {USER} -x tuna-compositor)/environ'
-                        ' | grep -E "^XDG_(SESSION_DESKTOP|CURRENT_DESKTOP|SESSION_TYPE)="')
+                        ' | grep -E "^(XDG_(SESSION_DESKTOP|CURRENT_DESKTOP|SESSION_TYPE)|TUNA_WINDOW_TRACE)="')
             check('session desktop is tuna', 'XDG_SESSION_DESKTOP=tuna' in env, env.splitlines())
+            check('compositor has the window trace', 'TUNA_WINDOW_TRACE=1' in env.splitlines(), env.splitlines())
             after = g.session_defaults()['saved']
             self.receipt.setdefault('fresh_account', {})['after_login'] = after
             check('first login saved no other session', after['session'] in (None, '', 'tuna'), after)

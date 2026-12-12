@@ -870,6 +870,29 @@ pub struct MagnifierState {
     regions: HashMap<String, Region>,
     caret: LatestPoint,
     focus: LatestPoint,
+    /// Scroll zoom (#1727) the shell has not stored yet.
+    zoom: Option<PendingZoom>,
+    /// The last zoom request's serial.
+    zoom_serial: u64,
+}
+
+/// A scroll-zoom factor applied here before `mag-factor` holds it: the
+/// unrounded target (so small touchpad steps add up) and when it was
+/// last asked for.
+#[derive(Debug, Clone, Copy)]
+struct PendingZoom {
+    target: f64,
+    at: std::time::Instant,
+}
+
+/// How long a scroll-zoom factor outranks a snapshot that disagrees
+/// with it: the shell's write and its republished snapshot take a few
+/// frames; a shell that never answers must not pin the zoom.
+pub const ZOOM_HOLD: Duration = Duration::from_secs(2);
+
+/// GNOME rounds the factor to two decimals (`_updateMagFactor`).
+fn round_factor(factor: f64) -> f64 {
+    (factor * 100.0).round() / 100.0
 }
 
 impl MagnifierState {
@@ -884,8 +907,63 @@ impl MagnifierState {
         let now = tuna_magnifier::mtime();
         if now != self.loaded {
             self.loaded = now;
-            self.apply(tuna_magnifier::load());
+            let config = self.hold_zoom(tuna_magnifier::load(), std::time::Instant::now());
+            self.apply(config);
         }
+    }
+
+    /// A fresh snapshot, with a pending scroll zoom kept over a stale
+    /// factor until the snapshot catches up or [`ZOOM_HOLD`] passes.
+    fn hold_zoom(
+        &mut self,
+        mut config: MagnifierConfig,
+        now: std::time::Instant,
+    ) -> MagnifierConfig {
+        if let Some(pending) = self.zoom {
+            let wanted = round_factor(pending.target);
+            if (config.mag_factor - wanted).abs() < 0.005
+                || now.duration_since(pending.at) >= ZOOM_HOLD
+                || !config.active()
+                || !config.scroll_zoom
+            {
+                self.zoom = None;
+            } else {
+                config.mag_factor = wanted;
+            }
+        }
+        config
+    }
+
+    /// gnome-shell!4353's zoom by scroll (ahead of GNOME, #1727): with
+    /// the magnifier on and `org.tuna.shell.magnifier scroll-zoom` set,
+    /// change the factor by `dy` (wheel detents when `discrete`, else
+    /// smooth units), apply it at once and ask the shell to store it.
+    /// `None`, and nothing changes, when the feature is off.
+    pub fn scroll_zoom(&mut self, dy: f64, discrete: bool) -> Option<f64> {
+        if !self.config.active() || !self.config.scroll_zoom {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        let base = self.zoom.map_or(self.config.mag_factor, |z| z.target);
+        let target = tuna_magnifier::scroll_zoom_factor(base, dy, discrete);
+        self.zoom = Some(PendingZoom { target, at: now });
+        let factor = round_factor(target);
+        if factor != self.config.mag_factor {
+            self.config.mag_factor = factor;
+            self.generation += 1;
+            self.zoom_serial += 1;
+            let request = tuna_magnifier::ZoomRequest {
+                serial: self.zoom_serial,
+                mag_factor: factor,
+            };
+            // Unit tests never write the session's request file.
+            if cfg!(not(test)) {
+                if let Err(error) = tuna_magnifier::save_zoom_request(&request) {
+                    eprintln!("tuna-compositor: magnifier zoom request: {error}");
+                }
+            }
+        }
+        Some(factor)
     }
 
     fn apply(&mut self, config: MagnifierConfig) {
@@ -893,6 +971,14 @@ impl MagnifierState {
             self.config = config;
             self.generation += 1;
         }
+    }
+
+    /// Test hook: a snapshot arriving at `now`, through the scroll-zoom
+    /// hold, without touching the config file.
+    #[cfg(test)]
+    fn receive(&mut self, config: MagnifierConfig, now: std::time::Instant) {
+        let config = self.hold_zoom(config.sanitized(), now);
+        self.apply(config);
     }
 
     /// Test hook: drive the state without touching the config file.
@@ -1053,6 +1139,8 @@ impl MagnifierState {
             .collect();
         serde_json::json!({
             "active": self.config.active(),
+            "scroll_zoom": self.config.scroll_zoom,
+            "zoom_pending": self.zoom.map(|z| round_factor(z.target)),
             "mag_factor": self.config.mag_factor,
             "generation": self.generation,
             "regions": regions,
@@ -2105,5 +2193,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Ahead of GNOME (#1727): scroll zoom is off unless the Tuna key is on.
+    #[test]
+    fn scroll_zoom_needs_the_magnifier_and_the_key() {
+        let mut state = MagnifierState::new();
+        assert_eq!(state.scroll_zoom(-1.0, true), None);
+        state.set_config(MagnifierConfig {
+            enabled: true,
+            ..MagnifierConfig::default()
+        });
+        assert_eq!(state.scroll_zoom(-1.0, true), None, "key off: GNOME 51");
+        assert_eq!(state.config().mag_factor, 2.0);
+        state.set_config(MagnifierConfig {
+            enabled: false,
+            scroll_zoom: true,
+            ..MagnifierConfig::default()
+        });
+        assert_eq!(state.scroll_zoom(-1.0, true), None, "magnifier off");
+    }
+
+    #[test]
+    fn scroll_zoom_applies_at_once_and_holds_over_a_stale_snapshot() {
+        let mut state = MagnifierState::new();
+        let on = MagnifierConfig {
+            enabled: true,
+            scroll_zoom: true,
+            ..MagnifierConfig::default()
+        };
+        state.set_config(on.clone());
+        let generation = state.generation();
+        // Three detents up: 2 x 1.125^3 = 2.85, rounded as GNOME does.
+        for _ in 0..3 {
+            state.scroll_zoom(-1.0, true).unwrap();
+        }
+        assert_eq!(state.config().mag_factor, 2.85);
+        assert!(state.generation() > generation);
+        // Smooth units accumulate unrounded: twenty 0.05 steps make one.
+        for _ in 0..20 {
+            state.scroll_zoom(-0.05, false).unwrap();
+        }
+        let expected = round_factor(2.0 * 1.125f64.powi(3) * 1.025);
+        assert_eq!(state.config().mag_factor, expected);
+        // The shell's snapshot still says 2.0: the zoom holds.
+        let now = std::time::Instant::now();
+        state.receive(on.clone(), now);
+        assert_eq!(state.config().mag_factor, expected);
+        // It catches up: the hold ends, and a later Settings change wins.
+        state.receive(
+            MagnifierConfig {
+                mag_factor: expected,
+                ..on.clone()
+            },
+            now,
+        );
+        state.receive(
+            MagnifierConfig {
+                mag_factor: 4.0,
+                ..on.clone()
+            },
+            now,
+        );
+        assert_eq!(state.config().mag_factor, 4.0);
+    }
+
+    #[test]
+    fn a_shell_that_never_answers_does_not_pin_the_zoom() {
+        let mut state = MagnifierState::new();
+        let on = MagnifierConfig {
+            enabled: true,
+            scroll_zoom: true,
+            ..MagnifierConfig::default()
+        };
+        state.set_config(on.clone());
+        state.scroll_zoom(-2.0, true).unwrap();
+        let later = std::time::Instant::now() + ZOOM_HOLD;
+        state.receive(on, later);
+        assert_eq!(state.config().mag_factor, 2.0);
     }
 }

@@ -1,0 +1,10 @@
+# BudsLink Companion, ported (docs/extension-ports.md).
+id = "org.tuna.extensions.BudsLink"
+name = "BudsLink"
+description = "Battery levels and controls for supported earbuds, through the BudsLink app"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-budslink"
+api = 1
+capabilities = ["add-panel-menu"]
+license = "GPL-3.0-or-later"
+url = "https://github.com/maniacx/BudsLink-Companion"
+gnome-uuid = ["BudsLink-Companion@maniacx.github.com"]

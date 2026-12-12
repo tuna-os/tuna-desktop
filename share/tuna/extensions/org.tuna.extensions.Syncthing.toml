@@ -1,0 +1,11 @@
+# Sync Folder Toggle (bluefin-bling syncthing-toggle), ported
+# (docs/extension-ports.md).
+id = "org.tuna.extensions.Syncthing"
+name = "Sync Folder"
+description = "Start and stop Syncthing file sharing from Quick Settings"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-syncthing"
+api = 1
+capabilities = ["add-quick-settings-toggle", "send-notification"]
+license = "GPL-3.0-or-later"
+url = "https://github.com/projectbluefin/bluefin-bling"
+gnome-uuid = ["syncthing-toggle@projectbluefin.io"]

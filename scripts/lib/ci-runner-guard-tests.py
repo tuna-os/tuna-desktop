@@ -4,6 +4,12 @@ pull request reaches them with the `self-hosted` label, and the rest of the
 repository's own runs only while CI_RUNNERS is `karnataka`. Fork pull
 requests never reach them, and drafts and bot pull requests only with the label.
 
+One job is the exception: gtk-shell always runs on the pool, because its
+shellcheck of the monolith proof starves GitHub-hosted runners. Its
+dedicated expression keeps the same safeguards (no fork pull requests, no
+merge groups, CI_RUNNERS=hosted still keeps it hosted) and is evaluated
+against its own matrix below.
+
 Evaluates every `runs-on` expression in ci.yml for each event shape and runs
 the runner image's job-started hook against the same events.
 """
@@ -70,6 +76,14 @@ def runs_on_lines():
             if line.strip().startswith('runs-on:')]
 
 
+def gtk_shell_runs_on():
+    lines = WORKFLOW.read_text().splitlines()
+    for line in lines[lines.index('  gtk-shell:'):]:
+        if line.strip().startswith('runs-on:'):
+            return line.split('runs-on:', 1)[1].strip()
+    raise AssertionError('the gtk-shell job has no runs-on')
+
+
 def expressions():
     found = {}
     for value in runs_on_lines():
@@ -83,13 +97,59 @@ class RunsOnExpression(unittest.TestCase):
     def test_every_runs_on_is_guarded_alias_or_hosted_label(self):
         anchors = expressions()
         self.assertEqual(set(anchors), {'runner-24', 'runner-26'})
+        gtk_shell = gtk_shell_runs_on()
         for value in runs_on_lines():
             with self.subTest(runs_on=value):
                 if value.startswith('*'):
                     self.assertIn(value[1:], anchors)
                 elif not value.startswith('&'):
+                    if value == gtk_shell:
+                        continue  # evaluated by test_gtk_shell_always_uses_the_pool
                     self.assertRegex(value, r'^ubuntu-[\w.]+$')
                     self.assertNotIn('tuna-ci', value)
+
+    def test_gtk_shell_always_uses_the_pool(self):
+        expression = gtk_shell_runs_on()
+        self.assertTrue(expression.startswith('${{'))
+        own, hosted = 'tuna-ci-24.04', 'ubuntu-24.04'
+        cases = [
+            # (CI_RUNNERS, event, head repository) -> label: the pool for
+            # every repository run except a merge group, whatever the
+            # variable (the old 'self-hosted' value included).
+            ('', 'pull_request', REPO, own),
+            ('', 'pull_request', FORK, hosted),
+            ('', 'push', None, own),
+            ('', 'schedule', None, own),
+            ('', 'workflow_dispatch', None, own),
+            ('', 'merge_group', None, hosted),
+            ('karnataka', 'pull_request', REPO, own),
+            ('karnataka', 'pull_request', FORK, hosted),
+            ('karnataka', 'push', None, own),
+            ('karnataka', 'merge_group', None, hosted),
+            ('self-hosted', 'pull_request', REPO, own),
+            ('self-hosted', 'push', None, own),
+            # The rollback switch still wins, for every event shape.
+            ('hosted', 'pull_request', REPO, hosted),
+            ('hosted', 'push', None, hosted),
+            ('hosted', 'merge_group', None, hosted),
+        ]
+        for ci_runners, event, head, label in cases:
+            with self.subTest(ci_runners=ci_runners, event=event, head=head):
+                result = evaluate(expression, ci_runners, event, head)
+                print(f'gtk-shell: CI_RUNNERS={ci_runners or "<unset>"} {event} head={head} -> {result}')
+                self.assertEqual(result, label)
+                if head == FORK:
+                    self.assertNotIn(result, SELF_HOSTED)
+        # No draft, label or author carve-outs: a same-repository pull
+        # request uses the pool whoever opened it and whatever its state.
+        for draft, labels, author in ((True, (), 'hanthor'), (False, (), 'renovate[bot]'),
+                                      (True, ('self-hosted',), 'hanthor')):
+            with self.subTest(draft=draft, labels=labels, author=author):
+                self.assertEqual(
+                    evaluate(expression, '', 'pull_request', REPO, draft, labels, author), own)
+                self.assertEqual(
+                    evaluate(expression, 'hosted', 'pull_request', REPO, draft, labels, author),
+                    hosted)
 
     def test_dry_run_both_cases(self):
         for name, expression in expressions().items():
@@ -97,9 +157,9 @@ class RunsOnExpression(unittest.TestCase):
             # never ubuntu-latest (26.04 since late 2026).
             hosted = 'ubuntu-24.04' if name == 'runner-24' else 'ubuntu-26.04'
             own = 'tuna-ci-24.04' if name == 'runner-24' else 'tuna-ci-26.04'
-            # A merge group's runner-24 jobs (check, gtk-shell-smoke) never
-            # wait for a self-hosted slot; runner-26 jobs do not run in one.
-            group = hosted if name == 'runner-24' else own
+            # A merge group's jobs never wait for a self-hosted slot, on
+            # either alias (runner-26 jobs normally do not run in one).
+            group = hosted
             group_hosted = hosted
             cases = [
                 # (CI_RUNNERS, event, head repository) -> label

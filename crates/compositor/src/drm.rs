@@ -583,12 +583,19 @@ pub struct DrmBackend {
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
     corner_pressure: crate::corner_pressure::CornerPressure,
+    /// Dash to Dock's pressure barriers, and the outputs whose hidden
+    /// dock a push revealed since the runtime last looked.
+    dock_pressure: crate::dock_pressure::DockPressure,
+    dock_revealed: Vec<String>,
     hot_corner_active: bool,
     relative_motion_events: u64,
     /// Ctrl+Alt+F<n> VT switching (Mutter's `switch-to-session-<n>`).
     vt_chord: VtChord,
     /// libinput devices, for GNOME's touchpad and mouse settings (#60).
     devices: Vec<smithay::reexports::input::Device>,
+    /// Caps/Num/Scroll Lock LEDs on every keyboard, from the seat's XKB
+    /// state (Mutter's `meta_seat_impl_sync_leds_in_impl`).
+    keyboard_leds: crate::keyboard_leds::KeyboardLeds,
     /// Mutter's seat touch-mode and the last pointing device, for the
     /// on-screen keyboard's auto-show (#349).
     touch_mode: crate::osk::TouchMode,
@@ -996,11 +1003,14 @@ impl DrmBackend {
             pointer: (0.0, 0.0).into(),
             vt_chord: VtChord::default(),
             devices: Vec::new(),
+            keyboard_leds: Default::default(),
             touch_mode: Default::default(),
             input_settings: Default::default(),
             tablets: Default::default(),
             touchscreens: Default::default(),
             corner_pressure: Default::default(),
+            dock_pressure: Default::default(),
+            dock_revealed: Vec::new(),
             hot_corner_active: true,
             relative_motion_events: 0,
             layout_generation: 0,
@@ -1760,6 +1770,21 @@ impl DrmBackend {
     }
 
     /// Current pointer position (global logical space).
+    /// The hidden docks' edge strips as pointer barriers, and Dash to
+    /// Dock's pressure threshold (0: off).
+    pub fn set_dock_barriers(
+        &mut self,
+        barriers: Vec<crate::dock_pressure::Barrier>,
+        threshold: u32,
+    ) {
+        self.dock_pressure.set(barriers, threshold);
+    }
+
+    /// The outputs whose hidden dock a push revealed.
+    pub fn take_dock_pressure(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dock_revealed)
+    }
+
     pub fn pointer(&self) -> Point<f64, Logical> {
         self.pointer
     }
@@ -2025,6 +2050,12 @@ impl DrmBackend {
             InputEvent::PointerMotion { event } => {
                 self.relative_motion_events = self.relative_motion_events.saturating_add(1);
                 let delta = event.delta();
+                if let Some(output) =
+                    self.dock_pressure
+                        .motion(self.pointer, delta, event.time() / 1000)
+                {
+                    self.dock_revealed.push(output);
+                }
                 let rects = self.output_rects();
                 let (attempt, corner) = self.corner_pressure.motion(
                     self.pointer,
@@ -2074,6 +2105,11 @@ impl DrmBackend {
                 }
                 // Mutter counts a two-finger touchpad before applying its settings.
                 self.devices.push(device);
+                // A keyboard relights the seat's lock LEDs at once, on
+                // every keyboard: on hotplug (the kernel's console handler
+                // has just reset them all) and when libinput re-adds every
+                // device after a VT switch back.
+                self.keyboard_leds.device_added(&mut self.devices);
                 let two_finger = self.two_finger_available();
                 if let Some(device) = self.devices.last_mut() {
                     libinput::apply(&self.input_settings, device, two_finger);
@@ -2423,6 +2459,12 @@ impl DrmBackend {
 
     /// Live libinput state for every tracked device (#343), see
     /// [`libinput::device_state`].
+    /// The seat keyboard's LED state now: lit on every keyboard when it
+    /// changed.
+    pub fn sync_keyboard_leds(&mut self, state: Option<smithay::input::keyboard::LedState>) {
+        self.keyboard_leds.update(state, self.devices.iter_mut());
+    }
+
     pub fn input_device_states(&self) -> Vec<serde_json::Value> {
         self.devices.iter().map(libinput::device_state).collect()
     }

@@ -1285,6 +1285,25 @@ impl NotificationCenter {
         self.persist();
     }
 
+    /// An app closed its own notification (freedesktop
+    /// `CloseNotification`; GNOME 51's `destroy(SOURCE_CLOSED)`): forget
+    /// it as [`NotificationCenter::remove`] does, so it leaves the list as
+    /// well as the banner. Only a freedesktop notification can be closed
+    /// this way: an `org.gtk.Notifications` one (taken away by its own
+    /// `RemoveNotification`) and an unknown id are left alone. Returns
+    /// whether a notification went.
+    pub fn close(&mut self, id: u64) -> bool {
+        let known = self
+            .history
+            .iter()
+            .chain(&self.hidden)
+            .any(|n| n.id == id && n.gtk.is_none());
+        if known {
+            self.remove(id);
+        }
+        known
+    }
+
     /// Drop all history (and with it, every banner).
     pub fn clear_history(&mut self) {
         self.history.clear();
@@ -2012,6 +2031,71 @@ mod tests {
             vec![b]
         );
         assert!(c.banners().iter().all(|n| n.id != a), "its banner goes too");
+    }
+
+    #[test]
+    fn close_takes_an_app_notification_off_the_list_and_the_disk() {
+        // GNOME 51's CloseNotification: destroy(SOURCE_CLOSED), so the
+        // message list drops it, not just the banner (#1601).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_FILE);
+        let mut c = center();
+        c.set_queue_path(path.clone());
+        let a = c.notify("app", "a", "", vec![], Urgency::Normal, None);
+        let b = c.notify("app", "b", "", vec![], Urgency::Normal, None);
+        assert!(c.close(a));
+        assert_eq!(
+            c.history().iter().map(|n| n.id).collect::<Vec<_>>(),
+            vec![b]
+        );
+        assert!(c.banners().iter().all(|n| n.id != a), "its banner goes too");
+        assert_eq!(
+            NotificationCenter::load(&path)
+                .history()
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![b],
+            "the closed notification does not come back after a restart"
+        );
+        assert!(!c.close(a), "a second close finds nothing");
+        assert!(!c.close(9999), "an unknown id is ignored");
+        assert_eq!(c.history().len(), 1);
+    }
+
+    #[test]
+    fn close_reaches_a_disabled_apps_hidden_notification() {
+        let (mut c, store) = policed();
+        let chat = c.deliver(incoming("org.example.Chat", "Chat", Urgency::Normal));
+        store.set("org.example.Chat", |a| a.enable = false);
+        c.apply_policy();
+        assert_eq!(c.hidden().len(), 1);
+        assert!(c.close(chat));
+        store.set("org.example.Chat", |a| a.enable = true);
+        c.apply_policy();
+        assert!(
+            c.history().is_empty() && c.hidden().is_empty(),
+            "re-enabling the app does not bring a closed notification back"
+        );
+    }
+
+    #[test]
+    fn close_leaves_gtk_notifications_to_their_own_remove() {
+        let mut c = center();
+        let id = c.deliver(Incoming {
+            app: "Notes".into(),
+            desktop_entry: "org.example.Notes".into(),
+            gtk: Some(GtkOrigin {
+                app_id: "org.example.Notes".into(),
+                id: "n1".into(),
+                default_action: None,
+                default_target: None,
+                buttons: Vec::new(),
+            }),
+            ..Incoming::default()
+        });
+        assert!(!c.close(id), "not a freedesktop notification");
+        assert_eq!(c.gtk_notification("org.example.Notes", "n1"), Some(id));
     }
 
     #[test]

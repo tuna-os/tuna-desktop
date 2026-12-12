@@ -161,14 +161,22 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("docs/parity-ledger.md"),
                          ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech",
-                          "remote-security", "blur-parity", "arch-package", "marlin-vm",
-                          "parity-ledger"])
+                          "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
+                          "marlin-vm", "parity-ledger"])
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
+        # The real-GTK session restore gate (#1631): its harness and pinned
+        # GTK build alone, and the window session code beside the code lanes.
+        for path in ("scripts/tuna-session-restore-gtk-proof", "tests/session-restore-gtk/build-gtk.sh",
+                     "tests/session-restore-gtk/session-client.c"):
+            self.assertEqual(pr(path), ["session-restore-gtk", "arch-package"], path)
+        self.assertIn("session-restore-gtk", pr("crates/compositor/src/xdg_session.rs"))
+        self.assertIn("gtk-shell", pr("crates/compositor/src/xdg_session.rs"))
+        self.assertNotIn("session-restore-gtk", pr("crates/compositor/src/occlusion.rs", run=0))
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.
@@ -235,11 +243,15 @@ class Selection(unittest.TestCase):
         # native colour consumer: NEEDS marlin-vm, which needs arch-package),
         # not gtk-shell plus a rotation.
         for path in ("scripts/lib/tuna-uinput-touchscreen.py", "scripts/lib/tuna-touch-client.py",
-                     "scripts/lib/tuna-mock-sensor-proxy.py",
                      "tests/settings/gnome51-peripherals-touchscreen.gschema.xml"):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"],
                                  (path, run))
+        # The mock sensor proxy also serves G-AUTOBRIGHT-* (#1723): its light
+        # sensor runs the gtk-shell lane too, still without a rotation.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/lib/tuna-mock-sensor-proxy.py", run=run),
+                             ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"], run)
 
     def test_protocol_gate_inputs_run_the_gtk_shell_proof(self):
         # The Mutter 51 protocol gates (--protocols-only) and G-WAYLAND-INFO
@@ -660,7 +672,8 @@ jobs:
             return m.workflow_lanes(base, base[:steps] + "\n    env:\n      X: '1'" + base[steps:])
         self.assertEqual(lanes("arch-package"),
                          {"arch-package", "portal-security", "remote-security", "niri-parity",
-                          "blur-parity", "marlin-image", "marlin-vm", "parity-ledger"})
+                          "blur-parity", "session-restore-gtk", "marlin-image", "marlin-vm",
+                          "parity-ledger"})
         self.assertEqual(lanes("check"), {"parity-ledger"})
         self.assertEqual(lanes("ci-gate"), set())
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.
@@ -814,6 +827,26 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('if [ "$STACK_POSITION" -lt "$STACK_SIZE" ]; then', step["run"])
         self.assertIn("BASE_SHA=$STACK_BASE_SHA", step["run"])
         self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index('git fetch --no-tags --quiet origin "$BASE_SHA"'))
+
+    def test_proof_lanes_can_move_to_the_merge_group(self):
+        # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+        # queue's battery, and the merge group selects lanes from its diff
+        # against the group's base as a pull request would. Jobs that must
+        # not run in a group (the package image, the reference context
+        # whose legs a pull request selection does not build) and the
+        # self-hosted pool stay off it.
+        step = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")
+        self.assertEqual(step["env"]["PROOF_LANES_AT"], "${{ vars.CI_PROOF_LANES_AT }}")
+        self.assertEqual(step["env"]["MERGE_GROUP_BASE_SHA"], "${{ github.event.merge_group.base_sha }}")
+        self.assertIn('if [ "$PROOF_LANES_AT" = merge_group ]; then', step["run"])
+        self.assertIn("scripts/ci-select-lanes --event merge_group >>", step["run"])
+        self.assertIn('scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA"', step["run"])
+        # The stack and draft decisions come first: a draft or a lower
+        # stacked pull request still runs check alone.
+        self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index("$PROOF_LANES_AT"))
+        for name in ("marlin-image", "native-reference-context"):
+            self.assertIn("github.event_name != 'merge_group'", self.jobs[name]["if"], name)
+        self.assertIn("github.event_name != 'merge_group'", self.jobs["journey"]["runs-on"])
 
     def test_parity_ledger_reads_every_vm_leg_assertion_file_it_cites(self):
         # The ledger cites V-AUTOTZ (marlin-vm-autotz), the V-ORCA-* gates

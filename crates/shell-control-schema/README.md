@@ -134,6 +134,36 @@ before decoding.
   maximized, fullscreen }` (peers >=70 only) says which windows on the
   active workspace intersect the shell's dock surface on `output`, for
   Dash to Dock's intellihide modes, on change and in each handshake.
+- Blur behind whole windows (0.71): `CommandKind::SetBlurWindows { apps,
+  all, except }` names the windows the compositor blurs behind though
+  their clients ask for no region (Blur my Shell's applications), matched
+  on the app id or its last dot-separated part.
+- Blur look (0.72): `CommandKind::SetBlurStyle { sigma, brightness_milli }`
+  carries Blur my Shell's sigma and brightness for the shell's surfaces
+  and the windows of `SetBlurWindows`.
+- Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
+  a hidden dock's edge strip a pointer barrier; the compositor answers a
+  push past it with `Message::DockPressure { output }` (peers >=73).
+- Colour filter (0.74): `InputSettings.color_filter` carries Tuna's
+  colour-vision filter (`org.tuna.shell.color-filter`, #1643), drawn by
+  the compositor as a screen-wide colour transform.
+- Clipboard history (0.75): `CommandKind::SetClipboardHistory { enabled,
+  max_items, max_age_secs, sensitive_max_age_secs }` and
+  `CommandKind::ClipboardHistory { action }` (activate, remove, clear,
+  clear the clipboard, reveal); the compositor sends
+  `Message::ClipboardHistory { current, items }`, `ClipItem` previews of
+  at most 1 KiB and never a sensitive item's text, and answers a reveal
+  with `Message::ClipboardRevealed { id, text }` (a `Secret`, at most
+  4 KiB) (peers >=75).
+- Shake to find the pointer (0.76): `InputSettings.shake_to_find` carries
+  `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
+  the shake and enlarges the cursor it draws.
+- Switch monitor (0.77): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=77 only) is what GNOME's switch-monitor
+  popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
+  `get_switch_config`), sent on connect and on change; the shell answers
+  `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
+  compositor applies mutter's layout for it as a temporary configuration.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

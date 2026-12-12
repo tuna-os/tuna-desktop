@@ -19,6 +19,21 @@
 #                     mode) spans the edge
 #   G-DOCK-ICON-SIZE  dash-max-icon-size 32 and 64 change the dock's
 #                     thickness by the 32 px between them
+#   G-DOCK-CLICK      with two windows of the app, click-action
+#                     cycle-windows moves the focus to the other window and
+#                     back; minimize minimizes both, and a click then raises
+#                     one
+#   G-DOCK-SCROLL     scroll-action switch-workspace: scrolling over the
+#                     dock moves one workspace down and back up
+#   G-DOCK-INDICATOR  running-indicator-style DOTS draws one mark per window
+#   G-DOCK-BADGE      an app's Unity LauncherEntry Update badges its dock
+#                     icon with its count and progress, named to screen
+#                     readers; the app leaving the bus clears them
+#   G-DOCK-ANIMATION  with animations on the dock fades out over
+#                     animation-time (0.4 s) as a window dodges it and back
+#                     in; with them off it hides at once
+#   G-DOCK-PLACES     show-trash puts Trash on the dock, live; show-apps-at-top
+#                     puts Show Apps before the apps
 
 DOCK_LAYER='.layers[] | select(.namespace == "tuna-shell-dash")'
 DOCK_EDGE='.layers[] | select(.namespace == "tuna-shell-dock-edge")'
@@ -37,8 +52,11 @@ dock_wait() {
 dock_has() { tail -c +"$(($1 + 1))" "$LOG" | grep -q -- "$2"; }
 
 # Before the shell starts: Tuna's schema beside the proof's fixtures, as
-# the package installs it.
+# the package installs it, and a desktop entry for the test app, so its
+# windows group under one dock item.
 dock_setup() {
+    printf '[Desktop Entry]\nName=Tuna Dock Delta\nExec=%s %s/scripts/lib/tuna-test-window.py Delta\nType=Application\n' \
+        "$PY" "$ROOT" >"$XDG_DATA_HOME/applications/tuna-test-delta.desktop"
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas" ||
@@ -48,6 +66,29 @@ dock_setup() {
     gsettings reset-recursively org.tuna.shell.dock
     # Each change lands at once: the frames show the settled dock.
     gsettings set org.gnome.desktop.interface enable-animations false
+}
+
+# dock_point NAME: the centre of the dock's button named NAME on screen,
+# from a fresh accessibility dump.
+dock_point() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-point.json" 20 >/dev/null 2>&1 ||
+        return 1
+    jq -er --arg name "$1" --argjson ox "$(jq "$DOCK_LAYER | .rect[0]" "$CSTATE")" \
+        --argjson oy "$(jq "$DOCK_LAYER | .rect[1]" "$CSTATE")" '
+        [.[] | select(.showing and (.role == "push button" or .role == "toggle button")
+            and .name == $name and .bounds != null and .bounds[2] > 0)]
+        | first | .bounds | "\((.[0] + $ox + .[2] / 2) | floor) \((.[1] + $oy + .[3] / 2) | floor)"' \
+        "$ARTIFACTS/a11y-dock-point.json"
+}
+
+# dock_click NAME [BUTTON]: click the dock's button named NAME.
+dock_click() {
+    dock_at="$(dock_point "$1")" || return 1
+    dock_x=${dock_at% *}
+    dock_y=${dock_at#* }
+    xdotool mousemove --window "$WID" "$dock_x" "$dock_y"
+    sleep 0.3
+    xdotool click "${2:-1}"
 }
 
 # dock_rect: the dock surface's [x, y, width, height] now.
@@ -97,7 +138,7 @@ dock_gates() {
         fail G-DOCK-VISIBLE "the dock is not flush with the bottom edge and centred: $(dock_rect)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock.json" 20 ||
         fail G-DOCK-VISIBLE "accessibility dump failed"
-    for dock_name in tuna-test-delta "Show Apps"; do
+    for dock_name in "Tuna Dock Delta" "Show Apps"; do
         showing "$ARTIFACTS/a11y-dock.json" "$dock_name" ||
             fail G-DOCK-VISIBLE "the dock does not show $dock_name to screen readers"
     done
@@ -123,6 +164,10 @@ dock_gates() {
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT - 1))
     dock_wait "$dock_mark" "tuna-shell-gtk: dock shown" ||
         fail G-DOCK-INTELLIHIDE "the pointer at the bottom edge did not reveal the dock"
+    # require-pressure-to-show (on by default) runs through the
+    # compositor's barrier; nested, reaching the strip is the push.
+    dock_has "$dock_mark" "tuna-compositor: dock pressure on" ||
+        fail G-DOCK-INTELLIHIDE "the reveal did not come from the compositor's pressure barrier"
     dock_frame revealed
     dock_shown_share="$(dock_drawn revealed)"
     [ "$dock_shown_share" -ge 40 ] ||
@@ -183,6 +228,134 @@ dock_gates() {
     dock_frame icons-64
     gsettings reset org.tuna.shell.dock dash-max-icon-size
     pass G-DOCK-ICON-SIZE "dash-max-icon-size 32 and 64 make the dock $dock_small and $((dock_small + 32)) px thick"
+
+    # A second window of the app.
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Delta '#3584e4' \
+        >"$ARTIFACTS/window-dock-delta-2.log" 2>&1 &
+    dock_pid2=$!
+    cstate '[.windows[] | select(.app_id == "tuna-test-delta")] | length == 2' "two windows of the app" ||
+        fail G-DOCK-CLICK "the second window never mapped"
+    cstate "[$DOCK_LAYER] | length == 1" "dock shown" || fail G-DOCK-CLICK "the dock is not shown"
+    dock_ids="$(jq -c '[.windows[] | select(.app_id == "tuna-test-delta") | .id] | sort' "$CSTATE")"
+    dock_first="$(jq '.focused' "$CSTATE")"
+    dock_other="$(jq --argjson f "$dock_first" "$dock_ids | map(select(. != \$f)) | first" -n)"
+    dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
+    cstate ".focused == $dock_other" "cycled to the other window" ||
+        fail G-DOCK-CLICK "click-action cycle-windows did not focus the app's other window"
+    dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
+    cstate ".focused == $dock_first" "cycled back" ||
+        fail G-DOCK-CLICK "a second click did not cycle back to the first window"
+    gsettings set org.tuna.shell.dock click-action minimize
+    dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
+    cstate "(.minimized | sort) == $dock_ids" "both windows minimized" ||
+        fail G-DOCK-CLICK "click-action minimize did not minimize both windows: $(jq -c .minimized "$CSTATE")"
+    dock_frame minimized
+    dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
+    cstate "(.minimized | length) < 2 and (.focused as \$f | $dock_ids | index(\$f) != null)" "a window raised" ||
+        fail G-DOCK-CLICK "a click on the minimized app did not raise a window"
+    gsettings reset org.tuna.shell.dock click-action
+    pass G-DOCK-CLICK "cycle-windows moves the focus from window $dock_first to $dock_other and back; minimize minimizes both and the next click raises one"
+
+    gsettings set org.tuna.shell.dock scroll-action switch-workspace
+    dock_workspace="$(jq .active_workspace "$CSTATE")"
+    dock_at="$(dock_point "Show Apps")" || fail G-DOCK-SCROLL "Show Apps has no bounds"
+    dock_x=${dock_at% *}
+    dock_y=${dock_at#* }
+    xdotool mousemove --window "$WID" "$dock_x" "$dock_y"
+    sleep 0.3
+    xdotool click 5
+    cstate ".active_workspace == $((dock_workspace + 1))" "scrolled a workspace down" ||
+        fail G-DOCK-SCROLL "scrolling down over the dock did not switch to the next workspace"
+    dock_frame scrolled
+    xdotool click 4
+    cstate ".active_workspace == $dock_workspace" "scrolled back up" ||
+        fail G-DOCK-SCROLL "scrolling up over the dock did not switch back"
+    gsettings reset org.tuna.shell.dock scroll-action
+    pass G-DOCK-SCROLL "scroll-action switch-workspace: scrolling over the dock goes from workspace $dock_workspace to $((dock_workspace + 1)) and back"
+
+    dock_mark="$(dock_mark)"
+    gsettings set org.tuna.shell.dock running-indicator-style DOTS
+    dock_wait "$dock_mark" "dock indicator app:tuna-test-delta style=Dots marks=2" ||
+        fail G-DOCK-INDICATOR "DOTS did not draw two marks for the app's two windows"
+    dock_frame dots
+    gsettings reset org.tuna.shell.dock running-indicator-style
+    pass G-DOCK-INDICATOR "running-indicator-style DOTS draws two marks under the app with two windows"
+
+    # Unity LauncherEntry (launcher_entry.rs): an app on the bus sends a
+    # count and a progress; the dock badges its icon and names the count
+    # to screen readers; the app leaving the bus clears both.
+    dock_mark="$(dock_mark)"
+    "$PY" "$ROOT/scripts/lib/tuna-launcher-entry.py" application://tuna-test-delta.desktop 7 0.5 &
+    dock_badge_pid=$!
+    dock_badge_fail() {
+        kill "$dock_badge_pid" 2>/dev/null || true
+        fail G-DOCK-BADGE "$1"
+    }
+    dock_wait "$dock_mark" 'dock launcher-entry tuna-test-delta badge=Some("7") progress=Some(0.5)' ||
+        dock_badge_fail "the app's Update put no count 7 and progress 0.5 on its dock icon"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-badge.json" 20 ||
+        dock_badge_fail "accessibility dump failed"
+    showing "$ARTIFACTS/a11y-dock-badge.json" "Tuna Dock Delta, 7 unread notifications" ||
+        dock_badge_fail "the dock item does not name its 7 unread notifications to screen readers"
+    dock_frame badge
+    dock_mark="$(dock_mark)"
+    kill "$dock_badge_pid" 2>/dev/null || true
+    dock_wait "$dock_mark" 'dock launcher-entry tuna-test-delta badge=None progress=None' ||
+        fail G-DOCK-BADGE "the app leaving the bus left its badge and progress on the dock"
+    pass G-DOCK-BADGE "a Unity LauncherEntry Update badges the dock icon with 7 and a half-full progress bar, named to screen readers; leaving the bus clears both"
+
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-places.json" 20 ||
+        fail G-DOCK-PLACES "accessibility dump failed"
+    showing "$ARTIFACTS/a11y-dock-places.json" Trash ||
+        fail G-DOCK-PLACES "show-trash (on by default) put no Trash on the dock"
+    gsettings set org.tuna.shell.dock show-trash false
+    sleep 1
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-no-trash.json" 20 ||
+        fail G-DOCK-PLACES "accessibility dump failed"
+    showing "$ARTIFACTS/a11y-dock-no-trash.json" Trash &&
+        fail G-DOCK-PLACES "show-trash false left Trash on the dock"
+    gsettings set org.tuna.shell.dock show-apps-at-top true
+    sleep 1
+    dock_apps_x="$(dock_point "Show Apps" | cut -d' ' -f1)"
+    dock_app_x="$(dock_point "Tuna Dock Delta" | cut -d' ' -f1)"
+    [ -n "$dock_apps_x" ] && [ -n "$dock_app_x" ] && [ "$dock_apps_x" -lt "$dock_app_x" ] ||
+        fail G-DOCK-PLACES "show-apps-at-top did not put Show Apps ($dock_apps_x) before the app ($dock_app_x)"
+    dock_frame apps-at-top
+    gsettings reset org.tuna.shell.dock show-apps-at-top
+    gsettings reset org.tuna.shell.dock show-trash
+    kill "$dock_pid2" 2>/dev/null || true
+    pass G-DOCK-PLACES "Trash shows by default and leaves with show-trash false; show-apps-at-top puts Show Apps (x $dock_apps_x) before the app (x $dock_app_x)"
+
+    # animation-time: the fade over 400 ms, then none with animations off.
+    gsettings set org.gnome.desktop.interface enable-animations true
+    gsettings set org.tuna.shell.dock animation-time 0.4
+    sleep 1
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
+    dock_mark="$(dock_mark)"
+    xdotool key --clearmodifiers super+Up
+    dock_wait "$dock_mark" "dock fade hide start from=1.00 ms=400" ||
+        fail G-DOCK-ANIMATION "a dodging window did not start a 400 ms fade out"
+    dock_wait "$dock_mark" "dock fade hide frame opacity=0\.[1-8]" ||
+        fail G-DOCK-ANIMATION "the fade out drew no frame between 10% and 90%"
+    dock_wait "$dock_mark" "dock fade hide settle" ||
+        fail G-DOCK-ANIMATION "the fade out never settled"
+    cstate "[$DOCK_LAYER] | length == 0" "dock unmapped after the fade" ||
+        fail G-DOCK-ANIMATION "the dock stayed mapped after fading out"
+    dock_mark="$(dock_mark)"
+    xdotool key --clearmodifiers super+Down
+    dock_wait "$dock_mark" "dock fade show start from=0.02 ms=400" ||
+        fail G-DOCK-ANIMATION "restoring the window did not fade the dock in over 400 ms"
+    dock_wait "$dock_mark" "dock fade show settle" ||
+        fail G-DOCK-ANIMATION "the fade in never settled"
+    gsettings set org.gnome.desktop.interface enable-animations false
+    sleep 1
+    dock_mark="$(dock_mark)"
+    xdotool key --clearmodifiers super+Up
+    dock_wait "$dock_mark" "dock fade hide start from=1.00 ms=0" ||
+        fail G-DOCK-ANIMATION "with animations off the dock did not hide at once"
+    xdotool key --clearmodifiers super+Down
+    gsettings reset org.tuna.shell.dock animation-time
+    pass G-DOCK-ANIMATION "with animations on the dock fades out and in over animation-time's 400 ms, drawing intermediate frames; with them off it hides at once"
 
     gsettings set org.tuna.shell.dock enabled false
     cstate "([$DOCK_LAYER] | length == 0) and ([$DOCK_EDGE] | length == 0)" "dock gone" ||
