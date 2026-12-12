@@ -332,6 +332,11 @@ impl ProtocolVersion {
     /// `0.76` appends `shake_to_find` to InputSettings: Tuna's shake to
     /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
     /// Positional postcard peers must ship together.
+    /// `0.77` appends GNOME's switch-monitor popup (#1195): the
+    /// shell-to-compositor `SwitchMonitor` command and the
+    /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
+    /// panel present, switch configuration in effect). Positional
+    /// postcard peers must ship together.
     /// `0.78` appends `SetActivitiesBounds`: where the shell drew
     /// Activities, so the compositor's Activities press follows it when an
     /// extension's menu sits ahead of it. Positional postcard peers must
@@ -699,6 +704,12 @@ pub enum CommandKind {
     },
     /// Since 0.75: act on the clipboard history.
     ClipboardHistory { action: ClipboardHistoryAction },
+    /// Since 0.77: the switch-monitor popup's choice
+    /// (`MonitorManager.switch_config`, gnome-shell 51
+    /// `switchMonitor.js _finish`): the compositor builds and applies
+    /// mutter's layout for it as a temporary display configuration.
+    /// Denied while locked or when the monitors cannot be switched.
+    SwitchMonitor { config: MonitorSwitchConfig },
     /// Since 0.78: where the primary panel's Activities button is, in
     /// logical pixels from the panel's leading edge (left, or right in
     /// right-to-left): `start` and `width`. Presses there toggle the
@@ -706,6 +717,19 @@ pub enum CommandKind {
     /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
     /// Until a shell sends it the compositor uses the strip's left end.
     SetActivitiesBounds { start: u32, width: u32 },
+}
+
+/// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonitorSwitchConfig {
+    /// `ALL_MIRROR`: every monitor shows the same picture.
+    AllMirror,
+    /// `ALL_LINEAR`: every monitor side by side.
+    AllLinear,
+    /// `EXTERNAL`: only the external monitors, side by side.
+    External,
+    /// `BUILTIN`: only the built-in panel.
+    Builtin,
 }
 
 /// Since 0.75: what [`CommandKind::ClipboardHistory`] does.
@@ -1679,6 +1703,19 @@ pub enum Message {
     /// [`ClipboardHistoryAction::Reveal`]; at most [`MAX_CLIP_REVEAL`]
     /// bytes, cut at a character boundary. Its `Debug` never shows it.
     ClipboardRevealed { id: u64, text: Secret },
+    /// Since 0.77: what GNOME's switch-monitor popup (`switchMonitor.js`)
+    /// reads from mutter's monitor manager: `can_switch`
+    /// (`meta_monitor_manager_can_switch_config`: more than one available
+    /// monitor), `has_builtin` (`has_builtin_panel`, which adds External
+    /// Only and Built-in Only) and `current` (`get_switch_config`: the
+    /// switch configuration in effect, `None` for any other). Sent on
+    /// connect and whenever it changes, only to peers advertising minor
+    /// >= 77.
+    MonitorSwitch {
+        can_switch: bool,
+        has_builtin: bool,
+        current: Option<MonitorSwitchConfig>,
+    },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3160,6 +3197,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             return Err(DecodeError::Malformed(postcard::Error::SerdeDeCustom));
         }
         Message::OskGesture { .. } => {}
+        Message::MonitorSwitch { .. } => {}
     }
     Ok(())
 }
@@ -5649,5 +5687,66 @@ mod input_panel_wire_tests {
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
         let message = Message::Command { id: 3, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+}
+
+#[cfg(test)]
+mod monitor_switch_wire_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_switch_follows_the_0_75_clipboard_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        // 0.77 appends after 0.75's ClipboardHistory and
+        // ClipboardRevealed messages.
+        let clipboard = tag(postcard::to_slice(
+            &Message::ClipboardHistory {
+                current: None,
+                items: Vec::new(),
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let state = Message::MonitorSwitch {
+            can_switch: true,
+            has_builtin: true,
+            current: Some(MonitorSwitchConfig::External),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&state, &mut buffer).unwrap()),
+            clipboard + 2
+        );
+        let wake = tag(postcard::to_slice(
+            &CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Clear,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for config in [
+            MonitorSwitchConfig::AllMirror,
+            MonitorSwitchConfig::AllLinear,
+            MonitorSwitchConfig::External,
+            MonitorSwitchConfig::Builtin,
+        ] {
+            let kind = CommandKind::SwitchMonitor { config };
+            assert_eq!(
+                tag(postcard::to_slice(&kind, &mut buffer).unwrap()),
+                wake + 1
+            );
+            let command = Message::Command { id: 3, kind };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
+        for message in [
+            state,
+            Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 }

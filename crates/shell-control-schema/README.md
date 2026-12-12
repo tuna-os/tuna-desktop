@@ -158,6 +158,12 @@ before decoding.
 - Shake to find the pointer (0.76): `InputSettings.shake_to_find` carries
   `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
   the shake and enlarges the cursor it draws.
+- Switch monitor (0.77): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=77 only) is what GNOME's switch-monitor
+  popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
+  `get_switch_config`), sent on connect and on change; the shell answers
+  `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
+  compositor applies mutter's layout for it as a temporary configuration.
 - Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
   width }` tells the compositor where the shell drew Activities, so its
   overview press follows the button when an extension menu sits first.

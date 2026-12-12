@@ -21,6 +21,8 @@
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
 #   G-GRID-ON-DEMAND and G-SHELL-STABLE only.
+#   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
+#   G-WELCOME-TOUR, G-WELCOME-NO-TOUR and G-SHELL-STABLE only (#1196).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
 #   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
@@ -256,6 +258,9 @@
 #   G-QS-PRINTERS-ABSENT with no print server the menu says so (no hang)
 #   G-QS-BLUETOOTH   the Bluetooth tile powers the BlueZ adapter off
 #   G-QS-POWER       the Power Mode tile switches to power saver
+#   G-QS-POWER-LAST  the tile toggles between balanced and the last selected
+#                    non-balanced profile (org.gnome.shell
+#                    last-selected-power-profile, #1197)
 #   G-QS-DARK        the Dark Style tile writes GNOME's color-scheme key
 #   G-QS-CAFFEINE    the Caffeine tile holds and releases a suspend+idle
 #                    SessionManager inhibitor
@@ -737,6 +742,7 @@
 #   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
 #                    column 10px out, behind it; 'ring' and 'none' live
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
+#   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
@@ -825,6 +831,7 @@ AIRPLANE_KBD_ONLY=0
 EXTENSIONS_ONLY=0
 SOUND_ALERTS_ONLY=0
 REMOTE_ACCESS_ONLY=0
+WELCOME_ONLY=0
 GRID_CANCEL_ONLY=0
 FOLDER_DND_ONLY=0
 SMOKE_ONLY=0
@@ -897,6 +904,7 @@ while [ $# -gt 0 ]; do
         --sound-alerts-only) SOUND_ALERTS_ONLY=1; only_mode "$1"; shift ;;
         --remote-access-only) REMOTE_ACCESS_ONLY=1; only_mode "$1"; shift ;;
         --subsurface-only) SUBSURFACE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
+        --welcome-only) WELCOME_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --help|-h) sed -n '2,/^# end of --help$/{/^# end of --help$/!p;}' "$0"; exit 0 ;;
@@ -908,6 +916,9 @@ case "$ONLY_MODES" in
 esac
 if [ "$INSTALLED_PACKAGE" = 1 ] && [ -n "$ONLY_SOURCE_BUILD" ]; then
     echo "$ONLY_SOURCE_BUILD cannot be combined with --installed-package" >&2; exit 1
+fi
+if [ "$WELCOME_ONLY" = 1 ] && [ $((INSTALLED_PACKAGE + SCREENSHOT_KEYS_ONLY + A11Y_FOCUS_ONLY + NOTIFY_LOCK_ONLY + TRAY_ONLY + GRID_HOVER_ONLY + KEYBOARD_ROUTES_ONLY + DATEMENU_ONLY + SEARCH_LEAK_ONLY + WINDOW_LEAK_ONLY + LOCK_MENU_ONLY + GRID_CANCEL_ONLY)) -gt 0 ]; then
+    echo "--welcome-only cannot be combined with other focused or installed flags" >&2; exit 1
 fi
 if [ "$GRID_CANCEL_ONLY" = 1 ]; then
     if [ "$INSTALLED_PACKAGE" != 0 ] || [ -z "$GRID_CANCEL_ADMISSION" ]; then
@@ -1385,7 +1396,6 @@ button_showing "$ARTIFACTS/a11y-grid-key-down.json" "AAA Move Late" ||
 xdotool key Right
 sleep 0.6
 grid_tiles key-right
-. "$ROOT/scripts/lib/tuna-shake-proof.sh"
 grid_second="$(grid_focused_tile "$ARTIFACTS/a11y-grid-key-right.json")"
 if [ -z "$grid_second" ] || [ "$grid_second" = "$grid_first" ]; then
     fail G-GRID-ON-DEMAND "Right did not move the focus from '$grid_first' to the next tile (got '$grid_second')"
@@ -1419,6 +1429,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-dock-proof.sh"
 . "$ROOT/scripts/lib/tuna-blur-apps-proof.sh"
 . "$ROOT/scripts/lib/tuna-color-filter-proof.sh"
+. "$ROOT/scripts/lib/tuna-shake-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
@@ -1491,6 +1502,7 @@ cstate '.overview_open | not' "closed" || { xdotool key Escape; cstate '.overvie
 rm -f "$XDG_DATA_HOME"/applications/tuna-drag-*.desktop
 sleep 1.5
 }
+. "$ROOT/scripts/lib/tuna-welcome-proof.sh"
 
 # Compositor-side state (overview, focus, previews) for app stages.
 CSTATE="$ARTIFACTS/compositor-state.json"
@@ -1581,6 +1593,8 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.shell; then
   <schema id="org.gnome.shell" path="/org/gnome/shell/">
     <key name="favorite-apps" type="as"><default>[]</default></key>
     <key name="app-picker-layout" type="aa{sv}"><default>[]</default></key>
+    <key name="last-selected-power-profile" type="s"><default>"power-saver"</default></key>
+    <key name="welcome-dialog-last-shown-version" type="s"><default>''</default></key>
   </schema>
   <schema id="org.gnome.shell.keybindings" path="/org/gnome/shell/keybindings/">
     <key name="focus-active-notification" type="as"><default>['&lt;Super&gt;n']</default></key>
@@ -1792,6 +1806,30 @@ fi
 gsettings reset org.gnome.desktop.calendar week-start-day
 gsettings reset org.gnome.desktop.calendar show-weekdate
 gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled false
+# GNOME's welcome dialog (#1196) opens on a fresh session; every other
+# slice starts as if it had been shown, and --welcome-only starts fresh
+# with gnome-tour (a stub that records its launch) installed.
+if [ "$WELCOME_ONLY" = 1 ]; then
+    tour_share="$ARTIFACTS/tour-share"
+    mkdir -p "$tour_share/applications"
+    cat >"$tour_share/gnome-tour-stub" <<STUB
+#!/bin/sh
+echo launched >"$ARTIFACTS/tour-launched"
+STUB
+    chmod +x "$tour_share/gnome-tour-stub"
+    cat >"$tour_share/applications/org.gnome.Tour.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Tour
+Exec=$tour_share/gnome-tour-stub
+NoDisplay=true
+DESKTOP
+    XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export XDG_DATA_DIRS
+    gsettings reset org.gnome.shell welcome-dialog-last-shown-version
+else
+    gsettings set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
+fi
 # Candidate and thumbnail pixel gates assume GNOME's blue accent; pin it so
 # a vendor default (orange on Ubuntu) cannot move the highlight (#566).
 # Hosts without the key fall back to libadwaita's built-in blue.
@@ -3246,6 +3284,10 @@ if [ "$REMOTE_ACCESS_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
+if [ "$WELCOME_ONLY" = 1 ]; then
+    welcome_proof
+    exit 0
+fi
 if [ "$LOCK_MENU_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "lock menu desktop ready" ||
         fail G-LOCK-WITH-MENU-OPEN "desktop never became ready"
@@ -3705,7 +3747,34 @@ tailscale_gate() {
     fi
     [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
     TS_DIR="$ARTIFACTS/tailscale-mock"
-    TS_SOCK="$TS_DIR/tailscaled.sock"
+    # A Unix socket path is limited to 107 bytes; the installed-package run's
+    # artifacts directory is too deep for one under $ARTIFACTS, so the socket
+    # lives in a short directory of its own (the data files stay in $TS_DIR).
+    # Installed, the package's own manifest in /usr/share shadows the user
+    # copy written below (discovery lets the system copy win, so a user file
+    # cannot replace a granted extension), so the wrapper that points the
+    # port at the stand-in never runs: the installed extension reads the
+    # default socket path. Serve the stand-in there instead, which also
+    # qualifies the real manifest and exec. Refuse to stand in for a daemon
+    # that is actually there.
+    TS_SOCK_DIR=""
+    TS_RUN_DIR_CREATED=0
+    if [ "$INSTALLED_PACKAGE" = 1 ]; then
+        TS_SOCK=/run/tailscale/tailscaled.sock
+        [ -e "$TS_SOCK" ] &&
+            fail G-TAILSCALE-INDICATOR "a tailscaled socket already exists at $TS_SOCK; not standing in for a real daemon"
+        if [ -d /run/tailscale ]; then
+            [ -w /run/tailscale ] ||
+                fail G-TAILSCALE-INDICATOR "/run/tailscale exists but is not writable; cannot place the LocalAPI stand-in socket"
+        else
+            sudo -n install -d -o "$(id -un)" -m 0755 /run/tailscale ||
+                fail G-TAILSCALE-INDICATOR "cannot create /run/tailscale for the LocalAPI stand-in (passwordless sudo required)"
+            TS_RUN_DIR_CREATED=1
+        fi
+    else
+        TS_SOCK_DIR="$(mktemp -d /tmp/tuna-ts.XXXXXX)"
+        TS_SOCK="$TS_SOCK_DIR/tailscaled.sock"
+    fi
     TS_WRAP="$ARTIFACTS/ext-tailscale-wrapper"
     TS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Tailscale.toml"
     TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
@@ -3717,20 +3786,34 @@ tailscale_gate() {
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
     "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
     TS_PID=$!
+    ts_cleanup_sock() {
+        if [ -n "$TS_SOCK_DIR" ]; then
+            rm -rf "$TS_SOCK_DIR"
+        else
+            rm -f "$TS_SOCK"
+            [ "$TS_RUN_DIR_CREATED" = 1 ] &&
+                { sudo -n rmdir /run/tailscale 2>/dev/null || true; }
+        fi
+    }
     ts_fail() {
         # The top bar as it failed, before the extension goes.
         scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
+        ts_cleanup_sock
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
         fail G-TAILSCALE-INDICATOR "$1"
     }
     for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
     grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
-    # The shell passes extensions no environment of their own: point the
-    # port at the stand-in through its exec.
-    printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
-    chmod +x "$TS_WRAP"
-    sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    if [ "$INSTALLED_PACKAGE" != 1 ]; then
+        # The shell passes extensions no environment of their own: point the
+        # port at the stand-in through its exec. Installed, the system
+        # manifest shadows this copy and the stand-in is at the default
+        # socket path, so there is nothing to point.
+        printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
+        chmod +x "$TS_WRAP"
+        sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+    fi
     # The logo, where an image installs it under its data dir.
     mkdir -p "$TS_ICONS"
     cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
@@ -3772,6 +3855,7 @@ tailscale_gate() {
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
     kill "$TS_PID" 2>/dev/null || true
+    ts_cleanup_sock
     rm -rf "$TS_MANIFEST" "$TS_ICONS"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
