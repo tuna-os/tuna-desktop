@@ -37,6 +37,10 @@ pub const NOTIFICATIONS_NAME: &str = "org.freedesktop.Notifications";
 /// Fixed object path for the notifications bus object.
 pub const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 
+/// `NotificationClosed` reason for a notification its app closed with
+/// `CloseNotification` (GNOME's `SOURCE_CLOSED`).
+const CLOSED_BY_CALL: u32 = 3;
+
 /// Pair a freedesktop `actions` list (`[id, label, ...]`) into
 /// invokable actions. A trailing odd entry carries no label and is
 /// dropped.
@@ -175,14 +179,27 @@ impl Notifications {
         id
     }
 
-    /// Close a notification by id. Unknown ids are ignored: the
-    /// caller already forgot the banner.
-    fn close_notification(&self, id: u32) {
-        let _ = self
+    /// The app closed its notification: as GNOME 51's
+    /// `notification.destroy(SOURCE_CLOSED)`, it leaves the banner and
+    /// the list, and the app hears `NotificationClosed` with reason 3.
+    /// Unknown ids are ignored: the notification is already gone.
+    async fn close_notification(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        id: u32,
+    ) {
+        let closed = self
             .center
             .lock()
-            .map(|mut center| center.dismiss(id as u64));
+            .map(|mut center| center.close(id as u64))
+            .unwrap_or(false);
+        if !closed {
+            return;
+        }
         self.changed();
+        if let Err(e) = Self::notification_closed(&emitter, id, CLOSED_BY_CALL).await {
+            eprintln!("tuna-shell-host: notification signal NotificationClosed failed: {e}");
+        }
     }
 
     /// Server capabilities: banner actions, queue persistence and, as
@@ -788,21 +805,40 @@ mod tests {
                 "wire actions land on the banner"
             );
 
+            let mut closed = subscribe(&client, "NotificationClosed");
             zbus::block_on(proxy.call::<&str, _, ()>("CloseNotification", &(id,)))
                 .expect("stub CloseNotification reaches the intake");
             assert!(
                 center.lock().expect("center lock").banners().is_empty(),
                 "CloseNotification dismisses the banner"
             );
-            assert_eq!(
-                center.lock().expect("center lock").history().len(),
-                1,
-                "dismiss keeps history"
+            assert!(
+                center.lock().expect("center lock").history().is_empty(),
+                "CloseNotification takes it off the list (GNOME's SOURCE_CLOSED, #1601)"
             );
             assert_eq!(
                 changes.load(std::sync::atomic::Ordering::SeqCst),
                 2,
                 "a wire CloseNotification wakes the owner"
+            );
+            let msg = zbus::block_on(closed.next())
+                .expect("close signal arrives")
+                .expect("close signal decodes");
+            let (got_id, got_reason): (u32, u32) =
+                msg.body().deserialize().expect("close signal body");
+            assert_eq!(
+                (got_id, got_reason),
+                (id, 3),
+                "closed by a CloseNotification call"
+            );
+
+            // Closing it again (or any unknown id) changes nothing.
+            zbus::block_on(proxy.call::<&str, _, ()>("CloseNotification", &(id,)))
+                .expect("repeat CloseNotification reaches the intake");
+            assert_eq!(
+                changes.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "an unknown id wakes nobody"
             );
 
             let _ = daemon.kill();

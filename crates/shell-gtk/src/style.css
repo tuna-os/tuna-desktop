@@ -152,8 +152,10 @@ popover.tuna-shell-popover > contents {
 }
 
 /* Quick settings, measured against GNOME Shell 51 (.quick-settings):
-   18px padding, 36px corners, a 364px grid of 176x48 toggles 12px
-   apart, 38px round system buttons. */
+   18px padding, 36px corners, a grid of 12em by 48px toggles (364px
+   of 176x48 at 11pt) 12px apart, 38px round system buttons. The
+   toggles' width is in em, as GNOME's `.quick-toggle { min-width: 12em;
+   max-width: 12em }`, so labels fit at large text scaling (#1707). */
 popover.tuna-qs > contents {
   padding: 18px;
   border-radius: 36px;
@@ -193,11 +195,40 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: #525256;
 }
 
-.tuna-qs .qs-toggle {
-  /* GTK's min-width excludes padding: 149 + 15 + 12 = GNOME's 176. */
-  min-width: 149px;
-  min-height: 48px;
+/* GNOME 51 `.keyboard-brightness-level .button:checked` extends
+   %default_button: the checked level is drawn in the accent colour. */
+.tuna-qs .keyboard-brightness-level .qs-round:checked {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+/* The battery pill leading the system row (GNOME 51 .quick-settings-
+   system-item .power-item): a quick toggle's pill, padding and bold
+   title, sized to its content and the row's 38px buttons. */
+.tuna-qs .qs-power-item {
+  min-width: 0;
+  min-height: 38px;
   padding: 0 12px 0 15px;
+  border-radius: 999px;
+  background-color: #48484b;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.tuna-qs .qs-power-item:dir(rtl) {
+  padding: 0 15px 0 12px;
+}
+
+.tuna-qs .qs-power-item:hover {
+  background-color: #525256;
+}
+
+.tuna-qs .qs-toggle {
+  /* GTK's min-width excludes padding, so the pill's 15px and 12px
+     sides are margins on its content and the toggle is GNOME's 12em. */
+  min-width: 12em;
+  min-height: 48px;
+  padding: 0;
   border-radius: 999px;
   background-color: #48484b;
   color: #ffffff;
@@ -217,6 +248,10 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: shade(@accent_bg_color, 1.08);
 }
 
+.tuna-qs .qs-toggle > .qs-toggle-content {
+  margin: 0 12px 0 15px;
+}
+
 .tuna-qs .qs-title {
   font-weight: bold;
 }
@@ -229,13 +264,16 @@ popover.tuna-qs.qs-dimmed > contents {
 /* A toggle with a menu: the pill splits into the toggle, a 1px
    separator and a 36px arrow. */
 .tuna-qs .qs-toggle-has-menu {
-  min-width: 176px;
+  min-width: 12em;
 }
 
 .tuna-qs .qs-toggle.has-menu {
   min-width: 0;
-  padding-right: 9px;
   border-radius: 999px 0 0 999px;
+}
+
+.tuna-qs .qs-toggle.has-menu > .qs-toggle-content {
+  margin-right: 9px;
 }
 
 .tuna-qs .qs-separator {
@@ -2326,4 +2364,20 @@ window.tuna-dock.dock-left .dock-indicator > .dock-mark-solid,
 window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
   min-width: 3px;
   min-height: 32px;
+}
+/* Unity launcher entries (launcher_entry.rs): Dash to Dock's
+   .notification-badge at the icon's top-right; the font scales with the
+   icon through Pango. The progress bar is drawn in code. Urgent: a ring
+   (Dash to Dock wiggles the icon). */
+.dash-tile .launcher-badge {
+  color: #ffffff;
+  background-color: #ff0000;
+  padding: 0.2em 0.5em;
+  border-radius: 1em;
+  font-weight: bold;
+  margin: 2px;
+}
+.dash-tile .launcher-entry.launcher-urgent {
+  border-radius: 8px;
+  box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
 }

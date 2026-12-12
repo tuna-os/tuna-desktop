@@ -61,8 +61,8 @@ import sys
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
-    "portal-security", "remote-security", "niri-parity", "blur-parity", "arch-package",
-    "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
+    "arch-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -96,10 +96,11 @@ NEEDS = {
     "remote-security": ["arch-package"],
     "niri-parity": ["arch-package"],
     "blur-parity": ["arch-package"],
+    "session-restore-gtk": ["arch-package"],
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security", "blur-parity"],
+                      "remote-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -146,6 +147,9 @@ CODE_OWNED = [
     # Touchpad gestures (P-IN-02) through real libinput: only
     # D-TOUCHPAD-SWIPE's emulated clickpad on vkms drives them.
     ("crates/compositor/src/touchpad_swipe.rs", ["drm-smoke"]),
+    # Keyboard lock LEDs on libinput keyboards (#1619): only
+    # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
+    ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
     # The closed-lid configuration (a laptop panel switched off beside
     # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
@@ -159,6 +163,9 @@ CODE_OWNED = [
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
+    # Window sessions: only session-restore-gtk drives them from a real GTK
+    # app (#1631).
+    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
@@ -196,6 +203,9 @@ OWNED = [
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the clipboard history gates (#1556) and their client.
+    ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
     # Sourced by it: the org.gtk.Notifications gates (#1531) and the apps
     # they drive.
     ("scripts/lib/tuna-gtk-notifications-proof.sh", ["gtk-shell", "journey"]),
@@ -205,6 +215,8 @@ OWNED = [
     ("scripts/lib/tuna-inhibit-portal-client.py", ["gtk-shell"]),
     # Sourced by it: G-OV-CLOSE (#1530), its only-mode slice.
     ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
+    # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
+    ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
@@ -260,6 +272,12 @@ OWNED = [
     ("scripts/tuna-modal-dim-proof", ["gtk-shell"]),
     ("scripts/tuna-window-lifecycle-proof", ["gtk-shell"]),
     ("scripts/tuna-x11-icon-geometry-proof", ["gtk-shell"]),
+    # G-AUTOBRIGHT-* (#1723): Quick Settings' Automatic Screen Brightness.
+    ("scripts/tuna-auto-brightness-proof", ["gtk-shell"]),
+    # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
+    ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
+    # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.
+    ("scripts/tuna-battery-gauge-proof", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
@@ -298,10 +316,23 @@ OWNED = [
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --dock-only slice (Dash to Dock, G-DOCK-*).
     ("scripts/lib/tuna-dock-proof.sh", ["gtk-shell", "journey"]),
+    # Its G-DOCK-BADGE app with a Unity launcher entry.
+    ("scripts/lib/tuna-launcher-entry.py", ["gtk-shell"]),
     ("scripts/tuna-dock-monitors-proof", ["hotplug"]),
     # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
     ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-blur-app-window.py", ["gtk-shell"]),
+    # Sourced by it: the --color-filter-only slice (G-COLOR-FILTER-*), its
+    # window and its independent reference.
+    ("scripts/lib/tuna-color-filter-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-color-filter-window.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
+    # Sourced by it: the --shake-only slice (G-SHAKE-*).
+    ("scripts/lib/tuna-shake-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the --airplane-kbd-only slice (G-QS-AIRPLANE,
+    # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
+    ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
@@ -365,7 +396,7 @@ OWNED = [
     # client, mock iio-sensor-proxy and GNOME touchscreen schema (P-DS-04).
     ("scripts/lib/tuna-uinput-touchscreen.py", ["drm-smoke"]),
     ("scripts/lib/tuna-touch-client.py", ["drm-smoke"]),
-    ("scripts/lib/tuna-mock-sensor-proxy.py", ["drm-smoke"]),
+    ("scripts/lib/tuna-mock-sensor-proxy.py", ["drm-smoke", "gtk-shell"]),
     ("tests/settings/gnome51-peripherals-touchscreen.gschema.xml", ["drm-smoke"]),
     # Sourced by the GTK shell (and journey's installed run), DRM and Orca proofs.
     ("scripts/lib/tuna-state-snapshot.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
@@ -402,6 +433,10 @@ OWNED = [
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
     ("scripts/lib/tuna-shell-blur.py", ["blur-parity"]),
     ("tests/blur-reference/*", ["blur-parity"]),
+    # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
+    # its harness and the pinned GTK 4.23.2 build.
+    ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
+    ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),

@@ -23,6 +23,12 @@ desktop gates (scripts/lib/vm_desktop_gates.py) leave nested-only:
                               native window, restarts a new server on the same
                               display (and its XIM helper), which takes a new
                               client (G-X11-RESTART)
+  V-WORKSPACES-FIXED P-WM-08  GNOME Settings' Multitasking keys on the
+                              installed session (G-WS-FIXED): a fixed
+                              num-workspaces keeps that many workspaces,
+                              shrinking it moves the window on a removed one
+                              to the new last, dynamic-workspaces on again
+                              is read live; the user's own values return
   V-X11-CLEANUP      P-SY-04  recorded at the lifecycle's Log Out (V-LOGOUT):
                               the X socket and display lock the session owned
                               while it ran are gone once it ended
@@ -42,7 +48,7 @@ import time
 from vm_desktop_gates import GateError, Gates, inside, work_area
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART")
+GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
 # The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
@@ -358,6 +364,50 @@ class WmGates(Gates):
                 f"menu then offers Restore with Always on Top greyed out, Restore returns {original}; Hide minimizes "
                 "and the overview brings it back; Close ends the app (wm-gates/window-menu*.json)")
 
+    # ---- V-WORKSPACES-FIXED ---------------------------------------------
+    def set_multitasking(self, **values):
+        for name, value in values.items():
+            self.guest("wm-multitasking", "set", name.replace("_", "-"), str(value).lower())
+
+    def workspaces_fixed(self):
+        """G-WS-FIXED on the installed session, the keys set as GNOME Settings'
+        Multitasking page sets them (gsettings, as the session user)."""
+        original = self.guest("wm-multitasking", "get")
+        evidence = {"original": original}
+        started = self.guest("gates-start", "bystander", self.key)
+        ident = started["window"]["id"]
+        try:
+            self.wait(lambda v: v["scene"]["focused"] == ident, 10, "the GTK window never took focus")
+            self.set_multitasking(num_workspaces=4, dynamic_workspaces=False)
+            fixed = self.wait(lambda v: (v["scene"].get("multitasking") or {}).get("dynamic_workspaces") is False
+                              and len(v["scene"].get("workspaces") or []) == 4, 10,
+                              "dynamic-workspaces off did not keep 4 fixed workspaces")
+            evidence["fixed_four"] = fixed["scene"]
+            self.qmp.keys("meta_l", "shift", "end")
+            self.wait(lambda v: not fixed_workspace_problems(v["scene"], ident, 4)
+                      and v["scene"]["active_workspace"] == v["scene"]["workspaces"][3], 10,
+                      "Super+Shift+End did not move the window to the 4th fixed workspace")
+            self.set_multitasking(num_workspaces=2)
+            shrunk = self.wait(lambda v: not fixed_workspace_problems(v["scene"], ident, 2), 10,
+                               "shrinking num-workspaces did not move the window to the new last workspace")
+            evidence["shrunk_two"] = shrunk["scene"]
+            self.set_multitasking(dynamic_workspaces=True)
+            dynamic = self.wait(lambda v: (v["scene"].get("multitasking") or {}).get("dynamic_workspaces") is True
+                                and window_of(v["scene"], ident) is not None, 10,
+                                "dynamic-workspaces on was not applied live")
+            evidence["dynamic_again"] = dynamic["scene"]
+            self.qmp.keys("meta_l", "shift", "home")
+            self.wait(lambda v: window_of(v["scene"], ident)["workspace"] == v["scene"]["workspaces"][0]
+                      and v["scene"]["active_workspace"] == v["scene"]["workspaces"][0], 10,
+                      "Super+Shift+Home did not bring the window back to the first workspace")
+        finally:
+            for name, value in original.items():
+                self.guest("wm-multitasking", "set", name, value)
+            self.save("workspaces-fixed.json", evidence)
+        return ("num-workspaces 4 with dynamic-workspaces off keeps four workspaces and Super+Shift+End moves the "
+                "window to the 4th; num-workspaces 2 moves it to the new last; dynamic-workspaces on is applied "
+                "live; the user's own values are restored (wm-gates/workspaces-fixed.json)")
+
     # ---- V-X11-INPUT-FOCUS ----------------------------------------------
     def x11_focus(self):
         started = self.guest("wm-x11-start", "first", self.key)
@@ -450,8 +500,24 @@ class WmGates(Gates):
                 "(wm-gates/x11-restart.json)")
 
 
+def fixed_workspace_problems(scene, ident, count):
+    """What differs from `count` fixed workspaces with window `ident` on the
+    last one, as the compositor snapshot reports it; empty when it matches."""
+    problems = []
+    workspaces = scene.get("workspaces") or []
+    if len(workspaces) != count:
+        problems.append(f"{len(workspaces)} workspaces, not {count}")
+        return problems
+    window = window_of(scene, ident)
+    if window is None:
+        problems.append("the window is gone")
+    elif window.get("workspace") != workspaces[-1]:
+        problems.append(f"the window is on workspace {window.get('workspace')}, not the last, {workspaces[-1]}")
+    return problems
+
+
 def run(qmp, agent, out, record, read_ppm):
-    """All four gates; each records pass or fail on its own. The X11 gates
+    """All five gates; each records pass or fail on its own. The X11 gates
     share one client, so a failed start fails all three. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
@@ -462,6 +528,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-X11-INPUT-FOCUS", gates.x11_focus)
         gates.gate("V-X11-ICONIC", gates.x11_iconic)
         gates.gate("V-X11-RESTART", gates.x11_restart)
+        gates.gate("V-WORKSPACES-FIXED", gates.workspaces_fixed)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

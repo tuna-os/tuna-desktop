@@ -1,0 +1,13 @@
+Icons that Tuna extension ports show in the shell (docs/extensions.md,
+"Icons"). The shell adds this directory to its icon search path: icons
+here are a hicolor fallback after the user's icon theme, so they add
+names and never replace a theme's own.
+
+hicolor/scalable/status/tailscale-symbolic.svg
+    Unmodified from tailscale-gnome-qs (https://github.com/tailscale-qs/tailscale-gnome-qs),
+    tailscale-gnome-qs@tailscale-qs.github.io/icons/tailscale-symbolic.svg
+    at 3efe7313f6b67cfb7681beea748693b9554a4ff7 (v12),
+    sha256 128da1db6a51aa1c4353762a6a49ae8b2fc5c0aebdff6382ab3545ef871c57a5.
+    Licence: GPL-3.0, that repository's licence. Tailscale and its logo
+    are trademarks of Tailscale Inc.; the logo stands for Tailscale's
+    own status, as in the upstream extension.

@@ -1425,10 +1425,101 @@ xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$moved_x" -lt "$probe_x" ] || fail G-SCROLL-COLUMNS "Super+Shift+Left did not move the column"
+# Plain scrolling is the client's in scroll mode, as in niri: the strip
+# and focus stay put. Only niri's Super wheel binds act on the strip.
 wheel_before="$(jq .strip_offset "$CSTATE")"
-xdotool mousemove --window "$WID" $((WIDTH - 10)) 400 click 5
-cstate ".strip_offset != $wheel_before" "strip wheel" || fail G-SCROLL-WHEEL "wheel did not move view"
-pass G-SCROLL-WHEEL "wheel moves the strip view without changing membership"
+wheel_focus="$(jq .focused "$CSTATE")"
+wheel_count="$(jq '.windows | length' "$CSTATE")"
+wheel_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 10)) 400 click 5 click 5 click 4
+sleep 0.5
+cstate ".strip_offset == $wheel_before and .focused == $wheel_focus" "plain wheel left the strip" ||
+    fail G-SCROLL-WHEEL "a plain wheel moved the strip or focus instead of reaching the client"
+# Super+Shift+wheel up focuses a column to the left (niri
+# focus-column-left), Super+Shift+wheel down one to the right. The nested X11
+# backend's xdotool click is not one exact detent (focus ended two columns
+# right after one click down, which "up" hid by stopping at the first
+# column), so this gate checks the direction in strip coordinates; the exact
+# one-column-per-detent rule is the compositor's unit test.
+xdotool keydown super keydown shift click 4 keyup shift keyup super
+cstate ".focused != $wheel_focus and (.windows | length) == $wheel_count and (.focused_rect[0] + .strip_offset) < $wheel_abs" "Super+Shift+wheel up" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel up did not focus a column to the left (focus was $wheel_focus at $wheel_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
+strip_whole "wheel-focused column whole" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus"
+left_focus="$(jq .focused "$CSTATE")"
+left_abs="$(jq '.focused_rect[0] + .strip_offset' "$CSTATE")"
+xdotool keydown super keydown shift click 5 keyup shift keyup super
+cstate ".focused != $left_focus and (.focused_rect[0] + .strip_offset) > $left_abs" "Super+Shift+wheel down" ||
+    fail G-SCROLL-WHEEL "Super+Shift+wheel down did not focus a column to the right (focus was $left_focus at $left_abs, now $(jq -c '[.focused, .focused_rect[0], .strip_offset]' "$CSTATE"))"
+strip_whole "wheel-focused column whole after down" || fail G-SCROLL-WHEEL "the view did not follow the wheel focus to the right"
+pass G-SCROLL-WHEEL "a plain wheel reaches the client; Super+Shift+wheel up focuses a column to the left ($wheel_focus to $left_focus) and down one to the right, without changing membership"
+# niri's three-finger swipe in scroll mode (#1648), through the real
+# gesture handler with synthetic phases (natural scrolling, GNOME's
+# default): sideways moves the view with the fingers, then snaps to a
+# column edge and focuses the furthest whole column; up and down switch
+# workspaces. Event times are explicit so the release velocity never
+# depends on the runner.
+strip_swipe_sequence=40
+strip_swipe() {
+    strip_swipe_sequence=$((strip_swipe_sequence + 1))
+    printf '{"phase":"%s","dx":%s,"dy":%s,"time":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$4" "$strip_swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+    cstate ".proof_swipe_sequence == $strip_swipe_sequence" "strip swipe phase $strip_swipe_sequence" 5 ||
+        fail G-SCROLL-SWIPE "the compositor never read synthetic swipe phase $strip_swipe_sequence"
+    sleep 0.2
+}
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+strip_whole "first column whole" || fail G-SCROLL-SWIPE "Super+Left did not reach the first column"
+cstate '.strip_offset == 0' "strip at its start" || fail G-SCROLL-SWIPE "the view is not at the strip's start"
+swipe_first="$(jq .focused "$CSTATE")"
+swipe_ws="$(jq .active_workspace "$CSTATE")"
+swipe_count="$(jq '.windows | length' "$CSTATE")"
+strip_swipe begin 0 0 40000
+strip_swipe update -150 0 40010
+cstate ".strip_swipe and .strip_offset > 100 and .strip_view == .strip_offset and .focused == $swipe_first and .active_workspace == $swipe_ws" "view follows three fingers" ||
+    fail G-SCROLL-SWIPE "a three-finger left swipe did not move the strip view with the fingers"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-held.json"
+strip_swipe update -150 0 40020
+strip_swipe end 0 0 40020
+cstate "(.strip_swipe | not) and .focused != $swipe_first and .strip_offset > 0 and (.windows | length) == $swipe_count and .active_workspace == $swipe_ws" "flick snapped and focused" ||
+    fail G-SCROLL-SWIPE "a three-finger flick did not snap the strip and move focus"
+strip_whole "swipe-focused column whole" || fail G-SCROLL-SWIPE "the swipe-focused column is not whole"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-snapped.json"
+strip_swipe begin 0 0 41000
+strip_swipe update 0 -240 41010
+strip_swipe end 0 0 41600
+cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
+    fail G-SCROLL-SWIPE "a three-finger up swipe did not switch workspace in scroll mode"
+strip_swipe begin 0 0 42000
+strip_swipe update 0 240 42010
+strip_swipe end 0 0 42600
+cstate ".active_workspace == $swipe_ws and (.overview_open | not)" "three fingers down" ||
+    fail G-SCROLL-SWIPE "a three-finger down swipe did not return to the workspace"
+# Four fingers keep GNOME's overview gesture.
+printf '{"phase":"begin","fingers":4,"time":43000,"sequence":%s}\n' "$((strip_swipe_sequence + 1))" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+strip_swipe_sequence=$((strip_swipe_sequence + 1))
+mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+cstate ".proof_swipe_sequence == $strip_swipe_sequence" "four-finger begin" 5 || fail G-SCROLL-SWIPE "four-finger begin not read"
+strip_swipe update 0 -400 43010
+strip_swipe end 0 0 43600
+cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
+    fail G-SCROLL-SWIPE "a four-finger up swipe did not open the overview in scroll mode"
+xdotool key Escape
+cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
+pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
+# niri's Mod+F maximize-column and Mod+C center-column (#1648).
+full_before="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool key super+f
+cstate ".focused_rect[2] == $((WIDTH - 32)) and .focused_rect[0] == 16" "Super+F full width" ||
+    fail G-SCROLL-FULL-CENTER "Super+F did not give the column the full work-area width"
+xdotool key super+f
+cstate ".focused_rect[2] == $full_before" "Super+F width back" ||
+    fail G-SCROLL-FULL-CENTER "a second Super+F did not give the column its width back"
+xdotool key super+c
+strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left the column partly hidden"
+cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
+    fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
+pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
@@ -1456,6 +1547,56 @@ xdotool keyup Alt_L
 cstate 'all(.layers[]; .namespace != "tuna-shell-switcher")' "scroll switcher closed" || fail G-SCROLL-SWITCHER "switcher did not close"
 strip_whole "switcher selected column whole" || fail G-SCROLL-SWITCHER "switcher did not follow focus"
 pass G-SCROLL-SWITCHER "Alt+Tab selects a column and follows it"
+# Dialogs stay out of the strip (#1493): a real GTK "Save changes?" and a
+# modal file chooser float centered over their parent, no column moves,
+# and moving the parent's column from the dialog takes the dialog along.
+scroll_parent="$scroll_probe"
+columns_now() {
+    jq -c --argjson p "$scroll_parent" '[.windows[] | select(.parent_window_id != $p) | [.id, .rect]] | sort' "$CSTATE"
+}
+# The dialog is centered on the parent, below the top bar; one wider than
+# the column stays on screen while its parent is.
+dialog_centered() {
+    cstate "(.windows[] | select(.id == $scroll_parent) | .rect) as \$p |
+        .windows[] | select(.parent_window_id == $scroll_parent) | .rect as \$d |
+        (\$d[0] - ([\$p[0] + (\$p[2] - \$d[2]) / 2, ([\$p[0] + \$p[2], $WIDTH] | max) - \$d[2]] | min |
+            [., ([\$p[0], 0] | min)] | max) | fabs) <= 1 and
+        (\$d[1] - ([32, \$p[1] + (\$p[3] - \$d[3]) / 2] | max) | fabs) <= 1 and
+        \$d[3] < \$p[3]" "$1" 10
+}
+scroll_dialog_generation=4
+for scroll_dialog in alert chooser; do
+    scroll_columns="$(columns_now)"
+    scroll_dialog_generation=$((scroll_dialog_generation + 1))
+    printf '{"generation":%s,"request":"%s"}\n' "$scroll_dialog_generation" "$scroll_dialog" >"$SCROLL_REQUESTS"
+    cstate ".focused != $scroll_parent and any(.windows[]; .parent_window_id == $scroll_parent)" "$scroll_dialog mapped" ||
+        fail G-SCROLL-DIALOG "the $scroll_dialog did not map with focus"
+    sleep 1
+    dialog_centered "$scroll_dialog centered" ||
+        fail G-SCROLL-DIALOG "the $scroll_dialog is not floating over its parent: $(jq -c '[.windows[] | {id, parent_window_id, rect}]' "$CSTATE")"
+    [ "$(columns_now)" = "$scroll_columns" ] ||
+        fail G-SCROLL-DIALOG "the $scroll_dialog moved the strip: $scroll_columns then $(columns_now)"
+    scrot "$ARTIFACTS/24n-scroll-$scroll_dialog.png" >/dev/null
+    parent_before="$(jq --argjson p "$scroll_parent" '.strip_offset as $v | .windows[] | select(.id == $p) | .rect[0] + $v | round' "$CSTATE")"
+    # Move toward whichever side has a column to swap with.
+    if jq -e --argjson p "$scroll_parent" '(.windows[] | select(.id == $p) | .rect[0]) as $x |
+        any(.windows[]; .parent_window_id == null and .rect[0] > $x)' "$CSTATE" >/dev/null; then
+        move=Right back=Left
+    else
+        move=Left back=Right
+    fi
+    xdotool key "super+shift+$move"
+    cstate ".strip_offset as \$v | any(.windows[]; .id == $scroll_parent and (.rect[0] + \$v | round) != $parent_before)" "parent column moved" ||
+        fail G-SCROLL-DIALOG "Super+Shift+$move from the $scroll_dialog did not move its parent's column"
+    dialog_centered "$scroll_dialog followed" || fail G-SCROLL-DIALOG "the $scroll_dialog did not follow its parent"
+    xdotool key "super+shift+$back"
+    cstate ".strip_offset as \$v | any(.windows[]; .id == $scroll_parent and (.rect[0] + \$v | round) == $parent_before)" "parent column back" ||
+        fail G-SCROLL-DIALOG "Super+Shift+$back did not move the column back"
+    xdotool key Escape
+    cstate ".focused == $scroll_parent and all(.windows[]; .parent_window_id != $scroll_parent)" "$scroll_dialog closed" ||
+        fail G-SCROLL-DIALOG "closing the $scroll_dialog did not return focus to its parent"
+done
+pass G-SCROLL-DIALOG "a GTK alert and file chooser float over their parent in the strip and follow its column"
 kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"

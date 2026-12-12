@@ -216,6 +216,9 @@ class Session:
         self.gtk_alive = False
         self.pointer = (0, 0)
         self.keys_sent = []
+        self.settings = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "false"}
+        self.slots = [0]
+        self.active = 0
         # The main fixture's first listing: drawn at once, or first at the
         # compositor's provisional 800x600 with no buffer, then placed at
         # its own size ("late buffer", run 46216730804), or never drawn.
@@ -231,7 +234,10 @@ class Session:
         return {"windows": windows, "focused": self.focused,
                 "minimized": sorted(self.minimized), "above": sorted(self.above), "outputs": [PRIMARY],
                 "layers": layers, "overview_open": self.overview, "overview_progress": 1 if self.overview else 0,
-                "previews": previews, "x11_ready": self.ready, "x11_display": ":0", "locked": False}
+                "previews": previews, "x11_ready": self.ready, "x11_display": ":0", "locked": False,
+                "workspaces": self.slots, "active_workspace": self.active,
+                "multitasking": {"dynamic_workspaces": self.settings["dynamic-workspaces"] == "true",
+                                 "num_workspaces": int(self.settings["num-workspaces"])}}
 
     def window(self, ident):
         return next(w for w in self.windows if w["id"] == ident)
@@ -326,6 +332,10 @@ class Session:
         elif names == ("alt", "tab"):
             candidates = [i for i in self.mru if i != self.focused]
             self.activate(candidates[0])
+        elif names == ("meta_l", "shift", "end"):
+            self.move_focused(self.slots[-1])
+        elif names == ("meta_l", "shift", "home"):
+            self.move_focused(self.slots[0])
         elif names == ("alt", "spc"):
             self.open_menu(self.focused, *self.pointer)
         elif names == ("x",):
@@ -333,6 +343,25 @@ class Session:
             for fixture in self.x11.values():
                 if fixture["alive"] and fixture["xid"] == target:
                     fixture["keys"] += 1
+
+    def apply_settings(self):
+        """Mutter's workspace manager: fixed slots when dynamic is off (and
+        shrinking moves windows to the new last), otherwise the occupied ones
+        plus an empty one. `old` "ignores settings" never reads them."""
+        if self.old == "ignores settings":
+            return
+        if self.settings["dynamic-workspaces"] == "false":
+            count = int(self.settings["num-workspaces"])
+            self.slots = list(range(count))
+            for window in self.windows:
+                window["workspace"] = min(window["workspace"], count - 1)
+            self.active = min(self.active, count - 1)
+        else:
+            self.slots = list(range(len({w["workspace"] for w in self.windows}) + 1))
+
+    def move_focused(self, workspace):
+        self.window(self.focused)["workspace"] = workspace
+        self.active = workspace
 
     # X server model
     def x_focus(self):
@@ -360,7 +389,10 @@ class Agent:
         s = self.s
         if action == "gates-start":
             s.gtk_alive = True
-            app_id = f"org.tuna.VmGates.n{args[1]}.main"
+            app_id = f"org.tuna.VmGates.n{args[1]}.{args[0]}"
+            if args[0] == "bystander":
+                s.map(12, app_id=app_id, rect=[100, 100, 400, 300])
+                return {"fixture": {"app_id": app_id}, "window": wm.window_of(s.scene(), 12), "scene": s.scene()}
             if s.start == "drawn":
                 s.map(10, app_id=app_id, rect=[300, 200, 560, 360])
             else:
@@ -371,6 +403,15 @@ class Agent:
             return started
         if action == "gates-state":
             return {"fixtures": {"main": {"alive": s.gtk_alive}}, "scene": s.scene()}
+        if action == "wm-multitasking":
+            if args[0] == "get":
+                return dict(s.settings)
+            s.settings[args[1]] = args[2]
+            s.apply_settings()
+            return {args[1]: args[2]}
+        if action == "gates-stop":
+            s.windows = [w for w in s.windows if w["id"] != 12]
+            s.mru = [i for i in s.mru if i != 12]
         if action in ("gates-stop", "wm-stop"):
             return {"confirmed": True}
         if action == "wm-state":
@@ -474,6 +515,9 @@ class Run(unittest.TestCase):
             self.assertTrue(ok, f"{name}: {detail}")
         self.assertEqual([w["id"] for w in session.windows if w["x11_window_id"] is None], [1, 2, 3])
         self.assertEqual(session.above, set())
+        # The user's own Multitasking values return after the gate.
+        self.assertEqual(session.settings, {"num-workspaces": "4", "dynamic-workspaces": "true",
+                                            "workspaces-only-on-primary": "false"})
         self.assertTrue(steps)
         self.assertIn(("alt", "spc"), session.keys_sent)
 
@@ -485,6 +529,8 @@ class Run(unittest.TestCase):
             "never iconic": {"V-X11-ICONIC"},
             # Xwayland's loss is final (before G-X11-RESTART).
             "no restart": {"V-X11-RESTART"},
+            # Multitasking keys never reach the compositor (before #654).
+            "ignores settings": {"V-WORKSPACES-FIXED"},
             # No window menu: V-X11-ICONIC's Hide step uses it too.
             "no window menu": {"V-WINDOW-MENU", "V-X11-ICONIC"},
         }

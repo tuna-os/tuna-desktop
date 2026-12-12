@@ -381,6 +381,24 @@ pub(crate) fn needs_repaint(
     timing || previous != Some(next)
 }
 
+/// `TUNA_SKIP_TIMING_FLIPS=1` (#1180): off by default, so a timing-only
+/// request keeps its real page flip (#503) until pacing is measured.
+pub(crate) fn skip_timing_flips_enabled() -> bool {
+    std::env::var("TUNA_SKIP_TIMING_FLIPS").is_ok_and(|v| v == "1")
+}
+
+/// Whether an unchanged frame owed only timing work skips its page flip
+/// (#1180): the setting is on, the image is the one on screen, and no
+/// client asked for presentation feedback (which needs a real flip).
+pub(crate) fn skips_flip(
+    enabled: bool,
+    previous: Option<&FrameSignature>,
+    next: &FrameSignature,
+    presentation_pending: bool,
+) -> bool {
+    enabled && previous == Some(next) && !presentation_pending
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1066,5 +1084,17 @@ mod tests {
         let mut replaced = before.clone();
         replaced.groups[0][0].id = Id::new();
         assert!(replaced.same_global_drawing(&before));
+    }
+
+    #[test]
+    fn timing_only_flip_skipped_only_when_enabled_unchanged_and_unmeasured() {
+        let a = scene();
+        let mut b = scene();
+        b.blank_alpha = 0.5;
+        assert!(skips_flip(true, Some(&a), &a, false));
+        assert!(!skips_flip(false, Some(&a), &a, false));
+        assert!(!skips_flip(true, Some(&a), &b, false));
+        assert!(!skips_flip(true, None, &a, false));
+        assert!(!skips_flip(true, Some(&a), &a, true));
     }
 }

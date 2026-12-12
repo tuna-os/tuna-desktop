@@ -807,6 +807,35 @@ cstate '.overview_search | not' "search reset" ||
     fail G-SEARCH-ACTIVATE "search state outlived the overview"
 pass G-SEARCH-ACTIVATE "clicking a provider result activates it and closes the overview"
 
+# The providers are loaded again when their settings change
+# (remoteSearch.js `_reloadRemoteProviders`), as for a store such as
+# Bazaar switched on in Settings or installed after login.
+provider_reload_search() {
+    xdotool key Super_L
+    cstate '.overview_open' "overview" || fail G-SEARCH-PROVIDER-RELOAD "overview did not reopen"
+    sleep 1
+    xdotool type --delay 40 "report"
+    sleep 1.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1.json" 20 ||
+        fail G-SEARCH-PROVIDER-RELOAD "accessibility dump failed"
+    xdotool key Escape
+    if ! cstate '.overview_open | not' "closed" 3; then
+        xdotool key Escape
+        cstate '.overview_open | not' "closed" || fail G-SEARCH-PROVIDER-RELOAD "overview would not close"
+    fi
+}
+gsettings set org.gnome.desktop.search-providers disabled "['tuna-probe.desktop']"
+sleep 1
+provider_reload_search a11y-provider-off
+hidden "$ARTIFACTS/a11y-provider-off.json" "Quarterly Report.odt" ||
+    fail G-SEARCH-PROVIDER-RELOAD "the provider still answered after it was switched off"
+gsettings reset org.gnome.desktop.search-providers disabled
+sleep 1
+provider_reload_search a11y-provider-on
+showing "$ARTIFACTS/a11y-provider-on.json" "Quarterly Report.odt" ||
+    fail G-SEARCH-PROVIDER-RELOAD "the provider did not come back when switched on"
+pass G-SEARCH-PROVIDER-RELOAD "search providers follow org.gnome.desktop.search-providers without a restart"
+
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"
 sleep 1
@@ -1973,6 +2002,47 @@ sysprop org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfil
     org.freedesktop.UPower.PowerProfiles ActiveProfile | grep -q power-saver ||
     fail G-QS-POWER "power-profiles-daemon did not switch to power-saver"
 pass G-QS-POWER "the Power Mode tile switches to power saver"
+
+# GNOME's Power Mode tile returns to the last non-balanced profile
+# (powerProfiles.js LAST_PROFILE_KEY), not always to power saver.
+power_active() {
+    sysprop org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles \
+        org.freedesktop.UPower.PowerProfiles ActiveProfile
+}
+power_wait() {
+    for _ in $(seq 1 30); do power_active | grep -q "'$1'" && return 0; sleep 0.2; done
+    return 1
+}
+power_wait power-saver || fail G-QS-POWER-LAST "the daemon is not on power-saver"
+[ "$(gsettings get org.gnome.shell last-selected-power-profile)" = "'power-saver'" ] ||
+    fail G-QS-POWER-LAST "an active non-balanced profile was not remembered"
+# A profile picked elsewhere (powerprofilesctl, the Settings app) is
+# remembered once the shell sees it.
+gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
+    --object-path /org/freedesktop/UPower/PowerProfiles \
+    --method org.freedesktop.DBus.Properties.Set org.freedesktop.UPower.PowerProfiles \
+    ActiveProfile "<'performance'>" >/dev/null 2>>"$ARTIFACTS/stubs.log" ||
+    fail G-QS-POWER-LAST "could not select performance"
+for _ in $(seq 1 30); do
+    [ "$(gsettings get org.gnome.shell last-selected-power-profile)" = "'performance'" ] && break
+    sleep 0.2
+done
+[ "$(gsettings get org.gnome.shell last-selected-power-profile)" = "'performance'" ] ||
+    fail G-QS-POWER-LAST "performance was not remembered"
+qs_press "Power Mode" power-last-off || fail G-QS-POWER-LAST "could not press Power Mode"
+power_wait balanced || fail G-QS-POWER-LAST "the tile did not return to balanced"
+[ "$(gsettings get org.gnome.shell last-selected-power-profile)" = "'performance'" ] ||
+    fail G-QS-POWER-LAST "balanced overwrote the remembered profile"
+qs_press "Power Mode" power-last-on || fail G-QS-POWER-LAST "could not press Power Mode again"
+power_wait performance || fail G-QS-POWER-LAST "the tile did not go back to performance, the last selected profile"
+# Leave the daemon on power saver, as G-QS-POWER did, for later gates.
+gdbus call --system --dest org.freedesktop.UPower.PowerProfiles \
+    --object-path /org/freedesktop/UPower/PowerProfiles \
+    --method org.freedesktop.DBus.Properties.Set org.freedesktop.UPower.PowerProfiles \
+    ActiveProfile "<'power-saver'>" >/dev/null 2>>"$ARTIFACTS/stubs.log" ||
+    fail G-QS-POWER-LAST "could not restore power-saver"
+power_wait power-saver || fail G-QS-POWER-LAST "the daemon did not return to power-saver"
+pass G-QS-POWER-LAST "the Power Mode tile toggles between balanced and org.gnome.shell last-selected-power-profile, which follows the active non-balanced profile"
 
 qs_press "Dark Style" dark || fail G-QS-DARK "could not press Dark Style"
 scheme="$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)"

@@ -128,6 +128,12 @@ pub fn pending_frame_work(roots: &[WlSurface]) -> bool {
     pending_work(roots, true, true, true)
 }
 
+/// Whether any surface tree in `roots` asked for presentation feedback,
+/// which only a real page flip can answer.
+pub(crate) fn pending_presentation(roots: &[WlSurface]) -> bool {
+    pending_work(roots, false, true, false)
+}
+
 /// What clients are owed by the outputs' next refreshes, which an output
 /// with an unchanged image submits a frame for anyway
 /// ([`owed_by`](Self::owed_by)).
