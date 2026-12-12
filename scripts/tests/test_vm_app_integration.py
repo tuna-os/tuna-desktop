@@ -165,6 +165,7 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch.object(app.Lane, 'app', lambda lane, action, *args, **kwargs: {}), \
                 mock.patch.object(app.Lane, 'run_picker', lambda lane, role: []), \
+                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']):
