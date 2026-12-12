@@ -749,6 +749,16 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf', smoke)
         self.assertIn('test ! -e /etc/systemd/user/gnome-session@gnome-login.target.d', smoke)
 
+    def test_external_package_lanes_select_their_inputs_and_run_nested_smoke(self):
+        self.assertEqual(pr("scripts/tuna-aur-pkgbuild", size=0), ["arch-package"])
+        self.assertEqual(pr("packaging/copr/tuna-desktop.spec", size=0), ["copr-package"])
+        self.assertEqual(pr(".copr/Makefile", size=0), ["copr-package"])
+        self.assertEqual(pr("flake.nix", size=0), ["nix-package"])
+        for job_name in ("arch-package", "copr-package", "nix-package"):
+            with self.subTest(job=job_name):
+                runs = " ".join(str(step.get("run", "")) for step in self.jobs[job_name]["steps"])
+                self.assertIn("scripts/tuna-gtk-shell-proof --smoke-only", runs)
+
     def test_gate_waits_for_every_job(self):
         gate = self.jobs["ci-gate"]
         # Every run but a cancelled (superseded) one: failed and skipped jobs

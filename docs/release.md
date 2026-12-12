@@ -57,6 +57,20 @@ not provide Marlin or physical hardware qualification.
 The package version, the binaries' `--version` output, and the notes must
 agree — the release script enforces the first two by construction.
 
+## External distro publishing (AUR and Fedora COPR)
+
+- **AUR (`tuna-desktop-git`)**: `.github/workflows/aur-publish.yml` generates
+  the `tuna-desktop-git` `PKGBUILD` (via `scripts/tuna-aur-pkgbuild`) and
+  `.SRCINFO`, and pushes on release tags (or from `.github/workflows/beta-release.yml`
+  when repository variable `TUNA_AUR_PUBLISH=on`). Maintainer prerequisites:
+  register `tuna-desktop-git` on `aur.archlinux.org` and configure the
+  repository Actions secret `AUR_SSH_KEY` with the AUR push SSH private key.
+- **Fedora COPR**: `packaging/copr/tuna-desktop.spec` and `.copr/Makefile`
+  build an offline-ready vendored SRPM from release tags for Fedora 45+ (where
+  GNOME 51 libraries are packaged). Maintainer prerequisites: create the
+  Fedora COPR project pointing at this repository's `.copr/Makefile` /
+  `packaging/copr/tuna-desktop.spec` and enable the GitHub tag webhook.
+
 ## Re-baselining on a new GNOME release
 
 The session runs GNOME's daemons and serves GNOME-private D-Bus interfaces,

@@ -163,6 +163,10 @@ a11y_indicator_wait() {
 
 a11y_shell_pid() {
     _pid="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk || true)"
+    if [ -z "$_pid" ]; then
+        # Nix wrapGAppsHook4 runs .tuna-shell-gtk-wrapped (truncated in /proc/PID/comm).
+        _pid="$(pgrep -P "$COMPOSITOR_PID" -f '(^|/)(\.)?tuna-shell-gtk(-wrapped)?($| )' || true)"
+    fi
     case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
     echo "$_pid"
 }

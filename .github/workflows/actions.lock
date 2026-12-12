@@ -6,6 +6,8 @@ workflows:
     '.github/workflows/actions-security.yml':
         - 'actions/checkout@v7.0.1'
         - 'zizmorcore/zizmor-action@v0.9.2'
+    '.github/workflows/aur-publish.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/baseline.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'

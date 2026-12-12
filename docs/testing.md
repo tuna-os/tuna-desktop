@@ -42,16 +42,19 @@ the PR against its base, and picks the proof lanes the change can affect:
   the crate layering rules (`.crate-boundaries.toml`,
   `scripts/tuna-crate-boundaries`, which `check` runs): no
   proof lanes. The selector-owned documentation exceptions are
-  `docs/nested-session.md` (`arch-package`), `docs/walkthrough*`
-  (`gtk-shell`) and `docs/parity-ledger.md` (`parity-ledger`), each plus the
-  lanes whose artifacts it needs. `scripts/ci-select-lanes` (`OWNED` and
-  `NO_LANE`) is the authoritative, ordered mapping.
+  `docs/nested-session.md` (`arch-package`, `copr-package`, `nix-package`),
+  `docs/walkthrough*` (`gtk-shell`) and `docs/parity-ledger.md`
+  (`parity-ledger`), each plus the lanes whose artifacts it needs.
+  `scripts/ci-select-lanes` (`OWNED` and `NO_LANE`) is the authoritative,
+  ordered mapping.
 - a lane's own proof script, reference fixtures or packaging: that lane
-  (plus the lanes whose artifacts it needs). A `scripts/tests/` file edit
-  selects the lane whose job runs that file (for example `gtk-shell` for
-  `test_notify_callback_contract.py`); a test only `check` runs selects none.
-  `WorkflowSync.test_lane_run_tests_select_their_lane` fails when a lane job
-  runs a test the selector does not map.
+  (plus the lanes whose artifacts it needs). Each external packaging lane
+  (`arch-package`, `copr-package`, `nix-package`) also runs
+  `scripts/tuna-gtk-shell-proof --smoke-only` against its built package. A
+  `scripts/tests/` file edit selects the lane whose job runs that file (for
+  example `gtk-shell` for `test_notify_callback_contract.py`); a test only
+  `check` runs selects none. `WorkflowSync.test_lane_run_tests_select_their_lane`
+  fails when a lane job runs a test the selector does not map.
 - a packaged conffile (`share/pam.d/`, installed as `/etc/pam.d/tuna-lock`
   and `/etc/pam.d/tuna-lock-fingerprint`): `journey`, whose disposable Debian
   lifecycle fails when `tuna-lock`'s bytes drift from the released package's,

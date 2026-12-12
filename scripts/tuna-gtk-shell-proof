@@ -982,9 +982,12 @@ export XCURSOR_PATH
 PROBE_MARKER="$ARTIFACTS/probe-marker"
 rm -f "$PROBE_MARKER"
 # pyatspi ships with the distro Python, which a user-local Python
-# (Homebrew, pyenv) may shadow on PATH.
-PY=/usr/bin/python3
-[ -x "$PY" ] || PY=python3
+# (Homebrew, pyenv) may shadow on PATH; Nix/custom envs set TUNA_PROOF_PYTHON.
+PY="${TUNA_PROOF_PYTHON:-}"
+if [ -z "$PY" ]; then
+    PY=/usr/bin/python3
+    [ -x "$PY" ] || PY=python3
+fi
 
 # The shell keeps portal opt-outs privately for its whole lifetime; a
 # desktop-entry child must see exactly the caller's original flag values.
@@ -1528,8 +1531,20 @@ TUNA_MEDIA_DIAGNOSTICS="$ARTIFACTS/media-diagnostics-enabled"
 export TUNA_MEDIA_DIAGNOSTICS
 
 # Accessibility bus for GTK's AT-SPI backend.
-if [ -x /usr/libexec/at-spi-bus-launcher ]; then
-    /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
+AT_SPI_LAUNCHER="${TUNA_AT_SPI_LAUNCHER:-}"
+if [ -z "$AT_SPI_LAUNCHER" ]; then
+    for candidate in /usr/libexec/at-spi-bus-launcher /usr/lib/at-spi-bus-launcher; do
+        if [ -x "$candidate" ]; then
+            AT_SPI_LAUNCHER="$candidate"
+            break
+        fi
+    done
+    if [ -z "$AT_SPI_LAUNCHER" ]; then
+        AT_SPI_LAUNCHER="$(command -v at-spi-bus-launcher 2>/dev/null || true)"
+    fi
+fi
+if [ -n "$AT_SPI_LAUNCHER" ] && [ -x "$AT_SPI_LAUNCHER" ]; then
+    "$AT_SPI_LAUNCHER" --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
     AT_SPI_PID=$!
     # Bind all GTK/pyatspi processes to this proof's private accessibility
     # bus, rather than rediscovering a shared runtime bus for each dump.
@@ -2057,11 +2072,34 @@ export TUNA_POLKIT_HELPER TUNA_STUB_POLKIT_LOG
 # serves the compositor's tuna-lock service from a private password
 # file, so G-UNLOCK proves wrong passwords fail and the right one
 # unlocks, without root.
-PAM_WRAPPER_LIB=/usr/lib/x86_64-linux-gnu/libpam_wrapper.so
-PAM_MATRIX=/usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so
+PAM_WRAPPER_LIB="${TUNA_PAM_WRAPPER_LIB:-}"
+if [ -z "$PAM_WRAPPER_LIB" ]; then
+    for candidate in \
+        /usr/lib/x86_64-linux-gnu/libpam_wrapper.so \
+        /usr/lib64/libpam_wrapper.so \
+        /usr/lib64/libpam_wrapper.so.0 \
+        /usr/lib/libpam_wrapper.so; do
+        if [ -e "$candidate" ]; then
+            PAM_WRAPPER_LIB="$candidate"
+            break
+        fi
+    done
+fi
+PAM_MATRIX="${TUNA_PAM_MATRIX:-}"
+if [ -z "$PAM_MATRIX" ]; then
+    for candidate in \
+        /usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so \
+        /usr/lib64/pam_wrapper/pam_matrix.so \
+        /usr/lib/pam_wrapper/pam_matrix.so; do
+        if [ -e "$candidate" ]; then
+            PAM_MATRIX="$candidate"
+            break
+        fi
+    done
+fi
 UNLOCK_PASSWORD="tuna-proof-$$"
 PAM_ON=""
-if [ -e "$PAM_WRAPPER_LIB" ] && [ -e "$PAM_MATRIX" ]; then
+if [ -n "$PAM_WRAPPER_LIB" ] && [ -n "$PAM_MATRIX" ] && [ -e "$PAM_WRAPPER_LIB" ] && [ -e "$PAM_MATRIX" ]; then
     mkdir -p "$ARTIFACTS/pam/services"
     echo "$(id -un):$UNLOCK_PASSWORD:tuna-lock" >"$ARTIFACTS/pam/passdb"
     printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
@@ -4063,7 +4101,9 @@ fi
 # bar maps, apps show windows, the overview opens and picks one, and the
 # session locks over the bar's menus and unlocks through PAM.
 if [ "$SMOKE_ONLY" = 1 ]; then
-    [ -n "$PAM_ON" ] || fail G-LOCK-WITH-MENU-OPEN "--smoke-only needs pam_wrapper to unlock"
+    if [ -z "$PAM_ON" ] && [ -n "${TUNA_REQUIRE_PAM_WRAPPER:-}" ]; then
+        fail G-LOCK-WITH-MENU-OPEN "--smoke-only needs pam_wrapper to unlock"
+    fi
     cstate '.active_workspace != null and .locked == false' "smoke desktop ready" ||
         fail G-PANEL "desktop never became ready"
     # The startup cover must be gone before frames are read.
@@ -4071,7 +4111,11 @@ if [ "$SMOKE_ONLY" = 1 ]; then
     panel_strip_gate
     panel_controls_gate
     windows_overview_gates
-    lock_with_menu_gate
+    if [ -n "$PAM_ON" ]; then
+        lock_with_menu_gate
+    else
+        echo "tuna-gtk-shell-proof: G-LOCK-WITH-MENU-OPEN skipped (no pam_wrapper)"
+    fi
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0

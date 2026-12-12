@@ -339,3 +339,74 @@ fn packages_ship_the_login_screen_inactive() {
     assert!(containerfile.contains("tuna-greeter --version"));
     assert!(containerfile.contains("test -f /usr/lib/systemd/user/tuna-greeter.service"));
 }
+
+fn extract_semver_from_pkgbuild(body: &str) -> &str {
+    body.lines()
+        .find_map(|line| line.strip_prefix("_semver="))
+        .map(str::trim)
+        .expect("PKGBUILD defines _semver")
+}
+
+#[test]
+fn copr_spec_and_flake_match_arch_version_and_ship_runtime_contract() {
+    let pkgbuild = read_workspace("packaging/arch/PKGBUILD");
+    let semver = extract_semver_from_pkgbuild(&pkgbuild);
+
+    let spec = read_workspace("packaging/copr/tuna-desktop.spec");
+    assert!(
+        spec.contains(&format!("!?tuna_semver:{semver}")),
+        "COPR spec fallback semver must match PKGBUILD _semver ({semver})"
+    );
+    for token in [
+        "TUNA_VERSION",
+        "gtk4-layer-shell-devel",
+        "-p tuna-extension-ports",
+        "-p tuna-identityd",
+        "tuna-compositor",
+        "tuna-session",
+        "tuna-shell-host",
+        "tuna-shell-gtk",
+        "tuna-ibus-bridge",
+        "tuna-wallpaper-svg",
+        "tuna-x11-frames",
+        "tuna-greeter",
+        "tuna-extensions",
+        "tuna-identityd",
+        "share/pam.d/tuna-lock",
+        "share/pam.d/tuna-lock-fingerprint",
+        "share/pam.d/tuna-lock-smartcard",
+        "share/wayland-sessions/tuna.desktop",
+        "%check",
+        "--locked",
+    ] {
+        assert!(spec.contains(token), "COPR spec keeps {token}");
+    }
+
+    let flake = read_workspace("flake.nix");
+    assert!(
+        flake.contains(&format!("semver = \"{semver}\";")),
+        "flake.nix semver must match PKGBUILD _semver ({semver})"
+    );
+    for token in [
+        "TUNA_VERSION",
+        "gtk4-layer-shell",
+        "tuna-extension-ports",
+        "tuna-identityd",
+        "tuna-shell-gtk",
+        "share/dbus-1/services/org.kde.StatusNotifierWatcher.service",
+        "share/glib-2.0/schemas/org.tuna.shell.gschema.xml",
+        "nested =",
+        "devShells =",
+    ] {
+        assert!(flake.contains(token), "flake.nix keeps {token}");
+    }
+
+    let aur = workspace_root().join("scripts/tuna-aur-pkgbuild");
+    let meta = std::fs::metadata(&aur).expect("scripts/tuna-aur-pkgbuild exists");
+    #[cfg(unix)]
+    assert_ne!(
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111,
+        0,
+        "scripts/tuna-aur-pkgbuild must be executable"
+    );
+}

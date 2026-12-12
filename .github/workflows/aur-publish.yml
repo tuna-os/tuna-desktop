@@ -1,0 +1,94 @@
+name: aur publish
+
+# Publishes the tuna-desktop-git recipe (derived from packaging/arch/PKGBUILD)
+# to the AUR on release tags. Requires the repository secret AUR_SSH_KEY
+# (and the tuna-desktop-git package registered on aur.archlinux.org).
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.0-beta.3)'
+        type: string
+        required: true
+    secrets:
+      AUR_SSH_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.0-beta.3)'
+        type: string
+        required: true
+      dry_run:
+        description: 'Generate PKGBUILD and .SRCINFO without pushing to AUR'
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: aur-publish-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'tuna-os/tuna-desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:latest # zizmor: ignore[unpinned-images] AUR tooling runs on rolling Arch
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git openssh python
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Generate tuna-desktop-git PKGBUILD and .SRCINFO
+        run: |
+          set -euo pipefail
+          git checkout --detach "$TAG"
+          useradd -m builder
+          mkdir -p aur-stage
+          scripts/tuna-aur-pkgbuild --tag "$TAG" --out aur-stage
+          chown -R builder aur-stage
+          su builder -c "cd aur-stage && makepkg --printsrcinfo > .SRCINFO"
+          grep -q '^pkgbase = tuna-desktop-git$' aur-stage/.SRCINFO
+          cat aur-stage/.SRCINFO
+      - name: Push to AUR
+        if: env.DRY_RUN != 'true'
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AUR_SSH_KEY" ]; then
+            echo "configure secrets.AUR_SSH_KEY to publish tuna-desktop-git to the AUR" >&2
+            exit 1
+          fi
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_KEY" > "$ssh_dir/id_aur"
+          chmod 600 "$ssh_dir/id_aur"
+          ssh-keyscan -H aur.archlinux.org > "$ssh_dir/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/id_aur -o UserKnownHostsFile=$ssh_dir/known_hosts -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/tuna-desktop-git.git "$ssh_dir/aur-repo"
+          cp aur-stage/PKGBUILD aur-stage/.SRCINFO "$ssh_dir/aur-repo/"
+          cd "$ssh_dir/aur-repo"
+          git config user.name "Tuna Desktop release bot"
+          git config user.email "noreply@tunaos.org"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package already matches $TAG"
+            exit 0
+          fi
+          git commit -m "Update to $TAG"
+          git push origin HEAD:master

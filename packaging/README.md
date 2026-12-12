@@ -3,14 +3,15 @@
 | Target | Path | Built by |
 |---|---|---|
 | Debian / Ubuntu `.deb` (Ubuntu 26.04) | `scripts/tuna-release` | CI `journey` job |
-| Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
-| Fedora COPR spec | `packaging/copr/tuna-desktop.spec` | not in CI yet (#1365) |
-| Nix flake (`nix run .#nested`) | `flake.nix` | not in CI yet (#1365) |
+| Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job (with nested smoke proof) |
+| Arch AUR `tuna-desktop-git` | `scripts/tuna-aur-pkgbuild` | CI `arch-package` check; `.github/workflows/aur-publish.yml` on release tags |
+| Fedora COPR spec (Fedora 45) | `packaging/copr/tuna-desktop.spec`, `.copr/Makefile` | CI `copr-package` job (with nested smoke proof) |
+| Nix flake (`nix run .#nested`) | `flake.nix` | CI `nix-package` job (with nested smoke proof) |
 | Marlin preview image | `packaging/marlin/Containerfile` | CI `marlin-image` job (main) |
 
-All three stamp the version from the git tag, and every binary's
+The package recipes stamp the version from the git tag, and every binary's
 `--version` must match it; `crates/compositor/tests/release_contract.rs`
-pins that for all three.
+pins that across the `.deb`, Arch `PKGBUILD`, Fedora COPR spec, and Nix flake.
 
 ## TunaOS Marlin
 

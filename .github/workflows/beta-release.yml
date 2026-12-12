@@ -211,3 +211,14 @@ jobs:
                        | jq -r --arg t "$title" '.[]|select(.title==$t)|.number'); do
             gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
           done
+
+  aur:
+    needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'true' && vars.TUNA_AUR_PUBLISH == 'on'
+    permissions:
+      contents: read
+    uses: $/.github/workflows/aur-publish.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+    secrets:
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
