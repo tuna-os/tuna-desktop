@@ -113,15 +113,21 @@ pub fn load_frames(metadata: &Path, wanted: u32) -> Option<Frames> {
     let sources = read_sources(metadata)?;
     let mut frames = Vec::with_capacity(sources.len());
     for (description, svg) in sources {
-        let options = resvg::usvg::Options {
-            // Cursor vectors have no authority to load arbitrary external files.
-            image_href_resolver: resvg::usvg::ImageHrefResolver {
-                resolve_string: Box::new(|_, _| None),
-                resolve_data: Box::new(|_, _, _| None),
+        let options = resvg::usvg::Options::default();
+        // Cursor vectors have no authority to load arbitrary external files:
+        // both href resolvers deny every image, as the pre-0.51
+        // `image_href_resolver` option did.
+        // The workspace builds resvg without text support, so
+        // `image_href` is the resolvers' only field to specify.
+        let resolvers = resvg::usvg::Resolvers {
+            image_href: resvg::usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _, _| None),
+                resolve_data: Box::new(|_, _, _, _| None),
             },
-            ..Default::default()
         };
-        let tree = resvg::usvg::Tree::from_str(std::str::from_utf8(&svg).ok()?, &options).ok()?;
+        let tree =
+            resvg::usvg::Tree::from_str(std::str::from_utf8(&svg).ok()?, &options, &resolvers)
+                .ok()?;
         let factor = f64::from(wanted) / description.nominal_size;
         let width = (f64::from(tree.size().width()) * factor).ceil();
         let height = (f64::from(tree.size().height()) * factor).ceil();
