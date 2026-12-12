@@ -519,7 +519,12 @@
 #   G-LOCKDOWN-COMMAND-LINE Alt+F2 opens Run a Command and runs a line;
 #                  disable-command-line refuses it live; reset reopens
 #   G-LOCKDOWN-SAVE-TO-DISK disable-save-to-disk keeps the screenshot
-#                  key's shot on the clipboard and writes no file
+#                  key's shot on the clipboard and writes no file,
+#                  refuses portal org.gnome.Shell.Screenshot and
+#                  screencasts live, and restores portal Screenshot on reset
+#   G-LOCKDOWN-SHOW-PASSWORD disable-show-password hides the lock-screen
+#                  peek icon and re-masks revealed text live, then
+#                  restores the icon on reset
 #   G-ACCEL        org.gnome.Shell: an allowlisted caller grabs a media key,
 #                  the key fires AcceleratorActivated, and ShowOSD shows
 #   G-GSD-MEDIA-OWNER the distribution's real gsd-media-keys owns

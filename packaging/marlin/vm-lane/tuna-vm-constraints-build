@@ -20,6 +20,12 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -I"$build_dir" \
   /build/tuna-vm-constraints.c "$build_dir/"*-protocol.c \
   $(pkg-config --cflags --libs wayland-client) -o "$build_dir/tuna-vm-constraints"
 install -Dm755 "$build_dir/tuna-vm-constraints" /usr/libexec/tuna-vm-constraints
+if [ -f /build/tuna-service-identity-probe.c ]; then
+  cc -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC \
+    /build/tuna-service-identity-probe.c \
+    $(pkg-config --cflags --libs gio-2.0) -o "$build_dir/tuna-vm-identity-probe.so"
+  install -Dm755 "$build_dir/tuna-vm-identity-probe.so" /usr/libexec/tuna-vm-identity-probe.so
+fi
 install -Dm644 "$build_dir/source-sha256sums" /usr/share/tuna-vm-constraints/source-sha256sums
 pacman -Q wayland wayland-protocols gcc > /usr/share/tuna-vm-constraints/packages.txt
 cc --version > /usr/share/tuna-vm-constraints/compiler.txt

@@ -431,7 +431,7 @@ OWNED = [
     ("scripts/lib/tuna-portal-remote-client.py", ["remote-security"]),
     ("scripts/lib/tuna-remote-*", ["remote-security"]),
     # The in-binary identity probe: G-SCREENSHOT-WINDOWS-DENY and R-GRD-ENABLE.
-    ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security"]),
+    ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security", "marlin-vm"]),
     ("scripts/tuna-niri-*", ["niri-parity"]),
     # The scroll comparison's capture and verify steps.
     ("scripts/lib/tuna-scroll-*", ["niri-parity"]),
@@ -461,6 +461,7 @@ OWNED = [
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.

@@ -1,0 +1,498 @@
+"""Installed administrative lockdown gates on the marlin-vm lifecycle boot (#1209, P-ST-05).
+
+Proves three installed-image requirements that nested/xvfb tests could not cover alone:
+
+  V-LOCKDOWN-SHOW-PASSWORD  live on the real lock screen's Password entry:
+                            clicking the peek icon reveals typed input (`text` role),
+                            flipping `disable-show-password` true hides the icon and
+                            re-masks text (`password text`) live, clicking the old
+                            spot keeps it masked, and resetting restores the icon.
+  V-LOCKDOWN-USER-SWITCH    with a second account present (`tuna-zz-switch`) so
+                            AccountsService reports HasMultipleUsers=true on seat0:
+                            `Switch User…` shows in the power menu and `Log in as
+                            another user` shows on the lock screen; flipping
+                            `disable-user-switching` true hides both live (even while
+                            locked or with the menu open), and resetting restores both.
+  V-LOCKDOWN                after V-LOGOUT, logs back into a fresh session under an
+                            administrator-locked dconf system database
+                            (`/etc/dconf/profile/user` + `/etc/dconf/db/tuna-vm-lockdown.d/`
+                            with `locks/`) locking all six desktop lockdown keys:
+                            `gsettings writable` is false and `gsettings set` is refused
+                            for every key; `disable-lock-screen` hides Lock Screen and
+                            refuses Super+L and `org.gnome.ScreenSaver.Lock`;
+                            `disable-log-out` hides Log Out…/Restart…/Power Off… (keeps
+                            Suspend) and refuses `CanShutdown`/`Logout`;
+                            `disable-user-switching` hides `Switch User…` despite
+                            multiple users; `disable-command-line` refuses Alt+F2;
+                            `disable-save-to-disk` keeps Shift+Print on clipboard only,
+                            refuses the installed `xdg-desktop-portal-gnome` identity on
+                            `org.gnome.Shell.Screenshot.Screenshot`, and refuses live
+                            screencast starts (`Screencast Failed to Start` and
+                            `org.gnome.Shell.Screencast` `AccessDenied`).
+
+Observations are pure functions, tested in scripts/tests/test_vm_lockdown_gates.py.
+"""
+import os
+import time
+
+from vm_desktop_gates import GateError, Gates, HEIGHT, WIDTH
+from vm_shell_gates import find_nodes, focused_node, has
+
+GATES = ("V-LOCKDOWN-SHOW-PASSWORD", "V-LOCKDOWN-USER-SWITCH", "V-LOCKDOWN")
+LOCKDOWN_KEYS = (
+    "disable-command-line",
+    "disable-lock-screen",
+    "disable-log-out",
+    "disable-save-to-disk",
+    "disable-show-password",
+    "disable-user-switching",
+)
+
+
+# ---- observations (scripts/tests/test_vm_lockdown_gates.py) ----------------
+
+def password_entry_problems(before, revealed, locked, blocked, restored):
+    """Validate the five observations of V-LOCKDOWN-SHOW-PASSWORD."""
+    problems = []
+    if not before.get("found") or before.get("text_role") != "password text" or not before.get("peek_showing"):
+        problems.append(f"initial lock prompt lacked a masked entry with peek icon: {before}")
+    ext = before.get("peek_extents")
+    if not (isinstance(ext, list) and len(ext) == 4 and ext[2] > 0 and ext[3] > 0):
+        problems.append(f"initial peek icon has invalid extents: {ext}")
+    if revealed.get("text_role") != "text":
+        problems.append(f"clicking peek icon did not reveal password: {revealed}")
+    if locked.get("text_role") != "password text" or locked.get("peek_showing"):
+        problems.append(f"disable-show-password did not hide icon and re-mask text: {locked}")
+    if blocked.get("text_role") != "password text" or blocked.get("peek_showing"):
+        problems.append(f"password revealed while disable-show-password was true: {blocked}")
+    if not restored.get("peek_showing") or restored.get("text_role") != "password text":
+        problems.append(f"resetting disable-show-password did not restore masked peek icon: {restored}")
+    return problems
+
+
+def dconf_lock_problems(verified):
+    """Every desktop lockdown key is locked true and refuses user gsettings writes."""
+    problems = []
+    if not verified.get("profile_exists") or not verified.get("db_exists"):
+        problems.append("dconf profile or compiled system database missing")
+    keys = verified.get("keys") or {}
+    for key in LOCKDOWN_KEYS:
+        info = keys.get(key)
+        if not isinstance(info, dict):
+            problems.append(f"{key}: missing verification record")
+            continue
+        if info.get("writable") is not False:
+            problems.append(f"{key}: still writable under locked dconf")
+        if info.get("value") != "true":
+            problems.append(f"{key}: expected true, got {info.get('value')!r}")
+        if info.get("set_refused") is not True:
+            problems.append(f"{key}: gsettings set was not refused")
+    return problems
+
+
+def lockdown_menu_problems(nodes):
+    """Under locked disable-log-out and disable-user-switching, only Suspend remains."""
+    problems = []
+    for label in ("Log Out…", "Restart…", "Power Off…", "Switch User…"):
+        if has(nodes, label, "Top Bar"):
+            problems.append(f"{label!r} still showing in the power menu under locked policy")
+    if not has(nodes, "Suspend", "Top Bar"):
+        problems.append("'Suspend' missing from the power menu under disable-log-out")
+    return problems
+
+
+def lockdown_probes_problems(probes):
+    """Validate D-Bus and installed-portal refusals under locked dconf."""
+    problems = []
+    lock_res = probes.get("screensaver_lock") or {}
+    if lock_res.get("rc", 0) == 0:
+        problems.append("org.gnome.ScreenSaver.Lock succeeded under disable-lock-screen")
+    can_sd = probes.get("can_shutdown") or {}
+    if can_sd.get("rc") != 0 or "false" not in (can_sd.get("out") or "").lower():
+        problems.append(f"SessionManager.CanShutdown did not answer false: {can_sd}")
+    logout_res = probes.get("logout") or {}
+    if logout_res.get("rc", 0) == 0:
+        problems.append("SessionManager.Logout succeeded under disable-log-out")
+    cast_dbus = probes.get("screencast_dbus") or {}
+    if cast_dbus.get("rc", 0) == 0 or "AccessDenied" not in (cast_dbus.get("out") or ""):
+        problems.append(f"org.gnome.Shell.Screencast.Screencast not refused AccessDenied: {cast_dbus}")
+    portal = probes.get("portal_screenshot") or {}
+    out = portal.get("output") or ""
+    if (portal.get("rc") != 0
+            or not out.startswith("error org.freedesktop.DBus.Error.AccessDenied ")
+            or "Saving to disk is disabled" not in out):
+        problems.append(f"portal Screenshot not refused with Saving to disk is disabled: {portal}")
+    if portal.get("file_created"):
+        problems.append("refused portal Screenshot created an output file")
+    scene = probes.get("scene") or {}
+    if scene.get("locked") is not False:
+        problems.append("session locked despite disable-lock-screen")
+    if scene.get("lock_screen_allowed") is not False:
+        problems.append("compositor lock_screen_allowed stayed true under locked dconf")
+    return problems
+
+
+def lockdown_save_to_disk_problems(before, after_shot, after_cast, serial_after_shot, serial_after_cast, notify_nodes):
+    """Validate Shift+Print clipboard-only capture and live screencast refusal."""
+    problems = []
+    if "screenshot kept on the clipboard (disable-save-to-disk)" not in serial_after_shot:
+        problems.append("Shift+Print did not log clipboard-only screenshot under disable-save-to-disk")
+    if after_shot.get("screenshots") != before.get("screenshots"):
+        problems.append("Shift+Print wrote a screenshot file under disable-save-to-disk")
+    if before.get("gst_launch"):
+        if "screencast did not start: Saving to disk is disabled" not in serial_after_cast:
+            problems.append("Screenshot UI screencast start was not refused with Saving to disk is disabled")
+        if after_cast.get("screencasts") != before.get("screencasts"):
+            problems.append("refused screencast wrote a .webm file")
+        if after_cast.get("pipewire_capture_nodes"):
+            problems.append(f"refused screencast left PipeWire node(s): {after_cast['pipewire_capture_nodes']}")
+        if not has(notify_nodes, "Screencast Failed to Start"):
+            problems.append("'Screencast Failed to Start' notification did not appear")
+    return problems
+
+
+# ---- live runners -----------------------------------------------------------
+
+def _focus_and_press(gates, matches, frames=("Top Bar",), limit=40):
+    for _ in range(limit):
+        dump = gates.guest("gates-a11y", *frames)
+        if focused_node(dump["nodes"], matches):
+            gates.qmp.keys("ret")
+            return dump
+        gates.qmp.keys("tab")
+        time.sleep(0.1)
+    raise GateError("Tab did not focus target control")
+
+
+def _see(gates, predicate, message, *frames, timeout=15, interval=0.35):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = gates.guest("gates-a11y", *frames)
+        if predicate(last["nodes"]):
+            return last
+        time.sleep(interval)
+    gates.save(f"lockdown-see-timeout-{len(gates.log):03d}.json", last)
+    raise GateError(message)
+
+
+def _wait_password(gates, predicate, timeout, message):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = gates.guest("gates-password-entry")
+        if predicate(last):
+            return last
+        time.sleep(0.2)
+    gates.save(f"password-timeout-{len(gates.log):03d}.json", {"message": message, "last": last})
+    raise GateError(message)
+
+
+def _unlock_session(gates):
+    """Unlock the fixture session with the test password if currently locked."""
+    if gates.state()["scene"].get("locked") is False:
+        return
+    gates.qmp.keys("esc")
+    time.sleep(0.5)
+    gates.qmp.click(WIDTH // 2, HEIGHT * 3 // 4)
+    time.sleep(0.8)
+    gates.qmp.type_text("tuna")
+    gates.qmp.keys("ret")
+    gates.wait(lambda v: v["scene"].get("locked") is False, 20, "session did not unlock with test password")
+
+
+def _open_power_menu(gates):
+    gates.qmp.keys("meta_l", "s")
+    _see(gates, lambda n: has(n, "Power Off Menu", "Top Bar"), "Super+S did not show quick settings", "Top Bar")
+    _focus_and_press(gates, lambda n: n.get("name") == "Power Off Menu", frames=("Top Bar",))
+    return _see(gates, lambda n: has(n, "Suspend", "Top Bar"), "Power Off Menu did not open", "Top Bar")
+
+
+def _run_show_password(gates):
+    try:
+        gates.qmp.keys("meta_l", "l")
+        gates.wait(lambda v: v["scene"].get("locked") is True, 15, "Super+L did not lock session")
+        time.sleep(0.8)
+        gates.qmp.click(WIDTH // 2, HEIGHT * 3 // 4)
+        _wait_password(
+            gates,
+            lambda s: s.get("found") and s.get("peek_showing"),
+            15,
+            "lock screen Password entry with peek icon did not appear",
+        )
+        gates.qmp.type_text("secret")
+        time.sleep(0.3)
+        before = gates.guest("gates-password-entry")
+        ext = before.get("peek_extents") or [0, 0, 0, 0]
+        if len(ext) == 4 and ext[2] > 0 and ext[3] > 0:
+            gates.qmp.click(ext[0] + ext[2] // 2, ext[1] + ext[3] // 2)
+        revealed = _wait_password(
+            gates,
+            lambda s: s.get("text_role") == "text",
+            10,
+            "clicking peek icon did not reveal password",
+        )
+        gates.guest("gates-lockdown-setting", "set", "disable-show-password", "true")
+        locked = _wait_password(
+            gates,
+            lambda s: s.get("text_role") == "password text" and not s.get("peek_showing"),
+            10,
+            "disable-show-password did not hide peek icon and re-mask text live",
+        )
+        if len(ext) == 4 and ext[2] > 0 and ext[3] > 0:
+            gates.qmp.click(ext[0] + ext[2] // 2, ext[1] + ext[3] // 2)
+            time.sleep(0.4)
+        blocked = gates.guest("gates-password-entry")
+        gates.guest("gates-lockdown-setting", "reset", "disable-show-password")
+        restored = _wait_password(
+            gates,
+            lambda s: s.get("peek_showing") and s.get("text_role") == "password text",
+            10,
+            "resetting disable-show-password did not restore peek icon",
+        )
+        evidence = {"before": before, "revealed": revealed, "locked": locked, "blocked": blocked, "restored": restored}
+        gates.save("show-password.json", evidence)
+        problems = password_entry_problems(before, revealed, locked, blocked, restored)
+        if problems:
+            raise GateError("; ".join(problems))
+        return ("real lock screen Password entry revealed on peek click, re-masked and hid peek icon live "
+                "under disable-show-password, stayed masked on click, and restored on reset "
+                "(lockdown-gates/show-password.json)")
+    finally:
+        try:
+            gates.guest("gates-lockdown-setting", "reset", "disable-show-password")
+        finally:
+            _unlock_session(gates)
+
+
+def _run_user_switch(gates):
+    try:
+        fixture = gates.guest("gates-switch-user-fixture", "start", timeout=30)
+        if not fixture.get("has_multiple_users"):
+            raise GateError(f"AccountsService did not report HasMultipleUsers: {fixture}")
+
+        # 1. Power menu Switch User… row appears with multiple users, hides live when locked down, restores on reset.
+        menu_open = _open_power_menu(gates)
+        if not has(menu_open["nodes"], "Switch User…", "Top Bar"):
+            raise GateError("Switch User… missing from power menu with multiple users")
+        gates.guest("gates-lockdown-setting", "set", "disable-user-switching", "true")
+        menu_locked = _see(gates, lambda n: not has(n, "Switch User…", "Top Bar"),
+                           "disable-user-switching did not hide Switch User… live in open power menu", "Top Bar")
+        gates.guest("gates-lockdown-setting", "reset", "disable-user-switching")
+        menu_restored = _see(gates, lambda n: has(n, "Switch User…", "Top Bar"),
+                             "resetting disable-user-switching did not restore Switch User… live", "Top Bar")
+        gates.qmp.keys("esc")
+        time.sleep(0.4)
+
+        # 2. Unlock dialog "Log in as another user" follows disable-user-switching live while locked.
+        gates.qmp.keys("meta_l", "l")
+        gates.wait(lambda v: v["scene"].get("locked") is True, 15, "Super+L did not lock session")
+        time.sleep(0.8)
+        gates.qmp.click(WIDTH // 2, HEIGHT * 3 // 4)
+        lock_shown = _see(gates, lambda n: has(n, "Log in as another user", "Lock Screen"),
+                          "'Log in as another user' missing on lock screen", "Lock Screen")
+        gates.guest("gates-lockdown-setting", "set", "disable-user-switching", "true")
+        lock_hidden = _see(gates, lambda n: not has(n, "Log in as another user", "Lock Screen"),
+                           "disable-user-switching did not hide 'Log in as another user' live while locked",
+                           "Lock Screen")
+        gates.guest("gates-lockdown-setting", "reset", "disable-user-switching")
+        lock_restored = _see(gates, lambda n: has(n, "Log in as another user", "Lock Screen"),
+                             "resetting disable-user-switching did not restore 'Log in as another user' live",
+                             "Lock Screen")
+        gates.save("user-switch.json", {
+            "fixture": fixture,
+            "menu_open": len(menu_open["nodes"]),
+            "menu_locked": len(menu_locked["nodes"]),
+            "menu_restored": len(menu_restored["nodes"]),
+            "lock_shown": find_nodes(lock_shown["nodes"], "Log in as another user", "Lock Screen"),
+            "lock_hidden": len(lock_hidden["nodes"]),
+            "lock_restored": find_nodes(lock_restored["nodes"], "Log in as another user", "Lock Screen"),
+        })
+        return ("with second account tuna-zz-switch (HasMultipleUsers=true), power menu Switch User… and "
+                "lock-screen 'Log in as another user' both hide live under disable-user-switching and restore "
+                "on reset (lockdown-gates/user-switch.json)")
+    finally:
+        try:
+            gates.guest("gates-lockdown-setting", "reset", "disable-user-switching")
+        finally:
+            try:
+                _unlock_session(gates)
+            finally:
+                gates.qmp.keys("esc")
+                gates.guest("gates-switch-user-fixture", "stop", timeout=30)
+
+
+def run_live(qmp, agent, out, record, read_ppm):
+    """Run live Session 1 lockdown gates (peek icon and user switching)."""
+    gates = Gates(qmp, agent, out, record, read_ppm, name="lockdown-gates")
+    gates.gate("V-LOCKDOWN-SHOW-PASSWORD", lambda: _run_show_password(gates))
+    gates.gate("V-LOCKDOWN-USER-SWITCH", lambda: _run_user_switch(gates))
+    gates.save("live-steps.json", gates.log)
+
+
+def run_locked_dconf(qmp, agent_path, out, serial_path, record, read_ppm, *,
+                     await_login, read_text, drm_re, shell_re, guest_agent_cls):
+    """After V-LOGOUT, boot a fresh GDM session under an administrator-locked dconf
+    system database and prove all six lockdown keys and live refusals (V-LOCKDOWN)."""
+    agent = guest_agent_cls(agent_path)
+    gates = Gates(qmp, agent, out, record, read_ppm, name="lockdown-gates")
+    installed_dconf = False
+    created_user = False
+    try:
+        def body():
+            nonlocal installed_dconf, created_user
+            verified = gates.guest("gates-dconf-lockdown", "install", timeout=40)
+            installed_dconf = True
+            problems = dconf_lock_problems(verified)
+            if problems:
+                raise GateError("; ".join(problems))
+
+            # Log back in as tuna-test through the real GDM greeter so the entire
+            # desktop session starts under the locked system dconf profile.
+            offset = len(read_text(serial_path))
+            qmp.keys("esc")
+            time.sleep(1.5)
+            qmp.keys("ret")
+            time.sleep(2.0)
+            qmp.type_text("tuna")
+            qmp.keys("ret")
+            started, login_info = await_login(agent, time.monotonic() + 60)
+            if not started:
+                raise GateError(f"GDM re-login under locked dconf did not start Tuna Desktop: {login_info}")
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                chunk = read_text(serial_path)[offset:]
+                if drm_re.search(chunk) and shell_re.search(chunk):
+                    break
+                time.sleep(1)
+            else:
+                raise GateError("re-logged session never printed drm output and keybindings lines")
+            time.sleep(6)
+            qmp.keys("esc")
+            time.sleep(2)
+
+            # Second account so Switch User… would otherwise appear in the power menu.
+            fixture = gates.guest("gates-switch-user-fixture", "start", timeout=30)
+            created_user = True
+            if not fixture.get("has_multiple_users"):
+                raise GateError(f"AccountsService did not report HasMultipleUsers under locked dconf: {fixture}")
+
+            # 1. Verify dconf locks inside the live session.
+            session_verified = gates.guest("gates-dconf-lockdown", "verify", timeout=40)
+            problems.extend(dconf_lock_problems(session_verified))
+
+            # 2. disable-lock-screen: Lock Screen hidden in Quick Settings, Super+L refused,
+            #    idle_timeout_ms disabled (>1e18).
+            qmp.keys("meta_l", "s")
+            qs = _see(gates, lambda n: has(n, "Power Off Menu", "Top Bar"),
+                      "Super+S did not open quick settings under locked dconf", "Top Bar")
+            if has(qs["nodes"], "Lock Screen", "Top Bar"):
+                problems.append("Lock Screen button still showing under locked disable-lock-screen")
+            _focus_and_press(gates, lambda n: n.get("name") == "Power Off Menu", frames=("Top Bar",))
+            menu = _see(gates, lambda n: has(n, "Suspend", "Top Bar"),
+                        "Power Off Menu did not open under locked dconf", "Top Bar")
+            problems.extend(lockdown_menu_problems(menu["nodes"]))
+            qmp.keys("esc")
+            time.sleep(0.5)
+
+            lock_offset = len(read_text(serial_path))
+            qmp.keys("meta_l", "l")
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if "lock refused by administrator policy" in read_text(serial_path)[lock_offset:]:
+                    break
+                time.sleep(0.25)
+            else:
+                problems.append("Super+L was not refused by administrator policy under locked dconf")
+
+            # 3. disable-command-line: Alt+F2 refused.
+            cmd_offset = len(read_text(serial_path))
+            qmp.keys("alt", "f2")
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if "run dialog refused by administrator policy" in read_text(serial_path)[cmd_offset:]:
+                    break
+                time.sleep(0.25)
+            else:
+                problems.append("Alt+F2 was not refused by administrator policy under locked dconf")
+            if has(gates.guest("gates-a11y")["nodes"], "Run a Command"):
+                problems.append("Run a Command dialog opened under locked disable-command-line")
+
+            # 4. D-Bus & portal refusals (ScreenSaver.Lock, SessionManager, Screencast D-Bus,
+            #    installed xdg-desktop-portal-gnome Screenshot refusal).
+            probes = gates.guest("gates-lockdown-probes", timeout=40)
+            problems.extend(lockdown_probes_problems(probes))
+
+            # 5. disable-save-to-disk: Shift+Print clipboard-only & live Screenshot UI screencast refusal.
+            media_before = gates.guest("gates-media-state", timeout=20)
+            shot_offset = len(read_text(serial_path))
+            qmp.keys("shift", "sysrq")
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if "screenshot kept on the clipboard (disable-save-to-disk)" in read_text(serial_path)[shot_offset:]:
+                    break
+                time.sleep(0.25)
+            time.sleep(0.8)
+            serial_after_shot = read_text(serial_path)[shot_offset:]
+            media_after_shot = gates.guest("gates-media-state", timeout=20)
+
+            serial_after_cast = ""
+            media_after_cast = media_after_shot
+            notify_nodes = []
+            if media_before.get("gst_launch"):
+                cast_offset = len(read_text(serial_path))
+                qmp.keys("ctrl", "shift", "alt", "r")
+                _see(gates, lambda n: has(n, "Capture", "Screenshot"),
+                     "Ctrl+Shift+Alt+R did not open Screenshot UI in screencast mode", "Screenshot")
+                qmp.keys("ret")
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline:
+                    if "screencast did not start: Saving to disk is disabled" in read_text(serial_path)[cast_offset:]:
+                        break
+                    time.sleep(0.25)
+                time.sleep(0.8)
+                serial_after_cast = read_text(serial_path)[cast_offset:]
+                media_after_cast = gates.guest("gates-media-state", timeout=20)
+                if has(gates.guest("gates-a11y", "Top Bar")["nodes"], "Stop Screencast", "Top Bar"):
+                    problems.append("Stop Screencast indicator showed under locked disable-save-to-disk")
+                qmp.keys("meta_l", "v")
+                try:
+                    notify_dump = _see(gates, lambda n: has(n, "Screencast Failed to Start"),
+                                       "'Screencast Failed to Start' notification did not appear", timeout=8)
+                    notify_nodes = notify_dump["nodes"]
+                except GateError:
+                    notify_nodes = gates.guest("gates-a11y")["nodes"]
+                qmp.keys("esc")
+
+            problems.extend(lockdown_save_to_disk_problems(
+                media_before, media_after_shot, media_after_cast,
+                serial_after_shot, serial_after_cast, notify_nodes,
+            ))
+
+            gates.save("locked-dconf.json", {
+                "verified": session_verified,
+                "probes": probes,
+                "media_before": media_before,
+                "media_after_shot": media_after_shot,
+                "media_after_cast": media_after_cast,
+            })
+            if problems:
+                raise GateError("; ".join(problems))
+            return ("administrator-locked dconf system database (/etc/dconf/db/tuna-vm-lockdown.d + locks/) "
+                    "locks all 6 lockdown keys (non-writable, gsettings set refused), hides Lock Screen/"
+                    "Log Out…/Restart…/Power Off…/Switch User…, keeps Suspend, refuses Super+L, "
+                    "ScreenSaver.Lock, Alt+F2, installed portal org.gnome.Shell.Screenshot, and live "
+                    "screencasts, while keeping Shift+Print clipboard-only (lockdown-gates/locked-dconf.json)")
+
+        gates.gate("V-LOCKDOWN", body)
+    finally:
+        try:
+            if created_user:
+                agent.run("gates-switch-user-fixture", "stop", timeout=30)
+        finally:
+            try:
+                if installed_dconf:
+                    agent.run("gates-dconf-lockdown", "remove", timeout=30)
+            finally:
+                gates.save("locked-steps.json", gates.log)
+                agent.close()
