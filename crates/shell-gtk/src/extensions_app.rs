@@ -6,10 +6,20 @@
 //! why one stopped, with a Restart button. Running state comes from
 //! the shell over `org.tuna.Shell.Extensions`; without a shell the
 //! window still lists what is installed.
+//!
+//! Each extension with a `[settings]` table in its manifest, and each of
+//! Tuna's built-in features that replace GNOME Shell extensions (Dock,
+//! Blur, Caffeine…), gets a settings page bound to the keys the shell
+//! and the extension watch (`extension_settings.rs`).
+
+mod extension_settings;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+use extension_settings::{Notify, Store};
+use tuna_extension::manifest::SettingsSpec;
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -93,12 +103,35 @@ fn state_label(state: &str) -> &'static str {
     }
 }
 
+/// Each installed extension's `[settings]` table, by id. Manifests
+/// that have none get the generic page of a schema named after the
+/// extension's id, when one is installed.
+fn settings_specs() -> HashMap<String, SettingsSpec> {
+    let found = tuna_extension::discovery::discover(&tuna_extension::discovery::default_dirs());
+    found
+        .extensions
+        .values()
+        .map(|e| {
+            let m = &e.manifest;
+            let spec = m.settings.clone().unwrap_or_else(|| SettingsSpec {
+                schema: m.id.clone(),
+                rows: Vec::new(),
+            });
+            (m.id.clone(), spec)
+        })
+        .collect()
+}
+
 struct Ui {
     page: adw::PreferencesPage,
     group: RefCell<Option<adw::PreferencesGroup>>,
     settings: Option<gio::Settings>,
     bus: Option<gio::DBusConnection>,
     subscription: RefCell<Option<gio::SignalSubscription>>,
+    nav: adw::NavigationView,
+    store: Rc<Store>,
+    specs: HashMap<String, SettingsSpec>,
+    notify: Notify,
 }
 
 impl Ui {
@@ -189,7 +222,24 @@ impl Ui {
                 let _ = settings.set_strv("enabled-extensions", list.as_slice());
             });
         }
-        row.add_action(&switch);
+        row.add_suffix(&switch);
+        if let Some(spec) = self.specs.get(&id) {
+            // Left of the switch (an expander row stacks suffixes
+            // inward). Only when the schema is installed and has something to show.
+            if let Some(page) = extension_settings::extension_page(&self.store, spec, &self.notify)
+            {
+                let name = text(item, "name").to_owned();
+                let button = extension_settings::settings_button(&name);
+                let sub = extension_settings::subpage(&name, &id, &page.page);
+                let nav = self.nav.clone();
+                button.connect_clicked(move |_| {
+                    // `page` (and the editors it owns) lives with the button.
+                    let _ = &page;
+                    nav.push(&sub);
+                });
+                row.add_suffix(&button);
+            }
+        }
         if let Some(error) = item.get("error").and_then(|e| e.as_str()) {
             let error_row = adw::ActionRow::builder()
                 .title("Last problem")
@@ -260,7 +310,7 @@ impl Ui {
     }
 }
 
-/// A row with a switch at its end (AdwSwitchRow needs libadwaita 1.4).
+/// A row with a switch at its end.
 fn switch_row(title: &str, subtitle: &str, active: bool) -> (adw::ActionRow, gtk::Switch) {
     let switch = gtk::Switch::builder()
         .valign(gtk::Align::Center)
@@ -292,16 +342,60 @@ fn set_revoked(settings: &gio::Settings, id: &str, cap: &str, revoked: bool) {
     let _ = settings.set_value("revoked-capabilities", &map.to_variant());
 }
 
+/// The "Built-in Features" group: Tuna's own replacements for GNOME
+/// Shell extensions, each with its switch and settings page.
+fn builtins_group(
+    store: &Rc<Store>,
+    nav: &adw::NavigationView,
+    notify: &Notify,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Built-in Features")
+        .description("Part of Tuna Desktop, in place of the GNOME Shell extensions they replace.")
+        .build();
+    for builtin in extension_settings::builtins() {
+        let page = extension_settings::builtin_page(store, &builtin, notify);
+        let open: Option<Rc<dyn Fn()>> = page.map(|page| {
+            let sub = extension_settings::subpage(builtin.title, builtin.id, &page.page);
+            let nav = nav.clone();
+            Rc::new(move || {
+                // `page` (and the editors it owns) lives with the row.
+                let _ = &page;
+                nav.push(&sub);
+            }) as Rc<dyn Fn()>
+        });
+        if let Some((row, _)) = extension_settings::builtin_row(store, &builtin, open) {
+            group.add(&row);
+        }
+    }
+    group
+}
+
 fn activate(app: &adw::Application) {
+    if let Some(window) = app.active_window() {
+        window.present();
+        return;
+    }
     let page = adw::PreferencesPage::new();
     let settings = settings();
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
+    let nav = adw::NavigationView::new();
+    let toasts = adw::ToastOverlay::new();
+    let notify: Notify = {
+        let toasts = toasts.clone();
+        Rc::new(move |toast| toasts.add_toast(toast))
+    };
+    let store = Rc::new(Store::system());
     let ui = Rc::new(Ui {
         page: page.clone(),
         group: RefCell::new(None),
         settings: settings.clone(),
         bus: bus.clone(),
         subscription: RefCell::new(None),
+        nav: nav.clone(),
+        store: store.clone(),
+        specs: settings_specs(),
+        notify: notify.clone(),
     });
     if settings.is_some() {
         let user = adw::PreferencesGroup::new();
@@ -319,10 +413,11 @@ fn activate(app: &adw::Application) {
         page.add(&user);
     } else {
         let missing = adw::PreferencesGroup::builder()
-            .description("Tuna Desktop's settings schema is not installed.")
+            .description("Tuna Desktop’s settings schema is not installed.")
             .build();
         page.add(&missing);
     }
+    page.add(&builtins_group(&store, &nav, &notify));
     ui.refresh();
     if let Some(bus) = bus.as_ref() {
         let weak = Rc::downgrade(&ui);
@@ -342,17 +437,21 @@ fn activate(app: &adw::Application) {
         );
         *ui.subscription.borrow_mut() = Some(subscription);
     }
-    let header = adw::HeaderBar::new();
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&header);
-    content.append(&page);
-    page.set_vexpand(true);
+    let main = adw::ToolbarView::new();
+    main.add_top_bar(&adw::HeaderBar::new());
+    main.set_content(Some(&page));
+    let root = adw::NavigationPage::new(&main, "Extensions");
+    root.set_tag(Some("extensions"));
+    nav.add(&root);
+    toasts.set_child(Some(&nav));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Extensions")
         .default_width(560)
         .default_height(640)
-        .content(&content)
+        .width_request(360)
+        .height_request(294)
+        .content(&toasts)
         .build();
     window.present();
 }

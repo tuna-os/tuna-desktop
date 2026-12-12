@@ -9,3 +9,35 @@ capabilities = ["add-panel-menu"]
 license = "GPL-3.0-or-later"
 url = "https://github.com/StorageB/custom-command-menu"
 gnome-uuid = ["custom-command-list@storageb.github.com"]
+
+# The Extensions window's settings page (docs/extensions.md). Only keys
+# the port reads: the menu location and position keys are not honoured
+# yet (docs/extension-ports.md).
+[settings]
+schema = "org.gnome.shell.extensions.custom-command-list"
+
+[[settings.row]]
+key = "menuoptions-setting"
+title = "Top Bar Button"
+group = "Top Bar Button"
+choices = [
+  { value = "0", label = "Commands" },
+  { value = "1", label = "Custom Text" },
+  { value = "2", label = "Icon" },
+]
+
+[[settings.row]]
+key = "menutitle-setting"
+title = "Button Text"
+group = "Top Bar Button"
+subtitle = "Shown when the button is set to custom text"
+
+[[settings.row]]
+key = "menuicon-setting"
+title = "Button Icon"
+group = "Top Bar Button"
+subtitle = "An icon name, shown when the button is set to icon"
+
+[[settings.row]]
+widget = "command-list"
+title = "Commands"

@@ -8,3 +8,13 @@ capabilities = ["add-panel-menu"]
 license = "GPL-3.0-or-later"
 url = "https://github.com/maniacx/BudsLink-Companion"
 gnome-uuid = ["BudsLink-Companion@maniacx.github.com"]
+
+# The Extensions window's settings page (docs/extensions.md): the one
+# preference the port reads (`default-selected-path` is its own state).
+[settings]
+schema = "org.gnome.shell.extensions.BudsLink-Companion"
+
+[[settings.row]]
+key = "enable-battery-indicator-text"
+title = "Battery Level Text"
+subtitle = "Show the battery level next to the top bar icon"
