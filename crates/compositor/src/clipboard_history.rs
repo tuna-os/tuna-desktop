@@ -5,9 +5,10 @@
 //!
 //! The history never reads the clipboard itself: it keeps the copy the
 //! [`ClipboardManager`](crate::clipboard_manager::ClipboardManager)
-//! already makes of each client selection to retain it (P-SY-11), and
-//! only text. It lives in memory only. The shell is sent redacted
-//! [`ClipItem`] previews, never a sensitive selection's bytes.
+//! already makes of each client selection to retain it (P-SY-11), for
+//! text and supported image types. It lives in memory only. The shell is
+//! sent redacted [`ClipItem`] previews (and <= 96 px thumbnails for
+//! images), never a sensitive selection's bytes.
 //!
 //! A selection whose source offers a password manager's hint type
 //! ([`SENSITIVE_TYPES`]) is kept as the mockup draws it: masked (its
@@ -20,15 +21,18 @@
 //! Not recorded: anything while the history is off or the lock screen is
 //! up; the compositor's own selections (a retained copy, a history entry,
 //! a RemoteDesktop session's); empty or whitespace-only text; text over
-//! [`MAX_ENTRY_BYTES`] (a truncated copy must never be pasted back as if
-//! it were whole). Copying text already in the history moves that entry
-//! to the top.
+//! [`MAX_ENTRY_BYTES`] or images over [`MAX_IMAGE_ENTRY_BYTES`] (a
+//! truncated copy must never be pasted back as if it were whole). Copying
+//! an entry already in the history moves it to the top.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use tuna_shell_control::{ClipItem, ClipKind, MAX_CLIP_ITEMS, MAX_CLIP_PREVIEW, MAX_CLIP_REVEAL};
+use tuna_shell_control::{
+    ClipItem, ClipKind, ClipThumbnail, MAX_CLIP_FRAME_THUMB_BYTES, MAX_CLIP_ITEMS,
+    MAX_CLIP_PREVIEW, MAX_CLIP_REVEAL, MAX_CLIP_THUMB_SIDE,
+};
 
 /// Offered types that mark a selection as sensitive: KDE's password
 /// manager hint (KeePassXC, KDE apps; Klipper skips such items) and the
@@ -55,8 +59,71 @@ pub(crate) const SENSITIVE_HINT: (&str, &[u8]) = ("x-kde-passwordManagerHint", b
 /// The largest text the history keeps.
 pub(crate) const MAX_ENTRY_BYTES: usize = 1024 * 1024;
 
+/// The largest encoded image the history keeps.
+pub(crate) const MAX_IMAGE_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+/// The longest sensitive text sent on `Reveal`.
+const SENSITIVE_REVEAL_BYTES: usize = 4096;
+
 /// The most memory all entries together hold; the oldest go first.
 pub(crate) const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// Whether `mime_type` is an image type the retention list supports.
+pub(crate) fn is_image_mime(mime_type: &str) -> bool {
+    mime_type.starts_with("image/")
+        && crate::clipboard_manager::SUPPORTED_MIME_TYPES
+            .iter()
+            .any(|(supported, _)| *supported == mime_type)
+}
+
+fn make_thumbnail(mime_type: &str, data: &[u8]) -> Option<ClipThumbnail> {
+    let max_side = u32::from(MAX_CLIP_THUMB_SIDE);
+    if mime_type == "image/svg+xml" {
+        return svg_thumbnail(data, max_side);
+    }
+    let (width, height, rgba) = tuna_wallpaper::decode_raster_thumbnail(data, max_side)?;
+    ClipThumbnail::new(width, height, rgba)
+}
+
+fn svg_thumbnail(bytes: &[u8], max_side: u32) -> Option<ClipThumbnail> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let options = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            resolve_data: Box::new(|_, _, _, _| None),
+        },
+    };
+    let tree = resvg::usvg::Tree::from_str(text, &options, &resolvers).ok()?;
+    let size = tree.size();
+    let (sw, sh) = (f64::from(size.width()), f64::from(size.height()));
+    if !sw.is_finite() || !sh.is_finite() || sw <= 0.0 || sh <= 0.0 {
+        return None;
+    }
+    let scale = (f64::from(max_side) / sw.max(sh)).min(1.0);
+    let tw = ((sw * scale).round() as u32).clamp(1, max_side);
+    let th = ((sh * scale).round() as u32).clamp(1, max_side);
+    let sx = tw as f32 / size.width();
+    let sy = th as f32 / size.height();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(tw, th)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+    let mut rgba = pixmap.take();
+    // tiny-skia renders premultiplied RGBA; convert to straight RGBA8
+    // to match `image::DynamicImage::to_rgba8()` and `R8g8b8a8`.
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            px[0] = ((u16::from(px[0]) * 255) / u16::from(a)).min(255) as u8;
+            px[1] = ((u16::from(px[1]) * 255) / u16::from(a)).min(255) as u8;
+            px[2] = ((u16::from(px[2]) * 255) / u16::from(a)).min(255) as u8;
+        }
+    }
+    ClipThumbnail::new(u16::try_from(tw).ok()?, u16::try_from(th).ok()?, rgba)
+}
 
 /// Whether any offered type marks the selection sensitive.
 pub(crate) fn is_sensitive(mime_types: &[String]) -> bool {
@@ -117,27 +184,40 @@ impl Settings {
 
 struct Entry {
     id: u64,
+    mime_type: String,
     data: Arc<[u8]>,
     copied_at: SystemTime,
     recorded: Instant,
     sensitive: bool,
+    thumbnail: Option<ClipThumbnail>,
 }
 
 impl Entry {
     fn item(&self) -> ClipItem {
-        ClipItem {
-            id: self.id,
-            kind: if self.sensitive {
-                ClipKind::Sensitive
-            } else {
-                ClipKind::Text
-            },
-            preview: if self.sensitive {
-                String::new()
-            } else {
-                preview(&self.data)
-            },
-            copied_at: unix_secs(self.copied_at),
+        if self.sensitive {
+            ClipItem {
+                id: self.id,
+                kind: ClipKind::Sensitive,
+                preview: String::new(),
+                copied_at: unix_secs(self.copied_at),
+                thumbnail: None,
+            }
+        } else if is_image_mime(&self.mime_type) {
+            ClipItem {
+                id: self.id,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: unix_secs(self.copied_at),
+                thumbnail: self.thumbnail.clone(),
+            }
+        } else {
+            ClipItem {
+                id: self.id,
+                kind: ClipKind::Text,
+                preview: preview(&self.data),
+                copied_at: unix_secs(self.copied_at),
+                thumbnail: None,
+            }
         }
     }
 }
@@ -152,12 +232,18 @@ enum Current {
         kind: ClipKind,
         copied_at: SystemTime,
     },
-    /// A text the history knows: its entry.
+    /// An entry the history knows: its id.
     Entry(u64),
     /// Text outside the history (the history is off, or it was too big,
     /// or copied while locked): its preview.
     Text {
         preview: String,
+        copied_at: SystemTime,
+    },
+    /// An image outside the history (aged out or dropped while still on
+    /// the clipboard): its thumbnail, if any.
+    Image {
+        thumbnail: Option<ClipThumbnail>,
         copied_at: SystemTime,
     },
 }
@@ -293,42 +379,83 @@ impl ClipboardHistory {
             return;
         };
         self.dirty = true;
-        if !TEXT_TYPES.contains(&mime_type) {
-            return;
-        }
-        let blank = data.iter().all(u8::is_ascii_whitespace);
-        if blank {
-            return;
-        }
-        let keep = self.settings.enabled && !pending.locked && data.len() <= MAX_ENTRY_BYTES;
-        if !keep {
-            // A sensitive copy stays shown as `Offered` (masked).
-            if !pending.sensitive {
-                self.current = Current::Text {
-                    preview: preview(data),
-                    copied_at: pending.copied_at,
-                };
+        if TEXT_TYPES.contains(&mime_type) {
+            if data.iter().all(u8::is_ascii_whitespace) {
+                return;
             }
+            let keep = self.settings.enabled && !pending.locked && data.len() <= MAX_ENTRY_BYTES;
+            if !keep {
+                // A sensitive copy stays shown as `Offered` (masked).
+                if !pending.sensitive {
+                    self.current = Current::Text {
+                        preview: preview(data),
+                        copied_at: pending.copied_at,
+                    };
+                }
+                return;
+            }
+            let id = self.insert(
+                mime_type.to_owned(),
+                data.clone(),
+                pending.copied_at,
+                now,
+                pending.sensitive,
+                None,
+            );
+            self.current = Current::Entry(id);
             return;
         }
-        let id = self.insert(data.clone(), pending.copied_at, now, pending.sensitive);
-        self.current = Current::Entry(id);
+        if is_image_mime(mime_type) {
+            if data.is_empty() {
+                return;
+            }
+            let keep =
+                self.settings.enabled && !pending.locked && data.len() <= MAX_IMAGE_ENTRY_BYTES;
+            if !keep {
+                return;
+            }
+            let thumbnail = if pending.sensitive {
+                None
+            } else {
+                make_thumbnail(mime_type, data)
+            };
+            let id = self.insert(
+                mime_type.to_owned(),
+                data.clone(),
+                pending.copied_at,
+                now,
+                pending.sensitive,
+                thumbnail,
+            );
+            self.current = Current::Entry(id);
+        }
     }
 
-    /// Put `data` at the top: an entry with the same bytes moves there.
+    /// Put `data` at the top: an entry with the same type and bytes moves there.
     fn insert(
         &mut self,
+        mime_type: String,
         data: Arc<[u8]>,
         copied_at: SystemTime,
         now: Instant,
         sensitive: bool,
+        thumbnail: Option<ClipThumbnail>,
     ) -> u64 {
-        if let Some(index) = self.entries.iter().position(|e| e.data == data) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| e.mime_type == mime_type && e.data == data)
+        {
             let mut entry = self.entries.remove(index).expect("index from position");
             entry.copied_at = copied_at;
             entry.recorded = now;
-            // Once marked sensitive, the same text stays masked.
+            // Once marked sensitive, the same content stays masked.
             entry.sensitive |= sensitive;
+            if entry.sensitive {
+                entry.thumbnail = None;
+            } else if entry.thumbnail.is_none() {
+                entry.thumbnail = thumbnail;
+            }
             let id = entry.id;
             self.entries.push_front(entry);
             return id;
@@ -337,10 +464,12 @@ impl ClipboardHistory {
         self.next_id += 1;
         self.entries.push_front(Entry {
             id,
+            mime_type,
             data,
             copied_at,
             recorded: now,
             sensitive,
+            thumbnail,
         });
         self.trim();
         id
@@ -364,6 +493,11 @@ impl ClipboardHistory {
             self.current = if entry.sensitive {
                 Current::Offered {
                     kind: ClipKind::Sensitive,
+                    copied_at: entry.copied_at,
+                }
+            } else if is_image_mime(&entry.mime_type) {
+                Current::Image {
+                    thumbnail: entry.thumbnail,
                     copied_at: entry.copied_at,
                 }
             } else {
@@ -410,8 +544,8 @@ impl ClipboardHistory {
     }
 
     /// Queue sensitive entry `id`'s text for the shell, once: at most
-    /// `MAX_CLIP_REVEAL` bytes, cut at a character boundary. Nothing for
-    /// an ordinary entry (its preview is already shown) or while locked.
+    /// `SENSITIVE_REVEAL_BYTES` bytes, cut at a character boundary.
+    /// Nothing for an ordinary entry or while locked.
     pub(crate) fn reveal(&mut self, id: u64) {
         if self.locked {
             return;
@@ -419,12 +553,56 @@ impl ClipboardHistory {
         let Some(entry) = self.entries.iter().find(|e| e.id == id && e.sensitive) else {
             return;
         };
-        let head = &entry.data[..entry.data.len().min(MAX_CLIP_REVEAL)];
-        let mut text = String::from_utf8_lossy(head).into_owned();
-        while text.len() > MAX_CLIP_REVEAL {
-            text.pop();
+        if is_image_mime(&entry.mime_type) {
+            return;
         }
+        let text = bounded_utf8(&entry.data, SENSITIVE_REVEAL_BYTES.min(MAX_CLIP_REVEAL));
         self.reveals.push((id, text));
+    }
+
+    /// Queue non-sensitive text entry `id`'s full text for the Edit
+    /// sub-view (`ClipboardRevealed`). Ignored if locked, disabled,
+    /// sensitive, an image, or larger than `MAX_CLIP_REVEAL` (never
+    /// truncate text silently before editing).
+    pub(crate) fn prepare_edit(&mut self, id: u64) {
+        if self.locked || !self.settings.enabled {
+            return;
+        }
+        let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
+            return;
+        };
+        if entry.sensitive || is_image_mime(&entry.mime_type) || entry.data.len() > MAX_CLIP_REVEAL
+        {
+            return;
+        }
+        let text = bounded_utf8(&entry.data, MAX_CLIP_REVEAL);
+        self.reveals.push((id, text));
+    }
+
+    /// Replace a non-sensitive text entry's bytes from the Edit
+    /// sub-view. Returns `Some(is_current)` when the entry's bytes
+    /// changed (`true` if it is currently the clipboard).
+    pub(crate) fn edit(&mut self, id: u64, text: String, now: Instant) -> Option<bool> {
+        if self.locked || !self.settings.enabled {
+            return None;
+        }
+        if text.len() > MAX_ENTRY_BYTES || text.as_bytes().iter().all(u8::is_ascii_whitespace) {
+            return None;
+        }
+        let index = self.entries.iter().position(|e| e.id == id)?;
+        if self.entries[index].sensitive || is_image_mime(&self.entries[index].mime_type) {
+            return None;
+        }
+        let bytes = text.into_bytes();
+        if self.entries[index].data.as_ref() == bytes.as_slice() {
+            return None;
+        }
+        self.entries[index].data = Arc::from(bytes);
+        self.entries[index].copied_at = SystemTime::now();
+        self.entries[index].recorded = now;
+        self.dirty = true;
+        self.trim();
+        Some(self.current == Current::Entry(id))
     }
 
     /// Revealed texts to send the shell.
@@ -436,20 +614,40 @@ impl ClipboardHistory {
     /// to the top.
     pub(crate) fn activate(&mut self, id: u64, now: Instant) -> Option<Arc<[u8]>> {
         let entry = self.entries.iter().find(|e| e.id == id)?;
-        let (data, sensitive) = (entry.data.clone(), entry.sensitive);
-        self.insert(data.clone(), SystemTime::now(), now, sensitive);
+        let (mime_type, data, sensitive, thumbnail) = (
+            entry.mime_type.clone(),
+            entry.data.clone(),
+            entry.sensitive,
+            entry.thumbnail.clone(),
+        );
+        self.insert(
+            mime_type,
+            data.clone(),
+            SystemTime::now(),
+            now,
+            sensitive,
+            thumbnail,
+        );
         self.pending = None;
         self.current = Current::Entry(id);
         self.dirty = true;
         Some(data)
     }
 
-    /// The bytes of entry `id`, while it exists.
-    pub(crate) fn data(&self, id: u64) -> Option<Arc<[u8]>> {
+    /// The MIME type and bytes of entry `id`, plus whether it is sensitive.
+    pub(crate) fn serve_data(&self, id: u64) -> Option<(&str, Arc<[u8]>, bool)> {
         self.entries
             .iter()
             .find(|e| e.id == id)
-            .map(|e| e.data.clone())
+            .map(|e| (e.mime_type.as_str(), e.data.clone(), e.sensitive))
+    }
+
+    /// The MIME type of entry `id`, while it exists.
+    pub(crate) fn mime_type(&self, id: u64) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.mime_type.as_str())
     }
 
     pub(crate) fn remove(&mut self, id: u64) {
@@ -466,12 +664,26 @@ impl ClipboardHistory {
         }
     }
 
-    /// What to send the shell, once per change.
+    /// What to send the shell, once per change. Drops thumbnails past
+    /// [`MAX_CLIP_FRAME_THUMB_BYTES`] on the oldest items so a full
+    /// history always stays under `MAX_FRAME_BYTES`.
     pub(crate) fn take_update(&mut self) -> Option<(Option<ClipItem>, Vec<ClipItem>)> {
         if !std::mem::take(&mut self.dirty) {
             return None;
         }
-        Some((self.current_item(), self.items()))
+        let mut current = self.current_item();
+        let mut items = self.items();
+        let mut budget = MAX_CLIP_FRAME_THUMB_BYTES;
+        for item in current.iter_mut().chain(items.iter_mut()) {
+            if let Some(thumb) = item.thumbnail.as_ref() {
+                if thumb.rgba.len() <= budget {
+                    budget -= thumb.rgba.len();
+                } else {
+                    item.thumbnail = None;
+                }
+            }
+        }
+        Some((current, items))
     }
 
     pub(crate) fn items(&self) -> Vec<ClipItem> {
@@ -486,6 +698,7 @@ impl ClipboardHistory {
                 kind: *kind,
                 preview: String::new(),
                 copied_at: unix_secs(*copied_at),
+                thumbnail: None,
             }),
             Current::Entry(id) => self.entries.iter().find(|e| e.id == *id).map(Entry::item),
             Current::Text { preview, copied_at } => Some(ClipItem {
@@ -493,28 +706,42 @@ impl ClipboardHistory {
                 kind: ClipKind::Text,
                 preview: preview.clone(),
                 copied_at: unix_secs(*copied_at),
+                thumbnail: None,
+            }),
+            Current::Image {
+                thumbnail,
+                copied_at,
+            } => Some(ClipItem {
+                id: 0,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: unix_secs(*copied_at),
+                thumbnail: thumbnail.clone(),
             }),
         }
     }
 }
 
-/// The start of `data` as text, at most [`MAX_CLIP_PREVIEW`] bytes cut
-/// at a character boundary; invalid UTF-8 is replaced.
-pub(crate) fn preview(data: &[u8]) -> String {
-    let head = &data[..data.len().min(MAX_CLIP_PREVIEW)];
+fn bounded_utf8(data: &[u8], limit: usize) -> String {
+    let head = &data[..data.len().min(limit)];
     let mut text = String::from_utf8_lossy(head).into_owned();
-    if text.len() > MAX_CLIP_PREVIEW {
-        let mut end = MAX_CLIP_PREVIEW;
+    if text.len() > limit {
+        let mut end = limit;
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         text.truncate(end);
     }
-    // A character cut at the byte limit decodes as U+FFFD: drop it.
-    if data.len() > MAX_CLIP_PREVIEW && text.ends_with('\u{FFFD}') {
+    if data.len() > limit && text.ends_with('\u{FFFD}') {
         text.pop();
     }
     text
+}
+
+/// The start of `data` as text, at most [`MAX_CLIP_PREVIEW`] bytes cut
+/// at a character boundary; invalid UTF-8 is replaced.
+pub(crate) fn preview(data: &[u8]) -> String {
+    bounded_utf8(data, MAX_CLIP_PREVIEW)
 }
 
 fn unix_secs(at: SystemTime) -> i64 {
@@ -537,14 +764,37 @@ impl crate::State {
         );
     }
 
+    fn set_history_selection(&mut self, id: u64) {
+        use smithay::wayland::selection::data_device::set_data_device_selection;
+        let Some(entry_mime) = self.clipboard_history.mime_type(id).map(str::to_owned) else {
+            return;
+        };
+        // The entry replaces whatever owned the clipboard; any copy of
+        // the old owner is dropped with it.
+        self.clipboard_manager.forget();
+        let mut mime_types: Vec<String> = if is_image_mime(&entry_mime) {
+            vec![entry_mime]
+        } else {
+            OFFERED_TEXT_TYPES.iter().map(|t| (*t).to_owned()).collect()
+        };
+        if self.clipboard_history.is_sensitive_entry(id) {
+            mime_types.push(SENSITIVE_HINT.0.to_owned());
+        }
+        set_data_device_selection(
+            &self.dh,
+            &self.seat,
+            mime_types.clone(),
+            crate::clipboard_manager::CompositorSelection::History(id),
+        );
+        self.remote_clipboard.client_selection(Some(mime_types));
+    }
+
     /// The shell asked to act on the history.
     pub(crate) fn clipboard_history_action(
         &mut self,
         action: tuna_shell_control::ClipboardHistoryAction,
     ) {
-        use smithay::wayland::selection::data_device::{
-            clear_data_device_selection, set_data_device_selection,
-        };
+        use smithay::wayland::selection::data_device::clear_data_device_selection;
         use tuna_shell_control::ClipboardHistoryAction as A;
         let now = Instant::now();
         match action {
@@ -552,21 +802,7 @@ impl crate::State {
                 if self.clipboard_history.activate(id, now).is_none() {
                     return;
                 }
-                // The entry replaces whatever owned the clipboard; any
-                // copy of the old owner is dropped with it.
-                self.clipboard_manager.forget();
-                let mut mime_types: Vec<String> =
-                    OFFERED_TEXT_TYPES.iter().map(|t| (*t).to_owned()).collect();
-                if self.clipboard_history.is_sensitive_entry(id) {
-                    mime_types.push(SENSITIVE_HINT.0.to_owned());
-                }
-                set_data_device_selection(
-                    &self.dh,
-                    &self.seat,
-                    mime_types.clone(),
-                    crate::clipboard_manager::CompositorSelection::History(id),
-                );
-                self.remote_clipboard.client_selection(Some(mime_types));
+                self.set_history_selection(id);
                 eprintln!("tuna-compositor: clipboard history entry {id} is the clipboard");
             }
             A::Remove { id } => self.clipboard_history.remove(id),
@@ -578,6 +814,15 @@ impl crate::State {
                 self.clipboard_history.cleared();
             }
             A::Reveal { id } => self.clipboard_history.reveal(id),
+            A::PrepareEdit { id } => self.clipboard_history.prepare_edit(id),
+            A::Edit { id, text } => {
+                if let Some(is_current) = self.clipboard_history.edit(id, text, now) {
+                    if is_current {
+                        self.set_history_selection(id);
+                    }
+                    eprintln!("tuna-compositor: clipboard history entry {id} edited");
+                }
+            }
         }
     }
 
@@ -588,18 +833,23 @@ impl crate::State {
         mime_type: &str,
         fd: std::os::fd::OwnedFd,
     ) -> bool {
-        if mime_type == SENSITIVE_HINT.0 && self.clipboard_history.is_sensitive_entry(id) {
+        let Some((entry_mime, data, sensitive)) = self.clipboard_history.serve_data(id) else {
+            return false;
+        };
+        if mime_type == SENSITIVE_HINT.0 && sensitive {
             return self
                 .clipboard_manager
                 .serve_bytes(Arc::from(SENSITIVE_HINT.1), fd);
         }
-        if !OFFERED_TEXT_TYPES.contains(&mime_type) {
+        let matches = if is_image_mime(entry_mime) {
+            mime_type == entry_mime
+        } else {
+            OFFERED_TEXT_TYPES.contains(&mime_type)
+        };
+        if !matches {
             return false;
         }
-        match self.clipboard_history.data(id) {
-            Some(data) => self.clipboard_manager.serve_bytes(data, fd),
-            None => false,
-        }
+        self.clipboard_manager.serve_bytes(data, fd)
     }
 }
 
@@ -670,11 +920,11 @@ mod tests {
         let data: Arc<[u8]> = b"old"[..].into();
         history.copied(1, "text/plain", &data, Instant::now());
         assert!(history.items().is_empty());
-        // An image is shown as the clipboard but not kept.
-        history.client_selection(3, Some(&types(&["image/png"])));
-        history.copied(3, "image/png", &data, Instant::now());
+        // An unsupported MIME type is shown as Other, never kept.
+        history.client_selection(3, Some(&types(&["application/x-custom"])));
+        history.copied(3, "application/x-custom", &data, Instant::now());
         assert!(history.items().is_empty());
-        assert_eq!(history.current_item().unwrap().kind, ClipKind::Image);
+        assert_eq!(history.current_item().unwrap().kind, ClipKind::Other);
     }
 
     const SECRET: &[&str] = &["text/plain", "x-kde-passwordManagerHint"];
@@ -860,5 +1110,109 @@ mod tests {
         assert!(cut.len() <= MAX_CLIP_PREVIEW);
         assert!(cut.chars().all(|c| c == 'é'));
         assert_eq!(preview(b"short"), "short");
+    }
+
+    fn png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn images_are_recorded_with_thumbnails_and_stay_bounded() {
+        let mut history = on();
+        let now = Instant::now();
+        let png: Arc<[u8]> = png_bytes(200, 100, [0x35, 0x84, 0xe4, 0xff]).into();
+        history.client_selection(1, Some(&types(&["image/png"])));
+        history.copied(1, "image/png", &png, now);
+        let items = history.items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, ClipKind::Image);
+        let thumb = items[0].thumbnail.as_ref().unwrap();
+        assert_eq!((thumb.width, thumb.height), (96, 48));
+        assert_eq!(history.mime_type(items[0].id), Some("image/png"));
+
+        // SVG images also render a pure-Rust thumbnail.
+        let svg: Arc<[u8]> =
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='64' height='32'><rect width='64' height='32' fill='#ff0000'/></svg>"[..]
+                .into();
+        history.client_selection(2, Some(&types(&["image/svg+xml"])));
+        history.copied(2, "image/svg+xml", &svg, now);
+        assert_eq!(history.items().len(), 2);
+        let svg_item = &history.items()[0];
+        assert_eq!(svg_item.kind, ClipKind::Image);
+        assert_eq!(
+            svg_item.thumbnail.as_ref().map(|t| (t.width, t.height)),
+            Some((64, 32))
+        );
+
+        // Sensitive images are masked and never carry a thumbnail.
+        history.client_selection(
+            3,
+            Some(&types(&[
+                "image/png",
+                "application/x-nspasteboard-concealed-type",
+            ])),
+        );
+        history.copied(3, "image/png", &png, now);
+        assert_eq!(history.items()[0].kind, ClipKind::Sensitive);
+        assert!(history.items()[0].thumbnail.is_none());
+
+        // Oversize images (> 16 MiB) are not recorded.
+        let huge: Arc<[u8]> = vec![0u8; MAX_IMAGE_ENTRY_BYTES + 1].into();
+        history.client_selection(4, Some(&types(&["image/png"])));
+        history.copied(4, "image/png", &huge, now);
+        assert_eq!(history.items().len(), 3);
+        assert_eq!(history.current_item().unwrap().kind, ClipKind::Image);
+        assert_eq!(history.current_item().unwrap().id, 0);
+    }
+
+    #[test]
+    fn editing_an_entry_replaces_its_bytes_and_guards_privacy() {
+        let mut history = on();
+        let now = Instant::now();
+        copy(&mut history, 1, TEXT, "first", now);
+        copy(&mut history, 2, SECRET, "hunter2", now);
+        let (secret_id, plain_id) = (history.items()[0].id, history.items()[1].id);
+        let png: Arc<[u8]> = png_bytes(10, 10, [1, 2, 3, 255]).into();
+        history.client_selection(3, Some(&types(&["image/png"])));
+        history.copied(3, "image/png", &png, now);
+        let img_id = history.items()[0].id;
+
+        // Only non-sensitive text entries can prepare_edit.
+        history.prepare_edit(secret_id);
+        history.prepare_edit(img_id);
+        assert!(history.take_reveals().is_empty());
+
+        history.prepare_edit(plain_id);
+        assert_eq!(history.take_reveals(), [(plain_id, "first".to_owned())]);
+
+        // Blank, unchanged, sensitive, and image edits are ignored.
+        assert_eq!(history.edit(plain_id, "   ".into(), now), None);
+        assert_eq!(history.edit(plain_id, "first".into(), now), None);
+        assert_eq!(history.edit(secret_id, "overwritten".into(), now), None);
+        assert_eq!(history.edit(img_id, "overwritten".into(), now), None);
+
+        // Editing a non-current entry returns Some(false); current returns Some(true).
+        assert_eq!(history.edit(plain_id, "edited".into(), now), Some(false));
+        assert_eq!(
+            history.serve_data(plain_id).map(|(_, d, _)| d),
+            Some(Arc::from(&b"edited"[..]))
+        );
+        history.activate(plain_id, now);
+        assert_eq!(
+            history.edit(plain_id, "edited again".into(), now),
+            Some(true)
+        );
+        assert_eq!(history.current_item().unwrap().preview, "edited again");
+
+        // Nothing edits while locked.
+        history.set_locked(true);
+        history.prepare_edit(plain_id);
+        assert!(history.take_reveals().is_empty());
+        assert_eq!(history.edit(plain_id, "locked".into(), now), None);
     }
 }

@@ -772,14 +772,14 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send the clipboard and its history (#1556). Peers older than 0.75
-    /// cannot decode it and receive nothing.
+    /// Send the clipboard and its history (#1556). Peers older than 0.79
+    /// cannot decode the `ClipItem::thumbnail` field and receive nothing.
     pub fn send_clipboard_history(
         &mut self,
         current: &Option<tuna_shell_control::ClipItem>,
         items: &[tuna_shell_control::ClipItem],
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 74 {
+        if self.peer_minor < 79 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ClipboardHistory {
@@ -788,10 +788,11 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send a sensitive clipboard entry's text the shell asked to show.
-    /// Peers older than 0.75 cannot decode it and receive nothing.
+    /// Send a clipboard entry's text the shell asked to show (reveal or
+    /// Edit sub-view). Peers older than 0.75 cannot decode it and receive
+    /// nothing.
     pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
-        if self.peer_minor < 74 {
+        if self.peer_minor < 75 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ClipboardRevealed {

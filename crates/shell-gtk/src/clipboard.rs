@@ -1,24 +1,25 @@
 //! Clipboard history (#1556, `docs/design/clipboard-history.md`), after
 //! GNOME's "Clipboard Feedback & History" concept (os-mockups
 //! `25e84f26`): a top-bar clipboard indicator, shown only while the
-//! clipboard holds something, opening a popover with a search entry, the
-//! current clipboard (with a clear button) and the history (Clear All, a
-//! copy button per row).
+//! clipboard holds something and flashing briefly on a new copy,
+//! opening a popover with a search entry, the current clipboard (with
+//! edit and clear buttons), the history (Clear All, a copy button per
+//! row, picture thumbnails), and an auto-saving Edit sub-view.
 //!
 //! GNOME Shell 51 has no clipboard history, so it is off unless
 //! `org.tuna.shell.clipboard enabled` is set (Ohio sets it). The history
 //! itself lives in the compositor; the shell is only sent redacted
-//! previews ([`ClipItem`]) and sends back what the user picked. A
-//! sensitive item never has a preview: it shows as a hidden password
-//! with the mockup's reveal (eye) button, which asks the compositor for
-//! its text once; the text is forgotten when the popover closes.
-//!
-//! Not in this slice: the Edit sub-view, the indicator's flash on copy,
-//! picture thumbnails.
+//! previews ([`ClipItem`]) and sends back what the user picked or
+//! edited. A sensitive item never has a preview: it shows as a hidden
+//! password with the mockup's reveal (eye) button, which asks the
+//! compositor for its text once; the text is forgotten when the popover
+//! closes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use gtk::gdk;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4::gio;
@@ -26,6 +27,10 @@ use gtk4::gio;
 use tuna_shell_control::{ClipItem, ClipKind, ClipboardHistoryAction};
 
 use crate::logic::ClockFormat;
+
+const FLASH_MS: f64 = 600.0;
+const EDIT_DEBOUNCE_MS: u64 = 500;
+const STACK_TRANSITION_MS: f64 = 200.0;
 
 pub const SCHEMA: &str = "org.tuna.shell.clipboard";
 pub const ICON: &str = "edit-paste-symbolic";
@@ -169,8 +174,8 @@ pub fn accessible_label(item: &ClipItem, clock: ClockFormat, revealed: Option<&s
     format!("{}, {time}, {text}", shown.name())
 }
 
-/// The items whose text matches `query` (case-insensitive), or every
-/// item for an empty query. Passwords never match.
+/// The items whose text or kind name matches `query` (case-insensitive),
+/// or every item for an empty query. Passwords never match.
 pub fn filter<'a>(items: &'a [ClipItem], query: &str) -> Vec<&'a ClipItem> {
     let query = query.trim().to_lowercase();
     items
@@ -178,22 +183,65 @@ pub fn filter<'a>(items: &'a [ClipItem], query: &str) -> Vec<&'a ClipItem> {
         .filter(|item| {
             query.is_empty()
                 || (item.kind != ClipKind::Sensitive
-                    && item.preview.to_lowercase().contains(&query))
+                    && (item.preview.to_lowercase().contains(&query)
+                        || Shown::of(item).name().to_lowercase().contains(&query)))
         })
         .collect()
+}
+
+/// Whether receiving `next` as the current clipboard after `prev` should
+/// light up the indicator (`clipboard-flash` CSS class).
+pub fn should_flash(
+    prev: Option<&ClipItem>,
+    next: Option<&ClipItem>,
+    enabled: bool,
+    editing: bool,
+) -> bool {
+    if !enabled || editing {
+        return false;
+    }
+    let Some(next) = next else {
+        return false;
+    };
+    let Some(prev) = prev else {
+        return true;
+    };
+    // An entry ageing out of history while still on the clipboard drops
+    // its id to 0 without a new copy.
+    let aged_out = prev.id != 0
+        && next.id == 0
+        && prev.copied_at == next.copied_at
+        && prev.preview == next.preview
+        && prev.thumbnail == next.thumbnail;
+    if aged_out {
+        return false;
+    }
+    prev.id != next.id
+        || prev.kind != next.kind
+        || prev.copied_at != next.copied_at
+        || prev.preview != next.preview
+        || prev.thumbnail != next.thumbnail
 }
 
 pub struct Clipboard {
     pub button: gtk::MenuButton,
     popover: gtk::Popover,
+    stack: gtk::Stack,
     search: gtk::SearchEntry,
     current: gtk::Box,
     list: gtk::ListBox,
     clear_all: gtk::Button,
     empty: gtk::Label,
+    edit_back: gtk::Button,
+    edit_view: gtk::TextView,
     state: RefCell<(Option<ClipItem>, Vec<ClipItem>)>,
     /// Passwords the user revealed, by entry id, until the popover closes.
     revealed: RefCell<std::collections::HashMap<u64, String>>,
+    editing_id: Cell<Option<u64>>,
+    loading_edit: Cell<bool>,
+    edit_dirty: Cell<bool>,
+    edit_timer: RefCell<Option<glib::SourceId>>,
+    flash_timer: RefCell<Option<glib::SourceId>>,
     enabled: Cell<bool>,
     clock: Cell<ClockFormat>,
     send: Rc<dyn Fn(ClipboardHistoryAction)>,
@@ -205,19 +253,22 @@ impl Clipboard {
         popover.add_css_class("tuna-shell-popover");
         popover.add_css_class("tuna-clipboard");
         popover.set_has_arrow(false);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        content.add_css_class("popup-menu-content");
-        content.add_css_class("clipboard-content");
 
+        let stack = gtk::Stack::new();
+        stack.set_vhomogeneous(false);
+        stack.add_css_class("popup-menu-content");
+        stack.add_css_class("clipboard-content");
+
+        let list_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search clipboard history…"));
         search.update_property(&[gtk::accessible::Property::Label("Search clipboard history")]);
-        content.append(&search);
+        list_page.append(&search);
 
         let current_heading = heading("Current Clipboard");
-        content.append(&current_heading);
+        list_page.append(&current_heading);
         let current = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&current);
+        list_page.append(&current);
 
         let history_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let history_heading = heading("History");
@@ -226,7 +277,7 @@ impl Clipboard {
         let clear_all = gtk::Button::with_label("Clear All");
         clear_all.add_css_class("clipboard-clear-all");
         history_header.append(&clear_all);
-        content.append(&history_header);
+        list_page.append(&history_header);
 
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::None);
@@ -241,25 +292,65 @@ impl Clipboard {
             .max_content_height(420)
             .child(&list)
             .build();
-        content.append(&scroller);
-        content.append(&empty);
-        popover.set_child(Some(&content));
+        list_page.append(&scroller);
+        list_page.append(&empty);
+
+        let edit_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        edit_page.add_css_class("clipboard-edit-page");
+        let edit_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let edit_back = gtk::Button::from_icon_name("go-previous-symbolic");
+        edit_back.add_css_class("flat");
+        edit_back.update_property(&[gtk::accessible::Property::Label("Back")]);
+        edit_back.set_tooltip_text(Some("Back"));
+        edit_header.append(&edit_back);
+        let edit_heading = heading("Edit Clipboard");
+        edit_heading.set_hexpand(true);
+        edit_header.append(&edit_heading);
+        edit_page.append(&edit_header);
+
+        let edit_view = gtk::TextView::new();
+        edit_view.set_wrap_mode(gtk::WrapMode::WordChar);
+        edit_view.set_accepts_tab(false);
+        edit_view.add_css_class("clipboard-edit-view");
+        edit_view.update_property(&[gtk::accessible::Property::Label("Edit clipboard")]);
+        let edit_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(220)
+            .max_content_height(380)
+            .vexpand(true)
+            .child(&edit_view)
+            .build();
+        edit_page.append(&edit_scroller);
+
+        stack.add_named(&list_page, Some("list"));
+        stack.add_named(&edit_page, Some("edit"));
+        stack.set_visible_child_name("list");
+        popover.set_child(Some(&stack));
 
         let image = gtk::Image::from_icon_name(ICON);
         image.add_css_class("system-status-icon");
         let button = crate::panel_menu_button(&image, "Clipboard", &popover);
+        button.add_css_class("clipboard-indicator");
         button.set_visible(false);
 
         let this = Rc::new(Self {
             button,
             popover,
+            stack,
             search,
             current,
             list,
             clear_all,
             empty,
+            edit_back,
+            edit_view,
             state: RefCell::default(),
             revealed: RefCell::default(),
+            editing_id: Cell::new(None),
+            loading_edit: Cell::new(false),
+            edit_dirty: Cell::new(false),
+            edit_timer: RefCell::default(),
+            flash_timer: RefCell::default(),
             enabled: Cell::new(false),
             clock: Cell::new(ClockFormat::TwentyFourHour),
             send,
@@ -343,10 +434,40 @@ impl Clipboard {
                 (this.send)(ClipboardHistoryAction::Clear);
             }
         });
-        // Each open starts with an empty search.
+        let weak = Rc::downgrade(self);
+        self.edit_back.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.leave_edit();
+                this.search.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.edit_view.buffer().connect_changed(move |_| {
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            if this.loading_edit.get() || this.editing_id.get().is_none() {
+                return;
+            }
+            this.edit_dirty.set(true);
+            if let Some(source) = this.edit_timer.borrow_mut().take() {
+                source.remove();
+            }
+            let weak_save = Rc::downgrade(&this);
+            let source =
+                glib::timeout_add_local_once(Duration::from_millis(EDIT_DEBOUNCE_MS), move || {
+                    if let Some(this) = weak_save.upgrade() {
+                        this.edit_timer.borrow_mut().take();
+                        this.flush_edit();
+                    }
+                });
+            *this.edit_timer.borrow_mut() = Some(source);
+        });
+        // Each open starts with an empty search and the list view.
         let weak = Rc::downgrade(self);
         self.popover.connect_closed(move |_| {
             if let Some(this) = weak.upgrade() {
+                this.leave_edit();
                 this.search.set_text("");
                 // A revealed password is hidden again on every close.
                 if !this.revealed.borrow().is_empty() {
@@ -365,6 +486,7 @@ impl Clipboard {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.set(enabled);
         if !enabled {
+            self.clear_flash();
             self.button.popdown();
         }
         self.sync_visible();
@@ -379,14 +501,29 @@ impl Clipboard {
 
     /// The compositor's `ClipboardHistory`.
     pub fn update(self: &Rc<Self>, current: Option<ClipItem>, items: Vec<ClipItem>) {
+        let prev_current = self.state.borrow().0.clone();
+        let flash = should_flash(
+            prev_current.as_ref(),
+            current.as_ref(),
+            self.enabled.get(),
+            self.editing_id.get().is_some(),
+        );
         // An entry that left (expired, removed, the screen locked) takes
         // its revealed text with it.
         self.revealed
             .borrow_mut()
             .retain(|id, _| items.iter().any(|item| item.id == *id));
+        if let Some(editing) = self.editing_id.get() {
+            if !items.iter().any(|item| item.id == editing) {
+                self.leave_edit();
+            }
+        }
         *self.state.borrow_mut() = (current, items);
         self.fill();
         self.sync_visible();
+        if flash {
+            self.flash();
+        }
     }
 
     /// The shortcut: open with the search focused, or close.
@@ -398,6 +535,8 @@ impl Clipboard {
             self.button.popdown();
             return;
         }
+        self.sync_stack_transition();
+        self.stack.set_visible_child_name("list");
         // The shortcut opens the history even while the clipboard is
         // empty, so the user learns it is there.
         self.button.set_visible(true);
@@ -416,10 +555,108 @@ impl Clipboard {
         self.button.set_visible(shown || self.button.is_active());
     }
 
-    /// The compositor's `ClipboardRevealed`: show the password while the
-    /// popover stays open.
+    fn sync_stack_transition(&self) {
+        let policy = crate::motion::current();
+        let kind = if !crate::transient::animations() {
+            gtk::StackTransitionType::None
+        } else if crate::transient::motion_allowed() {
+            gtk::StackTransitionType::SlideLeftRight
+        } else {
+            gtk::StackTransitionType::Crossfade
+        };
+        let duration = policy.adjust_ms(STACK_TRANSITION_MS).round() as u32;
+        self.stack.set_transition_type(kind);
+        self.stack.set_transition_duration(duration);
+    }
+
+    fn clear_flash(&self) {
+        if let Some(source) = self.flash_timer.borrow_mut().take() {
+            source.remove();
+        }
+        self.button.remove_css_class("clipboard-flash");
+    }
+
+    fn flash(self: &Rc<Self>) {
+        let policy = crate::motion::current();
+        let ms = policy.adjust_ms(FLASH_MS);
+        if !policy.allows_motion() || ms <= 0.0 {
+            self.clear_flash();
+            return;
+        }
+        self.clear_flash();
+        self.button.add_css_class("clipboard-flash");
+        let ms = ms.round() as u64;
+        eprintln!("tuna-shell-gtk: clipboard indicator flash ({ms} ms)");
+        let weak = Rc::downgrade(self);
+        let source = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+            if let Some(this) = weak.upgrade() {
+                this.flash_timer.borrow_mut().take();
+                this.button.remove_css_class("clipboard-flash");
+            }
+        });
+        *self.flash_timer.borrow_mut() = Some(source);
+    }
+
+    fn open_edit(&self, id: u64) {
+        self.flush_edit();
+        self.editing_id.set(Some(id));
+        self.edit_dirty.set(false);
+        self.loading_edit.set(true);
+        self.edit_view.buffer().set_text("");
+        self.loading_edit.set(false);
+        self.edit_view.set_sensitive(false);
+        self.sync_stack_transition();
+        self.stack.set_visible_child_name("edit");
+        (self.send)(ClipboardHistoryAction::PrepareEdit { id });
+    }
+
+    fn flush_edit(&self) {
+        if let Some(source) = self.edit_timer.borrow_mut().take() {
+            source.remove();
+        }
+        if !self.edit_dirty.replace(false) {
+            return;
+        }
+        let Some(id) = self.editing_id.get() else {
+            return;
+        };
+        let buf = self.edit_view.buffer();
+        let text = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        (self.send)(ClipboardHistoryAction::Edit { id, text });
+    }
+
+    fn leave_edit(&self) {
+        self.flush_edit();
+        self.editing_id.set(None);
+        self.loading_edit.set(true);
+        self.edit_view.buffer().set_text("");
+        self.loading_edit.set(false);
+        self.edit_view.set_sensitive(false);
+        self.sync_stack_transition();
+        self.stack.set_visible_child_name("list");
+    }
+
+    /// The compositor's `ClipboardRevealed`: populate the Edit sub-view
+    /// if editing `id`, else show the revealed password while the popover
+    /// stays open.
     pub fn revealed(self: &Rc<Self>, id: u64, text: String) {
         if !self.button.is_active() {
+            return;
+        }
+        if self.editing_id.get() == Some(id)
+            && self.stack.visible_child_name().as_deref() == Some("edit")
+        {
+            self.loading_edit.set(true);
+            let buf = self.edit_view.buffer();
+            buf.set_text(&text);
+            let end = buf.end_iter();
+            buf.place_cursor(&end);
+            self.loading_edit.set(false);
+            self.edit_dirty.set(false);
+            self.edit_view.set_sensitive(true);
+            self.edit_view.grab_focus();
             return;
         }
         let known = self.state.borrow().1.iter().any(|item| item.id == id);
@@ -427,6 +664,23 @@ impl Clipboard {
             self.revealed.borrow_mut().insert(id, text);
             self.fill();
         }
+    }
+
+    fn edit_button(self: &Rc<Self>, item: &ClipItem) -> Option<gtk::Button> {
+        if item.kind != ClipKind::Text || item.id == 0 {
+            return None;
+        }
+        let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+        edit.add_css_class("flat");
+        edit.update_property(&[gtk::accessible::Property::Label("Edit")]);
+        edit.set_tooltip_text(Some("Edit"));
+        let (weak, id) = (Rc::downgrade(self), item.id);
+        edit.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.open_edit(id);
+            }
+        });
+        Some(edit)
     }
 
     /// The eye button: reveal (ask the compositor) or hide again.
@@ -490,11 +744,13 @@ impl Clipboard {
         clear.connect_clicked(move |_| send(ClipboardHistoryAction::ClearCurrent));
         let revealed = self.revealed.borrow().get(&item.id).cloned();
         let eye = self.eye(&item);
+        let edit = self.edit_button(&item);
         let row = item_row(
             &item,
             self.clock.get(),
             revealed.as_deref(),
             eye.as_ref(),
+            edit.as_ref(),
             &clear,
         );
         row.add_css_class("clipboard-current");
@@ -529,6 +785,7 @@ impl Clipboard {
                 self.clock.get(),
                 revealed.as_deref(),
                 eye.as_ref(),
+                None,
                 &copy,
             )));
             row.update_property(&[gtk::accessible::Property::Label(&accessible_label(
@@ -558,22 +815,42 @@ fn row_id(row: &gtk::ListBoxRow) -> Option<u64> {
     row.widget_name().strip_prefix("clip-")?.parse().ok()
 }
 
-/// The mockup's row: kind icon, two-line title (a password's text once
-/// `revealed`), "Kind · Copied HH:MM", then the `eye` and `action`.
+/// The mockup's row: kind icon (or thumbnail for an image), two-line
+/// title (a password's text once `revealed`), "Kind · Copied HH:MM",
+/// then optional `eye`, `edit`, and `action`.
 fn item_row(
     item: &ClipItem,
     clock: ClockFormat,
     revealed: Option<&str>,
     eye: Option<&gtk::ToggleButton>,
+    edit: Option<&gtk::Button>,
     action: &gtk::Button,
 ) -> gtk::Box {
     let shown = Shown::of(item);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.add_css_class("clipboard-item");
-    let icon = gtk::Image::from_icon_name(shown.icon());
-    icon.add_css_class("clipboard-item-icon");
-    icon.set_valign(gtk::Align::Center);
-    row.append(&icon);
+    if let Some(thumb) = item.thumbnail.as_ref() {
+        let texture = gdk::MemoryTexture::new(
+            i32::from(thumb.width),
+            i32::from(thumb.height),
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from(&thumb.rgba),
+            usize::from(thumb.width) * 4,
+        );
+        let pic = gtk::Picture::for_paintable(&texture);
+        pic.set_content_fit(gtk::ContentFit::Contain);
+        pic.set_can_shrink(true);
+        pic.set_size_request(48, 36);
+        pic.set_valign(gtk::Align::Center);
+        pic.add_css_class("clipboard-item-thumb");
+        pic.update_property(&[gtk::accessible::Property::Label("Thumbnail")]);
+        row.append(&pic);
+    } else {
+        let icon = gtk::Image::from_icon_name(shown.icon());
+        icon.add_css_class("clipboard-item-icon");
+        icon.set_valign(gtk::Align::Center);
+        row.append(&icon);
+    }
     let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     text.set_hexpand(true);
     let title_label = gtk::Label::new(Some(&revealed.map_or_else(|| title(item), str::to_owned)));
@@ -600,6 +877,10 @@ fn item_row(
         eye.set_valign(gtk::Align::Center);
         row.append(eye);
     }
+    if let Some(edit) = edit {
+        edit.set_valign(gtk::Align::Center);
+        row.append(edit);
+    }
     action.set_valign(gtk::Align::Center);
     row.append(action);
     row.update_property(&[gtk::accessible::Property::Label(&accessible_label(
@@ -618,6 +899,7 @@ mod tests {
             kind,
             preview: preview.into(),
             copied_at: 0,
+            thumbnail: None,
         }
     }
 
@@ -690,5 +972,58 @@ mod tests {
     fn without_the_schema_the_history_is_off_and_unbound() {
         assert!(!wire_settings(None).0);
         assert!(accelerators(None).is_empty());
+    }
+
+    #[test]
+    fn search_also_matches_picture_kind_name() {
+        let items = vec![
+            ClipItem {
+                id: 1,
+                ..item(ClipKind::Text, "hello")
+            },
+            ClipItem {
+                id: 2,
+                ..item(ClipKind::Image, "")
+            },
+            ClipItem {
+                id: 3,
+                ..item(ClipKind::Sensitive, "")
+            },
+        ];
+        let ids = |query: &str| {
+            filter(&items, query)
+                .iter()
+                .map(|i| i.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("pic"), [2]);
+        assert!(ids("pass").is_empty());
+    }
+
+    #[test]
+    fn indicator_flash_only_fires_for_new_copies_while_enabled() {
+        let a = ClipItem {
+            id: 1,
+            copied_at: 100,
+            ..item(ClipKind::Text, "alpha")
+        };
+        let b = ClipItem {
+            id: 2,
+            copied_at: 101,
+            ..item(ClipKind::Text, "beta")
+        };
+        let aged = ClipItem {
+            id: 0,
+            copied_at: 100,
+            ..item(ClipKind::Text, "alpha")
+        };
+        assert!(!should_flash(None, None, true, false));
+        assert!(!should_flash(None, Some(&a), false, false));
+        assert!(!should_flash(None, Some(&a), true, true));
+        assert!(should_flash(None, Some(&a), true, false));
+        assert!(!should_flash(Some(&a), Some(&a), true, false));
+        assert!(!should_flash(Some(&a), Some(&aged), true, false));
+        assert!(should_flash(Some(&a), Some(&b), true, false));
+        assert!(!should_flash(Some(&a), None, true, false));
     }
 }

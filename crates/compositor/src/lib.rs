@@ -2084,6 +2084,11 @@ impl TestCompositor {
         )
     }
 
+    /// Pending `ClipboardRevealed` entries queued by `Reveal` / `PrepareEdit`.
+    pub fn clipboard_history_reveals(&mut self) -> Vec<(u64, String)> {
+        self.state.clipboard_history.take_reveals()
+    }
+
     /// The security context each client accepted on a
     /// `wp_security_context_v1` listener carries, in accept order.
     pub fn security_context_clients(

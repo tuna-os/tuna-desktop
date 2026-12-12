@@ -300,15 +300,24 @@ GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
 on request. G-CLIPBOARD-OFF: at the default (off, as GNOME 51 has no
 history) a copy shows no indicator and Super+Shift+V opens nothing.
 G-CLIPBOARD-HISTORY: with `org.tuna.shell.clipboard enabled` on, three
-copies show the indicator, Super+Shift+V lists them newest first, typing
+copies show and flash the indicator, Super+Shift+V lists them newest first, typing
 narrows the list and Enter makes the pick the clipboard the client then
 pastes. G-CLIPBOARD-SENSITIVE: a copy offering
 `application/x-nspasteboard-concealed-type` still pastes and is kept masked
 (current row and history row read "Password, copied …, hidden"); pressing
 "Show password" shows its text, closing the history hides it again, and the
-nested log never holds it. With `org.tuna.shell.clipboard
+nested log never holds it. G-CLIPBOARD-EDIT: pressing Edit on Current Clipboard
+opens the Edit sub-view with the full text, auto-saves typed edits after the
+debounce, updates Current Clipboard, and serves the edited text to a pasting
+client. G-CLIPBOARD-IMAGE: copying an image renders a thumbnail, matches
+search by "Picture", and activating it serves the original 37x23 image back
+to the client. G-CLIPBOARD-LOCK: Super+Shift+V is ignored on the lock screen,
+copies attempted while locked are not recorded, ordinary history entries
+survive lock, and sensitive entries are dropped on lock. G-CLIPBOARD-CLEAR:
+Clear All empties History while keeping the current clipboard, and Clear
+clipboard hides the indicator and leaves nothing to paste. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
-chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+chord from GNOME's notification list (unit-tested in `crates/shell-gtk/src/keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
 The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
 GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
 `scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
