@@ -129,6 +129,10 @@ cstate ".windows | length == $cursor_windows" "callback cursor gone" ||
     fail G-CURSOR-FRAME "the callback fixture did not close"
 pass G-CURSOR-FRAME "unselected cursor receives no callback; 16 callback-only commits progress on the visible unchanged cursor without fresh input"
 
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    night_light_pixels_gates
+fi
+
 # GNOME's locate-pointer: a lone Ctrl tap ripples at the pointer, only
 # while the key is on (Mutter's locate-pointer-key, Control_L).
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
