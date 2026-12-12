@@ -932,6 +932,9 @@ pub struct Dock {
     /// The show or hide waiting out its delay.
     pending: RefCell<Option<(bool, gtk::glib::SourceId)>>,
     shown: Cell<Option<bool>>,
+    /// The output went away and the dock was retired: it never shows
+    /// again, whatever its settings watch or a stray report says.
+    retired: Cell<bool>,
     /// The dock's size when last shown, for the edge strip.
     last_size: Cell<(i32, i32)>,
     /// The overview's relayout, run when a key changes.
@@ -988,6 +991,7 @@ impl Dock {
             recheck: RefCell::new(None),
             pending: RefCell::new(None),
             shown: Cell::new(None),
+            retired: Cell::new(false),
             last_size: Cell::new((0, 0)),
             on_prefs: RefCell::new(None),
             prefs_watchers: RefCell::default(),
@@ -1095,6 +1099,9 @@ impl Dock {
     }
 
     fn reload(&self) {
+        if self.retired.get() {
+            return;
+        }
         let prefs = Prefs::read(self.settings.as_ref(), self.shell.as_ref());
         let preferred = self.preferred_connector();
         let moved = self.preferred.replace(preferred.clone()) != preferred;
@@ -1254,12 +1261,31 @@ impl Dock {
             )
     }
 
-    /// A dock on an output that went away: its edge strip goes too.
+    /// A dock on an output that went away: its edge strip goes too,
+    /// and the dock is disarmed for good. Disarming takes more than
+    /// destroying the window: the dock holds the window, the window
+    /// holds its tiles, and the tiles' closures hold the dock, so the
+    /// circle keeps a retired dock alive — still watching the settings,
+    /// and a later key change reloads it and shows its destroyed
+    /// window again, leaving a zombie surface on whatever output
+    /// takes it. So retirement also cancels the timers, drops the
+    /// watches and callbacks, and drops the window's content: with
+    /// the tiles gone the circle is broken and the dock is freed,
+    /// and the `retired` guards keep even a leaked one from showing.
     pub fn retire(&self) {
+        self.retired.set(true);
         self.edge.destroy();
         if let Some((_, id)) = self.pending.borrow_mut().take() {
             id.remove();
         }
+        if let Some(id) = self.recheck.borrow_mut().take() {
+            id.remove();
+        }
+        self.place_watch.borrow_mut().take();
+        self.on_prefs.borrow_mut().take();
+        self.on_places.borrow_mut().take();
+        self.prefs_watchers.borrow_mut().clear();
+        self.window.set_child(None::<&gtk::Widget>);
     }
 
     /// The compositor's `DockPressure` for `output`: a push past the
@@ -1312,6 +1338,9 @@ impl Dock {
     /// waits `show-delay`, leaving the dock waits `hide-delay`, anything
     /// else (the overview, a window moving off or onto it) is at once.
     pub fn update(&self) {
+        if self.retired.get() {
+            return;
+        }
         let prefs = self.prefs.get();
         if !prefs.enabled {
             if let Some((_, id)) = self.pending.borrow_mut().take() {

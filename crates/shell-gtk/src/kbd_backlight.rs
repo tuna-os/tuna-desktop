@@ -6,7 +6,8 @@
 //!
 //! The "Keyboard" toggle shows while `Brightness` is a non-negative
 //! integer and is checked while it is above zero; a click writes
-//! `Brightness = checked ? 0 : 100`. Its menu (no header, as 51 sets
+//! `Brightness = checked ? 0 : savedBrightness`, the last lit brightness
+//! the daemon reported (100 until one is). Its menu (no header, as 51 sets
 //! none) holds a "Keyboard Brightness" slider when `Steps >= 4`, else
 //! Off / Low / High level buttons for `Steps` levels; either writes
 //! `Brightness` (a percentage) as the user moves it. No
@@ -85,12 +86,21 @@ impl KeyboardState {
     }
 }
 
-/// The `Brightness` a toggle click writes: off when lit, full when off.
-pub fn click_brightness(checked: bool) -> i32 {
+/// The `Brightness` a toggle click writes: off when lit, else
+/// `_savedBrightness`, the last lit brightness.
+pub fn click_brightness(checked: bool, saved: i32) -> i32 {
     if checked {
         0
     } else {
-        100
+        saved
+    }
+}
+
+/// `_savedBrightness` after a report: a lit brightness replaces it.
+pub fn saved_brightness(saved: i32, state: KeyboardState) -> i32 {
+    match state.brightness {
+        Some(b) if state.checked() => b,
+        _ => saved,
     }
 }
 
@@ -178,6 +188,8 @@ pub struct KeyboardBacklight {
     level_buttons: Vec<(Level, gtk::Box, gtk::ToggleButton)>,
     /// The daemon's last report.
     state: Cell<KeyboardState>,
+    /// `_savedBrightness`: what a click turns the backlight back on to.
+    saved: Cell<i32>,
     /// `DiscreteItem.nLevels`.
     levels: Cell<i32>,
     /// Set while the shell updates the menu from daemon state, so its
@@ -227,6 +239,7 @@ impl KeyboardBacklight {
             levels_row,
             level_buttons,
             state: Cell::new(KeyboardState::default()),
+            saved: Cell::new(100),
             levels: Cell::new(1),
             syncing: Cell::new(false),
             conn: RefCell::default(),
@@ -240,7 +253,7 @@ impl KeyboardBacklight {
                 let checked = this.state.get().checked();
                 // The tile shows the daemon's state, not the click.
                 this.tile.show_state(checked, None);
-                this.write(click_brightness(checked));
+                this.write(click_brightness(checked, this.saved.get()));
             });
         }
         {
@@ -353,6 +366,7 @@ impl KeyboardBacklight {
             return;
         }
         let brightness = state.brightness.unwrap_or(0);
+        self.saved.set(saved_brightness(self.saved.get(), state));
         self.tile.show_state(state.checked(), None);
         let slider = state.uses_slider();
         self.syncing.set(true);
@@ -435,9 +449,26 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_click_turns_off_or_full() {
-        assert_eq!(click_brightness(state(Some(40), Some(3)).checked()), 0);
-        assert_eq!(click_brightness(state(Some(0), Some(3)).checked()), 100);
+    fn keyboard_click_turns_off_or_back_to_the_saved_brightness() {
+        // GNOME 51: `this.checked ? 0 : this._savedBrightness`, saved
+        // from every lit report and 100 before the first.
+        let lit = state(Some(40), Some(3));
+        assert_eq!(click_brightness(lit.checked(), 100), 0);
+        let saved = saved_brightness(100, lit);
+        assert_eq!(saved, 40);
+        // Turned off, it keeps the last lit brightness and restores it.
+        let off = state(Some(0), Some(3));
+        let saved = saved_brightness(saved, off);
+        assert_eq!(saved, 40);
+        assert_eq!(click_brightness(off.checked(), saved), 40);
+        // Never lit: full.
+        assert_eq!(
+            click_brightness(off.checked(), saved_brightness(100, off)),
+            100
+        );
+        // No backlight or no daemon leaves it alone.
+        assert_eq!(saved_brightness(40, state(Some(-1), Some(3))), 40);
+        assert_eq!(saved_brightness(40, KeyboardState::default()), 40);
     }
 
     #[test]

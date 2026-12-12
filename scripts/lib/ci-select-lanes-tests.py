@@ -246,11 +246,15 @@ class Selection(unittest.TestCase):
         # native colour consumer: NEEDS marlin-vm, which needs arch-package),
         # not gtk-shell plus a rotation.
         for path in ("scripts/lib/tuna-uinput-touchscreen.py", "scripts/lib/tuna-touch-client.py",
-                     "scripts/lib/tuna-mock-sensor-proxy.py",
                      "tests/settings/gnome51-peripherals-touchscreen.gschema.xml"):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"],
                                  (path, run))
+        # The mock sensor proxy also serves G-AUTOBRIGHT-* (#1723): its light
+        # sensor runs the gtk-shell lane too, still without a rotation.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/lib/tuna-mock-sensor-proxy.py", run=run),
+                             ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"], run)
 
     def test_protocol_gate_inputs_run_the_gtk_shell_proof(self):
         # The Mutter 51 protocol gates (--protocols-only) and G-WAYLAND-INFO
@@ -826,6 +830,26 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('if [ "$STACK_POSITION" -lt "$STACK_SIZE" ]; then', step["run"])
         self.assertIn("BASE_SHA=$STACK_BASE_SHA", step["run"])
         self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index('git fetch --no-tags --quiet origin "$BASE_SHA"'))
+
+    def test_proof_lanes_can_move_to_the_merge_group(self):
+        # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+        # queue's battery, and the merge group selects lanes from its diff
+        # against the group's base as a pull request would. Jobs that must
+        # not run in a group (the package image, the reference context
+        # whose legs a pull request selection does not build) and the
+        # self-hosted pool stay off it.
+        step = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")
+        self.assertEqual(step["env"]["PROOF_LANES_AT"], "${{ vars.CI_PROOF_LANES_AT }}")
+        self.assertEqual(step["env"]["MERGE_GROUP_BASE_SHA"], "${{ github.event.merge_group.base_sha }}")
+        self.assertIn('if [ "$PROOF_LANES_AT" = merge_group ]; then', step["run"])
+        self.assertIn("scripts/ci-select-lanes --event merge_group >>", step["run"])
+        self.assertIn('scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA"', step["run"])
+        # The stack and draft decisions come first: a draft or a lower
+        # stacked pull request still runs check alone.
+        self.assertLess(step["run"].index("BASE_SHA=$STACK_BASE_SHA"), step["run"].index("$PROOF_LANES_AT"))
+        for name in ("marlin-image", "native-reference-context"):
+            self.assertIn("github.event_name != 'merge_group'", self.jobs[name]["if"], name)
+        self.assertIn("github.event_name != 'merge_group'", self.jobs["journey"]["runs-on"])
 
     def test_parity_ledger_reads_every_vm_leg_assertion_file_it_cites(self):
         # The ledger cites V-AUTOTZ (marlin-vm-autotz), the V-ORCA-* gates

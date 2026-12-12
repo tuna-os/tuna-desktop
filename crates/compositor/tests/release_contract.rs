@@ -134,15 +134,16 @@ fn smartcard_lock_pam_service_ships_in_the_arch_package() {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.split_whitespace().take(3).collect())
+        .map(|line| line.split_whitespace().collect())
         .collect();
     assert_eq!(
         rules,
         vec![
-            vec!["auth", "required", "pam_sss.so"],
+            vec!["auth", "required", "pam_sss.so", "require_cert_auth"],
             vec!["account", "include", "login"]
         ],
-        "smart-card PAM: pam_sss decides, login's account stack still applies"
+        "smart-card PAM: pam_sss may only complete on a card (#1655), \
+         login's account stack still applies"
     );
 }
 

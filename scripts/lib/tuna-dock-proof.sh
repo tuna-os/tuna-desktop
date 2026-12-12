@@ -26,6 +26,9 @@
 #   G-DOCK-SCROLL     scroll-action switch-workspace: scrolling over the
 #                     dock moves one workspace down and back up
 #   G-DOCK-INDICATOR  running-indicator-style DOTS draws one mark per window
+#   G-DOCK-BADGE      an app's Unity LauncherEntry Update badges its dock
+#                     icon with its count and progress, named to screen
+#                     readers; the app leaving the bus clears them
 #   G-DOCK-ANIMATION  with animations on the dock fades out over
 #                     animation-time (0.4 s) as a window dodges it and back
 #                     in; with them off it hides at once
@@ -277,6 +280,29 @@ dock_gates() {
     dock_frame dots
     gsettings reset org.tuna.shell.dock running-indicator-style
     pass G-DOCK-INDICATOR "running-indicator-style DOTS draws two marks under the app with two windows"
+
+    # Unity LauncherEntry (launcher_entry.rs): an app on the bus sends a
+    # count and a progress; the dock badges its icon and names the count
+    # to screen readers; the app leaving the bus clears both.
+    dock_mark="$(dock_mark)"
+    "$PY" "$ROOT/scripts/lib/tuna-launcher-entry.py" application://tuna-test-delta.desktop 7 0.5 &
+    dock_badge_pid=$!
+    dock_badge_fail() {
+        kill "$dock_badge_pid" 2>/dev/null || true
+        fail G-DOCK-BADGE "$1"
+    }
+    dock_wait "$dock_mark" 'dock launcher-entry tuna-test-delta badge=Some("7") progress=Some(0.5)' ||
+        dock_badge_fail "the app's Update put no count 7 and progress 0.5 on its dock icon"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-badge.json" 20 ||
+        dock_badge_fail "accessibility dump failed"
+    showing "$ARTIFACTS/a11y-dock-badge.json" "Tuna Dock Delta, 7 unread notifications" ||
+        dock_badge_fail "the dock item does not name its 7 unread notifications to screen readers"
+    dock_frame badge
+    dock_mark="$(dock_mark)"
+    kill "$dock_badge_pid" 2>/dev/null || true
+    dock_wait "$dock_mark" 'dock launcher-entry tuna-test-delta badge=None progress=None' ||
+        fail G-DOCK-BADGE "the app leaving the bus left its badge and progress on the dock"
+    pass G-DOCK-BADGE "a Unity LauncherEntry Update badges the dock icon with 7 and a half-full progress bar, named to screen readers; leaving the bus clears both"
 
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-places.json" 20 ||
         fail G-DOCK-PLACES "accessibility dump failed"

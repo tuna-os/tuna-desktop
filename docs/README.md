@@ -129,6 +129,12 @@ and plans under `.spektacular/` are historical records, not current state
 - [dock-and-blur.md](dock-and-blur.md) — the built-in Dash to Dock and
   Blur my Shell: how to turn them on, which of the extensions' keys are
   honoured, and how they work.
+- [color-filters.md](color-filters.md) — Tuna's colour-vision filters
+  (#1643), a Tuna extension beyond GNOME 51: keys, matrices and where the
+  compositor applies them.
+- [shake-to-find.md](shake-to-find.md) — shake to find the pointer
+  (#1647), a Tuna extension beyond GNOME 51: the key, KWin's detector
+  and how the compositor enlarges the cursor.
 - [settings-desktop-inventory.md](settings-desktop-inventory.md) — every
   `gsettings-desktop-schemas` 51 key and its status; checked by
   `scripts/tuna-settings-inventory-check`.
@@ -288,6 +294,36 @@ Design proposals, not yet decisions:
   Matrix accounts beside GNOME Online Accounts, a p2panda identity bound
   to the Matrix ID, an accounts portal, and the TunaOS office suite in
   Ohio. Accepted.
+- [design/clipboard-history.md](design/clipboard-history.md) — GNOME's
+  clipboard feedback and history mockup in Tuna: compositor-owned
+  history, a top-bar indicator and popover, off by default. Proposed.
+- [design/session-restore.md](design/session-restore.md) — window
+  placement and app relaunch after logout and reboot: upstream state
+  (xdg-session-management, Mutter 51, GTK 4.24/4.26, gnome-session, the
+  SaveRestore portal) and Tuna's slices. Proposed.
+- [design/ahead-of-gnome.md](design/ahead-of-gnome.md) — GNOME's
+  experimental and backlog shell ideas Tuna could ship first, off by
+  default, ranked by value per effort. Proposed.
+- [design/search-result-composition.md](design/search-result-composition.md)
+  — how app results, SearchProvider2 provider sections and Compass
+  compose in the overview: sources, ordering, caps, deduplication,
+  timeout/failure, and which behaviours are emergent rather than chosen
+  (#1758).
+- [design/accounts-sso.md](design/accounts-sso.md) — single sign-on:
+  one sign-in at an identity provider, one "Add account" from an address
+  that creates a linked group of GOA accounts, and the self-hosted stack.
+  Proposed; Stalwart as the identity provider decided 2026-12-10.
+- [design/accounts-cloud-login.md](design/accounts-cloud-login.md) —
+  signing in to the computer with Google or a server account. Decided
+  2026-12-10: our own stack (tuna-os/tuna-auth); the authd, SSSD and
+  our-own comparison is kept as background.
+- [design/auth-primitives.md](design/auth-primitives.md) — every
+  authentication and authorization primitive of the Tuna login stack, the
+  components to reuse, the open standards we commit to, and coexistence
+  with SSSD for FreeIPA and Active Directory. Decided 2026-12-10.
+- [design/mdm.md](design/mdm.md) — device management, future: policy
+  surfaces, enrolment, compliance reporting and candidate servers.
+  Research.
 
 ## Releases
 

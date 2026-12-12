@@ -93,7 +93,9 @@ mod bell;
 pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
+pub mod clipboard_history;
 pub mod clipboard_manager;
+pub mod color_filter;
 pub mod color_management;
 pub mod color_manager;
 #[cfg(feature = "drm")]
@@ -131,6 +133,7 @@ mod ime_returns;
 pub mod input_aids;
 pub mod input_mapper;
 pub mod introspect;
+pub mod keyboard_leds;
 pub mod layer;
 pub mod lock;
 pub mod lockdown;
@@ -190,6 +193,7 @@ pub mod session_lock;
 pub mod session_manager;
 pub mod session_services;
 pub mod session_system_inhibitor;
+pub mod shake;
 pub mod size_change;
 #[cfg(feature = "drm")]
 pub mod sleep;
@@ -199,6 +203,7 @@ mod st_corner;
 pub mod startup;
 pub mod state;
 mod state_snapshot;
+pub mod strip_swipe;
 pub mod supervise;
 mod suspend;
 pub mod tablet;
@@ -314,6 +319,8 @@ pub struct State {
     /// The saved copy of the clipboard, served once its owner is gone
     /// (mutter's MetaClipboardManager).
     pub(crate) clipboard_manager: clipboard_manager::ClipboardManager,
+    /// The clipboard history (#1556); off until the shell turns it on.
+    pub(crate) clipboard_history: clipboard_history::ClipboardHistory,
     pub(crate) panel_surfaces: Vec<layer::PanelSurface>,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
@@ -330,6 +337,10 @@ pub struct State {
     /// Popups holding an explicit grab, oldest first: an outside click
     /// dismisses all of them; keyboard focus sits on the newest.
     pub(crate) popup_grab: Vec<PopupSurface>,
+    /// The surface holding keyboard focus for the lock, recorded by
+    /// `hold_lock_focus` and cleared at unlock: while locked, keys the
+    /// IBus bridge returns go only there.
+    pub(crate) lock_focus_surface: Option<wl_surface::WlSurface>,
     /// Set when the last grabbed popup went away, so the manager hands
     /// keyboard focus back to the focused window on its next reconcile.
     pub(crate) popup_refocus: bool,
@@ -644,6 +655,55 @@ impl State {
             .values()
             .find(|press| press.serial == serial)
     }
+
+    /// Whether `client` earned a popup grab carrying `serial`: it owns
+    /// the keyboard focus (a menu opened from the keyboard, or a nested
+    /// popup of a chain already holding the grab), or the serial is the
+    /// seat's latest pointer press with the pointer on its surface, or
+    /// a touch point still down on its surface.
+    fn grab_earned(
+        &self,
+        surface: &wl_surface::WlSurface,
+        client: Option<&smithay::reexports::wayland_server::backend::ClientId>,
+        serial: Serial,
+    ) -> bool {
+        // The supervised shell opens its menus from compositor
+        // shortcuts (Super+V) with no input of its own; it is trusted.
+        if surface
+            .client()
+            .is_some_and(|c| ClientState::privileged(&c, |data| data.supervised_shell))
+        {
+            return true;
+        }
+        let owns = |surface: Option<wl_surface::WlSurface>| {
+            client.is_some() && surface.and_then(|s| s.client()).map(|c| c.id()).as_ref() == client
+        };
+        if owns(self.seat.get_keyboard().and_then(|k| k.current_focus())) {
+            return true;
+        }
+        if self
+            .popup_grab
+            .iter()
+            .any(|p| owns(Some(p.wl_surface().clone())))
+        {
+            return true;
+        }
+        if self.pointer_press_serial == Some(serial) {
+            let pointer = self.seat.get_pointer();
+            if owns(pointer.as_ref().and_then(|p| p.current_focus()))
+                || owns(
+                    pointer
+                        .and_then(|p| p.grab_start_data())
+                        .and_then(|start| start.focus)
+                        .map(|(surface, _)| surface),
+                )
+            {
+                return true;
+            }
+        }
+        self.touch_press(serial)
+            .is_some_and(|press| owns(Some(press.surface.clone())))
+    }
 }
 
 /// A touch point delivered to a client, while it is down.
@@ -705,7 +765,23 @@ impl XdgShellHandler for State {
 
     /// Explicit grab (menus): keyboard focus moves to the popup and an
     /// outside click dismisses the whole grabbed chain.
-    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        // A grab the seat did not earn is dismissed, never focused, as
+        // in Mutter (`meta_wayland_seat_can_popup`): while locked only
+        // the lock client's own popups may grab (GNOME's modal stage
+        // grab keeps menus behind the lock closed); unlocked, the
+        // requesting client must hold input focus or present the
+        // serial of a press delivered to it.
+        let client = surface.wl_surface().client().map(|c| c.id());
+        let admitted = if self.protocols.shortcut_locked {
+            client.is_some() && client == self.lock_protocol.owner
+        } else {
+            self.seat.owns(&seat) && self.grab_earned(surface.wl_surface(), client.as_ref(), serial)
+        };
+        if !admitted {
+            surface.send_popup_done();
+            return;
+        }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
         // A new grab supersedes a pending hand-back from a popup that
@@ -974,7 +1050,15 @@ impl SelectionHandler for State {
                 self.remote_clipboard
                     .client_selection(Some(source.mime_types()));
             }
+            let offered = source.as_ref().map(|source| source.mime_types());
             self.clipboard_manager.client_selection(source);
+            // A cleared clipboard reaches the history from
+            // `retain_clipboard` too: the retained copy may take over.
+            if let Some(offered) = offered {
+                let generation = self.clipboard_manager.generation();
+                self.clipboard_history
+                    .client_selection(generation, Some(&offered));
+            }
         }
     }
 
@@ -998,6 +1082,9 @@ impl SelectionHandler for State {
             }
             clipboard_manager::CompositorSelection::Retained(generation) => {
                 self.clipboard_manager.serve(generation, &mime_type, fd);
+            }
+            clipboard_manager::CompositorSelection::History(id) => {
+                self.serve_clipboard_history(id, &mime_type, fd);
             }
         }
     }
@@ -1256,6 +1343,14 @@ impl State {
         self.popup_grab.last().map(|popup| popup.wl_surface())
     }
 
+    /// The toplevel or layer surface the explicit grab's popup chain
+    /// hangs off, if a grab is active and its root is still alive.
+    pub(crate) fn popup_grab_root(&self) -> Option<wl_surface::WlSurface> {
+        let popup = self.popup_grab.first()?;
+        smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
+            .ok()
+    }
+
     /// Whether `surface` is a popup holding (part of) the explicit grab.
     pub(crate) fn popup_grabbed(&self, surface: &wl_surface::WlSurface) -> bool {
         self.popup_grab.iter().any(|p| p.wl_surface() == surface)
@@ -1428,11 +1523,13 @@ impl State {
             primary_selection_state: PrimarySelectionState::new::<State>(dh),
             remote_clipboard: Default::default(),
             clipboard_manager: Default::default(),
+            clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
             popup_grab: Vec::new(),
+            lock_focus_surface: None,
             popup_refocus: false,
             touch_presses: std::collections::HashMap::new(),
             window_origins: std::collections::HashMap::new(),
@@ -1956,6 +2053,34 @@ impl TestCompositor {
     /// for the copy thread instead of racing it).
     pub fn clipboard_copy_saved(&self) -> bool {
         self.state.clipboard_manager.finished().is_some()
+    }
+
+    /// Turn the clipboard history on or off, as the shell's
+    /// `SetClipboardHistory` does (#1556).
+    pub fn set_clipboard_history(&mut self, enabled: bool, max_items: u32, max_age_secs: u32) {
+        self.state.clipboard_history.set_settings(
+            clipboard_history::Settings::from_wire(enabled, max_items, max_age_secs, 300),
+            std::time::Instant::now(),
+        );
+    }
+
+    /// Act on the clipboard history, as the shell's `ClipboardHistory`
+    /// command does.
+    pub fn clipboard_history_action(&mut self, action: tuna_shell_control::ClipboardHistoryAction) {
+        self.state.clipboard_history_action(action);
+    }
+
+    /// The clipboard and its history, as the shell is sent them.
+    pub fn clipboard_history(
+        &self,
+    ) -> (
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    ) {
+        (
+            self.state.clipboard_history.current_item(),
+            self.state.clipboard_history.items(),
+        )
     }
 
     /// The security context each client accepted on a

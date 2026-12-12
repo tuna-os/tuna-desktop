@@ -34,6 +34,9 @@ pub enum Action {
     ToggleApplicationView,
     ToggleMessageTray,
     ToggleQuickSettings,
+    /// Tuna's clipboard history popover (`org.tuna.shell.clipboard
+    /// toggle-clipboard-history`, #1556); bound only while it is on.
+    ToggleClipboardHistory,
     /// Focus the nth dash app (1-based), launching it when not running.
     SwitchToApplication(u8),
     /// Open a new window of the nth dash app.
@@ -116,6 +119,9 @@ pub enum Action {
     /// Grabbing them keeps the chord from reaching the focused app, as
     /// in GNOME.
     Swallow,
+    /// GNOME's switch-monitor popup (`switch-monitor`, switchMonitor.js):
+    /// Mirror, Join Displays, External Only, Built-in Only.
+    SwitchMonitor,
 }
 
 /// A workspace a key goes to.
@@ -488,6 +494,20 @@ fn specs() -> Vec<Spec> {
             defaults: vec!["<Super>Right"],
             modes: NORMAL_OVERVIEW,
         },
+        // windowManager.js `setCustomKeybindingHandler('switch-monitor',
+        // NORMAL | OVERVIEW)`; mutter's gschema binds Super+P and the
+        // laptop's display key. POPUP joins them here: the popup holds
+        // the keyboard exclusively, which puts the compositor in popup
+        // mode, and a binding that stops matching there can never be
+        // pressed again to step the popup (switch-input-source carries
+        // ALL for the same reason).
+        Spec {
+            schema: Schema::Mutter,
+            key: "switch-monitor".into(),
+            action: Action::SwitchMonitor,
+            defaults: vec!["<Super>p", "XF86Display"],
+            modes: NORMAL_OVERVIEW | MODE_POPUP,
+        },
         wm("begin-move", Action::BeginMove, vec!["<Alt>F7"]),
         wm("panel-run-dialog", Action::RunDialog, vec!["<Alt>F2"]),
         wm("begin-resize", Action::BeginResize, vec!["<Alt>F8"]),
@@ -721,7 +741,20 @@ pub fn bindings(
     mutter: Option<&gio::Settings>,
     media: Option<&gio::Settings>,
     gsd_media_keys: bool,
+    clipboard: &[String],
 ) -> Vec<Binding> {
+    // Tuna's clipboard history shortcut wins over the same chord in
+    // GNOME's own bindings, so an image can give it Super+V (Ohio does)
+    // even where GNOME's schema is not installed and its default
+    // toggle-message-tray ['<Super>v', '<Super>m'] applies; the other
+    // accelerators of that key keep working.
+    let taken: Vec<String> = clipboard.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let clipboard = clipboard.iter().map(|accelerator| Binding {
+        action: Action::ToggleClipboardHistory,
+        accelerator: accelerator.clone(),
+        modes: NORMAL_OVERVIEW,
+        flags: Action::ToggleClipboardHistory.grab_flags(),
+    });
     specs()
         .into_iter()
         .filter(|spec| !(gsd_media_keys && spec.schema == Schema::Media))
@@ -749,6 +782,8 @@ pub fn bindings(
                     flags: spec.action.grab_flags(),
                 })
         })
+        .filter(|binding| !taken.contains(&binding.accelerator.to_ascii_lowercase()))
+        .chain(clipboard)
         .collect()
 }
 
@@ -1017,7 +1052,7 @@ mod tests {
 
     #[test]
     fn gnome_51_defaults_without_the_schema() {
-        let all = bindings(None, None, None, None, false);
+        let all = bindings(None, None, None, None, false, &[]);
         let find = |action| {
             all.iter()
                 .filter(|b| b.action == action)
@@ -1102,6 +1137,7 @@ mod tests {
         assert_eq!(find(Action::Close), ["<Alt>F4"]);
         assert_eq!(find(Action::TileLeft), ["<Super>Left"]);
         assert_eq!(find(Action::TileRight), ["<Super>Right"]);
+        assert_eq!(find(Action::SwitchMonitor), ["<Super>p", "XF86Display"]);
         assert_eq!(
             find(Action::NextInputSource),
             ["<Super>space", "XF86Keyboard"]
@@ -1130,6 +1166,18 @@ mod tests {
             0,
             "brightness keys work locked"
         );
+        // The switch-monitor popup holds the keyboard exclusively, which
+        // puts the compositor in popup mode: the binding must keep
+        // matching there or a second press can never step the popup.
+        let switch_monitor = all
+            .iter()
+            .find(|b| b.action == Action::SwitchMonitor)
+            .unwrap();
+        assert_eq!(
+            switch_monitor.modes,
+            MODE_NORMAL | MODE_OVERVIEW | MODE_POPUP,
+            "switch-monitor fires in normal, overview and popup modes"
+        );
         // Every default parses into a grabbable key.
         for b in &all {
             assert!(
@@ -1142,8 +1190,8 @@ mod tests {
 
     #[test]
     fn gsd_media_keys_owns_every_media_schema_key_and_nothing_else() {
-        let native = bindings(None, None, None, None, false);
-        let standing_down = bindings(None, None, None, None, true);
+        let native = bindings(None, None, None, None, false, &[]);
+        let standing_down = bindings(None, None, None, None, true, &[]);
         let media = [
             Action::LockScreen,
             Action::VolumeUp { precise: false },
@@ -1285,5 +1333,47 @@ mod tests {
             }
         }
         assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn the_clipboard_history_key_is_bound_only_when_given() {
+        let none = bindings(None, None, None, None, false, &[]);
+        assert!(!none
+            .iter()
+            .any(|b| b.action == Action::ToggleClipboardHistory));
+        let on = bindings(
+            None,
+            None,
+            None,
+            None,
+            false,
+            &["<Super><Shift>v".to_owned()],
+        );
+        let found: Vec<_> = on
+            .iter()
+            .filter(|b| b.action == Action::ToggleClipboardHistory)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].accelerator, "<Super><Shift>v");
+        assert_eq!(found[0].modes, MODE_NORMAL | MODE_OVERVIEW);
+        // Ohio's Super+V takes the chord from the notification list,
+        // which keeps Super+M.
+        let ohio = bindings(None, None, None, None, false, &["<Super>v".to_owned()]);
+        let tray: Vec<_> = ohio
+            .iter()
+            .filter(|b| b.action == Action::ToggleMessageTray)
+            .map(|b| b.accelerator.as_str())
+            .collect();
+        assert_eq!(tray, ["<Super>m"]);
+        let super_v: Vec<_> = ohio
+            .iter()
+            .filter(|b| b.accelerator == "<Super>v")
+            .map(|b| b.action)
+            .collect();
+        assert_eq!(super_v, [Action::ToggleClipboardHistory]);
+        // GNOME 51 binds no Super+Shift+V of its own.
+        assert!(!none
+            .iter()
+            .any(|b| b.accelerator.eq_ignore_ascii_case("<Super><Shift>v")));
     }
 }
