@@ -1,0 +1,760 @@
+#!/usr/bin/python3
+"""tuna-startup-animation-proof — runtime pixel proof for GNOME 51's
+`runStartupAnimation` (overviewControls.js:798-860) in the GTK overview.
+
+Usage:
+  scripts/tuna-startup-animation-proof [--bin-dir TARGET/debug] --artifacts DIR [--display :N]
+
+Runs under scripts/lib/tuna-proof-session --bus (re-executes itself there).
+Starts a private Xvfb, keyfile GSettings, and `tuna-compositor --startup-overview`
+with `TUNA_ANIMATION_CLOCK` frozen so `search` and `dash` layer positions and
+framebuffer pixels (`scrot`) can be verified at exact delays:
+
+Gates (assertions.txt):
+  G-STARTUP-ANIM-CLOCK    at 0/250/500/750/1000 ms on the frozen clock,
+                          `search` fades in and falls from above the monitor
+                          over 500 ms (ease-out-quad) and `dash` rises from
+                          below after 500 ms over 500 ms, verified by layer
+                          geometry and framebuffer pixels
+  G-STARTUP-ANIM-ONESHOT  closing and reopening the overview in the same
+                          session, and opening the first manual overview in a
+                          desktop-first session, do not replay the animation
+  G-STARTUP-ANIM-POLICY   Reduced Motion keeps the 500 ms fade without motion,
+                          animations off lands at once at 0 ms, slowdown=2
+                          scales durations and delay 2x, and Dash to Dock keeps
+                          the dock in place while fading
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(
+        session,
+        [session, "--bus", "--", sys.executable, *sys.argv],
+        os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"},
+    )
+
+from PIL import Image
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import startup_anim_proof as sap  # noqa: E402
+
+SEARCH_NS = "tuna-shell-overview"
+DASH_NS = "tuna-shell-dash"
+PANEL_NS = "tuna-shell-panel"
+WIDTH, HEIGHT = 1280, 800
+
+FALLBACK_GNOME_SHELL_SCHEMA = """<schemalist>
+  <schema id="org.gnome.shell" path="/org/gnome/shell/">
+    <key name="favorite-apps" type="as"><default>[]</default></key>
+    <key name="app-picker-layout" type="aa{sv}"><default>[]</default></key>
+    <key name="last-selected-power-profile" type="s"><default>"power-saver"</default></key>
+    <key name="welcome-dialog-last-shown-version" type="s"><default>''</default></key>
+  </schema>
+</schemalist>
+"""
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+p = argparse.ArgumentParser(
+    description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+)
+p.add_argument("--bin-dir", type=Path, default=ROOT / "target/debug")
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+a = p.parse_args()
+
+bin_dir = a.bin_dir.resolve()
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+clock = art / "clock"
+(art / "assertions.txt").unlink(missing_ok=True)
+
+env = dict(
+    os.environ,
+    XDG_RUNTIME_DIR=str(runtime),
+    XDG_CONFIG_HOME=str(art / "config"),
+    XDG_DATA_HOME=str(art / "data"),
+    XDG_STATE_HOME=str(art / "state"),
+    GSETTINGS_BACKEND="keyfile",
+    TUNA_COMPOSITOR_STATE=str(state),
+    TUNA_ANIMATION_CLOCK=str(clock),
+    TUNA_GRID_TRACE="1",
+    TUNA_XWAYLAND="0",
+    LIBGL_ALWAYS_SOFTWARE="1",
+    ADW_DISABLE_PORTAL="1",
+    GSK_RENDERER="cairo",
+)
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+env.pop("WAYLAND_SOCKET", None)
+
+manifest = {
+    "source_revision": subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip(),
+    "source_dirty": bool(
+        subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()
+    ),
+    "binaries": {
+        name: {"path": str(bin_dir / name), "sha256": digest(bin_dir / name)}
+        for name in ("tuna-compositor", "tuna-shell-gtk")
+    },
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "helper_sha256": digest(ROOT / "scripts/lib/startup_anim_proof.py"),
+    "backend": "winit/Xvfb/llvmpipe",
+    "gnome_comparison": False,
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+processes = []
+logs = []
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    if proc in processes:
+        processes.remove(proc)
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(
+        args,
+        env=env | (extra or {}),
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        **kw,
+    )
+    processes.append(proc)
+    return proc
+
+
+def gsettings(*args):
+    subprocess.run(["gsettings", *args], env=env, check=True, capture_output=True)
+
+
+def wait_state(check, label, timeout=30):
+    end = time.monotonic() + timeout
+    last_doc = None
+    while time.monotonic() < end:
+        try:
+            last_doc = json.loads(state.read_text())
+            if check(last_doc):
+                return last_doc
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"timed out: {label}; last state: {last_doc}; see {art}")
+
+
+def wait_log(log_path, needle, start_bytes=0, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            text = log_path.read_text(errors="replace")[start_bytes:]
+            if needle in text:
+                return len(text) + start_bytes
+        except OSError:
+            pass
+        time.sleep(0.05)
+    tail = log_path.read_text(errors="replace")[-1500:] if log_path.exists() else ""
+    raise AssertionError(f"timed out waiting for log {needle!r} in {log_path}:\n{tail}")
+
+
+def wait_frames(extra_frames=3, timeout=15):
+    before = json.loads(state.read_text())["rendered_frames"]
+    return wait_state(
+        lambda d: d["rendered_frames"] >= before + extra_frames,
+        f"rendered_frames >= {before + extra_frames}",
+        timeout=timeout,
+    )
+
+
+def write_clock(ms):
+    tmp = art / "clock.tmp"
+    tmp.write_text(f"{ms}\n")
+    tmp.replace(clock)
+
+
+def remove_clock():
+    clock.unlink(missing_ok=True)
+    wait_state(lambda d: d.get("animation_clock_manual") is False, "real clock")
+
+
+def screenshot(name):
+    path = art / f"{name}.png"
+    path.unlink(missing_ok=True)
+    subprocess.run(["scrot", str(path)], env=env, check=True)
+    return Image.open(path).convert("RGB")
+
+
+def save_state(name, data):
+    (art / f"{name}.json").write_text(json.dumps(data, indent=2) + "\n")
+
+
+def xdotool(*args):
+    return subprocess.check_output(["xdotool", *args], env=env, text=True).strip()
+
+
+def focus_nested(pid):
+    end = time.monotonic() + 20
+    wid = ""
+    while time.monotonic() < end:
+        out = subprocess.run(
+            ["xdotool", "search", "--pid", str(pid), "--name", "Smithay"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+        if lines:
+            wid = lines[0]
+            break
+        time.sleep(0.1)
+    assert wid, f"no nested window for compositor {pid}"
+    xdotool("windowfocus", "--sync", wid)
+    xdotool("mousemove", "--window", wid, str(WIDTH // 2), str(HEIGHT // 2))
+    return wid
+
+
+def launch_session(name, *, startup_overview=True, slowdown=1.0):
+    state.unlink(missing_ok=True)
+    write_clock(0)
+    args = [
+        str(bin_dir / "tuna-compositor"),
+        "--backend",
+        "winit",
+        "--width",
+        str(WIDTH),
+        "--height",
+        str(HEIGHT),
+        "--socket",
+        f"startup-anim-{name}",
+        "--shell-bin",
+        str(bin_dir / "tuna-shell-gtk"),
+    ]
+    if startup_overview:
+        args.append("--startup-overview")
+    extra = {"GNOME_SHELL_SLOWDOWN_FACTOR": str(slowdown)} if slowdown != 1.0 else None
+    comp = spawn(args, f"{name}-compositor", extra=extra)
+    log_path = art / f"{name}-compositor.log"
+    ready = wait_state(
+        lambda d: (
+            d.get("animation_clock_manual") is True
+            and sap.layer_rect(d, PANEL_NS) is not None
+            and (
+                not startup_overview
+                or (
+                    d.get("overview_open") is True
+                    and abs(d.get("overview_progress", 0.0) - 1.0) < 1e-6
+                    and sap.layer_rect(d, SEARCH_NS) is not None
+                    and sap.layer_rect(d, DASH_NS) is not None
+                )
+            )
+        ),
+        f"{name} ready",
+        timeout=45,
+    )
+    focus_nested(comp.pid)
+    return comp, log_path, ready["animation_clock_ms"]
+
+
+def step_to(
+    name,
+    ms,
+    clock_base,
+    log_path,
+    log_mark,
+    *,
+    expect_log=None,
+    expect_search_y=None,
+    expect_dash_y=None,
+):
+    write_clock(ms)
+    wait_state(
+        lambda d: d.get("animation_clock_manual") is True
+        and (d.get("animation_clock_ms") or 0) >= clock_base + ms,
+        f"{name} clock {ms}",
+    )
+    if expect_log is not None:
+        log_mark = wait_log(log_path, expect_log, log_mark)
+    data = wait_state(
+        lambda d: (
+            (expect_search_y is None or sap.layer_rect(d, SEARCH_NS)[1] == expect_search_y)
+            and (expect_dash_y is None or sap.layer_rect(d, DASH_NS)[1] == expect_dash_y)
+        ),
+        f"{name} geometry at {ms}ms",
+    )
+    data = wait_frames(3)
+    save_state(name, data)
+    img = screenshot(name)
+    return data, img, log_mark
+
+
+def setup_schemas():
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(ROOT / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    if subprocess.run(
+        ["gsettings", "range", "org.gnome.desktop.a11y.interface", "reduced-motion"],
+        env=env,
+        capture_output=True,
+    ).returncode:
+        shutil.copy(ROOT / "tests/settings/gnome51-a11y-interface.gschema.xml", schemas)
+    installed_schemas = subprocess.run(
+        ["gsettings", "list-schemas"], env=env, capture_output=True, text=True
+    ).stdout.splitlines()
+    if "org.gnome.shell" not in installed_schemas:
+        (schemas / "org.gnome.shell.gschema.xml").write_text(FALLBACK_GNOME_SHELL_SCHEMA)
+    subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
+    prev = env.get("GSETTINGS_SCHEMA_DIR", "")
+    env["GSETTINGS_SCHEMA_DIR"] = f"{schemas}:{prev}".rstrip(":")
+    gsettings("set", "org.gnome.shell", "welcome-dialog-last-shown-version", "'99999'")
+    gsettings("set", "org.gnome.shell", "favorite-apps", "['org.tuna.ProofNoFavorite.desktop']")
+    gsettings("set", "org.gnome.desktop.interface", "enable-animations", "true")
+    gsettings("set", "org.gnome.desktop.a11y.interface", "reduced-motion", "no-preference")
+    gsettings("set", "org.tuna.shell.dock", "enabled", "false")
+
+
+success = False
+results = []
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(["Xvfb", a.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb")
+        env["DISPLAY"] = a.display
+    else:
+        r, w = os.pipe()
+        spawn(
+            [
+                str(ROOT / "scripts/lib/tuna-xvfb"),
+                "-displayfd",
+                str(w),
+                "-screen",
+                "0",
+                f"{WIDTH}x{HEIGHT}x24",
+                "-nolisten",
+                "tcp",
+            ],
+            "xvfb",
+            pass_fds=(w,),
+        )
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], (
+                "Xvfb readiness timeout"
+            )
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(0.05)
+
+    setup_schemas()
+
+    # ------------------------------------------------------------------
+    # 1. Full motion: 0, 250, 500, 750, 1000 ms + reopen non-replay
+    # ------------------------------------------------------------------
+    comp, log_path, clock_base = launch_session("full", startup_overview=True)
+    mark = wait_log(log_path, "grid-anim startup start ")
+    mark = wait_log(log_path, "grid-anim startup frame opacity=0.0000", mark)
+    d0 = wait_frames(3)
+    save_state("01-full-0000ms", d0)
+    img0 = screenshot("01-full-0000ms")
+    s0 = sap.layer_rect(d0, SEARCH_NS)
+    dash0 = sap.layer_rect(d0, DASH_NS)
+    sw, sh = s0[2], s0[3]
+    dw, dh = dash0[2], dash0[3]
+    assert s0[1] + sh <= 0, f"search not above monitor at 0 ms: {s0}"
+    assert dash0[1] >= HEIGHT, f"dash not below monitor at 0 ms: {dash0}"
+
+    _, sy250, dy250, _ = sap.expected_layer_ys(250, search_h=sh, dash_h=dh, output_h=HEIGHT)
+    _, sy500, dy500, _ = sap.expected_layer_ys(500, search_h=sh, dash_h=dh, output_h=HEIGHT)
+    _, sy750, dy750, _ = sap.expected_layer_ys(750, search_h=sh, dash_h=dh, output_h=HEIGHT)
+    _, sy_rest, dy_rest, _ = sap.expected_layer_ys(1000, search_h=sh, dash_h=dh, output_h=HEIGHT)
+
+    d250, img250, mark = step_to(
+        "02-full-0250ms",
+        250,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup frame opacity=0.7500",
+        expect_search_y=sy250,
+        expect_dash_y=dy250,
+    )
+    d500, img500, mark = step_to(
+        "03-full-0500ms",
+        500,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup frame opacity=1.0000",
+        expect_search_y=sy500,
+        expect_dash_y=dy500,
+    )
+    d750, img750, mark = step_to(
+        "04-full-0750ms",
+        750,
+        clock_base,
+        log_path,
+        mark,
+        expect_search_y=sy750,
+        expect_dash_y=dy750,
+    )
+    d1000, img1000, mark = step_to(
+        "05-full-1000ms",
+        1000,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup settle",
+        expect_search_y=sy_rest,
+        expect_dash_y=dy_rest,
+    )
+
+    s_rest = sap.layer_rect(d1000, SEARCH_NS)
+    dash_rest = sap.layer_rect(d1000, DASH_NS)
+    search_x = s_rest[0] + s_rest[2] - 20
+    local_y_search = max(sap.PANEL_HEIGHT - sy250 + 4, sh // 2)
+    assert local_y_search <= sh - 4, f"search sample y out of bounds: {local_y_search} vs {sh}"
+    assert sy250 + sh < sy_rest + sh - 5, f"search 250ms overlaps lower rest probe: {sy250}+{sh} vs {sy_rest}+{sh}"
+    dash_x = dash_rest[0] + dash_rest[2] // 2
+    local_y_dash = 5
+    assert dy750 > dy_rest + local_y_dash, f"dash 750ms overlaps top rest probe: {dy750} vs {dy_rest}"
+
+    backdrop_search = img0.getpixel((search_x, sy_rest + local_y_search))
+    backdrop_search_250 = img0.getpixel((search_x, sy250 + local_y_search))
+    backdrop_search_low = img0.getpixel((search_x, sy_rest + sh - 5))
+    settled_search = img1000.getpixel((search_x, sy_rest + local_y_search))
+    assert sap.rgb_distinct(backdrop_search, settled_search, 20), (
+        f"search settled {settled_search} too close to backdrop {backdrop_search}"
+    )
+
+    backdrop_dash = img0.getpixel((dash_x, dy_rest + local_y_dash))
+    settled_dash = img1000.getpixel((dash_x, dy_rest + local_y_dash))
+    assert sap.rgb_distinct(backdrop_dash, settled_dash, 15), (
+        f"dash settled {settled_dash} too close to backdrop {backdrop_dash}"
+    )
+
+    # 0 ms: resting positions show backdrop only.
+    sap.assert_rgb_close(img0.getpixel((search_x, sy_rest + sh - 5)), backdrop_search_low, "0ms search lower")
+    sap.assert_rgb_close(img0.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "0ms dash")
+
+    # 250 ms: search at sy250 with 75% opacity; lower rest & dash rest still backdrop.
+    sap.assert_rgb_close(
+        img250.getpixel((search_x, sy250 + local_y_search)),
+        sap.blend_rgb(backdrop_search_250, settled_search, 0.75),
+        "250ms search 75% blend at sy250",
+    )
+    sap.assert_rgb_close(img250.getpixel((search_x, sy_rest + sh - 5)), backdrop_search_low, "250ms search lower rest")
+    sap.assert_rgb_close(img250.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "250ms dash still hidden")
+
+    # 500 ms: search landed at 100%, dash still hidden.
+    sap.assert_rgb_close(img500.getpixel((search_x, sy_rest + local_y_search)), settled_search, "500ms search landed")
+    sap.assert_rgb_close(img500.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "500ms dash still hidden")
+
+    # 750 ms: dash at dy750 at 100% opacity, top of dash rest still backdrop.
+    sap.assert_rgb_close(img750.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "750ms dash top rest still backdrop")
+    sap.assert_rgb_close(img750.getpixel((dash_x, dy750 + local_y_dash)), settled_dash, "750ms dash rising at dy750")
+
+    # 1000 ms: dash landed at 100%.
+    sap.assert_rgb_close(img1000.getpixel((dash_x, dy_rest + local_y_dash)), settled_dash, "1000ms dash landed")
+
+    results.append(
+        f"G-STARTUP-ANIM-CLOCK pass 0/250/500/750/1000 ms geometry and pixels verified "
+        f"(backdrop={backdrop_search}, search={settled_search}, dash={settled_dash})"
+    )
+
+    # Reopen in the same session: must not replay runStartupAnimation.
+    remove_clock()
+    xdotool("key", "Escape")
+    wait_state(lambda d: d.get("overview_open") is False and d.get("overview_progress") == 0, "overview closed")
+    reopen_mark = log_path.stat().st_size
+    write_clock(0)
+    reopen_base = wait_state(lambda d: d.get("animation_clock_manual") is True, "reopen clock")["animation_clock_ms"]
+    xdotool("key", "Super_L")
+    wait_state(lambda d: d.get("overview_open") is True, "overview reopening")
+    write_clock(250)
+    wait_state(
+        lambda d: (d.get("animation_clock_ms") or 0) >= reopen_base + 250
+        and abs(d.get("overview_progress", 0.0) - 1.0) < 1e-6
+        and sap.layer_rect(d, SEARCH_NS)[1] == sy_rest
+        and sap.layer_rect(d, DASH_NS)[1] == dy_rest,
+        "reopen settled",
+    )
+    wait_frames(3)
+    img_reopen = screenshot("06-reopen-0250ms")
+    assert "grid-anim startup start" not in log_path.read_text(errors="replace")[reopen_mark:], (
+        "reopening overview replayed runStartupAnimation"
+    )
+    sap.assert_rgb_close(img_reopen.getpixel((search_x, sy_rest + local_y_search)), settled_search, "reopen search")
+    sap.assert_rgb_close(img_reopen.getpixel((dash_x, dy_rest + local_y_dash)), settled_dash, "reopen dash")
+    assert "panicked" not in log_path.read_text(errors="replace"), "panic in full session"
+    stop(comp)
+
+    # ------------------------------------------------------------------
+    # 2. Desktop-first session: first manual overview must not play it
+    # ------------------------------------------------------------------
+    comp, log_path, clock_base = launch_session("desktop-first", startup_overview=False)
+    xdotool("key", "Super_L")
+    wait_state(lambda d: d.get("overview_open") is True, "desktop-first overview opening")
+    write_clock(250)
+    wait_state(
+        lambda d: (d.get("animation_clock_ms") or 0) >= clock_base + 250
+        and abs(d.get("overview_progress", 0.0) - 1.0) < 1e-6
+        and sap.layer_rect(d, SEARCH_NS) is not None
+        and sap.layer_rect(d, DASH_NS) is not None
+        and sap.layer_rect(d, SEARCH_NS)[1] == sy_rest
+        and sap.layer_rect(d, DASH_NS)[1] == dy_rest,
+        "desktop-first overview settled",
+    )
+    wait_frames(3)
+    img_desktop = screenshot("07-desktop-first-open")
+    desk_log = log_path.read_text(errors="replace")
+    assert "grid-anim startup start" not in desk_log, "desktop-first session played startup animation"
+    assert "panicked" not in desk_log, "panic in desktop-first session"
+    sap.assert_rgb_close(img_desktop.getpixel((search_x, sy_rest + local_y_search)), settled_search, "desktop-first search")
+    sap.assert_rgb_close(img_desktop.getpixel((dash_x, dy_rest + local_y_dash)), settled_dash, "desktop-first dash")
+    stop(comp)
+    results.append(
+        "G-STARTUP-ANIM-ONESHOT pass closing/reopening overview and desktop-first manual overview skip runStartupAnimation"
+    )
+
+    # ------------------------------------------------------------------
+    # 3. Reduced Motion: fades only in place over 500 ms
+    # ------------------------------------------------------------------
+    gsettings("set", "org.gnome.desktop.a11y.interface", "reduced-motion", "reduce")
+    comp, log_path, clock_base = launch_session("reduced", startup_overview=True)
+    wait_state(lambda d: d.get("motion_policy") == "fade-only", "reduced motion policy")
+    mark = wait_log(log_path, "grid-anim startup start ")
+    mark = wait_log(log_path, "grid-anim startup frame opacity=0.0000", mark)
+    d_red0 = wait_state(
+        lambda d: sap.layer_rect(d, SEARCH_NS)[1] == sy_rest and sap.layer_rect(d, DASH_NS)[1] == dy_rest,
+        "reduced 0ms in place",
+    )
+    d_red0 = wait_frames(3)
+    save_state("08-reduced-0000ms", d_red0)
+    img_red0 = screenshot("08-reduced-0000ms")
+    sap.assert_rgb_close(img_red0.getpixel((search_x, sy_rest + local_y_search)), backdrop_search, "reduced 0ms search")
+    sap.assert_rgb_close(img_red0.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "reduced 0ms dash")
+
+    _, img_red250, mark = step_to(
+        "09-reduced-0250ms",
+        250,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup frame opacity=0.7500",
+        expect_search_y=sy_rest,
+        expect_dash_y=dy_rest,
+    )
+    sap.assert_rgb_close(
+        img_red250.getpixel((search_x, sy_rest + local_y_search)),
+        sap.blend_rgb(backdrop_search, settled_search, 0.75),
+        "reduced 250ms search 75% blend",
+    )
+    sap.assert_rgb_close(
+        img_red250.getpixel((dash_x, dy_rest + local_y_dash)),
+        sap.blend_rgb(backdrop_dash, settled_dash, 0.75),
+        "reduced 250ms dash 75% blend",
+    )
+
+    _, img_red500, mark = step_to(
+        "10-reduced-0500ms",
+        500,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup settle",
+        expect_search_y=sy_rest,
+        expect_dash_y=dy_rest,
+    )
+    sap.assert_rgb_close(img_red500.getpixel((search_x, sy_rest + local_y_search)), settled_search, "reduced 500ms search")
+    sap.assert_rgb_close(img_red500.getpixel((dash_x, dy_rest + local_y_dash)), settled_dash, "reduced 500ms dash")
+    assert "panicked" not in log_path.read_text(errors="replace"), "panic in reduced-motion session"
+    stop(comp)
+    gsettings("set", "org.gnome.desktop.a11y.interface", "reduced-motion", "no-preference")
+
+    # ------------------------------------------------------------------
+    # 4. Animations off: lands at once at 0 ms
+    # ------------------------------------------------------------------
+    gsettings("set", "org.gnome.desktop.interface", "enable-animations", "false")
+    comp, log_path, clock_base = launch_session("off", startup_overview=True)
+    wait_state(lambda d: d.get("motion_policy") == "off", "animations off policy")
+    wait_log(log_path, "grid-anim startup instant")
+    wait_state(
+        lambda d: sap.layer_rect(d, SEARCH_NS)[1] == sy_rest and sap.layer_rect(d, DASH_NS)[1] == dy_rest,
+        "animations off instant landing",
+    )
+    wait_frames(3)
+    img_off = screenshot("11-off-0000ms")
+    sap.assert_rgb_close(img_off.getpixel((search_x, sy_rest + local_y_search)), settled_search, "off 0ms search")
+    sap.assert_rgb_close(img_off.getpixel((dash_x, dy_rest + local_y_dash)), settled_dash, "off 0ms dash")
+    assert "panicked" not in log_path.read_text(errors="replace"), "panic in animations-off session"
+    stop(comp)
+    gsettings("set", "org.gnome.desktop.interface", "enable-animations", "true")
+
+    # ------------------------------------------------------------------
+    # 5. Slow-down factor 2: durations and delay double (500 / 1500 / 2000 ms)
+    # ------------------------------------------------------------------
+    comp, log_path, clock_base = launch_session("slow2", startup_overview=True, slowdown=2.0)
+    wait_state(lambda d: d.get("animation_slowdown") == 2.0, "slowdown=2")
+    mark = wait_log(log_path, "grid-anim startup start ")
+    mark = wait_log(log_path, "grid-anim startup frame opacity=0.0000", mark)
+    d_slow0 = wait_frames(3)
+    assert sap.layer_rect(d_slow0, SEARCH_NS)[1] + sh <= 0
+    assert sap.layer_rect(d_slow0, DASH_NS)[1] >= HEIGHT
+
+    _, img_slow500, mark = step_to(
+        "12-slow2-0500ms",
+        500,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup frame opacity=0.7500",
+        expect_search_y=sy250,
+        expect_dash_y=dy250,
+    )
+    sap.assert_rgb_close(
+        img_slow500.getpixel((search_x, sy250 + local_y_search)),
+        sap.blend_rgb(backdrop_search_250, settled_search, 0.75),
+        "slow2 500ms search 75% blend",
+    )
+    sap.assert_rgb_close(img_slow500.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "slow2 500ms dash hidden")
+
+    _, img_slow1500, mark = step_to(
+        "13-slow2-1500ms",
+        1500,
+        clock_base,
+        log_path,
+        mark,
+        expect_search_y=sy_rest,
+        expect_dash_y=dy750,
+    )
+    sap.assert_rgb_close(img_slow1500.getpixel((dash_x, dy_rest + local_y_dash)), backdrop_dash, "slow2 1500ms dash top backdrop")
+    sap.assert_rgb_close(img_slow1500.getpixel((dash_x, dy750 + local_y_dash)), settled_dash, "slow2 1500ms dash rising")
+
+    _, _, mark = step_to(
+        "14-slow2-2000ms",
+        2000,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup settle",
+        expect_search_y=sy_rest,
+        expect_dash_y=dy_rest,
+    )
+    assert "panicked" not in log_path.read_text(errors="replace"), "panic in slowdown=2 session"
+    stop(comp)
+
+    # ------------------------------------------------------------------
+    # 6. Dock mode: dock stays in place and fades while search falls
+    # ------------------------------------------------------------------
+    gsettings("set", "org.tuna.shell.dock", "enabled", "true")
+    comp, log_path, clock_base = launch_session("docked", startup_overview=True)
+    mark = wait_log(log_path, "grid-anim startup start ")
+    mark = wait_log(log_path, "grid-anim startup frame opacity=0.0000", mark)
+    d_dock0 = wait_frames(3)
+    save_state("15-docked-0000ms", d_dock0)
+    img_dock0 = screenshot("15-docked-0000ms")
+    dock_rect0 = sap.layer_rect(d_dock0, DASH_NS)
+    dock_x = dock_rect0[0] + dock_rect0[2] // 2
+    dock_y = dock_rect0[1]
+    assert dock_y == HEIGHT - dock_rect0[3], f"docked dash not flush with bottom at 0 ms: {dock_rect0}"
+    assert sap.layer_rect(d_dock0, SEARCH_NS)[1] + sh <= 0, "docked search not above monitor at 0 ms"
+
+    _, img_dock250, mark = step_to(
+        "16-docked-0250ms",
+        250,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup frame opacity=0.7500",
+        expect_search_y=sy250,
+        expect_dash_y=dock_y,
+    )
+    _, img_dock1000, mark = step_to(
+        "17-docked-1000ms",
+        1000,
+        clock_base,
+        log_path,
+        mark,
+        expect_log="grid-anim startup settle",
+        expect_search_y=sy_rest,
+        expect_dash_y=dock_y,
+    )
+    dock_backdrop = img_dock0.getpixel((dock_x, dock_y + local_y_dash))
+    dock_settled = img_dock1000.getpixel((dock_x, dock_y + local_y_dash))
+    assert sap.rgb_distinct(dock_backdrop, dock_settled, 15), (
+        f"docked dash settled {dock_settled} too close to backdrop {dock_backdrop}"
+    )
+    sap.assert_rgb_close(
+        img_dock250.getpixel((dock_x, dock_y + local_y_dash)),
+        sap.blend_rgb(dock_backdrop, dock_settled, 0.75),
+        "docked 250ms dash 75% blend in place",
+    )
+    sap.assert_rgb_close(
+        img_dock250.getpixel((search_x, sy250 + local_y_search)),
+        sap.blend_rgb(backdrop_search_250, settled_search, 0.75),
+        "docked 250ms search 75% blend",
+    )
+    sap.assert_rgb_close(img_dock1000.getpixel((search_x, sy_rest + local_y_search)), settled_search, "docked 1000ms search")
+    assert "panicked" not in log_path.read_text(errors="replace"), "panic in docked session"
+    stop(comp)
+    gsettings("set", "org.tuna.shell.dock", "enabled", "false")
+
+    results.append(
+        "G-STARTUP-ANIM-POLICY pass Reduced Motion fades in place over 500 ms, animations off lands at 0 ms, "
+        "slowdown=2 scales 2x, and Dash to Dock keeps the dock in place while fading"
+    )
+    success = True
+finally:
+    for proc in list(reversed(processes)):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"startup-animation proof passed: {art}")

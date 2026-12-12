@@ -2258,6 +2258,7 @@ impl Runtime {
         );
         if starts_in_overview {
             runtime.control.set_overview(true);
+            runtime.overview_motion.snap(true);
         }
         Ok((runtime, event_loop))
     }

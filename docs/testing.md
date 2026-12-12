@@ -1745,6 +1745,16 @@ the fade out (Alt+Escape, which cancels without moving focus), where GNOME's
 ease-out quad gives 0, 191/255 and 1, then 64/255. The grid-cancel comparison
 slice skips the sampling: its old binaries predate the published alphas.
 
+`scripts/tuna-startup-animation-proof` (`scripts/lib/startup_anim_proof.py`)
+launches `tuna-compositor --startup-overview` with `TUNA_ANIMATION_CLOCK`
+frozen from startup and `TUNA_GRID_TRACE=1`, verifying GNOME 51's
+`runStartupAnimation` (`crates/shell-gtk/src/startup_animation.rs`,
+`crates/shell-gtk/src/overview.rs`) by layer geometry and `scrot` pixels at 0,
+250, 500, 750 and 1000 ms (`G-STARTUP-ANIM-CLOCK`), one-shot behaviour across
+reopen and desktop-first sessions (`G-STARTUP-ANIM-ONESHOT`), and Reduced
+Motion, animations off, `GNOME_SHELL_SLOWDOWN_FACTOR=2` and Dash to Dock
+(`G-STARTUP-ANIM-POLICY`).
+
 The native grid cancellation proof admits its held drag only after the
 neighboring-page preview is showing **and** the normal page arrows have
 disappeared. GTK creates the preview before its arrow fade finishes, so
