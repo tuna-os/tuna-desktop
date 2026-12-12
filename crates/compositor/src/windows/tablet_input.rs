@@ -87,7 +87,7 @@ impl WindowManager {
             return None;
         }
         let id = self.window_at(pos)?;
-        if self.modal_target(id) != id {
+        if self.is_mosaic_stashed(id) || self.modal_target(id) != id {
             return None;
         }
         let window = self.windows.get(&id)?;
@@ -130,6 +130,10 @@ impl WindowManager {
             return false;
         }
         if let Some(id) = self.window_at(pos) {
+            if self.is_mosaic_stashed(id) {
+                self.apply_focus_raise(state, Some(id), true);
+                return true;
+            }
             if self.modal_target(id) != id {
                 self.apply_focus_raise(state, Some(id), self.focus_policy.raise_on_click);
                 return true;

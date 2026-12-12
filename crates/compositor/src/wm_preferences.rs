@@ -45,6 +45,7 @@ const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
+const KEY_MOSAIC_OVERFLOW: &str = "overflow";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -72,8 +73,18 @@ pub(crate) struct RawWmPreferences {
     pub(crate) strip: Option<RawStripSettings>,
     /// `high-contrast`; `None` when the schema lacks it.
     pub(crate) high_contrast: Option<bool>,
-    /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
-    pub(crate) mosaic: Option<bool>,
+    /// `org.tuna.shell.mosaic`; `None` when not installed.
+    pub(crate) mosaic: Option<RawMosaicSettings>,
+}
+
+/// `org.tuna.shell.mosaic` as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawMosaicSettings {
+    /// Whether Mosaic mode is enabled.
+    pub(crate) enabled: bool,
+    /// `overflow`'s nick (`transient` or `new-workspace`); `None` when
+    /// the installed schema lacks the key.
+    pub(crate) overflow: Option<String>,
 }
 
 /// `org.tuna.shell.strip` as read.
@@ -444,6 +455,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_STRIP_ENABLED
             || key == KEY_FOCUS_INDICATOR
             || key == KEY_TOUCHPAD_SWIPE
+            || key == KEY_MOSAIC_OVERFLOW
             || key == KEY_HIGH_CONTRAST
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
@@ -472,6 +484,8 @@ struct GioReader {
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
     mosaic: Option<gio::Settings>,
+    /// Whether `mosaic` has `overflow` (an enum, read as its nick).
+    mosaic_overflow: bool,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
 impl GioReader {
@@ -494,7 +508,7 @@ impl GioReader {
         reader.add_mosaic_schema(source.lookup(MOSAIC_SCHEMA, true).as_ref(), None, shared);
         Ok(reader)
     }
-    /// Watch the optional Mosaic key too.
+    /// Watch the optional Mosaic keys too.
     fn add_mosaic_schema(
         &mut self,
         mosaic: Option<&gio::SettingsSchema>,
@@ -504,6 +518,8 @@ impl GioReader {
         self.mosaic = mosaic
             .filter(|schema| schema_matches(schema, &[(KEY_STRIP_ENABLED, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.mosaic_overflow = self.mosaic.is_some()
+            && mosaic.is_some_and(|schema| schema_matches(schema, &[(KEY_MOSAIC_OVERFLOW, "s")]));
         if let Some(settings) = &self.mosaic {
             self.handlers
                 .push((settings.clone(), watch(settings, shared)));
@@ -571,6 +587,7 @@ impl GioReader {
             touchpad_swipe: false,
             a11y: None,
             mosaic: None,
+            mosaic_overflow: false,
             handlers,
         })
     }
@@ -655,12 +672,22 @@ impl NativeReader for GioReader {
             None => None,
         };
         let mosaic = match &self.mosaic {
-            Some(mosaic) => Some(
-                mosaic
+            Some(mosaic) => Some(RawMosaicSettings {
+                enabled: mosaic
                     .value(KEY_STRIP_ENABLED)
                     .get::<bool>()
                     .ok_or_else(error)?,
-            ),
+                overflow: if self.mosaic_overflow {
+                    Some(
+                        mosaic
+                            .value(KEY_MOSAIC_OVERFLOW)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+            }),
             None => None,
         };
         Ok(RawWmPreferences {

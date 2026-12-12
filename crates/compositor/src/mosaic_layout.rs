@@ -57,6 +57,10 @@ pub const SHRINK_STEP: u32 = 50;
 /// `shrink` at windows' own sizes.
 pub const NATURAL: u32 = 1000;
 
+/// Target maximum width or height for a stashed overflowing window along
+/// the bottom edge ("about 256 px", #1722).
+pub const STASH_SIZE: i32 = 256;
+
 /// A rectangle in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Rect {
@@ -177,6 +181,60 @@ impl Default for Layout {
             shrink: NATURAL,
         }
     }
+}
+
+/// Place `windows` (`(id, own_w, own_h)` in open order) as scaled-down
+/// thumbnails along the bottom edge of `work`, centred horizontally.
+pub fn stash_rects(work: Rect, windows: &[(u64, i32, i32)]) -> Vec<(u64, Rect)> {
+    if windows.is_empty() || work.w <= 2 * GAP || work.h <= 2 * GAP {
+        return Vec::new();
+    }
+    let inner_w = work.w - 2 * GAP;
+    let inner_h = work.h - 2 * GAP;
+    // Scale each window to at most STASH_SIZE on its longer side (never upscaling).
+    let mut scaled: Vec<(u64, f64, f64)> = windows
+        .iter()
+        .map(|&(id, w, h)| {
+            let w = f64::from(w.max(1));
+            let h = f64::from(h.max(1));
+            let s = (f64::from(STASH_SIZE) / w.max(h)).min(1.0);
+            (id, w * s, h * s)
+        })
+        .collect();
+    // Fit the whole shelf inside `inner_w` (less gaps) and `inner_h` by
+    // shrinking uniformly if many stashed windows would otherwise overflow.
+    let gaps = f64::from(GAP * (scaled.len() as i32 - 1));
+    let avail_w = f64::from(inner_w) - gaps;
+    if avail_w < scaled.len() as f64 {
+        return Vec::new();
+    }
+    let total_w: f64 = scaled.iter().map(|&(_, w, _)| w).sum();
+    let max_h: f64 = scaled.iter().map(|&(_, _, h)| h).fold(0.0, f64::max);
+    let fit = (avail_w / total_w.max(1.0))
+        .min(f64::from(inner_h) / max_h.max(1.0))
+        .min(1.0);
+    let sizes: Vec<(u64, i32, i32)> = scaled
+        .into_iter()
+        .map(|(id, w, h)| {
+            let (sw, sh) = if fit < 1.0 {
+                ((w * fit).floor() as i32, (h * fit).floor() as i32)
+            } else {
+                (w.round() as i32, h.round() as i32)
+            };
+            (id, sw.max(1), sh.clamp(1, inner_h))
+        })
+        .collect();
+    let row_w: i32 = sizes.iter().map(|&(_, w, _)| w).sum::<i32>() + GAP * (sizes.len() as i32 - 1);
+    let mut x = work.x + ((work.w - row_w) / 2).max(GAP);
+    let bottom = work.y + work.h - GAP;
+    sizes
+        .into_iter()
+        .map(|(id, w, h)| {
+            let rect = Rect::new(x, bottom - h, w, h);
+            x += w + GAP;
+            (id, rect)
+        })
+        .collect()
 }
 
 /// Arrange `tiles`, in this order, inside `work`.
@@ -765,5 +823,43 @@ mod tests {
             ..Layout::default()
         };
         assert!(validate(WORK, &tiles, &missing).is_err());
+    }
+
+    #[test]
+    fn stash_scales_along_bottom_edge_in_open_order() {
+        assert!(stash_rects(WORK, &[]).is_empty());
+        let stashed = stash_rects(WORK, &[(10, 640, 420), (20, 360, 480), (30, 200, 150)]);
+        assert_eq!(stashed.len(), 3);
+        assert_eq!(
+            stashed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        // Scaled to ~256px on the longer side (never upscaled).
+        assert_eq!(stashed[0].1.w, STASH_SIZE);
+        assert_eq!(stashed[1].1.h, STASH_SIZE);
+        assert_eq!((stashed[2].1.w, stashed[2].1.h), (200, 150));
+        // Left to right, sitting GAP above the bottom edge, inside WORK, disjoint.
+        for (i, (_, r)) in stashed.iter().enumerate() {
+            assert!(WORK.contains(r), "{r:?} outside {WORK:?}");
+            assert_eq!(r.y + r.h, WORK.y + WORK.h - GAP);
+            if let Some((_, next)) = stashed.get(i + 1) {
+                assert_eq!(r.x + r.w + GAP, next.x);
+                assert!(!r.overlaps(next));
+            }
+        }
+    }
+
+    #[test]
+    fn stash_shrinks_uniformly_when_many_windows_exceed_width() {
+        let many: Vec<(u64, i32, i32)> = (1..=8).map(|id| (id, 800, 600)).collect();
+        let stashed = stash_rects(WORK, &many);
+        assert_eq!(stashed.len(), 8);
+        for (i, (_, r)) in stashed.iter().enumerate() {
+            assert!(WORK.contains(r), "{r:?} outside {WORK:?}");
+            assert!(r.w < STASH_SIZE);
+            if let Some((_, next)) = stashed.get(i + 1) {
+                assert!(!r.overlaps(next));
+            }
+        }
     }
 }

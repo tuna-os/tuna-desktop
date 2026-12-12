@@ -5208,6 +5208,7 @@ impl Runtime {
         };
         let mut elements = scene_elements(
             renderer,
+            &mut self.mipmaps,
             &self.manager,
             &self.menu_close,
             &self.state,
@@ -7962,10 +7963,23 @@ impl Runtime {
                     }
                 }
             }
-            // Mosaic (experiment) follows its key; scroll mode wins while on.
-            let mosaic = raw.mosaic.unwrap_or(false);
+            // Mosaic (experiment) follows its keys; scroll mode wins while on.
+            let mosaic = raw.mosaic.as_ref().is_some_and(|m| m.enabled);
+            let overflow = raw
+                .mosaic
+                .as_ref()
+                .and_then(|m| m.overflow.as_deref())
+                .map(crate::windows::MosaicOverflow::from_nick)
+                .unwrap_or_default();
+            let mosaic_changed = mosaic != self.manager.mosaic_enabled()
+                || overflow != self.manager.mosaic_overflow();
             if mosaic != self.manager.mosaic_enabled() {
                 self.manager.set_mosaic(mosaic);
+            }
+            if overflow != self.manager.mosaic_overflow() {
+                self.manager.set_mosaic_overflow(overflow);
+            }
+            if mosaic_changed {
                 self.active_at = now;
                 self.publish_state();
             }
@@ -8305,6 +8319,7 @@ impl Runtime {
                         .and_then(|name| self.state.lock_surface_for(&name));
                     let mut elements = scene_elements(
                         renderer,
+                        &mut self.mipmaps,
                         &self.manager,
                         &self.menu_close,
                         &self.state,
@@ -8764,6 +8779,7 @@ impl Runtime {
                     let logical = output_transform.transform_size(size);
                     let mut elements = scene_elements(
                         renderer,
+                        &mut self.mipmaps,
                         &self.manager,
                         &self.menu_close,
                         &self.state,
@@ -10123,6 +10139,7 @@ impl Ghosts {
 #[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
     manager: &WindowManager,
     menu_close: &crate::menu_close::MenuClose,
     state: &State,
@@ -10219,6 +10236,34 @@ fn scene_elements(
         if let Some(surface) = window.wl_surface() {
             if split_from.is_none() && split.is_some_and(|s| *s == *surface) {
                 split_from = Some(elements.len());
+            }
+            if let Some(stash_rect) = manager.mosaic_stash_rect(id) {
+                let scale = (
+                    f64::from(stash_rect.w) / f64::from(geometry.size.w.max(1)),
+                    f64::from(stash_rect.h) / f64::from(geometry.size.h.max(1)),
+                );
+                let geo = crate::popup::window_geometry_loc(&surface);
+                let origin = view.physical_f64(
+                    f64::from(stash_rect.x) - f64::from(geo.x) * scale.0,
+                    f64::from(stash_rect.y) - f64::from(geo.y) * scale.1,
+                );
+                let anchor = origin.to_i32_round();
+                let placement = crate::scaled_surface::Placement {
+                    anchor,
+                    origin,
+                    scale: scale.into(),
+                    output_scale: view.scale.into(),
+                };
+                let alpha = manager.render_alpha(&window);
+                for element in
+                    surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
+                {
+                    elements.push(crate::scaled_surface::ScaledSurface::minified(
+                        element, placement, renderer, mipmaps,
+                    ));
+                }
+                owners.resize(elements.len(), Some(id));
+                continue;
             }
             let buffer_size =
                 crate::windows::buffer_size(surface.as_ref()).unwrap_or(geometry.size);

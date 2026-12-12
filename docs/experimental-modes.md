@@ -142,11 +142,23 @@ The layout reruns when any of these changes:
 - the set of windows;
 - a window's size;
 - the active workspace;
-- the work area.
+- the work area;
+- `org.tuna.shell.mosaic overflow` (`transient` or `new-workspace`).
 
-A window floats centred over the work area when it starts to overflow.
-After that it stays where it is, or where the user drags it, until it
-fits again.
+While a maximized or fullscreen window covers the active workspace's
+work area, Mosaic holds the layout behind it and applies it once when
+that window is restored (#1722). If the arrangement is unchanged,
+nothing moves.
+
+With `overflow = 'transient'` (default), only the focused overflowing
+window floats centred over the work area (remaining where the user drags
+it until it fits again); any other overflowing windows scale to ~256 px
+and sit along the bottom edge in open order, coming forward on click
+(#1722).
+
+With `overflow = 'new-workspace'`, overflowing windows move onto new
+workspaces (carrying any transient dialogs), and a lone window that does
+not fit is maximized (#1722).
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again: a tiled window dragged by hand drops
@@ -154,39 +166,45 @@ back into its place, and a resized one is laid out at its new size. The
 compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
-`enabled`, `active`, `work_area`, `tiled` and `overflow`.
+`enabled`, `active`, `overflow_policy`, `frozen`, `work_area`, `tiled`,
+`overflow`, `foreground_transient`, `stash`, `shrink` and `own_sizes`.
 
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 22 tests,
-    covering the algorithm, overflow, re-layout and determinism.
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: 24 tests,
+    covering the algorithm, overflow, bottom-edge stash placement,
+    re-layout and determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
-    manager moves real Wayland toplevels to the layout, floats the
-    overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent, and a window on a second output stays there.
+    manager moves real Wayland toplevels to the layout, stashes
+    overflowing windows along the bottom edge and brings one forward on
+    click, freezes while covered by maximize/fullscreen, moves overflow
+    windows under `new-workspace` (maximizing a lone oversized window),
+    and does nothing in scroll mode. Dialogs move with their parent, and
+    a window on a second output stays there.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
   fixed-size one that is too large. It drags a tiled window and the
-  overflowing one, then closes two. Then it opens the evaluation's eight
-  windows (one fixed-size), which all tile shrunk, and closes five so the
-  rest grow back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
-  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-SHRINK` and `G-MOSAIC-GROW` in
-  `assertions.txt`. CI runs it in the `gtk-shell` job beside the
-  window-lifecycle proof.
+  overflowing one, freezes behind maximize and restores, opens
+  additional overflowing windows and clicks one from the bottom-edge
+  stash, then closes them. Then it opens the evaluation's eight
+  windows (one fixed-size), which all tile shrunk, closes five so the
+  rest grow back, and switches to `overflow = 'new-workspace'` to check
+  new-workspace overflow and lone oversized maximization. It records
+  `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`, `G-MOSAIC-OVERFLOW`,
+  `G-MOSAIC-DRAG`, `G-MOSAIC-FREEZE`, `G-MOSAIC-STASH`,
+  `G-MOSAIC-RELAYOUT`, `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW` and
+  `G-MOSAIC-NEW-WS` in `assertions.txt`. CI runs it in the `gtk-shell`
+  job beside the window-lifecycle proof.
 
-### Limits of the first slice
+### Limits of the first slices
 
 - There is no drag to rearrange.
 - The keyboard cannot move windows within the mosaic.
 - Windows snap to their new positions with no animation.
 - A tiled window the user drags by hand drops back into its place.
 - Only the primary output is arranged.
-- No transient stash at the screen edge, and no rule that only one
-  transient window can be in the foreground. Several overflowing windows
-  open centred on top of one another.
 - The order is the open order. No other order is tried, so the same
   windows can tile or overflow depending on which opened first.
 - Shrinking is uniform: every window moves the same fraction toward its
@@ -197,20 +215,16 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 
 1. **Drag to rearrange.** Dropping a window on a slot reorders it. Dropping
    it on a transient window swaps them, as in the 2026-12 mockup.
-2. **Transient stash.** Overflowing windows scale down to a screen edge
-   and come forward on click. Only one is in the foreground.
-3. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
+2. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
    for the moves.
-4. **Overflow policy.** Add the 2023 rule as an option: a window that does
-   not fit opens a new workspace. Maximize a lone oversized window.
-5. **Smarter shrinking.** Shrink the least recently used windows first,
+3. **Smarter shrinking.** Shrink the least recently used windows first,
    and use the app's preferred width range (mutter!5520) once it
    settles.
-6. **Per-output layouts.** Lay out each output separately. This pairs with
+4. **Per-output layouts.** Lay out each output separately. This pairs with
    workspaces per monitor.
-7. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
+5. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
    modes into one enum key once scroll mode's own work settles.
-8. **WindowManager split.** Move Mosaic onto the layout seam that #649
+6. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 
 Tracking issue: #1685. Findings go back to GNOME Design, as the Design

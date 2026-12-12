@@ -9187,3 +9187,207 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
 }
+
+/// Mosaic (slice 3): only the focused transient floats in front while
+/// other overflowing windows scale to ~256 px along the bottom edge in
+/// open order; clicking one brings it forward and stashes the previous.
+#[test]
+fn mosaic_stashes_overflow_windows_and_clicks_one_forward() {
+    let mut f = three_windows();
+    assert!(f.manager.resize_window(f.id_a, 600, 400));
+    {
+        let top = f.client_b.toplevel.as_ref().unwrap();
+        top.set_min_size(1100, 300);
+        top.set_max_size(1100, 300);
+        f.client_b.surface.as_ref().unwrap().commit();
+    }
+    {
+        let top = f.client_c.toplevel.as_ref().unwrap();
+        top.set_min_size(1100, 260);
+        top.set_max_size(1100, 260);
+        f.client_c.surface.as_ref().unwrap().commit();
+    }
+    sync_three(&mut f);
+    assert!(f.manager.resize_window(f.id_b, 1100, 300));
+    assert!(f.manager.resize_window(f.id_c, 1100, 260));
+    // Client C mapped last so it is focused; B and C both overflow beside A.
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_a]));
+    assert_eq!(summary["overflow"], serde_json::json!([f.id_b, f.id_c]));
+    assert_eq!(summary["foreground_transient"], serde_json::json!(f.id_c));
+    let stash = summary["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 1, "{summary}");
+    assert_eq!(stash[0]["id"], serde_json::json!(f.id_b));
+    let rect_b: Vec<i32> = stash[0]["rect"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap() as i32)
+        .collect();
+    assert_eq!(rect_b[2], 256);
+    assert_eq!(rect_b[1] + rect_b[3], 32 + 768 - 8);
+    let a_before = f.manager.geometry(f.id_a).unwrap();
+
+    // Clicking the stashed thumbnail brings B forward and stashes C.
+    let click_b = Point::<f64, Logical>::from((
+        f64::from(rect_b[0]) + f64::from(rect_b[2]) / 2.0,
+        f64::from(rect_b[1]) + f64::from(rect_b[3]) / 2.0,
+    ));
+    assert_eq!(f.manager.window_at(click_b), Some(f.id_b));
+    f.manager.pointer_motion(&mut f.comp.state, click_b, 1000);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 1001);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 1002);
+    f.manager.reconcile(&mut f.comp.state);
+
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["foreground_transient"], serde_json::json!(f.id_b));
+    let stash = summary["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 1, "{summary}");
+    assert_eq!(stash[0]["id"], serde_json::json!(f.id_c));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), a_before);
+
+    // Focusing a tiled window stashes both transients in open order.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["foreground_transient"], serde_json::Value::Null);
+    let stash = summary["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 2, "{summary}");
+    assert_eq!(stash[0]["id"], serde_json::json!(f.id_b));
+    assert_eq!(stash[1]["id"], serde_json::json!(f.id_c));
+    assert!(
+        stash[0]["rect"][0].as_i64().unwrap() < stash[1]["rect"][0].as_i64().unwrap(),
+        "stashed windows sit left-to-right in open order: {summary}"
+    );
+}
+
+/// Mosaic (#1722): while a maximized or fullscreen window covers the
+/// work area, Mosaic holds the layout behind it and applies it once when
+/// restored; when nothing changed, nothing moves.
+#[test]
+fn mosaic_freezes_while_covered_by_maximize_or_fullscreen() {
+    let mut f = three_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 500, 400));
+    {
+        let top = f.client_c.toplevel.as_ref().unwrap();
+        top.set_min_size(1100, 500);
+        top.set_max_size(1100, 500);
+        f.client_c.surface.as_ref().unwrap().commit();
+    }
+    sync_three(&mut f);
+    assert!(f.manager.resize_window(f.id_c, 1100, 500));
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+
+    let a_before = f.manager.geometry(f.id_a).unwrap();
+    let b_before = f.manager.geometry(f.id_b).unwrap();
+    let c_before = f.manager.geometry(f.id_c).unwrap();
+    let before = f.manager.mosaic_summary();
+    assert_eq!(before["tiled"], serde_json::json!([f.id_a, f.id_b]));
+    assert_eq!(before["overflow"], serde_json::json!([f.id_c]));
+    assert_eq!(before["frozen"], serde_json::json!(false));
+
+    // Maximizing A freezes the layout: C is not pulled into tiling and B stays put.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    f.manager.reconcile(&mut f.comp.state);
+    let frozen = f.manager.mosaic_summary();
+    assert_eq!(frozen["frozen"], serde_json::json!(true));
+    assert_eq!(frozen["tiled"], before["tiled"]);
+    assert_eq!(frozen["overflow"], before["overflow"]);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b_before);
+    assert_eq!(f.manager.geometry(f.id_c).unwrap(), c_before);
+
+    // Restoring A unfreezes; with the same inputs nothing moves.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+    f.manager.reconcile(&mut f.comp.state);
+    let restored = f.manager.mosaic_summary();
+    assert_eq!(restored["frozen"], serde_json::json!(false));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), a_before);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b_before);
+    assert_eq!(f.manager.geometry(f.id_c).unwrap(), c_before);
+
+    // Fullscreen also freezes the layout and restores cleanly.
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_a, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.mosaic_summary()["frozen"],
+        serde_json::json!(true)
+    );
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b_before);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_a, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.mosaic_summary()["frozen"],
+        serde_json::json!(false)
+    );
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), a_before);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b_before);
+    assert_eq!(f.manager.geometry(f.id_c).unwrap(), c_before);
+}
+
+/// Mosaic (slice 5): under `overflow = new-workspace`, overflowing windows
+/// move to their own new workspace, and a lone oversized window is maximized.
+#[test]
+fn mosaic_new_workspace_overflow_policy_moves_overflow_and_maximizes_lone() {
+    use tuna_compositor::windows::MosaicOverflow;
+    let mut f = three_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 500, 400));
+    {
+        let top = f.client_c.toplevel.as_ref().unwrap();
+        top.set_min_size(1100, 500);
+        top.set_max_size(1100, 500);
+        f.client_c.surface.as_ref().unwrap().commit();
+    }
+    sync_three(&mut f);
+    assert!(f.manager.resize_window(f.id_c, 1100, 500));
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+
+    f.manager.set_mosaic(true);
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    f.manager.reconcile(&mut f.comp.state);
+
+    // C overflowed and was focused, so it moved to a new workspace and we followed it.
+    let ws_c = f.manager.model().window(f.id_c).unwrap().workspace;
+    assert_ne!(ws_c, 0);
+    assert_eq!(f.manager.model().active_workspace(), ws_c);
+    assert_eq!(f.manager.model().window(f.id_a).unwrap().workspace, 0);
+    assert_eq!(f.manager.model().window(f.id_b).unwrap().workspace, 0);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow_policy"], "new-workspace");
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_c]));
+    assert_eq!(summary["overflow"], serde_json::json!([]));
+
+    // Switching back to workspace 0 shows A and B tiled cleanly.
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    f.manager.reconcile(&mut f.comp.state);
+    let ws0 = f.manager.mosaic_summary();
+    assert_eq!(ws0["tiled"], serde_json::json!([f.id_a, f.id_b]));
+    assert_eq!(ws0["overflow"], serde_json::json!([]));
+
+    // A lone window larger than the work area is maximized.
+    assert!(f.manager.switch_workspace(&mut f.comp.state, ws_c));
+    {
+        let top = f.client_c.toplevel.as_ref().unwrap();
+        top.set_min_size(1400, 900);
+        top.set_max_size(1400, 900);
+        f.client_c.surface.as_ref().unwrap().commit();
+    }
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    assert!(f.manager.resize_window(f.id_c, 1400, 900));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.window_layout(f.id_c),
+        Some(WindowLayout::Maximized)
+    );
+}

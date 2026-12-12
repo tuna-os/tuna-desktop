@@ -15,6 +15,7 @@
 mod alive;
 mod attention;
 mod mosaic;
+pub use mosaic::MosaicOverflow;
 mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
@@ -2094,7 +2095,7 @@ impl WindowManager {
             .filter_map(|id| {
                 self.windows
                     .get(&id)
-                    .filter(|_| !hidden.contains(&id))
+                    .filter(|_| !hidden.contains(&id) && !self.mosaic_ancestor_stashed(id))
                     .map(|w| (id, w.surface.clone(), w.geometry))
             })
             .collect()
@@ -2118,7 +2119,10 @@ impl WindowManager {
     /// [`reaches_panel`]. Minimized and hidden windows never do.
     pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
         self.visible_entries().iter().any(|(id, _, frame)| {
-            self.lifecycle_kind(*id).is_some() && reaches_panel(panel, *frame)
+            let rect = self.mosaic_stash_rect(*id).map_or(*frame, |r| {
+                Rectangle::new((r.x, r.y).into(), (r.w, r.h).into())
+            });
+            self.lifecycle_kind(*id).is_some() && reaches_panel(panel, rect)
         })
     }
 
@@ -2302,6 +2306,10 @@ impl WindowManager {
             window.surface.on_commit();
         }
         self.place_committed(state);
+        // Client window-state requests drain before Mosaic runs so initial
+        // or requested maximize/fullscreen freezes immediately without a
+        // one-tick layout churn.
+        self.drain_window_requests(state);
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -2327,10 +2335,6 @@ impl WindowManager {
         if stranded || arrived {
             self.focus_topmost(state, active);
         }
-        // Client window-state requests drain last so a request that
-        // arrived with a surface's first commits (e.g. initial
-        // maximized) applies after the surface is mapped.
-        self.drain_window_requests(state);
         self.drain_pointer_warps(state);
         #[cfg(feature = "xwayland")]
         self.sync_seat_focus(state);
@@ -4223,6 +4227,8 @@ impl WindowManager {
                     self.scroll_dialogs.contains(id),
                 )
             });
+        } else if self.mosaic_active() && !self.mosaic_frozen() {
+            order.sort_by_key(|id| self.mosaic_presentation_rank(*id));
         }
         order
     }
@@ -5102,8 +5108,15 @@ impl WindowManager {
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
                         && self.windows.get(id).is_some_and(|w| {
-                            if w.minimized {
+                            if w.minimized || self.mosaic_ancestor_stashed(*id) {
                                 return false;
+                            }
+                            if let Some(stash) = self.mosaic_stash_rect(*id) {
+                                let rect = Rectangle::new(
+                                    (stash.x, stash.y).into(),
+                                    (stash.w, stash.h).into(),
+                                );
+                                return contains(rect, pos);
                             }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
@@ -5254,9 +5267,10 @@ impl WindowManager {
         // sloppy and mouse modes (pointer_crossing).
         let under = self.window_at(pos);
         let target = under
+            // Stashed Mosaic thumbnails only take clicks to come forward, not raw hover.
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
-            .filter(|id| self.modal_target(*id) == *id)
+            .filter(|id| !self.is_mosaic_stashed(*id) && self.modal_target(*id) == *id)
             .and_then(|id| self.windows.get(&id))
             .and_then(|window| {
                 let surface = window.surface.wl_surface()?.into_owned();
@@ -5379,6 +5393,9 @@ impl WindowManager {
     /// A crossing into `under` (`None`: no window), as Mutter's Wayland
     /// pointer reports it to meta_display_handle_window_enter.
     fn pointer_crossing(&mut self, state: &mut State, under: Option<u64>) {
+        // Hovering a stashed Mosaic thumbnail never moves sloppy/mouse focus;
+        // clicking brings it forward.
+        let under = under.filter(|id| !self.is_mosaic_stashed(*id));
         if self.pointer_window == Some(under) {
             return;
         }
@@ -5636,6 +5653,7 @@ impl WindowManager {
             if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
                 if let Some((id, frame)) = self
                     .window_at(pos)
+                    .filter(|id| !self.is_mosaic_stashed(*id))
                     .and_then(|id| Some((id, self.shifted(id, self.windows.get(&id)?.geometry))))
                 {
                     // meta_window_handle_ungrabbed_event focuses the pressed
@@ -5701,6 +5719,20 @@ impl WindowManager {
         if !pressed && self.swallowed_button == Some(button) {
             self.swallowed_button = None;
             return;
+        }
+        if pressed
+            && !on_popup
+            && !self.overview_open
+            && !strip_owned
+            && self.chrome_at(state, self.pointer_pos).is_none()
+        {
+            if let Some(id) = self.window_at(self.pointer_pos) {
+                if self.is_mosaic_stashed(id) {
+                    self.apply_focus_raise(state, Some(id), true);
+                    self.swallowed_button = Some(button);
+                    return;
+                }
+            }
         }
         if pressed && !on_popup {
             self.press_focus(state, self.pointer_pos, press_raise);
@@ -5824,7 +5856,7 @@ impl WindowManager {
         }
         let id = self
             .window_at(pos)
-            .filter(|id| self.modal_target(*id) == *id)?;
+            .filter(|id| !self.is_mosaic_stashed(*id) && self.modal_target(*id) == *id)?;
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
         let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
@@ -5864,6 +5896,10 @@ impl WindowManager {
             crate::layer::topmost_layer_at(state, pos.x.floor() as i32, pos.y.floor() as i32);
         if !self.overview_open && layer.is_none() && self.grab.is_none() {
             if let Some(id) = self.window_at(pos) {
+                if self.is_mosaic_stashed(id) {
+                    self.apply_focus_raise(state, Some(id), true);
+                    return true;
+                }
                 if self.modal_target(id) != id {
                     self.apply_focus_raise(state, Some(id), raise);
                     return true;

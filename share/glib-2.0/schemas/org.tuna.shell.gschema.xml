@@ -69,6 +69,10 @@
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
   </enum>
+  <enum id="org.tuna.shell.MosaicOverflow">
+    <value nick="transient" value="0"/>
+    <value nick="new-workspace" value="1"/>
+  </enum>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -115,6 +119,17 @@
         the others. An experiment, off by default: GNOME Shell 51 floats
         windows. Scrolling (org.tuna.shell.strip enabled) takes precedence
         while it is on.
+      </description>
+    </key>
+    <key name="overflow" enum="org.tuna.shell.MosaicOverflow">
+      <default>'transient'</default>
+      <summary>Where overflowing windows go in Mosaic</summary>
+      <description>
+        "transient" (the 2026-12 mockup) floats the focused overflowing
+        window above the mosaic and stashes any others along the bottom
+        edge. "new-workspace" (the 2023 design post) moves an overflowing
+        window onto its own workspace, and maximizes a lone window that
+        does not fit.
       </description>
     </key>
   </schema>
