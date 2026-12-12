@@ -24,15 +24,19 @@
 //! Separators at the start or end of the menu, or next to another one,
 //! are dropped, as GNOME's popup menus hide them.
 //!
-//! Known gaps: the menu sits left of the tray (no placement hint in API
-//! v1, so `menulocation-setting` and `menuposition-setting` are ignored),
-//! and `##showapplications` reaches `org.gnome.Shell.ShowApplications`,
-//! which Tuna's shell answers only for allowlisted callers.
+//! The menu goes where the upstream extension adds it
+//! (`Main.panel.addToStatusArea`): `menulocation-setting` 0 puts it in
+//! the left box after the session mode's items (Activities), 1 in the
+//! left box and 2 in the right box at `menuposition-setting`.
+//!
+//! Known gap: `##showapplications` reaches
+//! `org.gnome.Shell.ShowApplications`, which Tuna's shell answers only
+//! for allowlisted callers.
 
 use std::collections::BTreeMap;
 
 use tuna_extension::limits::{valid_icon_name, MAX_MENU_ITEMS};
-use tuna_extension::protocol::{MenuItem, Request};
+use tuna_extension::protocol::{MenuItem, PanelBox, PanelPlacement, Request};
 
 pub const SCHEMA: &str = "org.gnome.shell.extensions.custom-command-list";
 pub const ID: &str = "org.tuna.extensions.CommandMenu";
@@ -42,6 +46,9 @@ pub const KEY: &str = "menu";
 pub const SLOTS: u32 = 99;
 pub const SHOW_APPLICATIONS: &str = "##showapplications";
 const FALLBACK_ICON: &str = "utilities-terminal-symbolic";
+/// `Main.sessionMode.panel.left.length` in GNOME 51's user session mode
+/// (`sessionMode.js`: `left: ['activities']`).
+const SESSION_MODE_LEFT: u32 = 1;
 
 /// One `commandN` value: `(label, command, icon, visible)`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -59,6 +66,10 @@ pub struct Config {
     pub options: i32,
     pub title: String,
     pub icon: String,
+    /// `menulocation-setting`: 0 default, 1 left, 2 right.
+    pub location: i32,
+    /// `menuposition-setting`: the index in that box.
+    pub position: i32,
     pub order: Vec<i32>,
     pub entries: BTreeMap<u32, Entry>,
 }
@@ -88,6 +99,8 @@ impl Config {
             options: settings.int("menuoptions-setting"),
             title: settings.string("menutitle-setting").to_string(),
             icon: settings.string("menuicon-setting").to_string(),
+            location: settings.int("menulocation-setting"),
+            position: settings.int("menuposition-setting"),
             order: settings
                 .value("command-order")
                 .get::<Vec<i32>>()
@@ -124,6 +137,28 @@ impl Config {
         }
     }
 
+    /// Where the upstream extension adds the menu (`extension.js`
+    /// `enable`): location 0 is the left box right after the session
+    /// mode's items, whatever the position; 2 is the right box and any
+    /// other value the left box, at `position`. A negative position
+    /// appends, as `insert_child_at_index` does.
+    pub fn placement(&self) -> PanelPlacement {
+        if self.location == 0 {
+            return PanelPlacement {
+                panel_box: PanelBox::Left,
+                position: SESSION_MODE_LEFT,
+            };
+        }
+        PanelPlacement {
+            panel_box: if self.location == 2 {
+                PanelBox::Right
+            } else {
+                PanelBox::Left
+            },
+            position: u32::try_from(self.position).unwrap_or(u32::MAX),
+        }
+    }
+
     /// The whole panel menu request.
     pub fn request(&self, substitute: &dyn Fn(&str) -> String) -> Request {
         let (icon, label, tooltip) = self.button();
@@ -133,6 +168,7 @@ impl Config {
             label,
             tooltip,
             items: rows(self, substitute),
+            placement: Some(self.placement()),
         }
     }
 }
@@ -316,6 +352,8 @@ mod tests {
             options: 2,
             title: "Commands".into(),
             icon: "ublue-logo-symbolic".into(),
+            location: 1,
+            position: 0,
             order: (1..=11).collect(),
             entries,
         }
@@ -369,6 +407,86 @@ mod tests {
                 String::new(),
                 "Commands".into()
             )
+        );
+    }
+
+    /// Bluefin's logo menu: first in the left box, before Activities.
+    #[test]
+    fn dakota_puts_the_menu_first_in_the_left_box() {
+        let request = dakota().request(&host);
+        let Request::SetPanelMenu { placement, .. } = &request else {
+            panic!("not a panel menu: {request:?}");
+        };
+        assert_eq!(
+            *placement,
+            Some(PanelPlacement {
+                panel_box: PanelBox::Left,
+                position: 0
+            })
+        );
+    }
+
+    /// `extension.js` `enable`: the default ignores the position; left
+    /// and right take it; anything else is the left box.
+    #[test]
+    fn placement_follows_the_upstream_extension() {
+        let at = |location, position| {
+            Config {
+                location,
+                position,
+                ..Config::default()
+            }
+            .placement()
+        };
+        let place = |panel_box, position| PanelPlacement {
+            panel_box,
+            position,
+        };
+        assert_eq!(at(0, 0), place(PanelBox::Left, 1));
+        assert_eq!(at(0, 7), place(PanelBox::Left, 1));
+        assert_eq!(at(1, 0), place(PanelBox::Left, 0));
+        assert_eq!(at(1, 3), place(PanelBox::Left, 3));
+        assert_eq!(at(2, 0), place(PanelBox::Right, 0));
+        assert_eq!(at(2, 20), place(PanelBox::Right, 20));
+        assert_eq!(at(5, 2), place(PanelBox::Left, 2));
+        assert_eq!(at(1, -1), place(PanelBox::Left, u32::MAX));
+        // The upstream schema's defaults.
+        assert_eq!(Config::default().placement(), place(PanelBox::Left, 1));
+    }
+
+    /// The keys are read from the bundled upstream schema, so a dconf
+    /// default such as common's reaches the placement.
+    #[test]
+    fn placement_keys_come_from_the_schema() {
+        use gio::prelude::*;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../share/tuna/extensions/schemas");
+        let out = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg("--targetdir")
+            .arg(out.path())
+            .arg(&dir)
+            .status()
+            .expect("glib-compile-schemas");
+        assert!(status.success());
+        let source = gio::SettingsSchemaSource::from_directory(out.path(), None, false).unwrap();
+        let schema = source.lookup(SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert_eq!(
+            Config::read(&settings).placement().panel_box,
+            PanelBox::Left
+        );
+        settings.set_int("menulocation-setting", 2).unwrap();
+        settings.set_int("menuposition-setting", 4).unwrap();
+        let config = Config::read(&settings);
+        assert_eq!((config.location, config.position), (2, 4));
+        assert_eq!(
+            config.placement(),
+            PanelPlacement {
+                panel_box: PanelBox::Right,
+                position: 4
+            }
         );
     }
 

@@ -273,6 +273,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
+      - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
       - run: python3 scripts/tests/test_overview_recording.py
       - run: python3 scripts/lib/maintained-media-tests.py

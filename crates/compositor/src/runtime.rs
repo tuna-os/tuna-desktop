@@ -7040,6 +7040,10 @@ impl Runtime {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
         }
+        if let Some((start, width)) = outcome.activities_bounds {
+            eprintln!("tuna-compositor: Activities at {start}+{width}");
+            self.triggers.set_activities_bounds(start, width);
+        }
         if let Some((enabled, max_items, max_age_secs, sensitive_max_age_secs)) =
             outcome.clipboard_settings
         {

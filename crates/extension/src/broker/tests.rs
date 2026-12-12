@@ -84,6 +84,7 @@ fn each_request_succeeds_only_with_its_capability() {
                 label: String::new(),
                 tooltip: String::new(),
                 items: vec![],
+                placement: None,
             },
             Capability::AddPanelMenu,
         ),
@@ -490,6 +491,43 @@ fn menu_details_are_bounded_like_labels() {
         &s.handle_frame(&frame(&with("64%", "/etc/passwd")), now)
     ));
     assert!(is_denied(&s.handle_frame(&frame(&with("a\u{7}", "")), now)));
+}
+
+#[test]
+fn a_panel_menu_keeps_its_placement_and_a_resend_moves_it() {
+    use crate::protocol::{PanelBox, PanelPlacement};
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let menu = |placement| Request::SetPanelMenu {
+        key: "m".into(),
+        icon: "open-menu-symbolic".into(),
+        label: String::new(),
+        tooltip: String::new(),
+        items: vec![MenuItem::action("a", "A")],
+        placement,
+    };
+    let first = Some(PanelPlacement {
+        panel_box: PanelBox::Left,
+        position: 0,
+    });
+    assert_eq!(
+        s.handle_frame(&frame(&menu(first)), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+    assert!(matches!(
+        s.contribution("m"),
+        Some(Contribution::PanelMenu { placement, .. }) if *placement == first
+    ));
+    assert_eq!(
+        s.handle_frame(&frame(&menu(None)), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+    assert!(matches!(
+        s.contribution("m"),
+        Some(Contribution::PanelMenu {
+            placement: None,
+            ..
+        })
+    ));
 }
 
 /// `area` is optional (added within v1): omitted or unknown it is a
