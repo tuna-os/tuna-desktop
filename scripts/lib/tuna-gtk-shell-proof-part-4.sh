@@ -1285,8 +1285,9 @@ print(f"{text_role}|{1 if peek_showing else 0}|{cx}|{cy}")
     IFS='|' read -r peek_role peek_vis peek_cx peek_cy <<EOF
 $peek_before
 EOF
-    [ "$peek_role" = "password text" ] && [ "$peek_vis" = "1" ] && [ "$peek_cx" -gt 0 ] && [ "$peek_cy" -gt 0 ] ||
+    if [ "$peek_role" != "password text" ] || [ "$peek_vis" != "1" ] || [ "$peek_cx" -le 0 ] || [ "$peek_cy" -le 0 ]; then
         fail G-LOCKDOWN-SHOW-PASSWORD "lock prompt Password entry lacked a showing peek icon: $peek_before"
+    fi
     xdotool mousemove --window "$WID" "$peek_cx" "$peek_cy" click 1
     sleep 0.5
     peek_shown="$(peek_probe shown)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after peek click failed"
