@@ -31,6 +31,7 @@ glib.workspace = true
 gio.workspace = true
 jiff.workspace = true
 libc = "0.2"
+rustix.workspace = true
 unicode-segmentation = "=1.14.0"
 serde_json.workspace = true
 # The opt-in shell blur asks the compositor whether it offers

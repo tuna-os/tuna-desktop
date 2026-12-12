@@ -271,6 +271,7 @@ jobs:
       # package database (#1498); the pacman controls skip without root.
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
       - run: python3 scripts/tests/test_overview_recording.py
@@ -1678,6 +1679,14 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --x11-frames-only --artifacts gtk-shell-artifacts/x11-frames
+      # GNOME's welcome dialog (#1196) shows only on a fresh session; every
+      # other slice starts as if it had been shown, so its gates run here.
+      - name: Welcome dialog on a fresh session
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --welcome-only --artifacts gtk-shell-artifacts/welcome
       # Searches with results must hand their shm buffers back (#1084):
       # the shell's GDK mappings and both processes' descriptors stay put.
       - name: Overview searches leave no shm buffers behind
@@ -2974,7 +2983,8 @@ jobs:
       # X11 GTK client, Nautilus file chooser parenting from real X11 and
       # Wayland GTK callers, Introspect ScreenSize and the top bar across
       # virtio-gpu hotplug/rotation/unplug with a window on the unplugged
-      # output, and Flatpak sandbox identity through xdg-desktop-portal-gnome.
+      # output, Flatpak sandbox identity through xdg-desktop-portal-gnome, and
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: matrix.profile == 'lifecycle'
         # Picker (2 roles x 4 cases), Flatpak install (400 s cap) and the
@@ -3183,6 +3193,7 @@ jobs:
           --assertions ledger-in/gtk-shell/qs-dim/assertions.txt
           --assertions ledger-in/gtk-shell/notify-stack/assertions.txt
           --assertions ledger-in/journey/greeter/assertions.txt
+          --assertions ledger-in/gtk-shell/welcome/assertions.txt
           --assertions ledger-in/orca-speech/assertions.txt
           --assertions ledger-in/orca-speech/greeter/assertions.txt
           --assertions ledger-in/orca-speech/initial-setup/assertions.txt
