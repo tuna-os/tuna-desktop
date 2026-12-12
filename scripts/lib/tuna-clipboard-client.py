@@ -4,14 +4,16 @@ history proof (#1556).
 
 Usage: tuna-clipboard-client.py REQUESTS
 
-Polls REQUESTS for {"generation": N, "copy": TEXT, "concealed": BOOL} or
-{"generation": N, "paste": true} and acknowledges each new generation in
-REQUESTS.ack once done. A copy offers TEXT as text/plain;charset=utf-8
-and text/plain; with "concealed" it also offers
-application/x-nspasteboard-concealed-type, the concealed-content hint a
-password manager sets (GTK cannot offer KDE's x-kde-passwordManagerHint,
-a name without a slash). A paste writes the clipboard's text to
-REQUESTS.paste, or "<none>" when it is empty.
+Polls REQUESTS for {"generation": N, "copy": TEXT, "concealed": BOOL},
+{"generation": N, "copy_image": true}, {"generation": N, "paste": true},
+or {"generation": N, "paste_image": true} and acknowledges each new
+generation in REQUESTS.ack once done. A copy offers TEXT as
+text/plain;charset=utf-8 and text/plain; with "concealed" it also
+offers application/x-nspasteboard-concealed-type, the concealed-content
+hint a password manager sets (GTK cannot offer KDE's
+x-kde-passwordManagerHint, a name without a slash). A paste writes the
+clipboard's text (or "WxH" for paste_image) to REQUESTS.paste, or
+"<none>" when it is empty.
 """
 import json
 import os
@@ -25,7 +27,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, GObject, Gtk  # noqa: E402
 
 REQUESTS = Path(sys.argv[1])
 CONCEALED = "application/x-nspasteboard-concealed-type"
@@ -65,6 +67,15 @@ def main():
         Path(str(REQUESTS) + ".paste").write_text("<none>" if text is None else text)
         ack(generation)
 
+    def pasted_image(_clipboard, result, generation):
+        try:
+            tex = clipboard.read_texture_finish(result)
+        except GLib.Error:
+            tex = None
+        out = "<none>" if tex is None else f"{tex.get_width()}x{tex.get_height()}"
+        Path(str(REQUESTS) + ".paste").write_text(out)
+        ack(generation)
+
     def poll():
         try:
             data = json.loads(REQUESTS.read_text())
@@ -77,8 +88,16 @@ def main():
         if "copy" in data:
             clipboard.set_content(provider(data["copy"], data.get("concealed", False)))
             ack(generation)
+        elif data.get("copy_image"):
+            w, h = 37, 23
+            pixels = GLib.Bytes.new(bytes([0x35, 0x84, 0xE4, 0xFF]) * (w * h))
+            tex = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8, pixels, w * 4)
+            clipboard.set_content(Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.Texture, tex)))
+            ack(generation)
         elif data.get("paste"):
             clipboard.read_text_async(None, pasted, generation)
+        elif data.get("paste_image"):
+            clipboard.read_texture_async(None, pasted_image, generation)
         return True
 
     GLib.timeout_add(50, poll)
