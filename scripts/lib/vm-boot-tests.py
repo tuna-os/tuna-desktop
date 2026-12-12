@@ -2416,6 +2416,38 @@ class BootApi(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lane.boot("disk.raw", "/out", "/scratch", 30, observer_records="/out/observer-records.log")
 
+    def test_explicit_sync_boot_keeps_std_vga_for_display_and_virgl_for_render(self):
+        env = {"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
+        with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=True), patch.object(lane.subprocess, "Popen") as spawn, patch.dict(lane.os.environ, env, clear=False):
+            lane.boot("disk.raw", "/out", "/scratch", 30, profile="explicit-sync")
+            command = spawn.call_args.args[0]
+            self.assertEqual(command[command.index("-display") + 1], "egl-headless")
+            self.assertNotIn("-vga", command)
+            self.assertIn("pcie-root-port,id=tuna-gpu-port,chassis=1,slot=1", command)
+            self.assertIn(f"virtio-gpu-gl-pci,bus=tuna-gpu-port,xres={lane.WIDTH},yres={lane.HEIGHT}", command)
+            self.assertFalse(any("virtio-vga" in value for value in command))
+
+    def test_explicit_sync_devices_match_the_receipt_launcher(self):
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        try:
+            import explicit_sync_vm
+        finally:
+            sys.path.remove(os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual(explicit_sync_vm.gpu_devices(lane.WIDTH, lane.HEIGHT),
+                         lane.native_gpu_devices("explicit-sync"))
+
+    def test_explicit_sync_boot_refuses_without_software_gl_launcher(self):
+        with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=True), patch.object(lane.subprocess, "Popen"), patch.dict(lane.os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                lane.boot("disk.raw", "/out", "/scratch", 30, profile="explicit-sync")
+
+    def test_explicit_sync_boot_refuses_without_host_render_node(self):
+        env = {"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
+        with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=False), patch.object(lane.subprocess, "Popen"), patch.dict(lane.os.environ, env, clear=False):
+            with self.assertRaises(RuntimeError):
+                lane.boot("disk.raw", "/out", "/scratch", 30, profile="explicit-sync")
+
 
 class NativeMouseSelection(unittest.TestCase):
     def mouse(self, name="QEMU Virtio Mouse", absolute=False, current=False, index=8):
@@ -4359,13 +4391,16 @@ class FixtureLoginSession(unittest.TestCase):
         # colour consumer serves only the `colour` profile, whose
         # Containerfile.colour layer installs it from the native colour overlay.
         colour = "/usr/libexec/tuna-vm-colour"
+        explicit_sync = "/usr/libexec/tuna-vm-explicit-sync"
         self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
+        self.assertRegex(self.fixture("Containerfile.explicit-sync"),
+                         r"(?m)^COPY (?:--\S+ )*\S+ " + re.escape(explicit_sync) + "$")
         overlay = (Path(__file__).resolve().parents[2] / "scripts/tuna-colour-build").read_text()
         self.assertIn("out / 'usr/libexec/tuna-vm-colour'", overlay)
-        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour},
+        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour, explicit_sync},
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
-                                              "/usr/libexec/tuna-vm-app-integration", colour}}
+                                              "/usr/libexec/tuna-vm-app-integration", colour, explicit_sync}}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
         generator = "/usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token"
@@ -5371,6 +5406,31 @@ class InventoryProcessRaces(unittest.TestCase):
             with self.subTest(value=value):
                 output = json.dumps({"tour_public_ui_error": value})
                 self.assertEqual(self.transport(output, action="tour-public-ui")[0], generic)
+
+    def test_explicit_sync_failure_record_is_logged_and_unstaged_only(self):
+        record = {"stage": "unstaged", "exception_type": "CalledProcessError", "returncode": 1,
+                  "code": "observation-exception", "frames": [["initialize", 175]]}
+        message, log = self.transport(json.dumps({"explicit_sync_error": record}), action="explicit-sync")
+        self.assertEqual(message, "guest lifecycle explicit-sync failed (exit=1): " + json.dumps(record))
+        self.assertEqual(log, "tuna-vm-lane: explicit-sync failure " + json.dumps(record) + "\n")
+        generic = "guest lifecycle explicit-sync failed (exit=1)"
+        for value in (None, {}, {**record, "message": "private"}, {**record, "stage": "state-read"},
+                      {**record, "exception_type": "private"}):
+            with self.subTest(value=value):
+                output = json.dumps({"explicit_sync_error": value})
+                self.assertEqual(self.transport(output, action="explicit-sync")[0], generic)
+        self.assertEqual(self.transport(json.dumps({"explicit_sync_error": record, "extra": "private"}),
+                                        action="explicit-sync")[0], generic)
+
+    def test_record_explicit_sync_records_pass_and_failure(self):
+        recorded = []
+        lane.record_explicit_sync(lambda *entry: recorded.append(entry), False, lambda: None)
+        lane.record_explicit_sync(lambda *entry: recorded.append(entry), True,
+                                  lambda: (_ for _ in ()).throw(RuntimeError("second compositor failed")))
+        lane.record_explicit_sync(lambda *entry: recorded.append(entry), True, lambda: None)
+        self.assertEqual(recorded[0], ("V-SYNCOBJ", False, "native installed session owner admission failed"))
+        self.assertEqual(recorded[1], ("V-SYNCOBJ", False, "second compositor failed"))
+        self.assertEqual(recorded[2][:2], ("V-SYNCOBJ", True))
 
 
 COLOUR_HELPER = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-colour"

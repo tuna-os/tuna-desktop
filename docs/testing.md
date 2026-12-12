@@ -1894,10 +1894,11 @@ which the parity-ledger job reads.
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
 from `check` and the `assertions.txt` files from the proofs, including all
-three marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
+four marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
 lifecycle carries the V-ORCA-* gates on the image's own Arch Orca 51),
-`marlin-vm-autotz` (V-AUTOTZ) and `native-colour` (the P-DS-03 native colour
-capture gates). A pull request that runs `parity-ledger` adds no VM leg
+`marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
+capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
+virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the proofs above:

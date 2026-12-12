@@ -2991,6 +2991,18 @@ def main():
             print(helper.stdout.strip())
             raise SystemExit(1)
         result = json.loads(helper.stdout)
+    elif action == "explicit-sync":
+        if len(sys.argv) != 4 or sys.argv[2] not in {"init", "start", "state", "finish", "cleanup", "file"}:
+            raise ValueError("explicit-sync requires one fixed operation and one JSON payload")
+        helper = subprocess.run(["/usr/libexec/tuna-vm-explicit-sync", sys.argv[2], sys.argv[3]],
+                                capture_output=True, text=True, timeout=15, check=False)
+        if helper.returncode:
+            # A failed helper's whole stdout is its record: fixed stage,
+            # exception type and its own frame locations; the lane admits
+            # only that exact shape.
+            print(helper.stdout.strip())
+            raise SystemExit(1)
+        result = json.loads(helper.stdout)
     elif action == "autotz":
         sys.path.insert(0, "/usr/libexec/tuna-native-session")
         import autotz_guest

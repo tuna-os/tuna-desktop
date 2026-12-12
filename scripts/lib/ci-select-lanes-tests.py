@@ -279,7 +279,7 @@ class Selection(unittest.TestCase):
     def test_vm_legs_follow_the_event(self):
         def legs(event):
             return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
-        primary = ["marlin-vm", "marlin-vm-autotz", "native-colour"]
+        primary = ["marlin-vm", "marlin-vm-autotz", "native-colour", "native-explicit-sync"]
         # The primary lifecycle leg carries the V-ORCA-* gates the ledger
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
@@ -867,7 +867,7 @@ class WorkflowSync(unittest.TestCase):
         inputs = re.findall(r"--assertions (\S+)", command)
         legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
-        self.assertEqual(read, {"marlin-vm", "marlin-vm-autotz", "native-colour"})
+        self.assertEqual(read, {"marlin-vm", "marlin-vm-autotz", "native-colour", "native-explicit-sync"})
         # The colour leg's proof writes its assertions under its own profile.
         nested = {"native-colour": "colour/native-colour-capture/"}
         for name in read:
@@ -881,6 +881,21 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("${{ matrix.artifact }}", uploads)
         self.assertEqual(self.jobs["marlin-vm"]["strategy"]["matrix"],
                          "${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}")
+
+    def test_explicit_sync_paths_select_marlin_vm_and_arch_package(self):
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/src/explicit_sync.rs",
+                         "scripts/tuna-explicit-sync-vm",
+                         "scripts/tuna-explicit-sync-build",
+                         "scripts/tuna-protocol-xml-stage",
+                         "scripts/lib/explicit_sync_vm.py",
+                         "scripts/lib/tuna-explicit-sync-guest.py",
+                         "scripts/lib/tuna-explicit-sync-client.c",
+                         "packaging/marlin/vm-lane/Containerfile.explicit-sync"):
+                with self.subTest(path=path, run=run):
+                    selected = pr(path, run=run, size=0)
+                    self.assertIn("marlin-vm", selected)
+                    self.assertIn("arch-package", selected)
 
     def test_the_merge_queue_gets_its_required_check(self):
         # A repository rule requiring ci-gate from the merge queue holds
