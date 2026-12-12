@@ -104,13 +104,46 @@ Two things to keep in mind:
   affordable; see [ci-runners.md](ci-runners.md#what-a-merge-group-runs).
   A regression only the full battery catches shows on `main` after the
   merge, not in the queue.
-- Only `ci` reports on a merge group. `Ratchet`, `actions-security` and
-  `Measured test coverage` still run on pull requests and on `main` only;
-  requiring one of them from the queue without adding `merge_group` to its
-  workflow holds every queued pull request forever.
+- Only `ci` reports on a merge group. The workflows `ci` calls on a pull
+  request (below) run on pull requests and on `main` only; requiring one of
+  them from the queue without adding `merge_group` holds every queued pull
+  request forever.
 
 `WorkflowSync.test_the_merge_queue_gets_its_required_check` in
 `scripts/lib/ci-select-lanes-tests.py` fails if the trigger is removed.
+
+### Workflows `ci` calls on a pull request
+
+A pull request starts one workflow run, `ci`, and its `ci-gate` covers
+everything. The other PR-time workflows are reusable (`workflow_call`) and
+`ci` calls each one as a job of its own when the change touches its paths:
+
+| `ci` job | Workflow | Runs when the change touches |
+|---|---|---|
+| `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
+| `ratchet` | `ratchet.yml` | every pull request |
+| `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
+| `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
+| `site` | `pages.yml` | `site/` |
+| `vm-release` | `vm-release.yml` | the VM release scripts |
+| `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
+| `stress` | `stress.yml` | the stress harness |
+| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates |
+| `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
+| `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
+
+The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
+runs on the pull request's diff. Editing that script calls every workflow.
+On push, schedule and dispatch each workflow keeps its own triggers and runs
+as before. `baseline.yml` (the GNOME baseline capture) runs on schedule and
+dispatch only.
+
+A called workflow's checks appear under the caller's job name, for example
+`ci / coverage / measured-coverage`. Inside it `github.workflow` is the
+caller's name (`ci`), so its `concurrency` group uses a literal prefix, and
+the caller job grants every permission the called jobs declare.
+`scripts/lib/ci-select-workflows-tests.py` checks both, and that no other
+workflow triggers on `pull_request`.
 
 ## Native Orca speech proof
 

@@ -9297,6 +9297,144 @@ fn move_to_monitor_follows_the_neighbouring_output() {
     assert_eq!((back.loc.x, back.size.w), (0, primary.w));
 }
 
+/// Mosaic (experiment, `org.tuna.shell.mosaic`): the manager moves its
+/// floating windows to `mosaic_layout`'s arrangement, keeps their sizes,
+/// floats the newest one when it does not fit, and stands aside in
+/// scroll mode.
+#[test]
+fn mosaic_arranges_floating_windows_without_overlap() {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(!f.manager.mosaic_enabled());
+    let before = f.manager.geometry(f.id_a);
+    f.manager.reconcile(&mut f.comp.state);
+    // Off by default: GNOME placement stands.
+    assert_eq!(f.manager.geometry(f.id_a), before);
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    // Work area 1280x768 from y 32; one row 500 + 8 + 300 wide, centred
+    // inside an 8px margin, the shorter window centred in the row.
+    let (first, second) = (f.id_a.min(f.id_b), f.id_a.max(f.id_b));
+    let rect = |m: &WindowManager, id| {
+        let g = m.geometry(id).unwrap();
+        (g.loc.x, g.loc.y, g.size.w, g.size.h)
+    };
+    let (wide, narrow) = if first == f.id_a {
+        ((236, 216, 500, 400), (744, 316, 300, 200))
+    } else {
+        ((544, 216, 500, 400), (236, 316, 300, 200))
+    };
+    assert_eq!(rect(&f.manager, f.id_a), wide);
+    assert_eq!(rect(&f.manager, f.id_b), narrow);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([first, second]));
+    assert_eq!(summary["work_area"], serde_json::json!([0, 32, 1280, 768]));
+
+    // Too wide to fit: the newest window floats centred, the other is
+    // laid out alone.
+    assert!(f.manager.resize_window(second, 1300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([second]));
+    assert_eq!(rect(&f.manager, second), (0, 316, 1300, 200));
+    let alone = f.manager.geometry(first).unwrap();
+    assert_eq!(
+        (
+            alone.loc.x * 2 + alone.size.w,
+            alone.loc.y * 2 + alone.size.h
+        ),
+        (1280, 2 * 32 + 768),
+        "a lone window is centred in the work area"
+    );
+
+    // Scroll mode wins while it is on.
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_summary()["active"], false);
+}
+
+/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
+/// the parent, and a window on another output is left where it is.
+#[test]
+fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let qh = f.queue_b.handle();
+    let surface = f
+        .client_b
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let dialog_xdg = f
+        .client_b
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let dialog_top = dialog_xdg.get_toplevel(&qh, ());
+    dialog_top.set_title("dialog".to_owned());
+    dialog_top.set_parent(f.client_b.toplevel.as_ref());
+    surface.commit();
+    f.conn_b.display().sync(&qh, ());
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let _keep_alive = (surface, dialog_xdg, dialog_top);
+    let dialog = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "dialog")
+        .unwrap()
+        .id;
+    let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
+    let dialog_before = f.manager.geometry(dialog).unwrap().loc;
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    let tiled = summary["tiled"].as_array().unwrap();
+    assert!(!tiled.contains(&serde_json::json!(dialog)), "{summary}");
+    let parent_after = f.manager.geometry(f.id_b).unwrap().loc;
+    let dialog_after = f.manager.geometry(dialog).unwrap().loc;
+    assert_ne!(parent_after, parent_before, "Mosaic moved the parent");
+    assert_eq!(
+        dialog_after - dialog_before,
+        parent_after - parent_before,
+        "the dialog moved with its parent"
+    );
+
+    // Alpha moves to a second output: Mosaic arranges the primary's
+    // windows only and leaves alpha where the move put it.
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let secondary = f
+        .comp
+        .state
+        .output_slices()
+        .into_iter()
+        .find(|(n, _)| n == "secondary")
+        .unwrap()
+        .1;
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        WindowAction::MoveToMonitor {
+            direction: Direction::Right
+        }
+    ));
+    let moved = f.manager.geometry(f.id_a).unwrap();
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), moved);
+    assert!(secondary.contains_rect(moved), "{moved:?} in {secondary:?}");
+    assert_eq!(
+        f.manager.mosaic_summary()["tiled"],
+        serde_json::json!([f.id_b])
+    );
+}
+
 /// Map a parented toplevel of alpha's client, as a file chooser does.
 fn map_strip_dialog(
     f: &mut ThreeFixture,

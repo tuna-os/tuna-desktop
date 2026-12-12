@@ -337,9 +337,13 @@ impl ProtocolVersion {
     /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
     /// panel present, switch configuration in effect). Positional
     /// postcard peers must ship together.
+    /// `0.78` appends `SetActivitiesBounds`: where the shell drew
+    /// Activities, so the compositor's Activities press follows it when an
+    /// extension's menu sits ahead of it. Positional postcard peers must
+    /// ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 77,
+        minor: 78,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -706,6 +710,13 @@ pub enum CommandKind {
     /// mutter's layout for it as a temporary display configuration.
     /// Denied while locked or when the monitors cannot be switched.
     SwitchMonitor { config: MonitorSwitchConfig },
+    /// Since 0.78: where the primary panel's Activities button is, in
+    /// logical pixels from the panel's leading edge (left, or right in
+    /// right-to-left): `start` and `width`. Presses there toggle the
+    /// overview and a drag held there opens it (panel.js
+    /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
+    /// Until a shell sends it the compositor uses the strip's left end.
+    SetActivitiesBounds { start: u32, width: u32 },
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -3487,11 +3498,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_77() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 77));
-        // A 0.76 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 76).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_78() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 78));
+        // A 0.77 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5656,6 +5667,26 @@ mod input_panel_wire_tests {
                 .collect(),
         };
         assert_eq!(decode_frame(&encode_frame(&full)).unwrap(), full);
+    }
+
+    #[test]
+    fn set_activities_bounds_follows_switch_monitor() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SwitchMonitor {
+                config: MonitorSwitchConfig::AllLinear,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetActivitiesBounds {
+            start: 40,
+            width: 90,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }
 

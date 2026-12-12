@@ -9,12 +9,12 @@ on:
         description: Actual qualified release/package/image/Corral JSON handoff; no defaults or candidate identities
         required: true
         type: string
-  pull_request:
-    paths:
-      - .github/workflows/vm-release.yml
-      - scripts/lib/vm_release.py
-      - scripts/lib/vm_release_disk.go
-      - scripts/lib/vm-release-tests.py
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
+    secrets:
+      VM_RELEASE_READ_TOKEN:
+        required: false
 
 permissions: {}
 

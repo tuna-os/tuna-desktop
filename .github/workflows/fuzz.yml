@@ -4,13 +4,9 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
-  pull_request:
-    # Draft pull requests skip the fuzz job; marking one ready starts it.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'fuzz/**'
-      - 'crates/shell-control-schema/**'
-      - '.github/workflows/fuzz.yml'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
 
 permissions:
   contents: read
@@ -37,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly-2026-12-03
+          toolchain: nightly-2026-12-05
       - name: Identify native cache platform
         id: cache-platform
         run: |

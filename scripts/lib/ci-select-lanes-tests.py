@@ -66,6 +66,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/ci-select-lanes", "scripts/lib/ci-select-lanes-tests.py"), [])
         self.assertEqual(pr("scripts/ci-select-lanes", "scripts/tuna-app-content"), ["desktop-proofs"])
         self.assertEqual(pr("scripts/ci-select-lanes", "Cargo.lock"), m.LANES)
+        # The reusable-workflow selector picks workflows, not lanes.
+        self.assertEqual(pr("scripts/ci-select-workflows"), [])
 
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
@@ -839,8 +841,10 @@ class WorkflowSync(unittest.TestCase):
         # result. Follow every script name mentioned by a lane job (and,
         # transitively, by the scripts it names; python modules by stem) and
         # fail if one of them is a NO_LANE file.
+        # Jobs calling a reusable workflow run no script of this repository's
+        # lanes: scripts/ci-select-workflows picks them.
         lane_jobs = {name: job for name, job in self.jobs.items()
-                     if name not in ("check", "select-lanes", "ci-gate")}
+                     if name not in ("check", "select-lanes", "ci-gate") and "uses" not in job}
         tracked = subprocess.run(["git", "ls-files", "justfile", "scripts"], cwd=ROOT, check=True,
                                  capture_output=True, text=True).stdout.split()
         texts = {}
@@ -966,7 +970,11 @@ class WorkflowSync(unittest.TestCase):
         for name in consumer:
             self.assertEqual(m.WORKFLOW_JOB_LANE[name], "marlin-vm")
             self.assertIn("needs.select-lanes.outputs.core_apps == 'true'", self.jobs[name]["if"])
-        self.assertEqual(set(m.WORKFLOW_JOB_LANE), set(self.jobs) - m.WORKFLOW_ALWAYS_ON_JOBS - {"select-lanes"})
+        # Reusable workflows called with `uses` are routed by
+        # ci-select-workflows, not owned by a lane (main's merge queue).
+        lane_jobs = {name for name, job in self.jobs.items() if "uses" not in job}
+        self.assertEqual(set(m.WORKFLOW_JOB_LANE),
+                         lane_jobs - m.WORKFLOW_ALWAYS_ON_JOBS - {"select-lanes"})
         selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
         # Every case, a draft pull request included, takes core_apps from the
         # script, and no marlin-vm leg is a Core consumer.
@@ -1039,10 +1047,16 @@ class WorkflowSync(unittest.TestCase):
         # Every lane job is gated on its lane; on a merge group only
         # select-lanes, check, the smoke and the gate run, and none of them
         # waits on a job the group skips (a skipped need skips the job).
+        # The reusable workflows ci.yml calls run on pull requests only.
         lanes = m.select("merge_group", 0, 2, [])[0]
         pattern = r"contains\(fromJSON\(needs\.select-lanes\.outputs\.lanes\), '([^']+)'\)"
         running = set()
         for name, job in self.jobs.items():
+            if "uses" in job:
+                # Called workflows run on pull requests only (their own
+                # tests are in ci-select-workflows-tests.py).
+                self.assertIn("github.event_name == 'pull_request'", str(job.get("if", "")), name)
+                continue
             gated = re.findall(pattern, str(job.get("if", "")))
             if name not in ("select-lanes", "check", "ci-gate"):
                 self.assertTrue(gated, f"{name} runs whatever the selection")
