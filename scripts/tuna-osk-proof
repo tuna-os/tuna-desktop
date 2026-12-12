@@ -42,6 +42,9 @@
 #              back on the XKB engine the text commits natively
 #   G-OSK-IBUS-REPEAT a held OSK Backspace repeats through a real libpinyin
 #              composition without deleting committed text
+#   G-OSK-POPUP-MOTION the extended-key and language popups open as
+#              bottom-arrow BoxPointers (150 ms ease-out-quad fade,
+#              +6 px rise and 96% growth on the proof clock)
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -82,6 +85,9 @@ mkdir -p "$HOME_PRIV" "$RUN_PRIV" "$CONF_PRIV"
 chmod 700 "$RUN_PRIV"
 ORIG_HOME="$HOME"
 TUNA_COMPOSITOR_STATE="$CSTATE"
+TUNA_TRANSIENT_TRACE=1
+TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
+rm -f "$TUNA_ANIMATION_CLOCK"
 XDG_RUNTIME_DIR="$RUN_PRIV"
 HOME="$HOME_PRIV"
 # keyfile (not dconf): GSettings writes stay in the private config dir
@@ -89,7 +95,7 @@ HOME="$HOME_PRIV"
 # the runner's own dconf database.
 GSETTINGS_BACKEND=keyfile
 XDG_CONFIG_HOME="$CONF_PRIV"
-export TUNA_COMPOSITOR_STATE XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
+export TUNA_COMPOSITOR_STATE TUNA_TRANSIENT_TRACE TUNA_ANIMATION_CLOCK XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
@@ -641,6 +647,66 @@ expect_text a x G-OSK-IBUS
 jq -es --argjson t "$xkb_start" 'all(.[]; .t < $t or .key != 120 or .pressed != true)' "$PROBE_LOG" >/dev/null ||
     fail G-OSK-IBUS "confirmed XKB text used raw keys instead of native commit"
 pass G-OSK-IBUS "real libpinyin OSK preedit/candidates and Space→你好; declined 1 exactly once; focus retirement and XKB native commit"
+
+# ---- G-OSK-POPUP-MOTION: extended-key and language popups open as
+# bottom-arrow BoxPointers (+6 px rise, 96% growth, 150 ms out-quad).
+osk_anim_clock() {
+    printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
+    mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
+}
+osk_wait_log() {
+    owl_from=$1
+    owl_pat=$2
+    owl_end=$(($(date +%s) + ${3:-5}))
+    while [ "$(date +%s)" -le "$owl_end" ]; do
+        if sed -n "${owl_from},\$p" "$LOG" | grep -Eq "$owl_pat"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+osk_anim_clock 0
+cstate '.animation_clock_manual' "osk popup frozen clock" ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "clock did not freeze"; }
+read -r osk_rect_x osk_rect_y _ _ <<EOF
+$(osk_rect)
+EOF
+read -r osk_key_x osk_key_y <<EOF
+$(key_xy "On-Screen Keyboard" "$osk_rect_x" "$osk_rect_y" e G-OSK-POPUP-MOTION)
+EOF
+osk_ext_mark=$(($(wc -l < "$LOG") + 1))
+xdotool mousemove --window "$WID" "$osk_key_x" "$osk_key_y" mousedown 1
+sleep 0.6
+xdotool mouseup 1
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not open with BoxPointer motion"; }
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.0000 dx=0\.00 dy=6\.00 scale=0\.9600$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not start at +6px rise and 96%"; }
+osk_anim_clock 75
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.7500 dx=0\.00 dy=1\.50 scale=0\.9900$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup was not 0.75 / +1.5px / 99% at 75 ms"; }
+osk_anim_clock 150
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu settled after 150 ms of 150 ms$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not settle at 150 ms"; }
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-osk-extended.json" 20 --press "è" ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "could not press extended key è"; }
+expect_text a "xè" G-OSK-POPUP-MOTION
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' "osk real clock" 5 ||
+    fail G-OSK-POPUP-MOTION "removing clock file did not resume real time"
+osk_lang_mark=$(($(wc -l < "$LOG") + 1))
+session_tap Language G-OSK-POPUP-MOTION
+osk_wait_log "$osk_lang_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
+    fail G-OSK-POPUP-MOTION "language popup did not open with BoxPointer motion"
+osk_wait_log "$osk_lang_mark" '^tuna-shell-gtk: transient menu settled after [0-9]* ms of 150 ms$' 5 ||
+    fail G-OSK-POPUP-MOTION "language popup did not settle over 150 ms"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-osk-lang.json" 20 ||
+    fail G-OSK-POPUP-MOTION "language popup dump failed"
+jq -e 'any(.[]; .showing and .name == "Keyboard Settings")' "$ARTIFACTS/a11y-osk-lang.json" >/dev/null ||
+    fail G-OSK-POPUP-MOTION "language popup did not show Keyboard Settings"
+session_tap Space G-OSK-POPUP-MOTION
+pass G-OSK-POPUP-MOTION "OSK extended-key and language popups open as bottom-arrow BoxPointers (0->0.75->1.0, +6->0 px rise, 0.96->1.0 scale over 150 ms)"
 
 # ---- G-OSK-LOCK
 cstate "$OSK_MAPPED" 5 || fail G-OSK-LOCK "the session keyboard was not up before locking"

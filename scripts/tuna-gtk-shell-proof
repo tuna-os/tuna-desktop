@@ -650,6 +650,16 @@
 #   G-TRANSIENT-OFF with animations off the OSD, banners and panel menus
 #                  show and close at once; Reduced Motion keeps the fades
 #                  and drops the panel menu's rise (#501)
+#   G-TRANSIENT-MODAL-CLOCK modal dialogs and their lightbox fade
+#                  0->0.75->1.0 in and 1.0->0.25->0 out over 100 ms
+#                  ease-out-quad (pixels + frozen clock), keep the fade
+#                  under Reduced Motion, and appear/hide at once with
+#                  animations off (#501)
+#   G-TRANSIENT-MESSAGE-CLOCK message list items zoom in/out over 100 ms
+#                  ease-out-quad and notification groups expand/collapse
+#                  over 200 ms on the proof clock; Reduced Motion keeps
+#                  item fades and snaps group height; animations off
+#                  are instant (#501)
 #   G-TRANSIENT-SETTLE the transient animations ran over GNOME 51's
 #                  durations and settled; panel menus rose and grew; the
 #                  window menu faded in and closed over 150 ms (#501)
