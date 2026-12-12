@@ -748,6 +748,45 @@ fn denied_shortcut_inhibition_stays_denied_after_refocus() {
 }
 
 #[test]
+fn shortcut_consent_outlives_the_inhibitor_its_window_replaces() {
+    // gtk-vnc drops its inhibitor on every pointer leave (vncdisplay.c
+    // leave_event → gdk_seat_ungrab) and makes a new one on enter, so the
+    // prompt mapping over the pointer replaced it at once. Mutter keeps
+    // its dialog up and applies the answer to the window.
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let seat: WlSeat = peer.bind(7);
+    let inhibit: ZwpKeyboardShortcutsInhibitManagerV1 = peer.bind(1);
+    let (surface, _) = window(&mut peer, "vm");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let first = inhibit.inhibit_shortcuts(&surface, &seat, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let request = comp.state.shortcut_consent_request().unwrap().0;
+    assert!(
+        matches!(comp.state.take_shortcut_consent_update(), Some(Some((id, _))) if id == request)
+    );
+    first.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        comp.state.take_shortcut_consent_update(),
+        None,
+        "the prompt stays up while its window lives"
+    );
+    let _second = inhibit.inhibit_shortcuts(&surface, &seat, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(comp.state.take_shortcut_consent_update(), None);
+    assert_eq!(
+        comp.state.shortcut_consent_request().map(|(id, _)| id),
+        Some(request),
+        "the replacement joins the request on screen"
+    );
+    comp.state.answer_shortcut_consent(request, true);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(peer.client.inhibitor_active, Some(true));
+    assert!(comp.state.shortcuts_inhibited());
+}
+
+#[test]
 fn shortcut_consent_cannot_survive_a_lock_or_focus_change() {
     let (mut comp, mut manager) = compositor();
     let mut peer = connect(&mut comp, &mut manager);

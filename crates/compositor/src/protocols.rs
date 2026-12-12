@@ -43,7 +43,10 @@
 //!   get every key while focused; Super+Escape (Mutter's
 //!   restore-shortcuts) hands the shortcuts back until the window is
 //!   focused again. A trusted shell consent response is required first;
-//!   unapproved requests remain inactive, even after refocusing.
+//!   unapproved requests remain inactive, even after refocusing. The
+//!   consent belongs to the window, not to one inhibitor object: as in
+//!   Mutter, a client replacing its inhibitor while asked keeps the
+//!   prompt up, and the answer applies to the window's current one.
 //! - Xwayland keyboard grab v1 (Xwayland only): a granted X11 keyboard
 //!   grab inhibits shortcuts the same way, without consent; see
 //!   [`crate::xwayland_grab`].
@@ -206,7 +209,9 @@ pub(crate) struct Protocols {
     pub(crate) foreign: XdgForeignState,
     pub(crate) shortcuts_inhibit: KeyboardShortcutsInhibitState,
     shortcut_approved: Vec<KeyboardShortcutsInhibitor>,
-    shortcut_pending: Option<(u64, KeyboardShortcutsInhibitor, String, Instant)>,
+    /// The request on screen: its id, the window surface it asks for,
+    /// that window's app id and when it was asked.
+    shortcut_pending: Option<(u64, WlSurface, String, Instant)>,
     shortcut_next: u64,
     shortcut_changed: bool,
     pub(crate) shortcut_locked: bool,
@@ -584,7 +589,7 @@ impl State {
                 .protocols
                 .shortcut_pending
                 .as_ref()
-                .is_some_and(|(_, i, _, _)| i.wl_surface() != surface)
+                .is_some_and(|(_, asked, _, _)| asked != surface)
         {
             self.cancel_shortcut_consent();
         }
@@ -651,45 +656,46 @@ impl State {
         {
             return;
         }
-        let (_, inhibitor, _, since) = self.protocols.shortcut_pending.take().unwrap();
+        let (_, surface, _, since) = self.protocols.shortcut_pending.take().unwrap();
         self.protocols.shortcut_changed = true;
-        if since.elapsed() > Duration::from_secs(30) {
+        if since.elapsed() > Duration::from_secs(30) || !allow {
             return;
         }
-        if allow
-            && self.window_origins.contains_key(inhibitor.wl_surface())
-            && self
-                .seat
-                .keyboard_shortcuts_inhibitor_for_surface(inhibitor.wl_surface())
-                .as_ref()
-                == Some(&inhibitor)
-        {
-            if self
-                .seat
-                .get_keyboard()
-                .and_then(|k| k.current_focus())
-                .as_ref()
-                == Some(inhibitor.wl_surface())
-            {
-                inhibitor.activate();
-            }
-            self.protocols.shortcut_approved.push(inhibitor);
+        // The client may have replaced its inhibitor while the prompt
+        // was up (gtk-vnc drops it on every pointer leave and asks
+        // again on enter): Mutter applies the answer to the surface
+        // (meta-wayland-inhibit-shortcuts-dialog.c
+        // inhibit_shortcuts_dialog_response_apply), so its live one
+        // is granted.
+        if !self.window_origins.contains_key(&surface) {
+            return;
         }
+        let Some(inhibitor) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface) else {
+            return;
+        };
+        if self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .as_ref()
+            == Some(&surface)
+        {
+            inhibitor.activate();
+        }
+        self.protocols.shortcut_approved.push(inhibitor);
     }
 
-    pub(crate) fn take_shortcut_consent_update(&mut self) -> Option<Option<(u64, String)>> {
+    /// The request to show the shell now, when it changed since the last
+    /// call (`Some(None)`: none is pending any more). Expired requests
+    /// and those whose window went away are withdrawn first.
+    pub fn take_shortcut_consent_update(&mut self) -> Option<Option<(u64, String)>> {
         if self
             .protocols
             .shortcut_pending
             .as_ref()
-            .is_some_and(|(_, i, _, since)| {
+            .is_some_and(|(_, surface, _, since)| {
                 since.elapsed() > Duration::from_secs(30)
-                    || !self.window_origins.contains_key(i.wl_surface())
-                    || self
-                        .seat
-                        .keyboard_shortcuts_inhibitor_for_surface(i.wl_surface())
-                        .as_ref()
-                        != Some(i)
+                    || !self.window_origins.contains_key(surface)
             })
         {
             self.cancel_shortcut_consent();
@@ -1355,8 +1361,12 @@ impl KeyboardShortcutsInhibitHandler for State {
                 .unwrap_or_default()
         });
         self.protocols.shortcut_next += 1;
-        self.protocols.shortcut_pending =
-            Some((self.protocols.shortcut_next, inhibitor, app, Instant::now()));
+        self.protocols.shortcut_pending = Some((
+            self.protocols.shortcut_next,
+            inhibitor.wl_surface().clone(),
+            app,
+            Instant::now(),
+        ));
         self.protocols.shortcut_changed = true;
     }
 }

@@ -123,6 +123,10 @@ struct ManagedWindow {
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
     unplaced: bool,
+    /// The window size the client last committed (its xdg window
+    /// geometry, else its buffer): a change to a size the compositor did
+    /// not configure is the client resizing itself.
+    client_size: Option<Size<i32, Logical>>,
     /// The floating rectangle stashed in `restore` was never placed at a
     /// size of the client's own: the window became a scroll-mode column
     /// before its first commit. Back in floating it picks its own size
@@ -2302,6 +2306,7 @@ impl WindowManager {
             window.surface.on_commit();
         }
         self.place_committed(state);
+        self.adopt_client_sizes();
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -2481,6 +2486,7 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced,
+                client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
@@ -2635,6 +2641,47 @@ impl WindowManager {
         if let Some(window) = self.windows.get_mut(&id) {
             window.unplaced = false;
             window.awaits_own_size = false;
+        }
+    }
+
+    /// A placed floating window whose client resizes itself takes the
+    /// size it committed, as Mutter's `meta_window_wayland_finish_move_
+    /// resize` adopts a new client geometry: the window is what the
+    /// client drew, for hit testing, placement and the state document
+    /// alike (run 46166901130: Papers sized its window to the document it
+    /// opened, drawing 1280x1280 while its rect stayed the 600x600 it was
+    /// configured). Only a change of the committed size counts, once the
+    /// client has acked the size it was last told; an interactive resize
+    /// owns its window's size until it ends. "Last told" is the configure
+    /// sent, not the adopted geometry: comparing against the geometry
+    /// froze a window at the first size it adopted, and Papers' window
+    /// stayed a 1280x1280 rect after its client drew 600x600 again (run
+    /// 46196257385).
+    fn adopt_client_sizes(&mut self) {
+        let resizing = match self.grab {
+            Some(PointerGrab::Resize { id, .. }) => Some(id),
+            _ => None,
+        };
+        for (id, window) in &mut self.windows {
+            let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                continue;
+            };
+            let Some(committed) = committed_size(toplevel.wl_surface()) else {
+                continue;
+            };
+            let previous = window.client_size.replace(committed);
+            if previous.is_none_or(|size| size == committed)
+                || window.unplaced
+                || window.layout != WindowLayout::Floating
+                || resizing == Some(*id)
+                || committed == window.geometry.size
+                || toplevel.current_state().size
+                    != toplevel.with_pending_state(|pending| pending.size)
+            {
+                continue;
+            }
+            window.geometry.size = committed;
+            self.pointer_scene_dirty.set(true);
         }
     }
 
@@ -2953,6 +3000,7 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced: false,
+                client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
@@ -5263,6 +5311,23 @@ impl WindowManager {
                 // The window rect is its xdg geometry; the surface origin
                 // sits up-left of it by the client-side shadow.
                 let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                // A mapped subsurface whose input region holds the point
+                // takes it, as Mutter picks the topmost surface of the
+                // tree: GTK 4 draws Connections' address popover in a
+                // subsurface, and a press delivered to the toplevel
+                // instead lands outside the popover, which then closes.
+                // Subsurfaces with an empty input region (GTK's graphics
+                // offload) leave the point to the window as before.
+                if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
+                    &surface,
+                    pos,
+                    origin,
+                    smithay::desktop::WindowSurfaceType::SUBSURFACE,
+                )
+                .filter(|(under, _)| *under != surface)
+                {
+                    return Some((sub, at.to_f64()));
+                }
                 Some((surface, (origin.x as f64, origin.y as f64).into()))
             });
         (target, Some(under))
