@@ -409,6 +409,21 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.desktop.session" path="/org/tuna/desktop/session/">
+    <key name="app-restore" type="b">
+      <default>false</default>
+      <summary>Reopen apps after login</summary>
+      <description>
+        Relaunch the apps that were open at logout, through gnome-session
+        51's private RegisterRestore API that GTK apps with session saving
+        call. While on, the session manager reports RestoreSupported, so
+        GNOME Settings shows "Reopen Windows After Login" (the
+        org.gnome.desktop.session save-restore key). Read when the session
+        starts. Off by default: gnome-session 51 has this feature switched
+        off, so GNOME 51 reopens no apps.
+      </description>
+    </key>
+  </schema>
   <!-- Colour-vision filters (#1643): a Tuna extension beyond GNOME 51,
        which has none (gnome-shell#6569, gnome-control-center#2416 are
        requests without code). docs/color-filters.md. -->

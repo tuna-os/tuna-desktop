@@ -146,7 +146,11 @@ plugins and the shell's power menu use (`InhibitedActions`, `SessionIsActive`,
 idle inhibitors also hold off Tuna's idle lock.
 Its `RestoreSupported` is false, as gnome-session 51 reports it, so GNOME
 Settings hides "Reopen Windows After Login"; window restoration is the client
-opt-in of `xdg_session_manager_v1` (P-SY-08).
+opt-in of `xdg_session_manager_v1` (P-SY-08). Tuna's
+`org.tuna.desktop.session app-restore` (off by default, read at login) turns
+on app relaunch: `RestoreSupported` becomes true, so the row shows, bound to
+`org.gnome.desktop.session save-restore`, and gnome-session 51's private
+`RegisterRestore` family is served (#1634).
 Proof V-GSD-PLUGINS checks every started plugin's process, user, unit and bus name.
 
 | Plugin (bus name `org.gnome.SettingsDaemon.*`) | GNOME 51 target | Tuna session |
