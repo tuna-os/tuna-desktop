@@ -99,8 +99,32 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
         settings.set_boolean(key, false).unwrap();
         assert!(!switch.is_active(), "{id}: switch follows {key}");
     }
-    // Not installed yet: no row.
-    assert!(builtin_row(&store, find("store-pages"), None).is_none());
+    // Store Pages: the row exists exactly when the app-menu schema
+    // carries its key — Bazaar's store pages (#1509) install it, so the
+    // row appears once that lands and is absent before it. Either way
+    // the row must agree with the key it watches.
+    match store.settings("org.tuna.shell.app-menu") {
+        Some(settings)
+            if settings
+                .settings_schema()
+                .is_some_and(|schema| schema.has_key("flatpak-store-pages")) =>
+        {
+            let (_row, switch) = builtin_row(&store, find("store-pages"), None)
+                .expect("store-pages row when its key is installed");
+            let switch = switch.expect("store-pages has a switch");
+            assert!(!switch.is_active(), "store-pages is off by default");
+            switch.set_active(true);
+            assert!(
+                settings.boolean("flatpak-store-pages"),
+                "store-pages: switch wrote flatpak-store-pages"
+            );
+            settings.set_boolean("flatpak-store-pages", false).unwrap();
+            assert!(!switch.is_active(), "store-pages: switch follows its key");
+        }
+        _ => {
+            assert!(builtin_row(&store, find("store-pages"), None).is_none());
+        }
+    }
 
     // The Dock page: combo, spin and switch rows.
     let dock = store.settings("org.tuna.shell.dock").unwrap();
