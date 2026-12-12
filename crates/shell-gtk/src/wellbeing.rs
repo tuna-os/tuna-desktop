@@ -2712,21 +2712,26 @@ pub fn start(
     }));
     // Baseline first: the compositor starts from neutral even if a limit
     // is already reached (the first polls then send the actual pair).
-    (rt.borrow().hooks.effect_hook)(false, false);
-    if let Some(clock_path) = rt.borrow().clock.path().map(Path::to_path_buf) {
+    let effect_hook = rt.borrow().hooks.effect_hook.clone();
+    effect_hook(false, false);
+    let clock_path = rt.borrow().clock.path().map(Path::to_path_buf);
+    if let Some(clock_path) = clock_path {
         if let Ok(monitor) = gio::File::for_path(clock_path)
             .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         {
             let rt_mon = rt.clone();
             monitor.connect_changed(move |_, _, _, _| {
-                if rt_mon.borrow_mut().clock.refresh() {
+                let refreshed = rt_mon.borrow_mut().clock.refresh();
+                if refreshed {
                     screen_tick(&rt_mon);
                 }
             });
             rt.borrow_mut().clock_monitor = Some(monitor);
         }
     }
-    if let Some(settings) = rt.borrow().screen_settings.clone() {
+    let screen_settings = rt.borrow().screen_settings.clone();
+    let bedtime_settings = rt.borrow().bedtime_settings.clone();
+    for settings in [screen_settings, bedtime_settings].into_iter().flatten() {
         let rt = rt.clone();
         settings.connect_changed(None, move |_, _| {
             {
@@ -2738,19 +2743,8 @@ pub fn start(
             screen_tick(&rt);
         });
     }
-    if let Some(settings) = rt.borrow().bedtime_settings.clone() {
-        let rt = rt.clone();
-        settings.connect_changed(None, move |_, _| {
-            {
-                let mut r = rt.borrow_mut();
-                let next =
-                    read_combined_settings(r.screen_settings.as_ref(), r.bedtime_settings.as_ref());
-                r.tracker.set_settings(next);
-            }
-            screen_tick(&rt);
-        });
-    }
-    if let Some(parent) = rt.borrow().break_parent.clone() {
+    let break_parent = rt.borrow().break_parent.clone();
+    if let Some(parent) = break_parent {
         let rt = rt.clone();
         parent.connect_changed(Some("selected-breaks"), move |_, _| {
             let now = wall_now();
@@ -2761,7 +2755,8 @@ pub fn start(
             break_tick(&rt);
         });
     }
-    for (break_type, child) in rt.borrow().break_children.clone() {
+    let break_children = rt.borrow().break_children.clone();
+    for (break_type, child) in break_children {
         let rt = rt.clone();
         child.connect_changed(None, move |settings, _| {
             rt.borrow_mut()
