@@ -204,10 +204,10 @@ class Selection(unittest.TestCase):
                              golden)
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-desktop-gates", size=0),
                          ["arch-package", "marlin-image", "marlin-vm"])
-        # The GTK proof sources the top bar and dash slice; only gtk-shell
-        # runs its checker (#1198, #1199).
+        # The GTK proof sources the top bar and dash slice; its checker is shared
+        # with V-PANEL-LAYOUT in marlin-vm (#1198, #1199).
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-proof.sh"), ["journey", "gtk-shell"])
-        self.assertEqual(pr("scripts/lib/tuna-panel-dash-check.py"), ["gtk-shell"])
+        self.assertEqual(pr("scripts/lib/tuna-panel-dash-check.py"), ["gtk-shell", "arch-package", "marlin-vm"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])

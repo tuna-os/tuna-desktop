@@ -306,6 +306,26 @@ class World:
         self.ui_focus, self.banner_focus = 0, False
         self.notes, self.events, self.dnd, self.next_note = [], [], False, 1
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
+        self.scale = 1.0
+
+    def logical_width(self):
+        return round(1280 / self.scale)
+
+    def logical_height(self):
+        return round(800 / self.scale)
+
+    def panel_controls(self):
+        width = self.logical_width()
+        act_x = 16 if "panel-activities-inset" in self.quirks else 3
+        clk_x = round((width - 125) / 2)
+        if ("panel-clock-off-100" in self.quirks and self.scale == 1.0) or (
+                "panel-clock-off-125" in self.quirks and self.scale == 1.25):
+            clk_x += 10
+        sys_x = width - (120 if "panel-system-inset" in self.quirks else 104)
+        if "panel-wrong-order" in self.quirks:
+            act_x, sys_x = width - 69, 3
+        return {"Activities": [act_x, 0, 66, 32], "Date and Time": [clk_x, 0, 125, 32],
+                "System": [sys_x, 0, 104, 32]}
 
     # -- compositor ---------------------------------------------------------
     def occupied(self):
@@ -362,7 +382,7 @@ class World:
                 for k, i in enumerate(sorted(self.shown()))]
 
     def layers(self):
-        rows = [dict(BAR)]
+        rows = [{"namespace": "tuna-panel", "rect": [0, 0, self.logical_width(), 32]}]
         if self.overview:
             rows += [{"namespace": "tuna-shell-overview", "rect": [440, 40, 400, 40]},
                      {"namespace": "tuna-shell-dash", "rect": self.DASH}]
@@ -375,8 +395,9 @@ class World:
     def scene(self):
         windows = [{"id": i, "app_id": w["app_id"], "rect": list(w["rect"]), "workspace": w["workspace"]}
                    for i, w in sorted(self.windows.items())]
+        output = {"name": "Virtual-1", "primary": True, "rect": [0, 0, self.logical_width(), self.logical_height()]}
         return {"windows": windows, "focused": self.focused, "minimized": sorted(self.minimized),
-                "stacking": list(self.stack), "outputs": [PRIMARY], "layers": self.layers(),
+                "stacking": list(self.stack), "outputs": [output], "layers": self.layers(),
                 "pointer_position": list(self.pointer), "overview_open": self.overview,
                 "overview_progress": 1.0 if self.overview else 0.0, "overview_app_grid": self.grid_open,
                 "overview_state": 2 if self.grid_open else (1 if self.overview else 0),
@@ -686,10 +707,12 @@ class World:
                           "focused": False, "extents": list(extents), **extra})
 
         def lines(stage, frame, skip=()):
+            controls = self.panel_controls() if frame == "Top Bar" else {}
             for line in golden_lines(stage, frame):
                 role, name = line.split(": ", 1)
                 if not any(name.startswith(a) for a in skip):
-                    add(frame, role, name, checked=(name == "Do Not Disturb" and self.dnd),
+                    extents = controls.get(name, (0, 0, 20, 20)) if role in ("push button", "toggle button") else (0, 0, 20, 20)
+                    add(frame, role, name, extents=extents, checked=(name == "Do Not Disturb" and self.dnd),
                         focused=self.qs and name in self.qs_items() and self.qs_items()[self.ui_focus] == name)
         if self.qs:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
@@ -781,7 +804,8 @@ class FakeQmp:
         assert name == "input-send-event", name
         events = args["events"]
         if events[0]["type"] == "abs":
-            self.world.pointer = [events[0]["data"]["value"] * 1280 / 32767, events[1]["data"]["value"] * 800 / 32767]
+            self.world.pointer = [events[0]["data"]["value"] * self.world.logical_width() / 32767,
+                                  events[1]["data"]["value"] * self.world.logical_height() / 32767]
             self.world.motion()
         elif events[0]["type"] == "btn":
             self.world.press() if events[0]["data"]["down"] else self.world.release()
@@ -810,6 +834,12 @@ class FakeAgent:
             if args[0] == "set":
                 w.dnd = args[1] == "false"
             return {"show-banners": "false" if w.dnd else "true"}
+        if action == "gates-scale":
+            if args[0] == "get":
+                return {"scale": w.scale}
+            if args[0] == "set":
+                w.scale = float(args[1])
+                return {"scale": w.scale}
         if action == "gates-watch-layer":
             w.layer_seen.wait(5)
             w.layer_seen.clear()
@@ -980,6 +1010,128 @@ class Guest(unittest.TestCase):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertIn("for gate in SHELL_GATES:", lane)
         self.assertIn('on_tablet("shell-gates"', lane)
+        self.assertIn("results.setdefault(PANEL_LAYOUT_GATE", lane)
+        self.assertIn("run_panel_layout(", lane)
+
+    def test_gates_scale_allows_only_expected_values(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-scale"', source)
+        self.assertIn('SCALE_VALUES = ("1.0", "1.25")', source)
+        scope = guest_scope("scale", SCALE_VALUES=("1.0", "1.25"), sys=sys,
+                            SELF="/usr/libexec/tuna-vm-desktop-gates",
+                            call_user=lambda *argv: json.dumps({"ok": list(argv[2:])}))
+        self.assertEqual(scope["scale"]("get"), {"ok": ["--display-scale", "get"]})
+        self.assertEqual(scope["scale"]("set", "1.25"), {"ok": ["--display-scale", "set", "1.25"]})
+        for bad in (("set", "2.0"), ("set", "1.5"), ("get", "1.0"), ("bogus",)):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                scope["scale"](*bad)
+
+
+def panel_frame(world):
+    """A 1280x800 physical screendump with the hovered top-bar pill drawn."""
+    width, height = 1280, 800
+    pixels = bytearray(width * height * 3)
+    scale = world.scale
+    px, py = world.pointer
+    if "panel-no-pill" not in world.quirks:
+        for name, (lx, ly, lw, lh) in world.panel_controls().items():
+            if lx <= px < lx + lw and ly <= py < ly + lh:
+                inset = 0 if name == "Activities" else 3
+                left = round((lx + inset) * scale)
+                right = round((lx + lw - inset) * scale)
+                top = round(3 * scale)
+                bottom = round(29 * scale)
+                for y in range(top, min(height, bottom)):
+                    for x in range(max(0, left), min(width, right)):
+                        pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] = bytes((43, 43, 43))
+                break
+    return width, height, bytes(pixels)
+
+
+def run_panel_layout_world(quirks=()):
+    world, clock, records = World(quirks), Clock(), {}
+    with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+            mock.patch("time.monotonic", clock.monotonic):
+        shell.run_panel_layout(FakeQmp(world), FakeAgent(world), out,
+                               lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
+                               lambda _path: panel_frame(world))
+        saved = json.loads(Path(out, "panel-layout", "panel-layout.json").read_text())
+    return records, world, saved
+
+
+class PanelLayout(unittest.TestCase):
+    def test_top_bar_tree_picks_outer_button_and_rejects_unnested_duplicates(self):
+        nodes = [
+            {"role": "toggle button", "name": "Activities", "toplevel": "Top Bar", "depth": 2,
+             "extents": [3, 3, 66, 26]},
+            {"role": "button", "name": "Date and Time", "toplevel": "Top Bar", "depth": 2,
+             "extents": [578, 0, 125, 32]},
+            {"role": "toggle button", "name": "Date and Time", "toplevel": "Top Bar", "depth": 3,
+             "extents": [581, 3, 119, 26]},
+            {"role": "button", "name": "System", "toplevel": "Top Bar", "depth": 2,
+             "extents": [1176, 0, 104, 32]},
+            {"role": "toggle button", "name": "System", "toplevel": "Top Bar", "depth": 3,
+             "extents": [1179, 3, 98, 26]},
+        ]
+        tree = shell.top_bar_tree(nodes, [0, 0, 1280, 32])
+        buttons = [n for n in tree if n["role"] in ("push button", "toggle button")]
+        self.assertEqual([(n["name"], n["bounds"]) for n in buttons], [
+            ("Activities", [3, 3, 66, 26]),
+            ("Date and Time", [578, 0, 125, 32]),
+            ("System", [1176, 0, 104, 32]),
+        ])
+        bad = nodes + [{"role": "button", "name": "System", "toplevel": "Top Bar", "depth": 2,
+                        "extents": [900, 0, 104, 32]}]
+        with self.assertRaises(shell.GateError):
+            shell.top_bar_tree(bad, [0, 0, 1280, 32])
+
+    def test_v_panel_layout_passes_at_100_and_125_and_restores_scale(self):
+        records, world, saved = run_panel_layout_world()
+        ok, detail = records[shell.PANEL_LAYOUT_GATE]
+        self.assertTrue(ok, detail)
+        self.assertIn("100%:", detail)
+        self.assertIn("125%:", detail)
+        self.assertEqual(world.scale, 1.0)
+        self.assertIn("scale_100", saved)
+        self.assertIn("scale_125", saved)
+
+    def test_v_panel_layout_catches_breakage_and_always_restores_scale(self):
+        cases = {
+            "panel-clock-off-100": "output's centre",
+            "panel-clock-off-125": "output's centre",
+            "panel-activities-inset": "left edge",
+            "panel-system-inset": "right edge",
+            "panel-wrong-order": "reads ['System', 'Date and Time', 'Activities']",
+            "panel-no-pill": "no hover fill",
+        }
+        for quirk, fragment in cases.items():
+            with self.subTest(quirk):
+                records, world, _ = run_panel_layout_world({quirk})
+                ok, detail = records[shell.PANEL_LAYOUT_GATE]
+                self.assertFalse(ok, detail)
+                self.assertIn(fragment, detail)
+                self.assertEqual(world.scale, 1.0)
+
+    def test_scale_restore_failure_records_fail_and_raises(self):
+        world, clock, records = World(), Clock(), {}
+        agent = FakeAgent(world)
+        original = agent.run
+
+        def failing_restore(action, *args, timeout=30):
+            if action == "gates-scale" and args == ("set", "1.0"):
+                return {"gates_error": "RuntimeError: display config locked"}
+            return original(action, *args, timeout=timeout)
+
+        agent.run = failing_restore
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic), self.assertRaises(RuntimeError) as raised:
+            shell.run_panel_layout(FakeQmp(world), agent, out,
+                                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
+                                   lambda _path: panel_frame(world))
+        self.assertIn("scale restore failed", str(raised.exception))
+        ok, detail = records[shell.PANEL_LAYOUT_GATE]
+        self.assertFalse(ok)
+        self.assertIn("scale restore failed", detail)
 
 
 if __name__ == "__main__":

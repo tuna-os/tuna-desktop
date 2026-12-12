@@ -44,6 +44,12 @@ checking the same user-visible claim on the real Marlin session:
                                  overview and quick settings has the nested
                                  goldens' (tests/a11y/*.txt) frames, controls
                                  and order, minus the hardware-dependent tiles
+  V-PANEL-LAYOUT      P-PN-01    before the tour starts on the clean desktop,
+                                 the top bar's accessible tree and QMP hover
+                                 pills at 100% and 125% fractional scale put
+                                 Activities within 3 logical px of the left
+                                 edge, the clock centred to 1 physical px and
+                                 System within 3 logical px of the right edge
 
 Every key, click and drag is a QMP input event on the VM's own tablet and
 keyboard; the guest probe (packaging/marlin/vm-lane/tuna-vm-desktop-gates)
@@ -52,16 +58,18 @@ grid's desktop entries and reads the shell's AT-SPI tree, the compositor's
 state snapshot and the notification bus. Observations are pure functions,
 tested against real session data in scripts/tests/test_vm_shell_gates.py.
 """
+import importlib.util
 import re
 import time
 from pathlib import Path
 
 from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture_window, inside, primary_output,
-                              work_area)
+                              top_bar, work_area)
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
          "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+PANEL_LAYOUT_GATE = "V-PANEL-LAYOUT"
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
@@ -1226,3 +1234,171 @@ def run(qmp, agent, out, record, read_ppm):
             record(name, False, f"not reached: {setup_error or cleanup_error}"[:900])
     if cleanup_error:
         raise RuntimeError(f"shell gate fixtures not retired: {cleanup_error}")
+
+
+def _load_panel_check():
+    """Load the nested top-bar layout checker so V-PANEL-LAYOUT shares its assertions."""
+    path = Path(__file__).with_name("tuna-panel-dash-check.py")
+    spec = importlib.util.spec_from_file_location("tuna_panel_dash_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _PpmImage:
+    """Adapt a read_ppm (width, height, rgb_bytes) tuple to PIL Image's pixel API."""
+
+    def __init__(self, image):
+        self._image = image
+        self.width = image[0]
+
+    def getpixel(self, xy):
+        return pixel_at(self._image, xy[0], xy[1])
+
+
+def top_bar_tree(nodes, panel_rect):
+    """Adapt tuna-vm-desktop-gates' Top Bar AT-SPI dump to tuna-panel-dash-check's
+    tree shape, enforcing nested containment for GTK's outer/inner exposure."""
+    top = [n for n in nodes if n.get("toplevel") == "Top Bar" and n.get("showing", True)]
+    button_roles = ("push button", "toggle button")
+    by_name = {}
+    for node in top:
+        if canonical_role(node.get("role")) in button_roles and len(node.get("extents") or ()) == 4:
+            by_name.setdefault(node.get("name"), []).append(node)
+    outer_for = {}
+    for name, group in by_name.items():
+        outer = max(group, key=lambda n: n["extents"][2] * n["extents"][3])
+        if not all(contains(outer["extents"], n["extents"]) for n in group):
+            raise GateError(f"{len(group)} un-nested {name!r} controls in 'Top Bar'")
+        outer_for[name] = outer
+    tree = [{"role": "frame", "name": "Top Bar", "depth": 1, "showing": True,
+             "bounds": [0, 0, panel_rect[2], panel_rect[3]]}]
+    seen_outer = set()
+    for node in top:
+        name = node.get("name")
+        if name in outer_for and canonical_role(node.get("role")) in button_roles:
+            if name in seen_outer:
+                continue
+            seen_outer.add(name)
+            node = outer_for[name]
+        tree.append({"role": canonical_role(node.get("role")), "name": name or "",
+                     "depth": max(2, int(node.get("depth") or 2)), "showing": True,
+                     "bounds": list(node.get("extents") or [0, 0, 0, 0])})
+    return tree
+
+
+def panel_controls_fit(nodes, width):
+    """Whether Activities, Date and Time and System are showing inside [0, width]."""
+    button_roles = ("push button", "toggle button")
+    for name in ("Activities", "Date and Time", "System"):
+        found = [n for n in nodes if n.get("toplevel") == "Top Bar" and n.get("showing", True)
+                 and n.get("name") == name and canonical_role(n.get("role")) in button_roles
+                 and len(n.get("extents") or ()) == 4]
+        if not found:
+            return False
+        for node in found:
+            x, _y, w, _h = node["extents"]
+            if w <= 0 or x < 0 or x + w > width:
+                return False
+    return True
+
+
+def _await_top_bar_a11y(gates, expected_width, timeout=15):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = gates.guest("gates-a11y", "Top Bar", timeout=60)
+        if panel_controls_fit(last["nodes"], expected_width):
+            return last
+        time.sleep(0.3)
+    gates.save(f"panel-a11y-timeout-{len(gates.log):03d}.json", last)
+    raise GateError(f"top bar controls did not re-layout to logical width {expected_width}")
+
+
+def measure_panel_layout(gates, panel_check, tag, expected_width):
+    """Verify the top bar's accessible layout and QMP hover pills at one output scale."""
+    gates.wait(
+        lambda v: (primary_output(v["scene"])["rect"][2] == expected_width
+                   and (top_bar(v["scene"], primary_output(v["scene"])) or [0, 0, 0, 0])[2] == expected_width),
+        15, f"output and top bar did not settle to logical width {expected_width}")
+    dump = _await_top_bar_a11y(gates, expected_width, timeout=15)
+    # Clear any prior hover fill before capturing individual control pills.
+    gates.move(WIDTH // 2, HEIGHT // 2)
+    time.sleep(0.6)
+    scene = dump["scene"]
+    panel_rect = layer_rect(scene, "tuna-panel")
+    tree = top_bar_tree(dump["nodes"], panel_rect)
+    try:
+        points = panel_check.panel_points(tree, scene, WIDTH)
+    except panel_check.CheckError as error:
+        raise GateError(str(error)) from None
+    frames = []
+    for name, x, y in points:
+        gates.move(x, y)
+        time.sleep(0.6)
+        frames.append(gates.frame(f"panel-layout-{tag}-{name.lower().replace(' ', '-')}"))
+    gates.move(WIDTH // 2, HEIGHT // 2)
+    time.sleep(0.6)
+    try:
+        detail = panel_check.check_panel(tree, scene, [_PpmImage(f) for f in frames], WIDTH, "ltr")
+    except panel_check.CheckError as error:
+        raise GateError(str(error)) from None
+    return detail, {"scene": scene, "nodes": dump["nodes"], "points": points, "detail": detail}
+
+
+def run_panel_layout(qmp, agent, out, record, read_ppm):
+    """Installed top-bar layout gate V-PANEL-LAYOUT (P-PN-01) at 100% and 125%
+    fractional scale on the clean desktop before the tour starts."""
+    gates = Gates(qmp, agent, out, record, read_ppm, name="panel-layout")
+    panel_check = _load_panel_check()
+    evidence = {}
+    scaled = False
+    original_scale = "1.0"
+
+    def body():
+        nonlocal scaled, original_scale
+        value = gates.state()
+        scene = value["scene"]
+        if scene.get("session_mode") != "gnome":
+            raise GateError(f"the session is in {scene.get('session_mode')!r} mode, not the floating desktop")
+        if scene.get("overview_open"):
+            qmp.keys("esc")
+            gates.wait(lambda v: not v["scene"]["overview_open"], 10, "Escape did not close the overview")
+        detail_100, evidence_100 = measure_panel_layout(gates, panel_check, "100", WIDTH)
+        evidence["scale_100"] = evidence_100
+        current = gates.guest("gates-scale", "get")
+        evidence["original_scale"] = current
+        if current.get("scale") == 1.25:
+            original_scale = "1.25"
+        scaled = True
+        gates.guest("gates-scale", "set", "1.25")
+        detail_125, evidence_125 = measure_panel_layout(gates, panel_check, "125", round(WIDTH / 1.25))
+        evidence["scale_125"] = evidence_125
+        return f"100%: {detail_100}; 125%: {detail_125} (panel-layout/panel-layout.json)"
+
+    def restore():
+        if not scaled:
+            return
+        gates.guest("gates-scale", "set", original_scale)
+        expected_width = round(WIDTH / float(original_scale))
+        gates.wait(
+            lambda v: (primary_output(v["scene"])["rect"][2] == expected_width
+                       and (top_bar(v["scene"], primary_output(v["scene"])) or [0, 0, 0, 0])[2] == expected_width),
+            15, f"display scale did not restore to {original_scale}")
+
+    ok = False
+    try:
+        ok = gates.gate(PANEL_LAYOUT_GATE, body)
+    finally:
+        restore_error = None
+        try:
+            restore()
+        except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+            restore_error = f"{type(error).__name__}: {error}"
+            evidence["restore_error"] = restore_error
+        gates.save("panel-layout.json", evidence)
+        gates.save("steps.json", gates.log)
+        if restore_error:
+            if ok:
+                record(PANEL_LAYOUT_GATE, False, f"scale restore failed: {restore_error}"[:900])
+            raise RuntimeError(f"panel-layout scale restore failed: {restore_error}")
