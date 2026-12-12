@@ -5,8 +5,12 @@
 //!
 //! First slice, deliberately narrow, beside scroll mode rather than inside
 //! it:
-//! - Windows keep the size they chose; Mosaic only moves them. A size the
-//!   client commits later (its own resize, a user's resize) re-lays out.
+//! - Windows open at the size they chose. When they do not all fit,
+//!   Mosaic shrinks them together toward their minimum (the client's,
+//!   at least [`MIN_TILE`]) before any overflows, and lets them grow back
+//!   when room frees up (#1720). Fixed-size windows are never resized. A
+//!   size the client or the user picks (one Mosaic did not ask for)
+//!   becomes the window's own size and re-lays out.
 //! - Maximized, tiled and fullscreen windows, minimized windows and
 //!   transient windows (dialogs with a parent) stay out of the
 //!   arrangement; transients keep floating over their parent, moving
@@ -28,6 +32,11 @@ use smithay::utils::{IsAlive, Logical, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
 
 use super::{committed_size, SessionMode, WindowLayout, WindowManager};
+
+/// The smallest size Mosaic shrinks a window to, whatever smaller
+/// minimum its client allows: GNOME's HIG treats 360 px as the narrowest
+/// useful window width.
+pub const MIN_TILE: (i32, i32) = (360, 240);
 use crate::mosaic_layout::{self, Rect, Tile};
 use crate::State;
 
@@ -45,6 +54,23 @@ pub(super) struct Mosaic {
     /// An interactive move or resize held a refresh back: arrange again
     /// once it ends.
     held: bool,
+    /// Each window's own size: what it committed without Mosaic asking.
+    own: HashMap<u64, (i32, i32)>,
+    /// The sizes Mosaic asked each window for that it may still commit,
+    /// oldest first, the last the current request; empty once the window
+    /// is back at its own size or something else chose its size.
+    requested: HashMap<u64, Vec<(i32, i32)>>,
+}
+
+/// How far a committed size may be from one Mosaic asked for and still
+/// be its answer: clients round (GTK's CSD by a pixel or two).
+const SIZE_SLACK: i32 = 4;
+
+/// Outstanding requests kept per window.
+const MAX_ASKS: usize = 8;
+
+fn near(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs() <= SIZE_SLACK && (a.1 - b.1).abs() <= SIZE_SLACK
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +85,7 @@ struct Applied {
     work: Rect,
     tiled: Vec<u64>,
     overflow: Vec<u64>,
+    shrink: u32,
 }
 
 impl WindowManager {
@@ -71,6 +98,9 @@ impl WindowManager {
         self.mosaic.enabled = enabled;
         self.mosaic.applied = None;
         self.mosaic.last = None;
+        if !enabled {
+            self.mosaic_restore_sizes();
+        }
         eprintln!(
             "tuna-compositor: mosaic {}",
             if enabled { "enabled" } else { "disabled" }
@@ -96,6 +126,13 @@ impl WindowManager {
             "work_area": last.map(|l| [l.work.x, l.work.y, l.work.w, l.work.h]),
             "tiled": last.map(|l| l.tiled.clone()).unwrap_or_default(),
             "overflow": last.map(|l| l.overflow.clone()).unwrap_or_default(),
+            "shrink": last.map_or(mosaic_layout::NATURAL, |l| l.shrink),
+            "own_sizes": self
+                .mosaic
+                .own
+                .iter()
+                .map(|(id, (w, h))| (id.to_string(), serde_json::json!([w, h])))
+                .collect::<serde_json::Map<_, _>>(),
         })
     }
 
@@ -137,6 +174,92 @@ impl WindowManager {
             .filter(|size| size.w > 0 && size.h > 0)
             .unwrap_or(window.geometry.size);
         (size.w > 0 && size.h > 0).then_some(size)
+    }
+
+    /// Follow `id`'s own size: a committed size Mosaic did not ask for
+    /// is the window's choice (or the user's). A commit answering one of
+    /// Mosaic's requests (even an older one, overtaken by a newer layout
+    /// before the client answered) leaves the own size alone.
+    fn mosaic_track_own(&mut self, id: u64, committed: Size<i32, Logical>) {
+        let committed = (committed.w, committed.h);
+        let own = *self.mosaic.own.entry(id).or_insert(committed);
+        let asks = self.mosaic.requested.get(&id).cloned().unwrap_or_default();
+        let Some(&last) = asks.last() else {
+            self.mosaic.own.insert(id, committed);
+            return;
+        };
+        if near(committed, last) {
+            // The current request took effect: older ones are moot, and
+            // back at its own size there is nothing left to track.
+            if near(last, own) {
+                self.mosaic.requested.remove(&id);
+            } else {
+                self.mosaic.requested.insert(id, vec![last]);
+            }
+        } else if near(committed, own) || asks.iter().any(|ask| near(committed, *ask)) {
+            // Not answered yet, or answering an older request.
+        } else {
+            // Something else chose this size.
+            self.mosaic.requested.remove(&id);
+            self.mosaic.own.insert(id, committed);
+        }
+    }
+
+    /// The tile for member `id`: its own size, and how far it may shrink.
+    fn mosaic_tile(&self, id: u64) -> Option<Tile> {
+        let (w, h) = *self.mosaic.own.get(&id)?;
+        let (min, max) = self.size_hints(id);
+        // A fixed-size window: its client's minimum and maximum agree.
+        if min.w > 0 && min.h > 0 && (min.w, min.h) == (max.w, max.h) {
+            return Some(Tile::fixed(id, w, h));
+        }
+        Some(Tile::shrinkable(
+            id,
+            w,
+            h,
+            min.w.max(MIN_TILE.0),
+            min.h.max(MIN_TILE.1),
+        ))
+    }
+
+    /// Ask `id` for `size`, unless it has it or was already asked.
+    fn mosaic_request_size(&mut self, id: u64, size: (i32, i32)) {
+        let committed = self.mosaic_size(id).map(|s| (s.w, s.h));
+        match self.mosaic.requested.get(&id).and_then(|asks| asks.last()) {
+            Some(asked) if *asked == size => return,
+            None if committed.is_some_and(|c| near(c, size)) => return,
+            _ => {}
+        }
+        let focused = self.model.focused() == Some(id);
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        window.geometry.size = size.into();
+        let asks = self.mosaic.requested.entry(id).or_default();
+        asks.push(size);
+        if asks.len() > MAX_ASKS {
+            asks.remove(0);
+        }
+        self.configure(id, focused);
+    }
+
+    /// Give every window Mosaic shrank its own size back.
+    fn mosaic_restore_sizes(&mut self) {
+        let shrunk: Vec<(u64, (i32, i32))> = self
+            .mosaic
+            .requested
+            .keys()
+            .filter_map(|id| Some((*id, *self.mosaic.own.get(id)?)))
+            .collect();
+        for (id, own) in shrunk {
+            if self
+                .windows
+                .get(&id)
+                .is_some_and(|w| w.layout == WindowLayout::Floating)
+            {
+                self.mosaic_request_size(id, own);
+            }
+        }
     }
 
     /// The primary output's work area, in global coordinates.
@@ -186,24 +309,32 @@ impl WindowManager {
         self.mosaic
             .order
             .retain(|id| live.binary_search(id).is_ok());
+        self.mosaic
+            .own
+            .retain(|id, _| live.binary_search(id).is_ok());
+        self.mosaic
+            .requested
+            .retain(|id, _| live.binary_search(id).is_ok());
         for id in &live {
             if !self.mosaic.order.contains(id) && member(self, *id) {
                 self.mosaic.order.push(*id);
             }
         }
-        let tiles: Vec<Tile> = self
+        let members: Vec<u64> = self
             .mosaic
             .order
             .iter()
-            .filter(|id| member(self, **id))
-            .filter_map(|id| {
-                let size = self.mosaic_size(*id)?;
-                Some(Tile {
-                    id: *id,
-                    w: size.w,
-                    h: size.h,
-                })
-            })
+            .copied()
+            .filter(|id| member(self, *id))
+            .collect();
+        for id in &members {
+            if let Some(size) = self.mosaic_size(*id) {
+                self.mosaic_track_own(*id, size);
+            }
+        }
+        let tiles: Vec<Tile> = members
+            .iter()
+            .filter_map(|id| self.mosaic_tile(*id))
             .collect();
         let inputs = Inputs {
             workspace,
@@ -250,18 +381,32 @@ impl WindowManager {
             }
         }
         self.mosaic_carry_transients(&moved);
+        // Sizes: the tiled windows at the layout's shrink, the overflowing
+        // ones back at their own size.
+        for (id, rect) in &arranged.placed {
+            self.mosaic_request_size(*id, (rect.w, rect.h));
+        }
+        for id in &arranged.overflow {
+            if let Some(own) = self.mosaic.own.get(id).copied() {
+                if self.mosaic.requested.contains_key(id) {
+                    self.mosaic_request_size(*id, own);
+                }
+            }
+        }
         self.pointer_scene_dirty.set(true);
         eprintln!(
-            "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?}",
+            "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?} shrink={}",
             workspace,
             arranged.placed.len(),
             arranged.overflow.len(),
             arranged.shelves,
+            arranged.shrink,
         );
         self.mosaic.last = Some(Applied {
             work,
             tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
             overflow: arranged.overflow,
+            shrink: arranged.shrink,
         });
         self.mosaic.applied = Some(inputs);
     }
