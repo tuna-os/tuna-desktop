@@ -915,7 +915,11 @@ fn key_info(settings: &gio::Settings, key: &str) -> Option<(String, KeyRange)> {
 pub struct Page {
     pub page: adw::PreferencesPage,
     pub rows: Vec<(String, String, gtk::Widget)>,
+    // Ownership only outside the GTK tests, which read them: the page
+    // keeps its editors alive as long as its widgets are shown.
+    #[allow(dead_code)]
     pub commands: Option<Rc<CommandEditor>>,
+    #[allow(dead_code)]
     pub lists: Vec<Rc<StringListRow>>,
     pub audio: Option<Rc<AudioDevices>>,
 }
