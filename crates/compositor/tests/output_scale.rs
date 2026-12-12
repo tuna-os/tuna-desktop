@@ -328,15 +328,25 @@ fn mixed_dpi_boundary_drag_does_not_snap_to_primary() {
     use tuna_compositor::windows::{snap_target_for_outputs, Snap, TileSide};
 
     let mut comp = TestCompositor::new();
-    comp.state.add_output("A", Some(output("A", 1.5)), 1280, 720);
+    comp.state
+        .add_output("A", Some(output("A", 1.5)), 1280, 720);
     comp.state.add_output("B", Some(output("B", 2.0)), 960, 540);
     let slices = comp.state.output_slices();
     let primary_w = comp.state.primary_size().w;
 
     // Shared boundary between A and B and interior of B never snap.
-    assert_eq!(snap_target_for_outputs((1279.0, 240.0).into(), &slices, primary_w), None);
-    assert_eq!(snap_target_for_outputs((1280.0, 240.0).into(), &slices, primary_w), None);
-    assert_eq!(snap_target_for_outputs((1352.0, 240.0).into(), &slices, primary_w), None);
+    assert_eq!(
+        snap_target_for_outputs((1279.0, 240.0).into(), &slices, primary_w),
+        None
+    );
+    assert_eq!(
+        snap_target_for_outputs((1280.0, 240.0).into(), &slices, primary_w),
+        None
+    );
+    assert_eq!(
+        snap_target_for_outputs((1352.0, 240.0).into(), &slices, primary_w),
+        None
+    );
 
     // Outer edges still snap on the output holding the pointer.
     assert_eq!(
