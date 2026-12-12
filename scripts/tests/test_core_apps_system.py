@@ -496,6 +496,71 @@ class ShortcutConsentControls(unittest.TestCase):
         self.assertEqual(pressed, [("tuna-shell-gtk", "Deny", "push button")])
 
 
+class WriteEntryFocusControls(unittest.TestCase):
+    """_write_entry accepts window keyboard focus + exact text.
+
+    Run 48944140730: after the display-scale change System Monitor's
+    search entry never reports AT-SPI focused even though its window
+    carries actual_keyboard_focus and the entry is the window's only
+    editable control, so the old focused-flag poll failed the system
+    leg's scale125 crosscut. The fake models the real contract: the
+    entry node, the state oracle, and keyboard input that reaches
+    the entry only when the window holds keyboard focus.
+    """
+    def desktop(self, window_focused):
+        entry = {"path": [0, 1], "role": "entry", "name": "", "showing": True,
+                 "sensitive": True, "focused": False, "editable": True, "text": "old"}
+        actor = {"id": "org.gnome.SystemMonitor", "window_id": 32}
+        clicks = []
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(5):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+
+        def tree(actor):
+            return {"nodes": [entry]}
+
+        def state():
+            return {"native_keyboard_windows": [
+                {"window_id": 32, "actual_keyboard_focus": window_focused}]}
+
+        def keys(*pressed):
+            if pressed == ("ctrl", "a"):
+                return
+            raise AssertionError("unexpected keys %r" % (pressed,))
+
+        def type_ascii(value):
+            if not window_focused:
+                raise AssertionError("typed while the window did not hold keyboard focus")
+            entry["text"] = value
+
+        return SimpleNamespace(tree=tree, state=state, await_state=await_state,
+                               click_path=lambda a, p: clicks.append(p),
+                               keys=keys, type_ascii=type_ascii), actor, entry, clicks
+
+    def test_window_focus_accepts_entry_without_focused_flag(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=True)
+        result = core_apps_system._write_entry(desktop, actor, entry, "tcsel")
+        self.assertEqual(result["text"], "tcsel")
+        self.assertEqual(len(clicks), 1)
+
+    def test_no_window_focus_never_types(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=False)
+        with self.assertRaisesRegex(RuntimeError, "did not focus exactly one editable entry"):
+            core_apps_system._write_entry(desktop, actor, entry, "tcsel")
+        self.assertEqual(entry["text"], "old")
+        self.assertEqual(len(clicks), 2)
+
+    def test_text_mismatch_is_a_write_failure(self):
+        desktop, actor, entry, clicks = self.desktop(window_focused=True)
+        desktop.type_ascii = lambda value: None  # keyboard reached nothing
+        with self.assertRaisesRegex(RuntimeError, "differs from requested text"):
+            core_apps_system._write_entry(desktop, actor, entry, "tcsel")
+
+
 class MonitorProcessRowControls(unittest.TestCase):
     """System Monitor's GtkTreeView rows are located under the Name header."""
 

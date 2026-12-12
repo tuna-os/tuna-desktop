@@ -1023,17 +1023,21 @@ def _clocks(desktop):
     content(desktop, actor, "clocks-world-ui", "Tokyo")
     press(desktop, actor, "Alarms")
     desktop.keys("ctrl", "n")
-    name = field(desktop, actor, "Name")
+    # Clocks 51's alarm Name entry is placeholder-only like the timer
+    # Title above: its accessible name is empty, so the New Alarm
+    # dialog's sole plain text entry is the Name field (run 48944140730:
+    # Hours/Minutes spin buttons plus one nameless text node).
+    name = field(desktop, actor, roles=("text", "entry"))
     evidence["ime"] = desktop.ime(actor, name["name"], field_path=name["path"])
     alarm_name = "core-alarm-" + desktop.nonce
-    replace_field(desktop, actor, alarm_name, "Name")
+    replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
     press(desktop, actor, "Cancel")
     negative = desktop.guest("web", "state", app=actor["id"])
     require(not any(a.get("name") == alarm_name for a in negative["values"]["alarms"]), "cancelled native alarm was persisted")
     evidence["alarm_cancel"] = negative
     desktop.keys("ctrl", "n")
-    replace_field(desktop, actor, alarm_name, "Name")
+    replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
     press(desktop, actor, "Add")
     content(desktop, actor, "clocks-real-alarm-config", alarm_name)

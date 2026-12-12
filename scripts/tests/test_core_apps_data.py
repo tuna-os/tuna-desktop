@@ -280,14 +280,20 @@ class GuestEdsContactsExport(unittest.TestCase):
 
         class Contact:
             def get_const(self, field):
-                return {1: 'uid-1', 4: 'Test Person'}[field]
+                # The real PyGObject returns a raw pointer integer for
+                # these fields (run 48944140730: full_name and uid read
+                # back as 94227310085984-style addresses); a stub
+                # returning strings would pass a reader that trusts
+                # get_const, which is how this failure shipped.
+                return {1: 94227310087984, 4: 94227310085984}[field]
 
             def to_string(self):
                 raise AssertionError('the 3.62 export takes a version, not a format')
 
             def convert_to_string(self, version):
                 converted.append(version)
-                return 'BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:' + nonce + '\r\nEND:VCARD\r\n'
+                return ('BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Test Person\r\n'
+                        'UID:uid-1\r\nNOTE:' + nonce + '\r\nEND:VCARD\r\n')
 
         class ContactField:
             UID, FULL_NAME = 1, 4
@@ -329,12 +335,21 @@ class GuestEdsContactsExport(unittest.TestCase):
         with self.assertRaises(AttributeError):
             stub._30
 
+    def test_vcard_field_reads_folded_and_parameterised_lines(self):
+        guest = self.guest_module()
+        raw = ("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Native Contact\r\n"
+               " 4355102a\r\nUID;TYPE=home:pas-id-1\r\nEND:VCARD\r\n")
+        self.assertEqual(guest._vcard_field(raw, "FN"), "Native Contact4355102a")
+        self.assertEqual(guest._vcard_field(raw, "UID"), "pas-id-1")
+        self.assertIsNone(guest._vcard_field(raw, "EMAIL"))
+
     def test_the_contacts_read_exports_each_contact_as_vcard_30(self):
         result, converted = self.run_eds()
         self.assertTrue(result['available'])
         self.assertEqual(converted, [30])
         self.assertEqual(len(result['records']), 1)
         self.assertEqual(result['records'][0]['uid'], 'uid-1')
+        self.assertEqual(result['records'][0]['full_name'], 'Test Person')
         self.assertIn(self.NONCE, result['records'][0]['payload'])
 
 

@@ -618,6 +618,42 @@ class SnapshotLlvmpipeCrash(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "not the recorded"):
                 core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
 
+    def no_backtrace(self, **overrides):
+        """Run 48944140730: the journal carried no coredump backtrace text,
+        only ANOM_ABEND lines naming llvmpipe threads, while the core's own
+        structured evidence matched the recorded crash."""
+        record = self.matching()
+        record["journal"] = {"exe": "/usr/bin/snapshot", "signal": 11, "coredump_message": "",
+                             "app_messages": ['ANOM_ABEND auid=1000 uid=1000 gid=1000 ses=3 pid=45842 '
+                                              'comm="llvmpipe-1" exe="/usr/bin/snapshot" sig=11 res=1']}
+        record["core"] = dict(SNAPSHOT_CORE, stack_qwords=[
+            {"value": "0x7f419c002600",
+             "mapping": SNAPSHOT_CORE["registers"]["rip"]["mapping"]}])
+        record.update(overrides)
+        return record
+
+    def test_no_backtrace_text_still_matches_on_core_evidence(self):
+        d, run, calls = self.desktop(self.no_backtrace(), ["crash", None])
+        self.assertEqual(core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run),
+                         {"relaunched": True})
+        self.assertIn("start", calls)
+
+    def test_no_backtrace_text_without_llvmpipe_thread_fails(self):
+        record = self.no_backtrace()
+        record["journal"]["app_messages"] = []
+        d, run, _ = self.desktop(record, ["crash"])
+        with self.assertRaisesRegex(RuntimeError, "not the recorded"):
+            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+
+    def test_no_backtrace_text_with_stack_top_elsewhere_fails(self):
+        record = self.no_backtrace()
+        record["core"]["stack_qwords"] = [
+            {"value": "0x7f41ad25a99d",
+             "mapping": {"path": "/usr/lib/libgallium.so", "offset": "0x10"}}]
+        d, run, _ = self.desktop(record, ["crash"])
+        with self.assertRaisesRegex(RuntimeError, "not the recorded"):
+            core_apps_media._streaming(d, {"crash": None}, self.snapshot(), run)
+
 
 class CrashJournalRecord(unittest.TestCase):
     """crash_journal hands the caller the crash's backtrace-bearing record."""

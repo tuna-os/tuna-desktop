@@ -102,6 +102,20 @@ def _focused_entry(desktop, actor):
     return entries[0]
 
 
+def _window_keyboard_focused(desktop, actor):
+    # The harness's own keyboard-focus oracle: the compositor's
+    # native_keyboard_windows carry actual_keyboard_focus per window.
+    # Crosscut uses the same oracle for the post-unlock refocus await.
+    # A desktop without the oracle offers no window-focus evidence.
+    read = getattr(desktop, "state", None)
+    if read is None:
+        return False
+    state = read()
+    return any(row.get("window_id") == actor.get("window_id")
+               and row.get("actual_keyboard_focus")
+               for row in state.get("native_keyboard_windows") or ())
+
+
 def _click_entry(desktop, actor, node):
     # The click that should focus the entry can be consumed without
     # landing focus: in System Monitor's scale125 crosscut the first
@@ -114,9 +128,20 @@ def _click_entry(desktop, actor, node):
     # smallest designed readiness budget: await_state refuses any
     # other value, and an ad-hoc 5 here aborted the system leg on its
     # first app before any click landed (run 48158274227).
+    #
+    # The entry's own AT-SPI focused flag is not the click's only
+    # evidence. After a display-scale change the entry never reports
+    # focused even though the click landed: the window carries
+    # actual_keyboard_focus (run 48944140730, System Monitor
+    # scale125) and the entry is the window's only editable control,
+    # so the keyboard has exactly one place to go. The post-write
+    # exact-text read below is what convicts a write that never
+    # reached the entry; a click onto a panel leaves the entry's old
+    # text and fails there, untyped text never appends blindly.
     def focused(tree):
-        return any(n.get("path") == node["path"] and n.get("focused") and n.get("editable")
-                   for n in _visible(tree))
+        return (any(n.get("path") == node["path"] and n.get("focused") and n.get("editable")
+                    for n in _visible(tree))
+                or _window_keyboard_focused(desktop, actor))
 
     desktop.click_path(actor, node["path"])
     try:
@@ -138,13 +163,31 @@ def _click_entry(desktop, actor, node):
             raise RuntimeError("native keyboard action did not focus exactly one editable entry")
 
 
+def _entry_with_text(desktop, actor, value):
+    # The write's own proof is the text in the entry, not the AT-SPI
+    # focused flag: after a display-scale change System Monitor's
+    # entry holds the typed text while never reporting focused (run
+    # 48944140730), so _focused_entry convicts a write that landed.
+    # Exactly one editable entry must hold exactly the written text;
+    # anything else is the same failure the old read reported.
+    def matches(tree):
+        entries = [n for n in _visible(tree) if n.get("editable")
+                   and n.get("role") != "password text"]
+        return len(entries) == 1 and entries[0].get("text") == value
+
+    try:
+        tree = desktop.await_state("write-entry-text", lambda: desktop.tree(actor), matches, timeout=10)
+    except TimeoutError:
+        raise RuntimeError("physical keyboard entry consumer differs from requested text")
+    entries = [n for n in _visible(tree) if n.get("editable") and n.get("role") != "password text"]
+    return entries[0]
+
+
 def _write_entry(desktop, actor, node, value):
     _click_entry(desktop, actor, node)
     desktop.keys("ctrl", "a")
     desktop.type_ascii(value)
-    actual = _focused_entry(desktop, actor)
-    _require(actual.get("text") == value, "physical keyboard entry consumer differs from requested text")
-    return actual
+    return _entry_with_text(desktop, actor, value)
 
 
 def _search(desktop, actor, query):

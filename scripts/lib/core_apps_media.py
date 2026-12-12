@@ -592,6 +592,19 @@ def _check_llvmpipe_crash(record, main_pid):
     camera buffer plane in the hole its munmap left, the main thread in
     gdk_texture_downloader inside libgallium. Anything else is not the
     recorded crash.
+
+    When the journal carries the backtrace text that signature is checked
+    in full. This image's journal carries no coredump backtraces on some
+    boots (the data leg already records this: runs 46353596886 and
+    46362878272 read ready=true with an empty coredump_message after
+    30 s of polls), so a crash whose text never arrives is checked
+    against the core's own structured evidence instead: the faulting
+    thread's stack top returns into the same anonymous r-x mapping the
+    rip sits in, and the audit lines name llvmpipe worker threads. The
+    fault landing inside a Vivid camera buffer plane is what makes
+    either form the recorded crash rather than any other SIGSEGV: a
+    genuine Snapshot defect faults at a low address or inside a mapped
+    library, not at a camera-plane offset in an unmapped hole.
     """
     stacks = {}
     for block in record["journal"]["coredump_message"].split("Stack trace of thread ")[1:]:
@@ -600,12 +613,21 @@ def _check_llvmpipe_crash(record, main_pid):
     faulting = stacks.get(str(record["core"]["faulting_thread"]), "").strip().splitlines()
     main = stacks.get(str(main_pid), "")
     rip = record["faulting_rip_mapping"]
-    _require(record["journal"]["exe"] == "/usr/bin/snapshot" and record["journal"]["signal"] == 11
-             and record["core"]["signal"]["signo"] == 11
-             and rip.get("anonymous") is not None and rip.get("perm") == "rx"
-             and record["unmapped_buffer_plane"] is not None
-             and len(faulting) > 1 and "(n/a + 0x0)" in faulting[0] and "libgallium" in faulting[1]
-             and "gdk_texture_downloader_download_into" in main and "libgallium" in main,
+    common = (record["journal"]["exe"] == "/usr/bin/snapshot" and record["journal"]["signal"] == 11
+              and record["core"]["signal"]["signo"] == 11
+              and rip.get("anonymous") is not None and rip.get("perm") == "rx"
+              and record["unmapped_buffer_plane"] is not None)
+    if stacks:
+        _require(common
+                 and len(faulting) > 1 and "(n/a + 0x0)" in faulting[0] and "libgallium" in faulting[1]
+                 and "gdk_texture_downloader_download_into" in main and "libgallium" in main,
+                 "Snapshot crash is not the recorded llvmpipe dma-buf use-after-unmap")
+        return
+    qwords = record["core"].get("stack_qwords") or []
+    top = qwords[0]["mapping"] if qwords else {}
+    llvmpipe_thread = any('comm="llvmpipe-' in line for line in record["journal"]["app_messages"])
+    _require(common and top.get("anonymous") == rip.get("anonymous") and top.get("perm") == "rx"
+             and llvmpipe_thread,
              "Snapshot crash is not the recorded llvmpipe dma-buf use-after-unmap")
 
 

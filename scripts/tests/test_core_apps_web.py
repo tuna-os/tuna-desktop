@@ -470,6 +470,28 @@ class AlarmMinuteCommit(unittest.TestCase):
         self.assertEqual(log[-2:], [('tab',), 'actual-native-alarm-minute-committed'])
 
 
+class AlarmNameEntry(unittest.TestCase):
+    """Clocks 51's alarm Name entry is placeholder-only: its accessible
+    name is empty, so the New Alarm dialog's sole plain text entry is
+    the Name field (run 48944140730: Hours/Minutes spin buttons plus
+    one nameless text node)."""
+
+    def test_nameless_plain_entry_is_the_alarm_name_field(self):
+        from core_apps_web import field
+        tree = {'nodes': [
+            dict(node('Hours', 'spin button', [0, 1]), editable=True, text='08'),
+            dict(node('Minutes', 'spin button', [0, 2]), editable=True, text='23'),
+            dict(node('', 'text', [0, 3]), editable=True, text='')]}
+
+        class Desktop:
+            def tree(self, actor):
+                return tree
+        found = field(Desktop(), {'id': 'org.gnome.clocks'}, roles=('text', 'entry'))
+        self.assertEqual(found['path'], [0, 3])
+        with self.assertRaisesRegex(RuntimeError, 'expected unique actual editable Name, observed 0'):
+            field(Desktop(), {'id': 'org.gnome.clocks'}, 'Name')
+
+
 class WeatherPlaces(unittest.TestCase):
     """The places button's name is its subtree's named content, not a label.
 

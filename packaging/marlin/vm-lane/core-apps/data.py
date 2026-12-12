@@ -78,6 +78,16 @@ def _sources(kind):
     return result
 
 
+def _vcard_field(raw, name):
+    """One unfolded vCard property value, or None when absent."""
+    unfolded = raw.replace("\r\n ", "").replace("\n ", "")
+    for line in unfolded.splitlines():
+        head, sep, value = line.partition(":")
+        if sep and head.split(";", 1)[0] == name:
+            return value
+    return None
+
+
 def _eds(kind, nonce, source_uid=None):
     import gi
     gi.require_version("Gio", "2.0")
@@ -124,8 +134,14 @@ def _eds(kind, nonce, source_uid=None):
                     # attribute '_30'. Did you mean: '30'?"), so the 3.0
                     # member is reached through getattr.
                     raw = contact.convert_to_string(getattr(EBookContacts.VCardVersion, "30"))
-                    records.append({"source_uid": row["uid"], "uid": contact.get_const(EBookContacts.ContactField.UID),
-                                    "full_name": contact.get_const(EBookContacts.ContactField.FULL_NAME),
+                    # EContact.get_const returns a raw pointer integer for
+                    # these fields under this PyGObject (run 48944140730:
+                    # full_name and uid read back as 94227310085984-style
+                    # addresses while the converted vCard itself carries
+                    # the real FN and UID), so both are read from the
+                    # vCard text, which is the record.
+                    records.append({"source_uid": row["uid"], "uid": _vcard_field(raw, "UID"),
+                                    "full_name": _vcard_field(raw, "FN"),
                                     "payload": raw, "sha256": digest(raw.encode())})
     except GLib.Error as error:
         owner = _owner(bus, SERVICES[kind][1])
