@@ -1164,7 +1164,10 @@ fn hub_carries_rotate_monitor_and_gates_lock_and_minor() {
 
     hub.set_locked(true);
     hub.poll(&mut model);
-    assert_eq!(client_read(&mut client), Message::Locked { locked: true });
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
     client_write(
         &mut client,
         &Message::Command {
