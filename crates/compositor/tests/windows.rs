@@ -26,7 +26,7 @@ use tuna_compositor::windows::{
     ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
     DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
     PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -9186,4 +9186,132 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
         Some(WindowLayout::Floating)
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
+}
+
+#[test]
+fn gnome_mode_forwards_super_w_untouched() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
+    assert!(f.manager.tabbed_column_indicators().is_empty());
+    assert!(
+        f.client_a.keys.contains(&(W_KEYCODE, true)),
+        "gnome mode forwards Super+W press to the focused client"
+    );
+}
+
+#[test]
+fn strip_tabbed_columns_toggle_click_focus_and_round_trip() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    clear_three(&mut f);
+
+    // Consume B into A's column ([A, B], B focused).
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    assert!(f.manager.geometry(f.id_a).unwrap().size.h < 736);
+    assert!(f.manager.geometry(f.id_b).unwrap().size.h < 736);
+
+    // Super+W toggles tabbed display: B is shown at full column height, A is hidden.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert!(
+        !f.client_b.keys.contains(&(W_KEYCODE, true)),
+        "scroll mode consumes Super+W"
+    );
+    let col_a = f.manager.geometry(f.id_a).unwrap();
+    let col_b = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(col_a, col_b);
+    assert_eq!(col_b.loc.y, 48);
+    assert_eq!(col_b.size.h, 736);
+
+    let hidden = f.manager.hidden_tab_ids();
+    assert!(hidden.contains(&f.id_a));
+    assert!(!hidden.contains(&f.id_b));
+    let rendered: Vec<u64> = f
+        .manager
+        .render_entries()
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    assert!(!rendered.contains(&f.id_a));
+    assert!(rendered.contains(&f.id_b));
+
+    let indicators = f.manager.tabbed_column_indicators();
+    assert_eq!(indicators.len(), 1);
+    assert_eq!(indicators[0].active, f.id_b);
+    assert_eq!(indicators[0].pills.len(), 2);
+    assert!(!indicators[0].pills[0].active);
+    assert!(indicators[0].pills[1].active);
+
+    // Clicking A's tab pill switches focus and active tab to A and swallows the click.
+    clear_three(&mut f);
+    let pill_a = indicators[0].pills[0].rect;
+    let click_pos: Point<f64, Logical> = (
+        f64::from(pill_a.loc.x) + f64::from(pill_a.size.w) / 2.0,
+        f64::from(pill_a.loc.y) + f64::from(pill_a.size.h) / 2.0,
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, click_pos, 30);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 31);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 32);
+    sync_three(&mut f);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert!(f.manager.hidden_tab_ids().contains(&f.id_b));
+    assert!(!f.manager.hidden_tab_ids().contains(&f.id_a));
+    assert!(f.client_a.pointer_buttons.is_empty());
+    assert!(f.client_b.pointer_buttons.is_empty());
+
+    // Super+Down / Super+Up switch tabs inside the tabbed column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert!(f.manager.hidden_tab_ids().contains(&f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_UP_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert!(f.manager.hidden_tab_ids().contains(&f.id_b));
+
+    // Vertical resize does not shrink a tabbed column's window height.
+    let before_h = f.manager.geometry(f.id_a).unwrap().size.h;
+    let pos = client_resize(
+        &mut f,
+        f.id_a,
+        (300, before_h - 4),
+        wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::Bottom,
+    );
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x, pos.y - 200.0).into(), 35);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 36);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, before_h);
+
+    // Super+Shift+T round trip restores floating for both tabs and keeps tabbed display on return.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, T_KEYCODE]);
+    assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
+    assert!(f.manager.hidden_tab_ids().is_empty());
+    assert_eq!(f.manager.visible_windows().len(), 3);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, T_KEYCODE]);
+    assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
+    assert_eq!(f.manager.tabbed_column_indicators().len(), 1);
+    assert_eq!(f.manager.tabbed_column_indicators()[0].active, f.id_a);
+    assert!(f.manager.hidden_tab_ids().contains(&f.id_b));
+
+    // Expelling A puts A in a new Normal column while B's column stays Tabbed.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.tabbed_column_indicators().len(), 1);
+    assert_eq!(f.manager.tabbed_column_indicators()[0].active, f.id_b);
+
+    // Re-consume A into B's tabbed column, then Super+W returns it to Normal stacked display.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.tabbed_column_indicators()[0].pills.len(), 2);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert!(f.manager.tabbed_column_indicators().is_empty());
+    assert!(f.manager.hidden_tab_ids().is_empty());
+    assert!(f.manager.geometry(f.id_a).unwrap().size.h < 736);
+    assert!(f.manager.geometry(f.id_b).unwrap().size.h < 736);
 }

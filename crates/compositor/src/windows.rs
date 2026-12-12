@@ -429,6 +429,17 @@ struct StripColumnLayout {
     tiles: Vec<(u64, i32, i32)>,
 }
 
+/// Drawn state of one tabbed strip column's indicator, in logical screen
+/// coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabbedColumnIndicator {
+    pub column: u64,
+    pub active: u64,
+    pub focused: bool,
+    pub pills: Vec<crate::tab_indicator::TabPill>,
+    pub bounds: Rectangle<i32, Logical>,
+}
+
 /// xdg_toplevel ResizeEdge bits.
 const EDGE_TOP: u32 = 1;
 const EDGE_BOTTOM: u32 = 2;
@@ -706,6 +717,10 @@ pub struct WindowManager {
     /// Super+R preset slot or a pointer-resized fixed width. Columns
     /// with no member left drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
+    /// Display mode per strip column (`Normal` or `Tabbed`, niri
+    /// `ColumnDisplay`). Only `Tabbed` columns need an entry; survives
+    /// Super+Shift+T round trips and drops when no member remains.
+    strip_displays: HashMap<u64, crate::tab_indicator::ColumnDisplay>,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
@@ -1035,6 +1050,7 @@ impl WindowManager {
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
             strip_widths: HashMap::new(),
+            strip_displays: HashMap::new(),
             focus_indicator: FocusIndicator::default(),
             high_contrast: false,
             selection: None,
@@ -1805,10 +1821,14 @@ impl WindowManager {
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let hidden = self.hidden_by_minimize();
+        let hidden_tabs = self.hidden_tab_ids();
         self.presentation_order()
             .iter()
             .filter_map(|id| {
-                let window = self.windows.get(id).filter(|_| !hidden.contains(id))?;
+                let window = self
+                    .windows
+                    .get(id)
+                    .filter(|_| !hidden.contains(id) && !hidden_tabs.contains(id))?;
                 let mut geometry = self.shifted(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
@@ -2083,6 +2103,7 @@ impl WindowManager {
     fn visible_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let active = self.model.active_workspace();
         let hidden = self.hidden_by_minimize();
+        let hidden_tabs = self.hidden_tab_ids();
         self.presentation_order()
             .into_iter()
             .filter(|id| {
@@ -2094,7 +2115,7 @@ impl WindowManager {
             .filter_map(|id| {
                 self.windows
                     .get(&id)
-                    .filter(|_| !hidden.contains(&id))
+                    .filter(|_| !hidden.contains(&id) && !hidden_tabs.contains(&id))
                     .map(|w| (id, w.surface.clone(), w.geometry))
             })
             .collect()
@@ -4680,7 +4701,11 @@ impl WindowManager {
             let workspace = self.model.window(id)?.workspace;
             let columns = self.strip_columns_on(workspace);
             let (column, tile) = Self::strip_locate(&columns, id)?;
-            if columns[column].1.len() > 1 && !(vertical == EDGE_TOP && tile == 0) {
+            if self.strip_column_display(columns[column].0)
+                != crate::tab_indicator::ColumnDisplay::Tabbed
+                && columns[column].1.len() > 1
+                && !(vertical == EDGE_TOP && tile == 0)
+            {
                 effective |= vertical;
             }
         }
@@ -5081,6 +5106,9 @@ impl WindowManager {
         if let Some((surface, _, _)) = self.chrome_at(state, pos) {
             return Some(surface);
         }
+        if self.tab_indicator_hit(pos).is_some() {
+            return None;
+        }
         let id = self.window_at(pos)?;
         self.windows
             .get(&id)
@@ -5097,8 +5125,10 @@ impl WindowManager {
     /// non-reactive so the drag finds the target beneath).
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<u64> {
         let active = self.model.active_workspace();
+        let hidden_tabs = self.hidden_tab_ids();
         self.presentation_order().into_iter().rev().find(|id| {
             !self.toplevel_dragged(*id)
+                && !hidden_tabs.contains(id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
                         && self.windows.get(id).is_some_and(|w| {
@@ -5248,6 +5278,9 @@ impl WindowManager {
         }
         if self.overview_open {
             return (None, None);
+        }
+        if self.tab_indicator_hit(pos).is_some() {
+            return (None, Some(None));
         }
         // Pointer focus is the window under the pointer, or nothing over
         // the bare desktop. Keyboard focus follows it only in GNOME's
@@ -5607,6 +5640,21 @@ impl WindowManager {
         if pressed && !strip_owned && self.x11_grab_press(state, button, time) {
             return;
         }
+        if pressed
+            && !self.overview_open
+            && !strip_owned
+            && !state.popup_grab_active()
+            && button == crate::focus_policy::BUTTON_LEFT
+        {
+            let pos = self.pointer_pos;
+            if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
+                if let Some(tab_id) = self.tab_indicator_hit(pos) {
+                    self.apply_focus(state, Some(tab_id));
+                    self.swallowed_button = Some(button);
+                    return;
+                }
+            }
+        }
         if pressed && !self.overview_open && !strip_owned {
             let pos = self.pointer_pos;
             if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
@@ -5863,6 +5911,10 @@ impl WindowManager {
         let layer =
             crate::layer::topmost_layer_at(state, pos.x.floor() as i32, pos.y.floor() as i32);
         if !self.overview_open && layer.is_none() && self.grab.is_none() {
+            if let Some(tab_id) = self.tab_indicator_hit(pos) {
+                self.apply_focus(state, Some(tab_id));
+                return true;
+            }
             if let Some(id) = self.window_at(pos) {
                 if self.modal_target(id) != id {
                     self.apply_focus_raise(state, Some(id), raise);
@@ -7828,17 +7880,30 @@ impl WindowManager {
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
-            let heights = self.strip_tile_heights(&members, work.size.h);
-            let mut y = work.loc.y + Self::STRIP_GAP;
-            let tiles = members
-                .into_iter()
-                .zip(heights)
-                .map(|(id, h)| {
-                    let tile = (id, y, h);
-                    y = y.saturating_add(h).saturating_add(Self::STRIP_GAP);
-                    tile
-                })
-                .collect();
+            let top = work.loc.y + Self::STRIP_GAP;
+            let tiles = if self.strip_column_display(column)
+                == crate::tab_indicator::ColumnDisplay::Tabbed
+            {
+                members
+                    .into_iter()
+                    .map(|id| {
+                        let h = self.strip_tile_heights(&[id], work.size.h)[0];
+                        (id, top, h)
+                    })
+                    .collect()
+            } else {
+                let heights = self.strip_tile_heights(&members, work.size.h);
+                let mut y = top;
+                members
+                    .into_iter()
+                    .zip(heights)
+                    .map(|(id, h)| {
+                        let tile = (id, y, h);
+                        y = y.saturating_add(h).saturating_add(Self::STRIP_GAP);
+                        tile
+                    })
+                    .collect()
+            };
             out.push(StripColumnLayout {
                 column,
                 x,
@@ -8640,10 +8705,173 @@ impl WindowManager {
         true
     }
 
-    /// Drop width choices of columns no window belongs to any more.
+    /// Drop width and display choices of columns no window belongs to any more.
     fn retain_strip_widths(&mut self) {
         let live: HashSet<u64> = self.windows.values().map(|w| w.strip_column).collect();
         self.strip_widths.retain(|column, _| live.contains(column));
+        self.strip_displays
+            .retain(|column, _| live.contains(column));
+    }
+
+    /// Display mode (`Normal` or `Tabbed`) of strip column `column`.
+    pub fn strip_column_display(&self, column: u64) -> crate::tab_indicator::ColumnDisplay {
+        self.strip_displays
+            .get(&column)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Super+W (niri `toggle-column-tabbed-display`): toggle the focused
+    /// strip column between stacked and tabbed display. False with no
+    /// focused strip column.
+    fn toggle_column_tabbed_display(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let col_id = columns[column].0;
+        if self.strip_column_display(col_id) == crate::tab_indicator::ColumnDisplay::Tabbed {
+            self.strip_displays.remove(&col_id);
+        } else {
+            self.strip_displays
+                .insert(col_id, crate::tab_indicator::ColumnDisplay::Tabbed);
+        }
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// The active (visible) tab window inside a column's `members`.
+    fn active_tab_in(&self, members: &[u64]) -> Option<u64> {
+        if members.is_empty() {
+            return None;
+        }
+        if let Some(anchor) = self.model.focused().map(|id| self.strip_anchor(id)) {
+            if members.contains(&anchor) && !self.is_minimized(anchor) {
+                return Some(anchor);
+            }
+        }
+        self.focus_history
+            .iter()
+            .copied()
+            .find(|id| members.contains(id) && !self.is_minimized(*id))
+            .or_else(|| members.iter().copied().find(|id| !self.is_minimized(*id)))
+            .or_else(|| {
+                self.focus_history
+                    .iter()
+                    .copied()
+                    .find(|id| members.contains(id))
+            })
+            .or_else(|| members.first().copied())
+    }
+
+    /// Windows hidden because they are inactive tabs in a tabbed column
+    /// (plus any transient children/dialogs attached to them).
+    pub fn hidden_tab_ids(&self) -> HashSet<u64> {
+        if self.mode != SessionMode::Scroll || self.strip_displays.is_empty() {
+            return HashSet::new();
+        }
+        let mut inactive = HashSet::new();
+        for &workspace in self.model.workspaces() {
+            for (column, members) in self.strip_columns_on(workspace) {
+                if self.strip_column_display(column) != crate::tab_indicator::ColumnDisplay::Tabbed
+                {
+                    continue;
+                }
+                let active = self.active_tab_in(&members);
+                for id in members {
+                    if Some(id) != active {
+                        inactive.insert(id);
+                    }
+                }
+            }
+        }
+        if inactive.is_empty() {
+            return inactive;
+        }
+        crate::transient_family::inherit_flags(
+            &self.transient_parents(),
+            &inactive,
+            self.windows.keys().copied(),
+        )
+    }
+
+    /// Root Wayland surfaces of currently hidden inactive tabs.
+    pub fn hidden_tab_surfaces(&self) -> Vec<WlSurface> {
+        self.hidden_tab_ids()
+            .into_iter()
+            .filter_map(|id| self.surface_of(id))
+            .collect()
+    }
+
+    /// Rendered tab indicators for all tabbed columns on the active workspace.
+    pub fn tabbed_column_indicators(&self) -> Vec<TabbedColumnIndicator> {
+        if self.mode != SessionMode::Scroll || self.strip_displays.is_empty() {
+            return Vec::new();
+        }
+        let hidden = self.hidden_by_minimize();
+        let focused_anchor = self.model.focused().map(|id| self.strip_anchor(id));
+        let mut out = Vec::new();
+        for (column, members) in self.strip_active_columns() {
+            if self.strip_column_display(column) != crate::tab_indicator::ColumnDisplay::Tabbed {
+                continue;
+            }
+            let Some(active) = self.active_tab_in(&members) else {
+                continue;
+            };
+            if hidden.contains(&active) {
+                continue;
+            }
+            let Some(mut rect) = self.render_geometry(active) else {
+                continue;
+            };
+            rect.loc.x = rect.loc.x.saturating_add(self.slide_dx(active));
+            let focused = focused_anchor.is_some_and(|anchor| members.contains(&anchor));
+            let pills =
+                crate::tab_indicator::tab_pills(rect, &members, active, |id| self.is_urgent(id));
+            let Some(bounds) = crate::tab_indicator::indicator_bounds(&pills) else {
+                continue;
+            };
+            out.push(TabbedColumnIndicator {
+                column,
+                active,
+                focused,
+                pills,
+                bounds,
+            });
+        }
+        out
+    }
+
+    fn tab_indicator_occluded(&self, pos: Point<f64, Logical>) -> bool {
+        let active = self.model.active_workspace();
+        let dragged = self.grab.and_then(Self::strip_grab_owner).map(|o| o.id);
+        self.presentation_order().into_iter().rev().any(|id| {
+            !self.toplevel_dragged(id)
+                && (self.scroll_dialogs.contains(&id) || dragged == Some(id))
+                && self
+                    .model
+                    .window(id)
+                    .is_some_and(|entry| entry.workspace == active || self.on_all_workspaces(id))
+                && self
+                    .windows
+                    .get(&id)
+                    .is_some_and(|w| !w.minimized && contains(self.shifted(id, w.geometry), pos))
+        })
+    }
+
+    /// Return the tab window id if `pos` hits a tabbed column's tab indicator.
+    pub fn tab_indicator_hit(&self, pos: Point<f64, Logical>) -> Option<u64> {
+        if self.mode != SessionMode::Scroll
+            || self.overview_open
+            || self.strip_displays.is_empty()
+            || self.tab_indicator_occluded(pos)
+        {
+            return None;
+        }
+        self.tabbed_column_indicators()
+            .into_iter()
+            .find_map(|ind| crate::tab_indicator::hit_test(&ind.pills, pos))
     }
 
     /// A new column for a window leaving column `source`, keeping that
@@ -11327,14 +11555,19 @@ impl WindowManager {
             && self.super_held
             && !self.shift_held
             && self.mode == SessionMode::Scroll
-            && (keycode == F_KEYCODE || keycode == C_KEYCODE)
+            && (keycode == F_KEYCODE
+                || keycode == C_KEYCODE
+                || (keycode == W_KEYCODE && !self.alt_held && !self.ctrl_held))
         {
-            // niri's Mod+F `maximize-column` and Mod+C `center-column`;
-            // GNOME 51 binds neither chord. Scroll-only like Super+R.
+            // niri's Mod+F `maximize-column`, Mod+C `center-column`, and
+            // Mod+W `toggle-column-tabbed-display`; GNOME 51 binds none
+            // of these chords. Scroll-only like Super+R.
             if keycode == F_KEYCODE {
                 self.toggle_full_width(state);
-            } else {
+            } else if keycode == C_KEYCODE {
                 self.center_focused_column(state);
+            } else {
+                self.toggle_column_tabbed_display(state);
             }
         } else if pressed
             && self.super_held

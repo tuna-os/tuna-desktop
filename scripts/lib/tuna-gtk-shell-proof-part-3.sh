@@ -1601,6 +1601,101 @@ kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
 pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+
+# niri Mod+W tabbed column display (#1667): Super+W toggles tabbed display on
+# the focused column, showing only the active tab at full column height with
+# a clickable compositor-drawn tab indicator beside it; inactive tabs are
+# hidden and receive no frame callbacks, and display survives Super+Shift+T.
+tab_base_count="$(jq '.windows | length' "$CSTATE")"
+rm -f "$ARTIFACTS/tab-a-frames.log" "$ARTIFACTS/tab-b-frames.log"
+WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_FRAME_LOG="$ARTIFACTS/tab-a-frames.log" \
+    "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Tab A" '#2060c0' >"$ARTIFACTS/tab-a.log" 2>&1 &
+tab_a_pid=$!
+TAB_PROBE_PIDS="$tab_a_pid"
+cstate ".windows | length == $((tab_base_count + 1))" "tab A mapped" || fail G-SCROLL-TABBED "Tab A did not map"
+tab_a_id="$(jq -r '.focused' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_FRAME_LOG="$ARTIFACTS/tab-b-frames.log" \
+    "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Tab B" '#c04020' >"$ARTIFACTS/tab-b.log" 2>&1 &
+tab_b_pid=$!
+TAB_PROBE_PIDS="$tab_a_pid $tab_b_pid"
+cstate ".windows | length == $((tab_base_count + 2))" "tab B mapped" || fail G-SCROLL-TABBED "Tab B did not map"
+tab_b_id="$(jq -r '.focused' "$CSTATE")"
+end=$(($(date +%s) + 5))
+until [ -s "$ARTIFACTS/tab-a-frames.log" ] && [ -s "$ARTIFACTS/tab-b-frames.log" ]; do
+    [ "$(date +%s)" -lt "$end" ] || fail G-SCROLL-TABBED "tab probe windows did not tick before toggle"
+    sleep 0.1
+done
+xdotool key super+bracketleft
+cstate "((.windows[] | select(.id == $tab_a_id) | .rect[3]) < $((HEIGHT - 32 - 32))) and ((.windows[] | select(.id == $tab_b_id) | .rect[3]) < $((HEIGHT - 32 - 32)))" "tabs consumed into one column" ||
+    fail G-SCROLL-TABBED "Super+[ did not consume Tab B into Tab A's column"
+xdotool key super+w
+cstate "(.tabbed_columns | length) == 1 and .tabbed_columns[0].active == $tab_b_id and .focused_rect[3] == $((HEIGHT - 32 - 32))" "tabbed column toggled" ||
+    fail G-SCROLL-TABBED "Super+W did not toggle tabbed display: $(jq -c '{focused, focused_rect, tabbed_columns}' "$CSTATE")"
+strip_whole "tabbed column settled" || fail G-SCROLL-TABBED "tabbed column did not settle"
+cstate ".throttled_windows | index($tab_a_id) != null and index($tab_b_id) == null" "inactive tab throttled" ||
+    fail G-SCROLL-TABBED "inactive tab A was not throttled: $(jq -c .throttled_windows "$CSTATE")"
+cstate "([.frame_cost[] | .drawn_windows[]] | index($tab_a_id) == null and index($tab_b_id) != null)" "inactive tab unrendered" ||
+    fail G-SCROLL-TABBED "inactive tab A remained in drawn_windows"
+sleep 0.2
+frames_a_before="$(wc -l < "$ARTIFACTS/tab-a-frames.log")"
+frames_b_before="$(wc -l < "$ARTIFACTS/tab-b-frames.log")"
+sleep 1.2
+frames_a_after="$(wc -l < "$ARTIFACTS/tab-a-frames.log")"
+frames_b_after="$(wc -l < "$ARTIFACTS/tab-b-frames.log")"
+[ "$frames_a_after" -eq "$frames_a_before" ] ||
+    fail G-SCROLL-TABBED "inactive tab A received frame callbacks while hidden ($frames_a_before -> $frames_a_after)"
+[ "$frames_b_after" -gt "$frames_b_before" ] ||
+    fail G-SCROLL-TABBED "active tab B stopped receiving frame callbacks ($frames_b_before -> $frames_b_after)"
+scrot "$ARTIFACTS/24p-scroll-tabbed.png" >/dev/null
+tab_a_px="$(jq -r ".tabbed_columns[0].tabs[] | select(.id == $tab_a_id) | ((.rect[0] + .rect[2] / 2) | floor)" "$CSTATE")"
+tab_a_py="$(jq -r ".tabbed_columns[0].tabs[] | select(.id == $tab_a_id) | ((.rect[1] + .rect[3] / 2) | floor)" "$CSTATE")"
+tab_b_px="$(jq -r ".tabbed_columns[0].tabs[] | select(.id == $tab_b_id) | ((.rect[0] + .rect[2] / 2) | floor)" "$CSTATE")"
+tab_b_py="$(jq -r ".tabbed_columns[0].tabs[] | select(.id == $tab_b_id) | ((.rect[1] + .rect[3] / 2) | floor)" "$CSTATE")"
+read -r ta_r ta_g ta_b <<PIXELS
+$(px "$ARTIFACTS/24p-scroll-tabbed.png" "$tab_a_px" "$tab_a_py")
+PIXELS
+read -r tb_r tb_g tb_b <<PIXELS
+$(px "$ARTIFACTS/24p-scroll-tabbed.png" "$tab_b_px" "$tab_b_py")
+PIXELS
+[ "$tb_b" -gt "$((tb_r + 80))" ] && [ "$tb_g" -gt "$((tb_r + 40))" ] ||
+    fail G-SCROLL-TABBED "active tab indicator pill was not niri blue ($tb_r $tb_g $tb_b at $tab_b_px,$tab_b_py)"
+[ "$((ta_b - ta_r))" -le 15 ] && [ "$((ta_r - ta_b))" -le 15 ] && [ "$ta_r" -lt 120 ] ||
+    fail G-SCROLL-TABBED "inactive tab indicator pill was not muted gray ($ta_r $ta_g $ta_b at $tab_a_px,$tab_a_py)"
+# Click inactive tab A's indicator pill to switch tabs.
+xdotool mousemove --window "$WID" "$tab_a_px" "$tab_a_py" click 1
+cstate ".focused == $tab_a_id and .tabbed_columns[0].active == $tab_a_id" "tab indicator click switched tab" ||
+    fail G-SCROLL-TABBED "clicking Tab A's indicator pill did not switch focus to Tab A"
+cstate ".throttled_windows | index($tab_b_id) != null and index($tab_a_id) == null" "tab B throttled after click" ||
+    fail G-SCROLL-TABBED "Tab B was not throttled after switching to Tab A"
+end=$(($(date +%s) + 5))
+until [ "$(wc -l < "$ARTIFACTS/tab-a-frames.log")" -gt "$frames_a_after" ]; do
+    [ "$(date +%s)" -lt "$end" ] || fail G-SCROLL-TABBED "Tab A did not resume frame callbacks after activation"
+    sleep 0.1
+done
+xdotool key super+Down
+cstate ".focused == $tab_b_id and .tabbed_columns[0].active == $tab_b_id" "Super+Down switched tab" ||
+    fail G-SCROLL-TABBED "Super+Down did not switch to Tab B"
+xdotool key super+Up
+cstate ".focused == $tab_a_id and .tabbed_columns[0].active == $tab_a_id" "Super+Up switched tab" ||
+    fail G-SCROLL-TABBED "Super+Up did not switch to Tab A"
+# Display survives a Super+Shift+T round trip.
+xdotool key super+shift+t
+cstate '.session_mode == "gnome" and (.tabbed_columns | length) == 0' "tabbed left to floating" ||
+    fail G-SCROLL-TABBED "Super+Shift+T did not leave scroll mode"
+xdotool key super+shift+t
+cstate ".session_mode == \"scroll\" and (.tabbed_columns | length) == 1 and .tabbed_columns[0].active == $tab_a_id" "tabbed display survived round trip" ||
+    fail G-SCROLL-TABBED "tabbed display did not survive Super+Shift+T round trip"
+# Second Super+W returns to stacked display.
+xdotool key super+w
+cstate "(.tabbed_columns | length) == 0 and ((.windows[] | select(.id == $tab_a_id) | .rect[3]) < $((HEIGHT - 32 - 32))) and ((.windows[] | select(.id == $tab_b_id) | .rect[3]) < $((HEIGHT - 32 - 32)))" "Super+W returned to stacked" ||
+    fail G-SCROLL-TABBED "second Super+W did not return the column to stacked display"
+# shellcheck disable=SC2086
+kill $TAB_PROBE_PIDS 2>/dev/null || true
+TAB_PROBE_PIDS=""
+cstate ".windows | length == $tab_base_count" "tab probe windows closed" ||
+    fail G-SCROLL-TABBED "tab probe windows did not unmap"
+pass G-SCROLL-TABBED "Super+W toggles tabbed column display with clickable compositor tab indicator, hides inactive tabs without frame callbacks, and survives Super+Shift+T"
+
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
 pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
