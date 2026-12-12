@@ -738,6 +738,7 @@
 #   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
 #                    column 10px out, behind it; 'ring' and 'none' live
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
+#   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.strip enabled moves the session live;
 #                    Super+Shift+T and the Scrolling toggle write it
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the

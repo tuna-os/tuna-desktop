@@ -81,8 +81,10 @@ overview a three-finger sideways swipe moves GNOME's workspaces, where niri
 scrolls the hovered workspace's columns.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
-on 2026-12-04. Dialogs currently become columns of their own rather than
-floating over their parent as in niri
+on 2026-12-04. Dialogs (windows with a parent, such as a file chooser or
+"Save changes?") take no column: they float centered over their parent,
+above the strip, and follow it as it scrolls. Column keys pressed in a
+dialog act on its parent's column
 ([#1493](https://github.com/tuna-os/tuna-desktop/issues/1493)).
 
 The measurements below use niri with `prefer-no-csd` and Tuna Desktop's
@@ -229,9 +231,11 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 Remaining differences: a lone window stays full height (niri lets a vertical
 resize shorten it, and has no reset bind here); the dragged window keeps its
 slot until the drop instead of leaving the layout, so both sides of that slot
-name it; drop bars are 8px rather than niri's 300px hint areas; dialogs with
-attached children only drop as new columns; interactive sizes floor at
-120×80px; and there is no tabbed column display
+name it; drop bars are 8px rather than niri's 300px hint areas; dialogs cannot
+be moved or resized by pointer in scroll mode and fixed-size windows without
+a parent still take a column (niri floats both kinds and lets them be
+dragged); interactive sizes floor at 120×80px; and there is no tabbed column
+display
 ([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
 presets or `Mod+Ctrl+R` height reset
 ([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
