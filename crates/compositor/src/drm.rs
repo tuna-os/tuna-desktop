@@ -593,6 +593,9 @@ pub struct DrmBackend {
     vt_chord: VtChord,
     /// libinput devices, for GNOME's touchpad and mouse settings (#60).
     devices: Vec<smithay::reexports::input::Device>,
+    /// Caps/Num/Scroll Lock LEDs on every keyboard, from the seat's XKB
+    /// state (Mutter's `meta_seat_impl_sync_leds_in_impl`).
+    keyboard_leds: crate::keyboard_leds::KeyboardLeds,
     /// Mutter's seat touch-mode and the last pointing device, for the
     /// on-screen keyboard's auto-show (#349).
     touch_mode: crate::osk::TouchMode,
@@ -1000,6 +1003,7 @@ impl DrmBackend {
             pointer: (0.0, 0.0).into(),
             vt_chord: VtChord::default(),
             devices: Vec::new(),
+            keyboard_leds: Default::default(),
             touch_mode: Default::default(),
             input_settings: Default::default(),
             tablets: Default::default(),
@@ -2101,6 +2105,11 @@ impl DrmBackend {
                 }
                 // Mutter counts a two-finger touchpad before applying its settings.
                 self.devices.push(device);
+                // A keyboard relights the seat's lock LEDs at once, on
+                // every keyboard: on hotplug (the kernel's console handler
+                // has just reset them all) and when libinput re-adds every
+                // device after a VT switch back.
+                self.keyboard_leds.device_added(&mut self.devices);
                 let two_finger = self.two_finger_available();
                 if let Some(device) = self.devices.last_mut() {
                     libinput::apply(&self.input_settings, device, two_finger);
@@ -2450,6 +2459,12 @@ impl DrmBackend {
 
     /// Live libinput state for every tracked device (#343), see
     /// [`libinput::device_state`].
+    /// The seat keyboard's LED state now: lit on every keyboard when it
+    /// changed.
+    pub fn sync_keyboard_leds(&mut self, state: Option<smithay::input::keyboard::LedState>) {
+        self.keyboard_leds.update(state, self.devices.iter_mut());
+    }
+
     pub fn input_device_states(&self) -> Vec<serde_json::Value> {
         self.devices.iter().map(libinput::device_state).collect()
     }

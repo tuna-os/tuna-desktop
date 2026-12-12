@@ -15,6 +15,8 @@ use crate::{MagnifierConfig, ScreenPosition, TrackingMode};
 pub const APPLICATIONS_SCHEMA: &str = "org.gnome.desktop.a11y.applications";
 /// GNOME's magnifier schema.
 pub const MAGNIFIER_SCHEMA: &str = "org.gnome.desktop.a11y.magnifier";
+/// Tuna's magnifier additions (`scroll-zoom`, #1727).
+pub const TUNA_MAGNIFIER_SCHEMA: &str = "org.tuna.shell.magnifier";
 
 /// One reading of the magnifier keys: GSettings values before enum
 /// mapping, so the mapping itself stays pure and testable.
@@ -64,6 +66,7 @@ pub fn config_from_snapshot(snap: &MagSnapshot) -> MagnifierConfig {
         color_saturation: snap.color_saturation,
         brightness: snap.brightness,
         contrast: snap.contrast,
+        scroll_zoom: false,
     }
     .sanitized()
 }
@@ -163,9 +166,11 @@ pub fn start_sync(client: &'static str) {
     if apps.is_none() && mag.is_none() {
         return;
     }
-    let held = [apps.clone(), mag.clone()];
+    let tuna = settings(TUNA_MAGNIFIER_SCHEMA).filter(|s| has_key(s, "scroll-zoom"));
+    let held = [apps.clone(), mag.clone(), tuna.clone()];
     let sync: Rc<dyn Fn()> = Rc::new(move || {
-        let config = config_from_snapshot(&snapshot(apps.as_ref(), mag.as_ref()));
+        let mut config = config_from_snapshot(&snapshot(apps.as_ref(), mag.as_ref()));
+        config.scroll_zoom = tuna.as_ref().is_some_and(|s| s.boolean("scroll-zoom"));
         if let Err(error) = crate::save(&config) {
             eprintln!("{client}: magnifier snapshot: {error}");
         }

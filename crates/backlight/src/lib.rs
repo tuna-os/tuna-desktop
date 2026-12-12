@@ -107,20 +107,75 @@ pub fn owner_current(owner: &NativeOutputInfo) -> Result<(), String> {
     Ok(())
 }
 
-impl Device {
-    pub fn minimum(&self) -> u32 {
-        if self.kind == BacklightKind::Raw && self.max < 99 {
-            0
-        } else {
-            (self.max / 100).max(1)
+/// The lowest backlight value the brightness controls reach
+/// (`org.tuna.shell.brightness` `floor`). `Gnome` is GNOME 51's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Floor {
+    /// Mutter 51 `get_backlight_info`: max(1, max/100), or 0 for raw
+    /// interfaces with fewer than 99 steps ("0 does not turn off the
+    /// backlight completely" there).
+    #[default]
+    Gnome,
+    /// The panel's lowest lit value: 1 (0 where GNOME already uses 0).
+    Minimum,
+    /// 0: on raw interfaces with 99 or more steps GNOME assumes 0 turns
+    /// the backlight off; on firmware/platform ones 0 is vendor-defined.
+    Off,
+}
+impl Floor {
+    /// The key's nick, or `None` for an unknown one.
+    pub fn from_nick(nick: &str) -> Option<Self> {
+        match nick {
+            "gnome" => Some(Self::Gnome),
+            "minimum" => Some(Self::Minimum),
+            "off" => Some(Self::Off),
+            _ => None,
         }
     }
+}
+
+/// The lowest value `floor` allows on a `kind` interface of range `max`.
+/// Never above `max`.
+pub fn floor_value(kind: BacklightKind, max: u32, floor: Floor) -> u32 {
+    let gnome = if kind == BacklightKind::Raw && max < 99 {
+        0
+    } else {
+        (max / 100).max(1)
+    };
+    match floor {
+        Floor::Gnome => gnome,
+        Floor::Minimum => gnome.min(1),
+        Floor::Off => 0,
+    }
+    .min(max)
+}
+
+impl Device {
+    /// GNOME 51's floor. Device admission (`inventory`) keeps using it.
+    pub fn minimum(&self) -> u32 {
+        self.minimum_for(Floor::Gnome)
+    }
+    pub fn minimum_for(&self, floor: Floor) -> u32 {
+        floor_value(self.kind, self.max, floor)
+    }
     pub fn relative(&self, value: u32) -> f64 {
-        f64::from(value.saturating_sub(self.minimum())) / f64::from(self.max - self.minimum())
+        self.relative_for(value, Floor::Gnome)
     }
     pub fn absolute(&self, relative: f64) -> u32 {
-        self.minimum()
-            + (relative.clamp(0.0, 1.0) * f64::from(self.max - self.minimum())).round() as u32
+        self.absolute_for(relative, Floor::Gnome)
+    }
+    /// Level (0..1) of `value` over the range `floor` leaves.
+    pub fn relative_for(&self, value: u32, floor: Floor) -> f64 {
+        let min = self.minimum_for(floor);
+        if self.max <= min {
+            return 0.0;
+        }
+        f64::from(value.saturating_sub(min)) / f64::from(self.max - min)
+    }
+    /// Value for a level (0..1) over the range `floor` leaves.
+    pub fn absolute_for(&self, relative: f64, floor: Floor) -> u32 {
+        let min = self.minimum_for(floor);
+        min + (relative.clamp(0.0, 1.0) * f64::from(self.max.saturating_sub(min))).round() as u32
     }
 }
 
@@ -212,11 +267,7 @@ pub fn inventory(root: &Path, outputs: &[NativeOutputInfo]) -> Result<Vec<Device
         if (identity.dev(), identity.ino()) != (after.dev(), after.ino()) {
             return Err("backlight changed during inventory".into());
         }
-        let minimum = if kind == BacklightKind::Raw && max < 99 {
-            0
-        } else {
-            (max / 100).max(1)
-        };
+        let minimum = floor_value(kind, max, Floor::Gnome);
         if max <= minimum || current > max {
             continue;
         }
@@ -321,6 +372,50 @@ mod tests {
             d.max = 2;
             assert_eq!(d.minimum(), 1);
         }
+    }
+
+    #[test]
+    fn floors_follow_gnome_then_lower_to_one_then_zero() {
+        let mut d = device("a", "eDP-1", 0);
+        // (kind, max) -> (gnome, minimum, off)
+        for (kind, max, values) in [
+            (BacklightKind::Raw, 400, (4, 1, 0)),
+            (BacklightKind::Raw, 1000, (10, 1, 0)),
+            (BacklightKind::Raw, 99, (1, 1, 0)),
+            (BacklightKind::Raw, 98, (0, 0, 0)),
+            (BacklightKind::Raw, 2, (0, 0, 0)),
+            (BacklightKind::Firmware, 2, (1, 1, 0)),
+            (BacklightKind::Platform, 15, (1, 1, 0)),
+            (BacklightKind::Firmware, 1000, (10, 1, 0)),
+        ] {
+            d.kind = kind;
+            d.max = max;
+            for (floor, min) in [
+                (Floor::Gnome, values.0),
+                (Floor::Minimum, values.1),
+                (Floor::Off, values.2),
+            ] {
+                assert_eq!(d.minimum_for(floor), min, "{kind:?} {max} {floor:?}");
+                assert_eq!(d.absolute_for(0.0, floor), min);
+                assert_eq!(d.absolute_for(1.0, floor), max);
+                assert_eq!(d.relative_for(min, floor), 0.0);
+                assert_eq!(d.relative_for(max, floor), 1.0);
+            }
+        }
+        // himachal's 1/400 panel: 0 % is raw 4, 1 or 0; 50 % keeps its place.
+        d.kind = BacklightKind::Raw;
+        d.max = 400;
+        assert_eq!(d.absolute_for(0.5, Floor::Gnome), 202);
+        assert_eq!(d.absolute_for(0.5, Floor::Minimum), 201);
+        assert_eq!(d.absolute_for(0.5, Floor::Off), 200);
+        // Below the floor reads as zero, never negative.
+        assert_eq!(d.relative_for(0, Floor::Gnome), 0.0);
+        assert_eq!(d.minimum(), d.minimum_for(Floor::Gnome));
+        for nick in ["gnome", "minimum", "off"] {
+            assert!(Floor::from_nick(nick).is_some());
+        }
+        assert_eq!(Floor::from_nick("zero"), None);
+        assert_eq!(Floor::default(), Floor::Gnome);
     }
 
     #[test]

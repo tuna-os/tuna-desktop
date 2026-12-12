@@ -114,6 +114,9 @@ done
 if [ -d "$STAGE/usr/share/tuna/extensions/schemas" ]; then
     glib-compile-schemas --strict "$STAGE/usr/share/tuna/extensions/schemas"
 fi
+# Icons the ports show (a hicolor tree the shell searches after the theme).
+install -d "$STAGE/usr/share/tuna/extensions/icons"
+cp -a share/tuna/extensions/icons/. "$STAGE/usr/share/tuna/extensions/icons/"
 install -d "$STAGE/usr/share/tuna-desktop/icons"
 cp -a share/tuna-desktop/icons/. "$STAGE/usr/share/tuna-desktop/icons/"
 # Git checkouts may be group-writable under umask 002; package data must not

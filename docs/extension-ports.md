@@ -214,16 +214,37 @@ Accept Routes / Accept DNS / Allow LAN Access / Shields Up switches,
 and "Set up Tailscale…". Setup launches
 `org.projectbluefin.dakota.TailscaleSetup.desktop` when the operator is
 not the user or the backend needs login, as Ohio's patch does.
-Capabilities: `add-quick-settings-toggle`, `send-notification` and
-`supersede-tray-items`. The manifest supersedes `tailscale systray`'s
-StatusNotifier item (`Id` `tailscale`, process `tailscale`). Hiding it
-needs no change to the systray process, and the icon returns when the
-extension is off or crashes.
+In the top bar it shows the extension's `TailscaleIndicator` as
+Quick Settings system indicators (`set-indicator` with `area`
+`quick-settings`, among the system status icons where GNOME's
+`addExternalIndicator` puts them):
 
-### Valent (Tuna extension)
+| State | Top bar |
+|---|---|
+| Running (`WantRunning` and `BackendState` `Running`, Ohio's patch) | the Tailscale logo |
+| Running through an exit node (`ExitNodeID` set) | the logo, then `network-vpn-symbolic` |
+| Off, starting, needing login or approval, daemon unreachable or absent | nothing |
+
+The logo is upstream's `icons/tailscale-symbolic.svg` (GPL-3.0),
+installed unmodified as
+`share/tuna/extensions/icons/hicolor/scalable/status/tailscale-symbolic.svg`
+(provenance in `share/tuna/extensions/icons/README`; docs/extensions.md,
+"Icons"). Running under another operator still shows the logo, as
+upstream's `running` doesn't depend on the operator.
+Capabilities: `add-indicator`, `add-quick-settings-toggle`,
+`send-notification` and `supersede-tray-items`. The manifest supersedes
+`tailscale systray`'s StatusNotifier item (`Id` `tailscale`, process
+`tailscale`). Hiding it needs no change to the systray process, and the
+icon returns when the extension is off or crashes.
+
 Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
 Off by default, as in Dakota: turn it on in Extensions. Without
 tailscaled (no socket) it shows nothing and checks again on each poll.
+Proof `G-TAILSCALE-INDICATOR` (`scripts/tuna-gtk-shell-proof`) runs it
+in a nested session against a stand-in LocalAPI
+(`scripts/lib/tuna-tailscale-mock.py`).
+
+<a id="valent-tuna-extension"></a>
 
 ### GSConnect (Tuna extension)
 
@@ -377,12 +398,12 @@ Known gaps:
   with `systemctl --user`. The name is checked against upstream's rule
   first.
 - The subtitle follows the unit's `LoadState`/`ActiveState` and
-  `GET /rest/system/status` on `127.0.0.1:<port>`: Running, Stopped,
+  `GET /rest/noauth/health` on `127.0.0.1:<port>`: Running, Stopped,
   Starting, Stopping, Error, "Invalid service name" or "Service
   unavailable".
-- The REST check sends `X-API-Key`. The key comes from the toggle's
-  `$XDG_STATE_HOME/syncthing/container.env` (`STGUIAPIKEY`), or else
-  from Syncthing's own `config.xml`.
+- The REST check is Syncthing's unauthenticated health endpoint, so the
+  extension never reads or sends the API key: whatever else listens on
+  the configured port gets no secret (#1657).
 - "Sharing Settings…" opens the web UI.
 - A failed start or stop posts "Unable to Change File Sharing".
 - Polls every 60 s, and every 2 s while a change settles.

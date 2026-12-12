@@ -399,10 +399,25 @@ fn layer_order(layer: Layer) -> u8 {
     }
 }
 
+/// Where a layer surface of `namespace` on `layer` stacks, lowest
+/// first: by layer, and within its layer the top bar above the rest.
+/// GNOME Shell keeps the panel and its menus above the overview
+/// (layout.js puts the panel box in the chrome over the overview
+/// group), but on the Top layer the overview's surfaces (search, dash,
+/// app grid) are mapped after the bar, so in creation order they, and
+/// not the date menu or quick settings hanging off the bar, were drawn
+/// on top. Popups draw with their parent ([`layer_layout`]'s callers),
+/// so raising the bar raises its menus too.
+fn stack_rank(layer: Layer, namespace: &str) -> (u8, bool) {
+    (layer_order(layer), is_top_bar_namespace(namespace))
+}
+
 /// Render placement for mapped layer surfaces: position from the
 /// client anchor, size from the last configured server state.
 /// Surfaces with no configured size yet are skipped. Sorted
-/// background-to-overlay; callers draw windows first, then these.
+/// background-to-overlay, the top bar last in its layer
+/// ([`stack_rank`]), otherwise in creation order; callers draw windows
+/// first, then these, each with its popups.
 pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     let mut placed = Vec::new();
     for (key, list) in output_requests(state) {
@@ -424,7 +439,15 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             placed.push((wl.clone(), (ox + rect.loc.x, oy + rect.loc.y), *layer));
         }
     }
-    placed.sort_by_key(|(_, _, layer)| layer_order(*layer));
+    // Stable: equal ranks keep creation order.
+    placed.sort_by_cached_key(|(surface, _, layer)| {
+        let namespace = state
+            .panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)
+            .map_or("", |record| record.namespace.as_str());
+        stack_rank(*layer, namespace)
+    });
     placed
 }
 
@@ -757,8 +780,51 @@ impl State {
 mod tests {
     use super::{
         front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
-        KeyboardInteractivity, OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
+        stack_rank, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
+        OVERVIEW_KEYNAV_NAMESPACES,
     };
+
+    #[test]
+    fn the_top_bar_and_its_menus_stack_above_the_overview() {
+        // Creation order as the shell maps them: the bar at startup, the
+        // overview's surfaces later. Sorted (stably) by rank, the bar
+        // ends its layer, so its popups (the date menu, quick settings)
+        // are drawn over the app grid, as GNOME draws its panel menus.
+        let mapped = [
+            (Layer::Top, tuna_shell_control::GTK_PANEL_NAMESPACE),
+            (Layer::Bottom, "a-desktop-widget"),
+            (Layer::Top, tuna_shell_control::OVERVIEW_NAMESPACE),
+            (Layer::Top, tuna_shell_control::DASH_NAMESPACE),
+            (Layer::Top, tuna_shell_control::APP_GRID_NAMESPACE),
+            (Layer::Overlay, tuna_shell_control::FOLDER_DIALOG_NAMESPACE),
+            (Layer::Top, tuna_shell_control::DOCK_NAMESPACE),
+        ];
+        let mut stack = mapped.to_vec();
+        stack.sort_by_key(|(layer, namespace)| stack_rank(*layer, namespace));
+        let stack: Vec<&str> = stack.iter().map(|(_, namespace)| *namespace).collect();
+        assert_eq!(
+            stack,
+            [
+                "a-desktop-widget",
+                tuna_shell_control::OVERVIEW_NAMESPACE,
+                tuna_shell_control::DASH_NAMESPACE,
+                tuna_shell_control::APP_GRID_NAMESPACE,
+                tuna_shell_control::DOCK_NAMESPACE,
+                tuna_shell_control::GTK_PANEL_NAMESPACE,
+                // The Overlay layer still covers the bar (the folder
+                // dialog, banners, OSDs, modal dialogs).
+                tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
+            ]
+        );
+        // Every session's bar ranks so; an Overlay surface stays above it.
+        for bar in [
+            tuna_shell_control::PANEL_NAMESPACE,
+            tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
+        ] {
+            assert!(stack_rank(Layer::Top, bar) > stack_rank(Layer::Top, "other"));
+            assert!(stack_rank(Layer::Top, bar) < stack_rank(Layer::Overlay, "other"));
+        }
+    }
 
     #[test]
     fn every_sessions_top_bar_is_a_top_bar() {
