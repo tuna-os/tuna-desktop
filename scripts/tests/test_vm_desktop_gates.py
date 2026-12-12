@@ -323,6 +323,110 @@ class A11yClient(unittest.TestCase):
         self.assertIn('action == "gates-a11y-client"', source)
 
 
+class CanberraGtk3(unittest.TestCase):
+    def receipt(self):
+        files = {
+            path: {"exists": True, "sha256": "a" * 64, "ldd_missing": []}
+            for path in (
+                "/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so",
+                "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so",
+                "/usr/lib/gnome-settings-daemon-3.0/gtk-modules/canberra-gtk-module.desktop",
+                "/usr/lib/libcanberra-0.30/libcanberra-pulse.so",
+                "/usr/bin/canberra-gtk-play",
+                "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga",
+                "/usr/share/sounds/freedesktop/stereo/bell.oga",
+                "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga",
+            )
+        }
+        return {
+            "identity": {
+                "packages": {
+                    "tuna-desktop": "tuna-desktop 1.0.0beta.4-1",
+                    "libcanberra": "libcanberra 1:0.30+r2+gc0620e4-6",
+                    "gtk3": "gtk3 1:3.24.52-2",
+                    "pipewire": "pipewire 1:1.6.9-1",
+                    "pipewire-pulse": "pipewire-pulse 1:1.6.9-1",
+                    "sound-theme-freedesktop": "sound-theme-freedesktop 0.8-6",
+                    "gnome-settings-daemon": "gnome-settings-daemon 51.0-1",
+                },
+                "files": files,
+                "shipped_package": "tuna-desktop 1.0.0beta.4-1",
+            },
+            "xsettings_check": {
+                "gtk_modules": "canberra-gtk-module",
+                "enable_event_sounds": True,
+                "enable_input_feedback_sounds": True,
+            },
+            "negative": {
+                "sink_id": 50,
+                "sink_name": "alsa_output.pci-0000_00_05.0.analog-stereo",
+                "frame_count": 60000,
+                "peak_abs": 0,
+                "rms": 0.0,
+                "trigger": {"mode": "absent", "gtk_modules": "", "canberra_maps": []},
+            },
+            "positive": {
+                "sink_id": 50,
+                "sink_name": "alsa_output.pci-0000_00_05.0.analog-stereo",
+                "frame_count": 60000,
+                "peak_abs": 8240,
+                "rms": 950.2,
+                "trigger": {
+                    "mode": "loaded",
+                    "gtk_modules": "canberra-gtk-module",
+                    "canberra_maps": [
+                        "/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so",
+                        "/usr/lib/libcanberra-0.30/libcanberra-pulse.so",
+                    ],
+                },
+            },
+            "player": {
+                "sink_id": 50,
+                "sink_name": "alsa_output.pci-0000_00_05.0.analog-stereo",
+                "frame_count": 48000,
+                "peak_abs": 7100,
+                "rms": 620.0,
+                "trigger": {"returncode": 0},
+            },
+        }
+
+    def test_complete_receipt_passes(self):
+        self.assertEqual(gates.canberra_gtk3_problems(self.receipt()), [])
+
+    def test_missing_module_or_audio_or_nonzero_negative_control_fails(self):
+        bad_neg = self.receipt()
+        bad_neg["negative"]["peak_abs"] = 250
+        self.assertTrue(gates.canberra_gtk3_problems(bad_neg))
+
+        bad_neg_map = self.receipt()
+        bad_neg_map["negative"]["trigger"]["canberra_maps"] = ["/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so"]
+        self.assertTrue(gates.canberra_gtk3_problems(bad_neg_map))
+
+        bad_pos_map = self.receipt()
+        bad_pos_map["positive"]["trigger"]["canberra_maps"] = []
+        self.assertTrue(gates.canberra_gtk3_problems(bad_pos_map))
+
+        bad_pos_audio = self.receipt()
+        bad_pos_audio["positive"]["peak_abs"] = 0
+        self.assertTrue(gates.canberra_gtk3_problems(bad_pos_audio))
+
+        bad_pkg = self.receipt()
+        bad_pkg["identity"]["packages"]["gtk3"] = None
+        self.assertTrue(gates.canberra_gtk3_problems(bad_pkg))
+
+        bad_ldd = self.receipt()
+        bad_ldd["identity"]["files"]["/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so"]["ldd_missing"] = [
+            "libgtk-3.so.0 => not found"
+        ]
+        self.assertTrue(gates.canberra_gtk3_problems(bad_ldd))
+
+    def test_the_gate_is_run_and_the_guest_probe_serves_it(self):
+        self.assertIn("V-CANBERRA-GTK3", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-canberra-gtk3"', source)
+        self.assertIn('--canberra-gtk3-client', source)
+
+
 class MultiOutput(unittest.TestCase):
     def test_gnome_keeps_one_top_bar_on_the_primary_output(self):
         plugged = scene(outputs=[PRIMARY, SECOND])

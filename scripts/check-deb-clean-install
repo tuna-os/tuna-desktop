@@ -76,13 +76,17 @@ done
 # Native bell and volume feedback invoke the player, dynamically load the
 # Pulse backend, and read theme assets: ldd on Tuna binaries cannot find these.
 command -v canberra-gtk-play >/dev/null || fail "event sound player missing"
-for package in gnome-session-canberra libcanberra-pulse sound-theme-freedesktop; do
+for package in gnome-session-canberra libcanberra-gtk3-module libcanberra-pulse sound-theme-freedesktop; do
     [ "$(dpkg-query -W -f "\${Status}" "$package")" = "install ok installed" ] \
         || fail "event sound package $package missing"
 done
 pulse_plugin="$(dpkg-query -L libcanberra-pulse | grep "/libcanberra-pulse\.so$" )"
 [ -n "$pulse_plugin" ] && [ -s "$pulse_plugin" ] || fail "event sound Pulse backend missing"
-for event in bell audio-volume-change; do
+gtk3_module="$(dpkg-query -L libcanberra-gtk3-module | grep "/libcanberra-gtk3-module\.so$" )"
+[ -n "$gtk3_module" ] && [ -s "$gtk3_module" ] || fail "event sound GTK3 module missing"
+gtk3_module_desktop="$(dpkg-query -L libcanberra-gtk3-module | grep "/canberra-gtk3-module\.desktop$" )"
+[ -n "$gtk3_module_desktop" ] && [ -s "$gtk3_module_desktop" ] || fail "event sound GTK3 module desktop entry missing"
+for event in bell audio-volume-change dialog-warning; do
     [ -s "/usr/share/sounds/freedesktop/stereo/$event.oga" ] || fail "event sound asset $event missing"
 done
 # The GeoClue agent-policy helper runs on the declared python3 alone; GeoClue

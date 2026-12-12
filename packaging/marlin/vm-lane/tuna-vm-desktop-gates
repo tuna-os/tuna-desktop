@@ -25,6 +25,9 @@ session-user GTK fixtures it launches from this same file:
   --display-scale get|set [1.0|1.25]
                              read or temporarily set primary output scale via
                              Mutter DisplayConfig (method 1, no monitors.xml)
+  --canberra-gtk3-client MODE NONCE
+                             GTK3 client probe (check, absent, loaded) for
+                             libcanberra-gtk3-module and sound feedback
 
 Every action prints one JSON object; a failure prints {"gates_error": ...}.
 The probe never synthesizes input: the lane sends real keys and pointer
@@ -33,7 +36,10 @@ request above).
 Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
+import array
+import hashlib
 import json
+import math
 import os
 import pathlib
 import pwd
@@ -394,6 +400,54 @@ def notify_monitor(key):
                              "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, received)
     write({"signal": "ready"})
     GLib.MainLoop().run()
+
+
+def canberra_gtk3_client(mode, key):
+    """GTK3 client probe: reads Gtk.Settings (XSETTINGS when on X11) and
+    /proc/self/maps, and shows a warning Gtk.MessageDialog so
+    libcanberra-gtk3-module plays dialog-warning when loaded."""
+    if mode not in ("check", "absent", "loaded"):
+        raise ValueError("unknown canberra-gtk3-client mode")
+    signal.alarm(60)
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    def snapshot_settings():
+        s = Gtk.Settings.get_default()
+        return {
+            "gtk_modules": s.get_property("gtk-modules") or "",
+            "enable_event_sounds": bool(s.get_property("gtk-enable-event-sounds")),
+            "enable_input_feedback_sounds": bool(s.get_property("gtk-enable-input-feedback-sounds")),
+            "sound_theme": s.get_property("gtk-sound-theme-name") or "",
+        }
+
+    def canberra_maps():
+        paths = set()
+        for line in pathlib.Path("/proc/self/maps").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and "libcanberra" in parts[-1]:
+                paths.add(parts[-1])
+        return sorted(paths)
+
+    if mode == "check":
+        print(json.dumps({"mode": mode, "pid": os.getpid(), **snapshot_settings(),
+                          "canberra_maps": canberra_maps()}))
+        return
+
+    dialog = Gtk.MessageDialog(
+        message_type=Gtk.MessageType.WARNING,
+        buttons=Gtk.ButtonsType.OK,
+        text=f"Tuna VM canberra {mode} {key[:8]}",
+    )
+    dialog.show_all()
+    loop = GLib.MainLoop()
+    GLib.timeout_add(1400, loop.quit)
+    loop.run()
+    info = snapshot_settings()
+    maps = canberra_maps()
+    dialog.destroy()
+    print(json.dumps({"mode": mode, "pid": os.getpid(), **info, "canberra_maps": maps}))
 
 
 def display_scale(action, value=None):
@@ -869,6 +923,239 @@ def scale(action, value=None):
     raise ValueError("unknown scale action")
 
 
+def canberra_identity():
+    """Exact package, file digest, ldd and booted image identity."""
+    packages = {}
+    for name in ("tuna-desktop", "libcanberra", "gtk3", "pipewire", "pipewire-pulse",
+                 "sound-theme-freedesktop", "gnome-settings-daemon"):
+        proc = subprocess.run(["pacman", "-Q", name], capture_output=True, text=True, timeout=10)
+        packages[name] = proc.stdout.strip() if proc.returncode == 0 else None
+    files = {}
+    check_paths = (
+        ("/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so", True),
+        ("/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", False),
+        ("/usr/lib/gnome-settings-daemon-3.0/gtk-modules/canberra-gtk-module.desktop", False),
+        ("/usr/lib/libcanberra-0.30/libcanberra-pulse.so", True),
+        ("/usr/bin/canberra-gtk-play", True),
+        ("/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga", False),
+        ("/usr/share/sounds/freedesktop/stereo/bell.oga", False),
+        ("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga", False),
+    )
+    for raw_path, check_ldd in check_paths:
+        p = pathlib.Path(raw_path)
+        entry = {"exists": p.exists()}
+        if p.exists():
+            resolved = pathlib.Path(os.path.realpath(p))
+            entry["resolved"] = str(resolved)
+            if resolved.is_file():
+                entry["sha256"] = hashlib.sha256(resolved.read_bytes()).hexdigest()
+            own = subprocess.run(["pacman", "-Qqo", raw_path], capture_output=True, text=True, timeout=10)
+            entry["owner"] = own.stdout.strip() if own.returncode == 0 else None
+            if check_ldd:
+                ldd = subprocess.run(["ldd", str(resolved)], capture_output=True, text=True, timeout=10)
+                entry["ldd_missing"] = [ln.strip() for ln in ldd.stdout.splitlines() if "not found" in ln]
+        files[raw_path] = entry
+    bootc_info = None
+    bootc = subprocess.run(["bootc", "status", "--json"], capture_output=True, text=True, timeout=10)
+    if bootc.returncode == 0 and bootc.stdout.strip():
+        try:
+            status = json.loads(bootc.stdout)
+            booted = status.get("status", {}).get("booted") or {}
+            img = booted.get("image") or {}
+            bootc_info = {
+                "image": (img.get("image") or {}).get("image"),
+                "image_digest": img.get("imageDigest"),
+                "composefs_boot_digest": (booted.get("composefs") or {}).get("bootDigest"),
+            }
+        except ValueError:
+            bootc_info = None
+    shipped = pathlib.Path("/usr/share/tuna-vm/shipped-package.txt")
+    return {
+        "packages": packages,
+        "files": files,
+        "bootc": bootc_info,
+        "shipped_package": shipped.read_text().strip() if shipped.exists() else None,
+    }
+
+
+def canberra_default_sink():
+    """Return (sink_id, sink_name) for the real default PipeWire Audio/Sink once idle."""
+    deadline = time.monotonic() + 10
+    while True:
+        objects = json.loads(call_user("pw-dump", timeout=10))
+        defaults = [entry for obj in objects if obj.get("props", {}).get("metadata.name") == "default"
+                    for entry in obj.get("metadata", []) if entry.get("subject") == 0
+                    and entry.get("key") == "default.audio.sink"]
+        if len(defaults) == 1:
+            value = defaults[0]["value"]
+            name = (json.loads(value) if isinstance(value, str) else value)["name"]
+            sinks = [obj for obj in objects if obj.get("info", {}).get("props", {}).get("node.name") == name
+                     and obj.get("info", {}).get("props", {}).get("media.class") == "Audio/Sink"]
+            if len(sinks) == 1:
+                sink_id = sinks[0]["id"]
+                active = [o for o in objects if o.get("type") == "PipeWire:Interface:Link"
+                          and o.get("info", {}).get("input-node-id") == sink_id
+                          and o.get("info", {}).get("state") == "active"]
+                if not active:
+                    return sink_id, name
+        if time.monotonic() >= deadline:
+            raise RuntimeError("idle default PipeWire Audio/Sink unavailable")
+        time.sleep(0.1)
+
+
+def canberra_capture(sink_id, sink_name, unit_name, trigger_fn, sample_count=60000):
+    """Capture 24 kHz s16 mono PCM from `sink_name` while `trigger_fn` runs."""
+    pcm = RUNTIME / f"{unit_name}.pcm"
+    pcm.unlink(missing_ok=True)
+    props = json.dumps({"stream.capture.sink": True, "node.name": unit_name})
+    proc = subprocess.Popen(
+        ["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(),
+         "/usr/bin/pw-record", f"--target={sink_name}", f"--properties={props}",
+         "--raw", "--format=s16", "--rate=24000", "--channels=1",
+         f"--sample-count={sample_count}", str(pcm)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    trigger_result = None
+    try:
+        deadline = time.monotonic() + 8
+        while True:
+            if proc.poll() is not None:
+                err = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
+                raise RuntimeError(f"pw-record exited early ({proc.returncode}): {err[:200]}")
+            objects = json.loads(call_user("pw-dump", timeout=10))
+            nodes = [o for o in objects if o.get("type") == "PipeWire:Interface:Node"
+                     and o.get("info", {}).get("props", {}).get("node.name") == unit_name]
+            if len(nodes) == 1 and any(
+                o.get("type") == "PipeWire:Interface:Link"
+                and o.get("info", {}).get("output-node-id") == sink_id
+                and o.get("info", {}).get("input-node-id") == nodes[0]["id"]
+                for o in objects
+            ):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("pw-record did not establish active sink capture link")
+            time.sleep(0.05)
+        trigger_result = trigger_fn()
+        _, err_bytes = proc.communicate(timeout=20)
+        if proc.returncode != 0:
+            raise RuntimeError(f"pw-record failed ({proc.returncode}): {err_bytes.decode(errors='replace')[:200]}")
+        raw = pcm.read_bytes() if pcm.exists() else b""
+        samples = array.array("h")
+        usable = len(raw) - (len(raw) % 2)
+        if usable:
+            samples.frombytes(raw[:usable])
+        frame_count = len(samples)
+        peak_abs = max((abs(s) for s in samples), default=0)
+        rms = math.sqrt(sum(s * s for s in samples) / frame_count) if frame_count else 0.0
+        return {
+            "sink_id": sink_id,
+            "sink_name": sink_name,
+            "frame_count": frame_count,
+            "peak_abs": peak_abs,
+            "rms": round(rms, 3),
+            "trigger": trigger_result,
+        }
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        pcm.unlink(missing_ok=True)
+
+
+def canberra_gtk3_gate(key):
+    """Prove libcanberra-gtk3-module is packaged, loaded by GTK3 via gsd-xsettings,
+    and plays real audio through the PipeWire HDA sink, with a negative control."""
+    identity = canberra_identity()
+    schema = "org.gnome.desktop.sound"
+    orig_events = call_user("gsettings", "get", schema, "event-sounds")
+    orig_input = call_user("gsettings", "get", schema, "input-feedback-sounds")
+    orig_theme = call_user("gsettings", "get", schema, "theme-name")
+    orig_vol_line = call_user("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+    try:
+        call_user("gsettings", "set", schema, "event-sounds", "true")
+        call_user("gsettings", "set", schema, "input-feedback-sounds", "true")
+        call_user("gsettings", "set", schema, "theme-name", "'freedesktop'")
+        call_user("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0")
+        call_user("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.80")
+        sink_id, sink_name = canberra_default_sink()
+
+        negative = canberra_capture(
+            sink_id, sink_name, f"tuna-vm-canberra-neg-{key[:8]}",
+            lambda: json.loads(call_user(
+                "env", "GDK_BACKEND=wayland", "GTK_MODULES=",
+                sys.executable, SELF, "--canberra-gtk3-client", "absent", key, timeout=20,
+            )),
+        )
+
+        x11_display = wait_for(
+            lambda: scene().get("x11_display"),
+            15, "compositor never advertised x11_display",
+        )
+        if not re.fullmatch(r":[0-9]{1,3}", x11_display):
+            raise RuntimeError(f"invalid x11_display: {x11_display!r}")
+
+        def wait_xsettings():
+            info = json.loads(call_user(
+                "env", "-u", "GTK_MODULES", "GDK_BACKEND=x11", f"DISPLAY={x11_display}",
+                sys.executable, SELF, "--canberra-gtk3-client", "check", key, timeout=15,
+            ))
+            mods = [m for m in (info.get("gtk_modules") or "").split(":") if m]
+            if "canberra-gtk-module" in mods and info.get("enable_event_sounds") is True:
+                return info
+            return None
+
+        xsettings_check = wait_for(
+            wait_xsettings, 20,
+            "gsd-xsettings did not publish canberra-gtk-module / Net/EnableEventSounds",
+        )
+
+        sink_id, sink_name = canberra_default_sink()
+        positive = canberra_capture(
+            sink_id, sink_name, f"tuna-vm-canberra-pos-{key[:8]}",
+            lambda: json.loads(call_user(
+                "env", "-u", "GTK_MODULES", "GDK_BACKEND=x11", f"DISPLAY={x11_display}",
+                sys.executable, SELF, "--canberra-gtk3-client", "loaded", key, timeout=20,
+            )),
+        )
+
+        sink_id, sink_name = canberra_default_sink()
+        player = canberra_capture(
+            sink_id, sink_name, f"tuna-vm-canberra-play-{key[:8]}",
+            lambda: {
+                "returncode": subprocess.run(
+                    ["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(),
+                     "/usr/bin/canberra-gtk-play", "--id", "audio-volume-change",
+                     "--description", "Tuna VM volume feedback"],
+                    capture_output=True, text=True, timeout=10, check=True,
+                ).returncode,
+            },
+            sample_count=48000,
+        )
+
+        return {
+            "identity": identity,
+            "x11_display": x11_display,
+            "xsettings_check": xsettings_check,
+            "negative": negative,
+            "positive": positive,
+            "player": player,
+        }
+    finally:
+        call_user("gsettings", "set", schema, "event-sounds", orig_events)
+        call_user("gsettings", "set", schema, "input-feedback-sounds", orig_input)
+        call_user("gsettings", "set", schema, "theme-name", orig_theme)
+        # Restore volume and mute from "Volume: 0.40" or "Volume: 0.40 [MUTED]".
+        parts = orig_vol_line.replace("Volume:", "").split()
+        if parts:
+            call_user("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", parts[0])
+            call_user("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@",
+                      "1" if "[MUTED]" in orig_vol_line else "0")
+
+
 def user_pids(argument):
     """The session user's processes whose argv names this nonce's file."""
     rows = []
@@ -931,6 +1218,9 @@ def main():
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "--canberra-gtk3-client":
+        canberra_gtk3_client(sys.argv[2], nonce(sys.argv[3]))
+        return
     if os.geteuid() != 0 or OWNER.pw_uid == 0:
         raise RuntimeError("probe must be root and session owner must not be root")
     action, args = sys.argv[1], sys.argv[2:]
@@ -958,6 +1248,8 @@ def main():
         result = banners(*args)
     elif action == "gates-scale":
         result = scale(*args)
+    elif action == "gates-canberra-gtk3":
+        result = canberra_gtk3_gate(nonce(args[0]))
     elif action == "gates-stop":
         result = stop(nonce(args[0]))
     else:

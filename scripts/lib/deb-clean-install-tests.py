@@ -108,8 +108,10 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         self.assertEqual(result.returncode, 0, result.stderr)
         body = json.loads(self.log.read_text())[-1]
         self.assertIn('command -v canberra-gtk-play', body)
+        self.assertIn('gnome-session-canberra libcanberra-gtk3-module libcanberra-pulse sound-theme-freedesktop', body)
         self.assertIn('dpkg-query -L libcanberra-pulse', body)
-        self.assertIn('for event in bell audio-volume-change', body)
+        self.assertIn('dpkg-query -L libcanberra-gtk3-module', body)
+        self.assertIn('for event in bell audio-volume-change dialog-warning', body)
         self.assertIn('/usr/share/sounds/freedesktop/stereo/$event.oga', body)
 
     def test_geoclue_helper_interpreter_is_checked_without_recommends(self):

@@ -510,7 +510,8 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
         # One versioned floor per GTK-stack library; GTK matches gtk4-sys v4_14.
         for name, floor in [('libgtk-4-1', '(>= 4.14)'), ('libadwaita-1-0', '(>= 1.0)'), ('libgtk4-layer-shell0', '(>= 1.1)')]:
             self.assertEqual([field for field in depends if field.split()[0] == name], [name + ' ' + floor])
-        for name in ('gnome-session-canberra', 'libcanberra-pulse', 'sound-theme-freedesktop', 'python3'):
+        for name in ('gnome-session-canberra', 'libcanberra-gtk3-module', 'libcanberra-pulse',
+                     'sound-theme-freedesktop', 'python3'):
             self.assertEqual(depends.count(name), 1, name)
         # GeoClue is recommended, never required: the session runs without it.
         recommends = next(line.removeprefix('Recommends: ') for line in control.splitlines() if line.startswith('Recommends: ')).split(', ')

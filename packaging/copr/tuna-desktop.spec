@@ -54,6 +54,9 @@ Requires:       gnome-settings-daemon
 Requires:       colord
 Requires:       seatd
 Requires:       pipewire
+Requires:       libcanberra
+Requires:       libcanberra-gtk3
+Requires:       sound-theme-freedesktop
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome

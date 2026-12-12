@@ -2347,7 +2347,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts namcap
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk3 gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts namcap
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -2384,6 +2384,13 @@ jobs:
           namcap "$pkg" || true
           pacman -U --noconfirm "$pkg"
           for bin in tuna-compositor tuna-session tuna-shell-host tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
+          command -v canberra-gtk-play
+          test -f /usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so
+          test -e /usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so
+          test -f /usr/lib/gnome-settings-daemon-3.0/gtk-modules/canberra-gtk-module.desktop
+          test -f /usr/lib/libcanberra-0.30/libcanberra-pulse.so
+          for event in bell audio-volume-change dialog-warning; do test -s "/usr/share/sounds/freedesktop/stereo/$event.oga"; done
+          ! ldd /usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so | grep -q 'not found'
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The login screen ships inactive: its unit and the drop-in an
           # image copies over GDM's, never a file at GDM's own path.

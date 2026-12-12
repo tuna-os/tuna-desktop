@@ -27,6 +27,10 @@ The installed-image proof of rows the nested session already passes:
                                 reading Gtk.Settings) follows the session's
                                 enable-animations preference live, false then
                                 true, in step with the compositor's own state
+  V-CANBERRA-GTK3      P-SN-01  libcanberra GTK3 module and dependencies are
+                                packaged, loaded by GTK3 via gsd-xsettings,
+                                and play real audio through the PipeWire HDA
+                                sink with a module-absent negative control
 
 The guest probe packaging/marlin/vm-lane/tuna-vm-desktop-gates (gates-*
 actions through tuna-vm-lifecycle) launches real GTK clients and the nested
@@ -43,7 +47,8 @@ import time
 
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY", "V-A11Y-CLIENT")
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION",
+         "V-TRAY", "V-A11Y-CLIENT", "V-CANBERRA-GTK3")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -308,6 +313,74 @@ def a11y_client_problems(value):
             problems.append(f"the external client reported {step.get('client')!r} after {step['set']}")
         if step.get("compositor") is not want:
             problems.append(f"the compositor reported {step.get('compositor')!r} after {step['set']}")
+    return problems
+
+
+def canberra_gtk3_problems(value):
+    """Verify libcanberra GTK3 module package/image identity, XSETTINGS loading,
+    real PipeWire HDA sink audio playback and module-absent negative control."""
+    if not isinstance(value, dict):
+        return ["the guest did not return a structured canberra-gtk3 receipt"]
+    problems = []
+    identity = value.get("identity") or {}
+    packages = identity.get("packages") or {}
+    for pkg in ("tuna-desktop", "libcanberra", "gtk3", "pipewire", "pipewire-pulse",
+                "sound-theme-freedesktop", "gnome-settings-daemon"):
+        if not packages.get(pkg):
+            problems.append(f"missing installed package identity for {pkg}")
+    files = identity.get("files") or {}
+    required_files = (
+        "/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so",
+        "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so",
+        "/usr/lib/gnome-settings-daemon-3.0/gtk-modules/canberra-gtk-module.desktop",
+        "/usr/lib/libcanberra-0.30/libcanberra-pulse.so",
+        "/usr/bin/canberra-gtk-play",
+        "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga",
+        "/usr/share/sounds/freedesktop/stereo/bell.oga",
+        "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga",
+    )
+    for path in required_files:
+        info = files.get(path) or {}
+        if not info.get("exists") or not info.get("sha256"):
+            problems.append(f"missing or unhashed file {path}")
+        if info.get("ldd_missing"):
+            problems.append(f"unresolved ldd dependencies in {path}: {info['ldd_missing']}")
+    if not identity.get("shipped_package"):
+        problems.append("missing shipped-package.txt identity")
+
+    xsettings = value.get("xsettings_check") or {}
+    x_mods = [m for m in (xsettings.get("gtk_modules") or "").split(":") if m]
+    if "canberra-gtk-module" not in x_mods or xsettings.get("enable_event_sounds") is not True:
+        problems.append(f"gsd-xsettings did not publish canberra-gtk-module / event-sounds: {xsettings!r}")
+
+    neg = value.get("negative") or {}
+    neg_trig = neg.get("trigger") or {}
+    neg_maps = neg_trig.get("canberra_maps") or []
+    if any("libcanberra-gtk" in p for p in neg_maps):
+        problems.append(f"negative control unexpectedly loaded GTK module: {neg_maps}")
+    if (neg.get("frame_count") or 0) <= 0:
+        problems.append("negative control captured zero PCM frames")
+    elif (neg.get("peak_abs") or 0) != 0:
+        problems.append(f"negative control produced non-zero PCM peak {neg.get('peak_abs')}")
+
+    pos = value.get("positive") or {}
+    pos_trig = pos.get("trigger") or {}
+    pos_maps = pos_trig.get("canberra_maps") or []
+    pos_mods = [m for m in (pos_trig.get("gtk_modules") or "").split(":") if m]
+    if "canberra-gtk-module" not in pos_mods:
+        problems.append(f"positive GTK3 client missed gtk-modules=canberra-gtk-module: {pos_trig!r}")
+    if not any("libcanberra-gtk3-module.so" in p for p in pos_maps):
+        problems.append(f"positive GTK3 client did not map libcanberra-gtk3-module.so: {pos_maps}")
+    if not any("libcanberra-pulse.so" in p for p in pos_maps):
+        problems.append(f"positive GTK3 client did not load libcanberra-pulse.so: {pos_maps}")
+    if (pos.get("frame_count") or 0) <= 0 or (pos.get("peak_abs") or 0) <= 100:
+        problems.append(f"positive GTK3 client did not play through PipeWire sink: {pos!r}")
+
+    play = value.get("player") or {}
+    if (play.get("trigger") or {}).get("returncode") != 0:
+        problems.append(f"canberra-gtk-play failed: {play!r}")
+    if (play.get("frame_count") or 0) <= 0 or (play.get("peak_abs") or 0) <= 100:
+        problems.append(f"canberra-gtk-play did not play through PipeWire sink: {play!r}")
     return problems
 
 
@@ -743,6 +816,21 @@ class Gates:
                 "and the compositor's animations_enabled agreed after each change "
                 "(desktop-gates/a11y-client.json)")
 
+    # ---- V-CANBERRA-GTK3 ------------------------------------------------
+    def canberra_gtk3(self):
+        value = self.guest("gates-canberra-gtk3", self.key, timeout=120)
+        self.save("canberra-gtk3.json", value)
+        problems = canberra_gtk3_problems(value)
+        if problems:
+            raise GateError("; ".join(problems))
+        pkg = value["identity"]["packages"]["libcanberra"]
+        sink = value["positive"]["sink_name"]
+        pos_peak = value["positive"]["peak_abs"]
+        play_peak = value["player"]["peak_abs"]
+        return (f"{pkg} GTK3 module loaded via gsd-xsettings, played alert/feedback PCM through real PipeWire sink "
+                f"{sink} (GTK3 peak={pos_peak}, player peak={play_peak}, absent peak=0) "
+                "(desktop-gates/canberra-gtk3.json)")
+
     def wait_tray(self, predicate, message):
         deadline = time.monotonic() + 30
         last = None
@@ -793,6 +881,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
+        gates.gate("V-CANBERRA-GTK3", gates.canberra_gtk3)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

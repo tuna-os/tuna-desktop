@@ -40,6 +40,9 @@ depends=(
     'libadwaita'
     'libgweather-4'
     'libcanberra'
+    # libcanberra puts gtk3 in optdepends; canberra-gtk-play and the
+    # libcanberra GTK3 module dynamically link libgtk-3.so.0 (#1734).
+    'gtk3'
     'libdrm'
     'libinput'
     'libsecret'

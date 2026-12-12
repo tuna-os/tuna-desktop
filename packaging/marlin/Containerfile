@@ -107,6 +107,17 @@ RUN set -eux; \
     && test "$(pacman -Qqo /usr/share/xdg-desktop-portal/tuna-portals.conf)" = tuna-desktop \
     && test "$(pacman -Qqo /usr/share/xdg-desktop-portal/portals/tuna.portal)" = tuna-desktop \
     && grep -qx 'org.freedesktop.impl.portal.Lockdown=tuna;' /usr/share/xdg-desktop-portal/tuna-portals.conf \
+    && command -v canberra-gtk-play \
+    && test -f /usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so \
+    && test -e /usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so \
+    && test -f /usr/lib/gnome-settings-daemon-3.0/gtk-modules/canberra-gtk-module.desktop \
+    && test -f /usr/lib/libcanberra-0.30/libcanberra-pulse.so \
+    && for event in bell audio-volume-change dialog-warning; do \
+        test -s "/usr/share/sounds/freedesktop/stereo/$event.oga" || exit 1; \
+    done \
+    && ldd /usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so >/tmp/tuna-canberra-gtk3.ldd \
+    && ! grep -q 'not found' /tmp/tuna-canberra-gtk3.ldd \
+    && rm -f /tmp/tuna-canberra-gtk3.ldd \
     && if pacman -Qlq tuna-desktop | grep -qx /usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml; then \
         test "$(GSETTINGS_BACKEND=memory gsettings get org.tuna.shell.blur enabled)" = false \
         || { echo 'org.tuna.shell.blur is not compiled (glib2 glib-compile-schemas hook)' >&2; exit 1; }; \
