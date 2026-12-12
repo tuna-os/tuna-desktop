@@ -2856,11 +2856,11 @@ impl Runtime {
     /// closing keypress never double-acts on client UI.
     fn dispatch_manager_input(&mut self, input: ManagerInput) {
         self.client_dnd_sync();
-        let motion = matches!(input, ManagerInput::Motion { .. });
+        let drag_motion = self.is_active_dnd_motion(&input);
         self.route_manager_input(input);
         // The release or the Escape that ended a drag was routed above.
         self.client_dnd_sync();
-        if motion {
+        if drag_motion {
             self.client_dnd_motion();
         }
     }
@@ -3176,11 +3176,15 @@ impl Runtime {
                     // GNOME's corner cannot open over a fullscreen monitor.
                     // Super and Activities remain deliberate toggles; only
                     // the motion-driven corner uses this guard.
-                    let blocked = matches!(&input, ManagerInput::Motion { pos, .. }
-                        if self.manager.fullscreen_at(*pos));
+                    let pos = match input {
+                        ManagerInput::Motion { pos, .. }
+                        | ManagerInput::TouchMotion { pos, .. } => Some(pos),
+                        _ => None,
+                    };
+                    let blocked = pos.is_some_and(|pos| self.manager.fullscreen_at(pos));
                     if !blocked {
                         self.control.set_overview(true);
-                        if let ManagerInput::Motion { pos, .. } = input {
+                        if let Some(pos) = pos {
                             self.ripple_hot_corner(pos);
                         }
                     }
@@ -4217,7 +4221,7 @@ impl Runtime {
     /// (shell surfaces over them, and the search results, take the
     /// hover as they take a press).
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
-        let pos = self.manager.pointer_pos();
+        let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
@@ -4229,6 +4233,18 @@ impl Runtime {
             };
         }
         crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities)
+    }
+
+    fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
+        if let Some((drag_slot, _)) = self.state.client_dnd_touch() {
+            matches!(
+                input,
+                ManagerInput::TouchMotion { slot, .. }
+                    if smithay::backend::input::TouchSlot::from(Some(*slot)) == drag_slot
+            )
+        } else {
+            matches!(input, ManagerInput::Motion { .. })
+        }
     }
 
     /// The drag moved (after `input` reached the window manager).
@@ -4267,7 +4283,10 @@ impl Runtime {
                 DndAction::OpenOverview => {
                     // The Activities control is not under a fullscreen
                     // window, as the corner is not.
-                    if !self.manager.fullscreen_at(self.manager.pointer_pos()) {
+                    if !self
+                        .manager
+                        .fullscreen_at(self.manager.client_dnd_pos(&self.state))
+                    {
                         self.control.set_overview(true);
                     }
                 }
@@ -4384,6 +4403,15 @@ impl Runtime {
         let time = value["time"]
             .as_u64()
             .map_or(crate::state::system_millis() as u32, |t| t as u32);
+        let mut touch_frame = false;
+        let touch_slot = || value["slot"].as_u64().map_or(0, |s| s as u32);
+        let touch_pos = || -> Point<f64, Logical> {
+            (
+                value["x"].as_f64().unwrap_or(0.0),
+                value["y"].as_f64().unwrap_or(0.0),
+            )
+                .into()
+        };
         let input = match value["phase"].as_str() {
             Some("begin") => ManagerInput::SwipeBegin {
                 fingers: value["fingers"].as_u64().map_or(3, |f| f as u32),
@@ -4424,9 +4452,37 @@ impl Runtime {
                 },
                 time,
             },
+            Some("touch-down") => {
+                self.manager.set_touch_capability(&mut self.state, true);
+                touch_frame = true;
+                self.unzoom_touch(ManagerInput::TouchDown {
+                    slot: touch_slot(),
+                    pos: touch_pos(),
+                    time,
+                })
+            }
+            Some("touch-motion") => {
+                touch_frame = true;
+                self.unzoom_touch(ManagerInput::TouchMotion {
+                    slot: touch_slot(),
+                    pos: touch_pos(),
+                    time,
+                })
+            }
+            Some("touch-up") => {
+                touch_frame = true;
+                ManagerInput::TouchUp {
+                    slot: touch_slot(),
+                    time,
+                }
+            }
+            Some("touch-cancel") => ManagerInput::TouchCancel { time },
             _ => return,
         };
         self.on_manager_input(input);
+        if touch_frame {
+            self.on_manager_input(ManagerInput::TouchFrame { time });
+        }
     }
 
     /// Track a touchpad swipe as GNOME's swipe trackers do; returns
@@ -5236,9 +5292,14 @@ impl Runtime {
             &self.switcher_thumbnails,
         );
         elements.top.extend(
-            dnd_icon_elements(renderer, &self.state, view, self.manager.pointer_pos())
-                .into_iter()
-                .map(crate::scaled_surface::ScaledSurface::flat),
+            dnd_icon_elements(
+                renderer,
+                &self.state,
+                view,
+                self.manager.client_dnd_pos(&self.state),
+            )
+            .into_iter()
+            .map(crate::scaled_surface::ScaledSurface::flat),
         );
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
@@ -8341,7 +8402,7 @@ impl Runtime {
                                 renderer,
                                 &self.state,
                                 view,
-                                self.manager.pointer_pos(),
+                                self.manager.client_dnd_pos(&self.state),
                             )
                             .into_iter()
                             .map(crate::scaled_surface::ScaledSurface::flat),
@@ -8800,7 +8861,7 @@ impl Runtime {
                                 renderer,
                                 &self.state,
                                 view,
-                                self.manager.pointer_pos(),
+                                self.manager.client_dnd_pos(&self.state),
                             )
                             .into_iter()
                             .map(crate::scaled_surface::ScaledSurface::flat),

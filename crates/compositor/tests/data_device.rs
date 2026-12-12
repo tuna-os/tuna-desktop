@@ -2136,6 +2136,12 @@ impl DragRig {
         comp.state
             .add_output("tuna-0", None, DRAG_OUTPUT.0, DRAG_OUTPUT.1);
         let mut manager = comp.window_manager();
+        // The clients bind wl_touch at registry time, and a wl_touch
+        // created while the seat has no touch handle stays inactive
+        // forever (smithay wires the resource only when a handle
+        // exists), so the touchscreen must be present before either
+        // client connects.
+        manager.set_touch_capability(&mut comp.state, true);
         let connect = |comp: &mut TestCompositor, shell: bool| {
             let (server_stream, client_stream) = UnixStream::pair().unwrap();
             if shell {
@@ -2220,6 +2226,78 @@ impl DragRig {
         );
     }
 
+    fn enable_touch(&mut self) {
+        self.manager
+            .set_touch_capability(&mut self.comp.state, true);
+        self.settle();
+    }
+
+    fn touch_down(&mut self, slot: u32, (x, y): (f64, f64)) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchDown {
+                slot,
+                pos: (x, y).into(),
+                time: self.time,
+            },
+        );
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchFrame { time: self.time },
+        );
+    }
+
+    fn touch_motion(&mut self, slot: u32, (x, y): (f64, f64)) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchMotion {
+                slot,
+                pos: (x, y).into(),
+                time: self.time,
+            },
+        );
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchFrame { time: self.time },
+        );
+    }
+
+    fn touch_up(&mut self, slot: u32) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchUp {
+                slot,
+                time: self.time,
+            },
+        );
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchFrame { time: self.time },
+        );
+        self.settle();
+    }
+
+    fn start_drag_with_serial(&mut self, serial: u32) {
+        let (_, queue, client) = &mut self.dragger;
+        let qh = queue.handle();
+        let source = client.manager.as_ref().unwrap().create_data_source(&qh, ());
+        source.offer("text/plain".into());
+        source.set_actions(wayland_client::protocol::wl_data_device_manager::DndAction::Move);
+        client.device.as_ref().unwrap().start_drag(
+            Some(&source),
+            client.surface.as_ref().unwrap(),
+            None,
+            serial,
+        );
+        client.source = Some(source);
+        self.settle();
+        assert!(self.comp.client_dnd_active(), "StartDrag must be accepted");
+        assert!(self.follow().is_empty());
+    }
+
     /// The press on the dragger's window and the `StartDrag` the real
     /// serial allows, followed by the compositor noticing the drag.
     fn start(&mut self) {
@@ -2235,22 +2313,24 @@ impl DragRig {
             },
         );
         self.settle();
-        let (_, queue, client) = &mut self.dragger;
-        let serial = *client.buttons.last().expect("real pointer serial");
-        let qh = queue.handle();
-        let source = client.manager.as_ref().unwrap().create_data_source(&qh, ());
-        source.offer("text/plain".into());
-        source.set_actions(wayland_client::protocol::wl_data_device_manager::DndAction::Move);
-        client.device.as_ref().unwrap().start_drag(
-            Some(&source),
-            client.surface.as_ref().unwrap(),
-            None,
-            serial,
-        );
-        client.source = Some(source);
+        let serial = *self.dragger.2.buttons.last().expect("real pointer serial");
+        self.start_drag_with_serial(serial);
+    }
+
+    /// A touch down on the dragger's window and the `StartDrag` its real
+    /// touch serial allows, followed by the compositor noticing the drag.
+    fn touch_start(&mut self, slot: u32) {
+        self.enable_touch();
+        let at = self.center(self.dragger_id);
+        self.touch_down(slot, at);
         self.settle();
-        assert!(self.comp.client_dnd_active(), "StartDrag must be accepted");
-        assert!(self.follow().is_empty());
+        let serial = *self
+            .dragger
+            .2
+            .touch_downs
+            .last()
+            .expect("real touch serial");
+        self.start_drag_with_serial(serial);
     }
 
     fn release(&mut self) {
@@ -2323,7 +2403,7 @@ impl DragRig {
     }
 
     fn hover(&self) -> Hover {
-        let pos = self.manager.pointer_pos();
+        let pos = self.manager.client_dnd_pos(&self.comp.state);
         let activities = self.comp.state.overview_activities_at(&self.triggers, pos);
         if self.overview_open {
             Hover::in_overview(&self.layout(), pos, activities)
@@ -2339,9 +2419,7 @@ impl DragRig {
         self.base + Duration::from_millis(ms)
     }
 
-    /// The drag moves to `to`, `ms` after the rig began.
-    fn drag_to(&mut self, to: (f64, f64), ms: u64) -> Vec<DndAction> {
-        self.motion(to);
+    fn sync_dnd_motion(&mut self, ms: u64) -> Vec<DndAction> {
         let actions = self.dnd.motion(
             self.hover(),
             self.manager.model().active_workspace(),
@@ -2349,6 +2427,18 @@ impl DragRig {
         );
         self.apply(&actions);
         actions
+    }
+
+    /// The drag moves to `to`, `ms` after the rig began.
+    fn drag_to(&mut self, to: (f64, f64), ms: u64) -> Vec<DndAction> {
+        self.motion(to);
+        self.sync_dnd_motion(ms)
+    }
+
+    /// The touch drag on `slot` moves to `to`, `ms` after the rig began.
+    fn touch_drag_to(&mut self, slot: u32, to: (f64, f64), ms: u64) -> Vec<DndAction> {
+        self.touch_motion(slot, to);
+        self.sync_dnd_motion(ms)
     }
 
     fn poll(&mut self, ms: u64) -> Vec<DndAction> {
@@ -2361,6 +2451,22 @@ impl DragRig {
     fn corner(&mut self, to: (f64, f64)) -> TriggerAction {
         self.motion(to);
         let input = ManagerInput::Motion {
+            pos: to.into(),
+            time: self.time,
+        };
+        self.comp.state.overview_trigger_action(
+            &mut self.triggers,
+            &input,
+            self.overview_open,
+            self.manager.pointer_pos(),
+        )
+    }
+
+    /// What the trigger makes of touch `slot` moving to `to`.
+    fn touch_corner(&mut self, slot: u32, to: (f64, f64)) -> TriggerAction {
+        self.touch_motion(slot, to);
+        let input = ManagerInput::TouchMotion {
+            slot,
             pos: to.into(),
             time: self.time,
         };
@@ -2641,4 +2747,99 @@ fn cancelling_a_drag_returns_to_the_starting_workspace() {
 #[test]
 fn dropping_a_drag_returns_to_the_starting_workspace() {
     the_end_of_a_drag_returns_to_where_it_began(true);
+}
+
+#[test]
+fn a_touch_drag_opens_the_hot_corner_activates_a_preview_and_drops_stationary() {
+    let mut rig = DragRig::new(false);
+    rig.triggers.set_pressure_only(true);
+    // Keep the pointer parked far away so nothing can read pointer_pos.
+    rig.motion((640.0, 790.0));
+    rig.touch_start(0);
+    assert!(rig.comp.state.client_dnd_overview_active());
+    let pos = rig.manager.client_dnd_pos(&rig.comp.state);
+    assert_eq!((pos.x, pos.y), rig.center(rig.dragger_id));
+    // Touching the hot corner with an active touch drag opens the overview.
+    assert_eq!(rig.touch_corner(0, (400.0, 400.0)), TriggerAction::None);
+    assert_eq!(rig.touch_corner(0, (2.0, 3.0)), TriggerAction::Open);
+    rig.open(true);
+    // Resting 750 ms on the target window's preview activates it and closes the overview.
+    let target_id = rig.target_id;
+    let preview = rig.preview_center(target_id);
+    let wait = DND_WINDOW_SWITCH_TIMEOUT.as_millis() as u64;
+    assert!(rig.touch_drag_to(0, preview, 100).is_empty());
+    assert!(rig
+        .touch_drag_to(0, (preview.0 + 1.0, preview.1), 400)
+        .is_empty());
+    assert!(rig.poll(100 + wait - 1).is_empty());
+    assert_eq!(rig.poll(100 + wait), [DndAction::ActivateWindow(target_id)]);
+    assert!(!rig.overview_open);
+    assert_eq!(rig.manager.model().focused(), Some(target_id));
+    // Without moving the finger, repicking enters the uncovered target window.
+    rig.manager.repick_pointer_window(&mut rig.comp.state);
+    rig.settle();
+    let client = &rig.target.2;
+    assert_eq!(
+        client.drag_enters.last().map(|e| e.0.clone()),
+        client.surface.clone(),
+        "the activated window receives the stationary touch drag"
+    );
+    let offer = client.drag_enters.last().unwrap().3.clone().unwrap();
+    offer.accept(client.drag_enter_serial.unwrap(), Some("text/plain".into()));
+    offer.set_actions(
+        wayland_client::protocol::wl_data_device_manager::DndAction::Move,
+        wayland_client::protocol::wl_data_device_manager::DndAction::Move,
+    );
+    rig.settle();
+    rig.touch_up(0);
+    assert_eq!(rig.target.2.drops, 1);
+    assert!(!rig.comp.client_dnd_active());
+}
+
+#[test]
+fn a_touch_drag_toggles_activities_switches_thumbnails_and_returns_on_drop() {
+    let mut rig = DragRig::new(false);
+    rig.motion((640.0, 790.0));
+    rig.touch_start(0);
+    let wait = DND_ACTIVITIES_TIMEOUT.as_millis() as u64;
+    // Resting 250 ms on Activities opens, then leaving and returning closes.
+    assert!(rig.touch_drag_to(0, (40.0, 10.0), 1_000).is_empty());
+    assert!(rig.poll(1_000 + wait - 1).is_empty());
+    assert_eq!(rig.poll(1_000 + wait), [DndAction::OpenOverview]);
+    assert!(rig.overview_open);
+    assert!(rig.touch_drag_to(0, (400.0, 400.0), 2_000).is_empty());
+    assert!(rig.touch_drag_to(0, (40.0, 10.0), 2_100).is_empty());
+    assert_eq!(rig.poll(2_100 + wait), [DndAction::ToggleClose]);
+    assert!(!rig.overview_open);
+    // Reopen, switch workspace via thumbnail, and drop to return to workspace 0.
+    assert!(rig.touch_drag_to(0, (400.0, 400.0), 3_000).is_empty());
+    assert!(rig.touch_drag_to(0, (40.0, 10.0), 3_100).is_empty());
+    assert_eq!(rig.poll(3_100 + wait), [DndAction::OpenOverview]);
+    let two = rig.thumbnail_corner(2);
+    assert_eq!(
+        rig.touch_drag_to(0, two, 3_500),
+        [DndAction::SwitchWorkspace(2)]
+    );
+    assert_eq!(rig.manager.model().active_workspace(), 2);
+    rig.touch_up(0);
+    assert!(!rig.comp.client_dnd_active());
+    assert_eq!(
+        rig.follow(),
+        [DndAction::SwitchWorkspace(0), DndAction::CloseOverview]
+    );
+    assert_eq!(rig.manager.model().active_workspace(), 0);
+    assert!(!rig.overview_open);
+}
+
+#[test]
+fn a_touch_drag_ignores_a_second_fingers_corner_motion() {
+    let mut rig = DragRig::new(false);
+    rig.triggers.set_pressure_only(true);
+    rig.touch_start(0);
+    rig.touch_down(1, (400.0, 400.0));
+    rig.settle();
+    assert_eq!(rig.touch_corner(1, (2.0, 3.0)), TriggerAction::None);
+    assert_eq!(rig.touch_corner(0, (2.0, 3.0)), TriggerAction::Open);
+    rig.touch_up(1);
+    rig.touch_up(0);
 }

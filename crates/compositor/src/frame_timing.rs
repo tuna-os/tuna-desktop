@@ -332,7 +332,7 @@ pub fn drawn_roots(
         roots.push((surface, rect.loc));
     }
     if let Some(icon) = state.dnd_icon() {
-        roots.push((icon, manager.pointer_pos().to_i32_round()));
+        roots.push((icon, manager.client_dnd_pos(state).to_i32_round()));
     }
     roots
 }

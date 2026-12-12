@@ -106,6 +106,67 @@ dnd_centre() {
     jq -r "$1 | \"\\(.[0] + .[2] / 2 | floor) \\(.[1] + .[3] / 2 | floor)\"" "$CSTATE"
 }
 
+DND_TOUCH_SEQ=20000
+DND_TOUCH_X=0
+DND_TOUCH_Y=0
+
+dnd_touch_send() {
+    DND_TOUCH_SEQ=$((DND_TOUCH_SEQ + 1))
+    printf '{"phase":"%s","slot":0,"x":%s,"y":%s,"sequence":%s}\n' \
+        "$1" "$2" "$3" "$DND_TOUCH_SEQ" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+    cstate ".proof_swipe_sequence == $DND_TOUCH_SEQ" "dnd touch $1 $DND_TOUCH_SEQ" 5 ||
+        fail G-DND-TOUCH "the compositor never read synthetic touch $1 $DND_TOUCH_SEQ"
+}
+
+# Touch down at "X Y" and slide until GTK starts a real touch drag.
+dnd_touch_begin() {
+    case "$1" in null*) fail G-DND-TOUCH "no point on the source's label is clear of the target" ;; esac
+    read -r DND_TOUCH_X DND_TOUCH_Y <<EOF
+$1
+EOF
+    dnd_touch_send touch-down "$DND_TOUCH_X" "$DND_TOUCH_Y"
+    dnd_i=1
+    while [ "$dnd_i" -le 5 ]; do
+        dnd_touch_send touch-motion $((DND_TOUCH_X + dnd_i * 8)) $((DND_TOUCH_Y + dnd_i * 4))
+        dnd_i=$((dnd_i + 1))
+    done
+    DND_TOUCH_X=$((DND_TOUCH_X + 40))
+    DND_TOUCH_Y=$((DND_TOUCH_Y + 20))
+    cstate '.client_dnd_active' "touch client drag" 10 ||
+        fail G-DND-TOUCH "GTK never started a real touch drag from $1"
+}
+
+# Move the touch point to X Y in five steps; optional RX RY RW RH records
+# DND_ENTER_NS on the first step that lands in that rect.
+dnd_touch_glide() {
+    dnd_from_x="$DND_TOUCH_X"
+    dnd_from_y="$DND_TOUCH_Y"
+    DND_ENTER_NS=0
+    dnd_step=1
+    while [ "$dnd_step" -le 5 ]; do
+        dnd_next_x=$((dnd_from_x + ($1 - dnd_from_x) * dnd_step / 5))
+        dnd_next_y=$((dnd_from_y + ($2 - dnd_from_y) * dnd_step / 5))
+        dnd_now="$(date +%s%N)"
+        if [ "$dnd_step" = 5 ]; then
+            DND_LAST_MOVE_NS="$dnd_now"
+        fi
+        if [ $# -eq 6 ] && [ "$DND_ENTER_NS" = 0 ] &&
+            [ "$dnd_next_x" -ge "$3" ] && [ "$dnd_next_x" -lt $(($3 + $5)) ] &&
+            [ "$dnd_next_y" -ge "$4" ] && [ "$dnd_next_y" -lt $(($4 + $6)) ]; then
+            DND_ENTER_NS="$dnd_now"
+        fi
+        dnd_touch_send touch-motion "$dnd_next_x" "$dnd_next_y"
+        dnd_step=$((dnd_step + 1))
+    done
+    DND_TOUCH_X="$1"
+    DND_TOUCH_Y="$2"
+}
+
+dnd_touch_end() {
+    dnd_touch_send touch-up 0 0
+}
+
 dnd_overview_proof() {
     DND_PIDS=""
     DND_SOURCE_LOG="$ARTIFACTS/dnd-source.log"
@@ -254,6 +315,87 @@ dnd_overview_proof() {
         fail G-DND-DROP-RETURNS "no window of the starting workspace took focus after the drop"
     cp "$CSTATE" "$ARTIFACTS/dnd-drop.json"
     pass G-DND-DROP-RETURNS "dropping a drag that switched workspace in the overview returns to the starting workspace and closes it"
+    sleep 1
+
+    # --- Touch drags: corner, preview switch + stationary drop, Activities, thumbnail, drop return. ---
+    # Park the pointer far away so nothing can rely on pointer_pos.
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT - 20))
+    # Plain touch motion across the hot corner never opens the overview.
+    DND_TOUCH_X=$((WIDTH / 2))
+    DND_TOUCH_Y=$((HEIGHT - 20))
+    dnd_touch_send touch-down "$DND_TOUCH_X" "$DND_TOUCH_Y"
+    dnd_touch_glide 1 1
+    dnd_touch_end
+    cstate '(.overview_open | not) and (.client_dnd_active | not)' "plain touch did not open corner" ||
+        fail G-DND-TOUCH "plain touch motion across the hot corner opened the overview"
+
+    dnd_before_drops="$(grep -c '^drop ' "$DND_TARGET_LOG" || true)"
+    dnd_touch_begin "$(dnd_free_point tuna-test-dnd-source tuna-test-dnd-target)"
+    dnd_touch_glide 1 1
+    cstate '.overview_open and .client_dnd_active and .overview_progress == 1' "touch corner opened" ||
+        fail G-DND-TOUCH "touch drag in the hot corner did not open the overview"
+    dnd_preview_rect="$(jq -r '[.previews[] | select(.app_id == "tuna-test-dnd-target")][0].rect // empty | map(floor) | join(" ")' "$CSTATE")"
+    dnd_preview="$(dnd_centre "[.previews[] | select(.app_id == \"tuna-test-dnd-target\")][0].rect")"
+    [ -n "$dnd_preview" ] || fail G-DND-TOUCH "the overview shows no preview of the target for touch drag"
+    read -r dnd_preview_x dnd_preview_y <<EOF
+$dnd_preview
+EOF
+    read -r dnd_rect_x dnd_rect_y dnd_rect_w dnd_rect_h <<EOF
+$dnd_preview_rect
+EOF
+    dnd_touch_glide "$dnd_preview_x" "$dnd_preview_y" "$dnd_rect_x" "$dnd_rect_y" "$dnd_rect_w" "$dnd_rect_h"
+    cstate '(.overview_open | not) and .focused_app_id == "tuna-test-dnd-target"' "touch target activated" 10 ||
+        fail G-DND-TOUCH "resting a touch drag on the target's preview did not activate it"
+    [ "$DND_ENTER_NS" != 0 ] ||
+        fail G-DND-TOUCH "no step of the touch glide landed on the target's preview"
+    dnd_waited="$(dnd_entered_ms)"
+    [ "$dnd_waited" -ge 750 ] ||
+        fail G-DND-TOUCH "touch preview activated after ${dnd_waited} ms, before GNOME's 750 ms"
+    cstate ".client_dnd_active and .stacking[-1] == $dnd_target_id and .active_workspace == $dnd_home" "touch target raised" ||
+        fail G-DND-TOUCH "the activated target was not raised under the touch drag"
+    sleep 0.2
+    dnd_touch_end
+    dnd_end=$(($(date +%s) + 10))
+    until [ "$(grep -c '^drop ' "$DND_TARGET_LOG" || true)" -gt "$dnd_before_drops" ] || [ "$(date +%s)" -gt "$dnd_end" ]; do sleep 0.2; done
+    [ "$(grep -c '^drop ' "$DND_TARGET_LOG" || true)" -gt "$dnd_before_drops" ] ||
+        fail G-DND-TOUCH "the stationary touch drop never reached the activated window"
+    cstate '(.client_dnd_active | not) and (.overview_open | not) and .active_workspace == '"$dnd_home" "touch dropped" ||
+        fail G-DND-TOUCH "touch drop left the overview open or changed workspace"
+    sleep 1
+
+    # Touch drag resting 250 ms on Activities toggles open and closed, then
+    # switches workspace on a thumbnail and returns on drop.
+    dnd_touch_begin "$(dnd_free_point tuna-test-dnd-source tuna-test-dnd-target)"
+    dnd_touch_glide $((WIDTH / 2)) $((HEIGHT / 2))
+    cstate '.overview_open | not' "touch drag away still closed" ||
+        fail G-DND-TOUCH "touch drag opened overview away from corner and Activities"
+    dnd_touch_glide 40 10
+    cstate '.overview_open and .overview_progress == 1' "touch Activities opened" 10 ||
+        fail G-DND-TOUCH "touch drag resting on Activities did not open the overview"
+    dnd_waited="$(dnd_elapsed_ms)"
+    [ "$dnd_waited" -ge 250 ] ||
+        fail G-DND-TOUCH "touch drag opened overview on Activities after ${dnd_waited} ms, before 250 ms"
+    dnd_touch_glide $((WIDTH / 2)) $((HEIGHT / 2))
+    dnd_touch_glide 40 10
+    cstate '.overview_open | not' "touch Activities closed" 10 ||
+        fail G-DND-TOUCH "touch drag resting on Activities did not close the showing overview"
+    dnd_waited="$(dnd_elapsed_ms)"
+    [ "$dnd_waited" -ge 250 ] ||
+        fail G-DND-TOUCH "touch drag closed overview on Activities after ${dnd_waited} ms, before 250 ms"
+    dnd_touch_glide $((WIDTH / 2)) $((HEIGHT / 2))
+    dnd_touch_glide 40 10
+    cstate '.overview_open and .overview_progress == 1' "touch Activities reopened" 10 ||
+        fail G-DND-TOUCH "touch drag did not reopen the overview on Activities"
+    read -r dnd_thumb_x dnd_thumb_y <<EOF
+$dnd_thumb
+EOF
+    dnd_touch_glide "$dnd_thumb_x" "$dnd_thumb_y"
+    cstate ".overview_open and .active_workspace == $dnd_home + 1 and .client_dnd_active" "touch thumbnail activated" ||
+        fail G-DND-TOUCH "touch drag on thumbnail did not switch workspace"
+    dnd_touch_end
+    cstate "(.client_dnd_active | not) and (.overview_open | not) and .active_workspace == $dnd_home" "touch drop returned" ||
+        fail G-DND-TOUCH "dropping a touch drag in another workspace did not return to the starting workspace"
+    pass G-DND-TOUCH "real GTK touch drags open the overview from the hot corner and Activities (250 ms toggle), activate a window preview after 750 ms for a stationary drop, switch thumbnails, and return to the starting workspace on drop"
 
     # shellcheck disable=SC2086
     kill $DND_PIDS 2>/dev/null || true

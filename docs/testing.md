@@ -432,7 +432,12 @@ opens the overview no sooner than 250 ms after the last motion),
 G-DND-ACTIVITIES-CLOSE (the same rest closes an overview that is showing),
 G-DND-CANCEL-RETURNS and G-DND-DROP-RETURNS (a workspace activated by
 hovering a thumbnail is left for the starting workspace, the overview
-closing, when Escape cancels the drag or the button is released). Elapsed
+closing, when Escape cancels the drag or the button is released), and
+G-DND-TOUCH (real GTK 4 touch drags through `TUNA_PROOF_SWIPE_INPUT` open
+the overview from the hot corner and Activities, activate a window preview
+after 750 ms for a stationary drop, switch thumbnails, and return to the
+starting workspace on drop, while plain touch motion across the corner does
+not open the overview). Elapsed
 times are lower bounds from just before the last motion: the compositor's
 timer cannot fire sooner, and the state file is polled, so nothing tighter
 is claimed. The nested session opens its corner by hover (a native seat by

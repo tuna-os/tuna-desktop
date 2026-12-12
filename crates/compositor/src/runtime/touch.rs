@@ -154,6 +154,7 @@ impl Runtime {
             ManagerInput::TouchDown { slot, pos, time } => {
                 if self.touch.overview.is_some()
                     || !self.control.overview_open()
+                    || self.state.client_dnd_active()
                     || self.manager.touch_lands_on_client(&self.state, pos)
                 {
                     return false;

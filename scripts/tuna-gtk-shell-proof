@@ -622,6 +622,10 @@
 #                  hovering a thumbnail returns to the starting workspace,
 #                  the overview closing, when the drag is cancelled
 #                  (Escape) or dropped
+#   G-DND-TOUCH    real GTK touch drags open the overview from the hot corner
+#                  and Activities (250 ms toggle), activate a window preview
+#                  after 750 ms for a stationary drop, switch thumbnails, and
+#                  return to the starting workspace on drop
 #   G-DND-OVERVIEW all of the above
 #   G-SUSPEND-LOCK Suspend asks logind, and its PrepareForSleep locks
 #                  the session before sleep
