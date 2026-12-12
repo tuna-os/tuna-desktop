@@ -122,10 +122,9 @@ dnd_touch_send() {
 # Touch down at "X Y" and slide until GTK starts a real touch drag.
 dnd_touch_begin() {
     case "$1" in null*) fail G-DND-TOUCH "no point on the source's label is clear of the target" ;; esac
-    # shellcheck disable=SC2086
-    set -- $1
-    DND_TOUCH_X="$1"
-    DND_TOUCH_Y="$2"
+    read -r DND_TOUCH_X DND_TOUCH_Y <<EOF
+$1
+EOF
     dnd_touch_send touch-down "$DND_TOUCH_X" "$DND_TOUCH_Y"
     dnd_i=1
     while [ "$dnd_i" -le 5 ]; do
@@ -338,8 +337,13 @@ dnd_overview_proof() {
     dnd_preview_rect="$(jq -r '[.previews[] | select(.app_id == "tuna-test-dnd-target")][0].rect // empty | map(floor) | join(" ")' "$CSTATE")"
     dnd_preview="$(dnd_centre "[.previews[] | select(.app_id == \"tuna-test-dnd-target\")][0].rect")"
     [ -n "$dnd_preview" ] || fail G-DND-TOUCH "the overview shows no preview of the target for touch drag"
-    # shellcheck disable=SC2086
-    dnd_touch_glide $dnd_preview $dnd_preview_rect
+    read -r dnd_preview_x dnd_preview_y <<EOF
+$dnd_preview
+EOF
+    read -r dnd_rect_x dnd_rect_y dnd_rect_w dnd_rect_h <<EOF
+$dnd_preview_rect
+EOF
+    dnd_touch_glide "$dnd_preview_x" "$dnd_preview_y" "$dnd_rect_x" "$dnd_rect_y" "$dnd_rect_w" "$dnd_rect_h"
     cstate '(.overview_open | not) and .focused_app_id == "tuna-test-dnd-target"' "touch target activated" 10 ||
         fail G-DND-TOUCH "resting a touch drag on the target's preview did not activate it"
     [ "$DND_ENTER_NS" != 0 ] ||
@@ -382,8 +386,10 @@ dnd_overview_proof() {
     dnd_touch_glide 40 10
     cstate '.overview_open and .overview_progress == 1' "touch Activities reopened" 10 ||
         fail G-DND-TOUCH "touch drag did not reopen the overview on Activities"
-    # shellcheck disable=SC2086
-    dnd_touch_glide $dnd_thumb
+    read -r dnd_thumb_x dnd_thumb_y <<EOF
+$dnd_thumb
+EOF
+    dnd_touch_glide "$dnd_thumb_x" "$dnd_thumb_y"
     cstate ".overview_open and .active_workspace == $dnd_home + 1 and .client_dnd_active" "touch thumbnail activated" ||
         fail G-DND-TOUCH "touch drag on thumbnail did not switch workspace"
     dnd_touch_end

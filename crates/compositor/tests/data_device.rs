@@ -2136,6 +2136,12 @@ impl DragRig {
         comp.state
             .add_output("tuna-0", None, DRAG_OUTPUT.0, DRAG_OUTPUT.1);
         let mut manager = comp.window_manager();
+        // The clients bind wl_touch at registry time, and a wl_touch
+        // created while the seat has no touch handle stays inactive
+        // forever (smithay wires the resource only when a handle
+        // exists), so the touchscreen must be present before either
+        // client connects.
+        manager.set_touch_capability(&mut comp.state, true);
         let connect = |comp: &mut TestCompositor, shell: bool| {
             let (server_stream, client_stream) = UnixStream::pair().unwrap();
             if shell {
