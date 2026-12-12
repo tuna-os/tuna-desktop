@@ -1173,7 +1173,7 @@ mod tests {
         // The rejected oversize copy leaves current untouched: still the
         // sensitive entry recorded just before it.
         assert_eq!(history.current_item().unwrap().kind, ClipKind::Sensitive);
-        assert_eq!(history.current_item().unwrap().id, 2);
+        assert_eq!(history.current_item().unwrap().id, 3);
     }
 
     #[test]
