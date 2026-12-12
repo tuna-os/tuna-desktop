@@ -13,23 +13,19 @@ on:
         description: 'Comma-separated stages to capture (default: all)'
         required: false
         default: ''
-  pull_request:
-    # Draft pull requests skip the capture; marking one ready starts it.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'scripts/tuna-visual-capture*'
-      - 'scripts/lib/tuna-visual-*'
-      - 'docs/visual-capture-*'
-      - '.github/workflows/visual-capture.yml'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
   # No `push` trigger: it listed only the w3-visual-capture feature branch
   # (last commit 2026-10-12), where a push ran this beside the pull_request
   # run for the same head. Pull requests and dispatch cover it.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: visual-capture-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -142,7 +138,9 @@ jobs:
 
   manifest:
     needs: capture
-    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    # !cancelled(), not always(): called from ci.yml, a superseded run
+    # must not wait on this job before the next run in its group starts.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
