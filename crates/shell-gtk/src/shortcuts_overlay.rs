@@ -339,6 +339,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::FocusPanel { backward: false } => s(C::Overview, "Switch system controls"),
         Action::FocusPanel { backward: true } => s(C::Overview, "Switch system controls backward"),
         Action::ShowKeyboardShortcuts => p(C::Overview, "Show keyboard shortcuts"),
+        Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::LockScreen => p(C::System, "Lock screen"),
         Action::ShowScreenshotUi => p(C::System, "Take a screenshot interactively"),
         Action::ShowScreenRecordingUi => s(C::System, "Record a screencast interactively"),
