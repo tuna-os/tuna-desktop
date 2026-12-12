@@ -692,6 +692,8 @@ impl LocationAgent {
 /// wins, fail closed).
 pub struct LocationPrompt {
     window: gtk::Window,
+    /// The modal fade in and out (`ModalDialog`, 100 ms).
+    fade: crate::transient::ModalFade,
     title: gtk::Label,
     detail: gtk::Label,
     pending: RefCell<Option<PendingPrompt>>,
@@ -741,6 +743,7 @@ impl LocationPrompt {
         card.append(&buttons);
         window.set_child(Some(&card));
         let ui = Rc::new(Self {
+            fade: crate::transient::ModalFade::new(&window),
             window,
             title,
             detail,
@@ -796,15 +799,15 @@ impl LocationPrompt {
             "This app is asking for {level} location. You can change this later in Settings."
         ));
         *self.pending.borrow_mut() = Some((desktop_id, req, respond));
-        self.window.present();
+        self.fade.present();
     }
 
     fn respond(&self, allow: bool) {
         if let Some((_, req, respond)) = self.pending.borrow_mut().take() {
-            self.window.set_visible(false);
+            self.fade.hide();
             respond(if allow { req } else { ACC_NONE });
         } else {
-            self.window.set_visible(false);
+            self.fade.hide();
         }
     }
 }
