@@ -22,6 +22,9 @@ session-user GTK fixtures it launches from this same file:
                              change, one JSON line each
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
+  --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
+                             /nm-check in portal mode or answers online
+  --portal-session OP [ARG]  session-bus helper for V-CAPTIVE-PORTAL
 
 Every action prints one JSON object; a failure prints {"gates_error": ...}.
 The probe never synthesizes input: the lane sends real keys and pointer
@@ -35,6 +38,7 @@ import os
 import pathlib
 import pwd
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -64,6 +68,13 @@ APPS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "applications"
 PAGE_APPS = 30
 TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 ACTION = re.compile(r"[a-z]{1,16}=[A-Za-z0-9 ]{1,24}")
+NM_BUS = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+NM_ACTIVE_IFACE = "org.freedesktop.NetworkManager.Connection.Active"
+NM_CONF_DIR = pathlib.Path("/run/NetworkManager/conf.d")
+NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
+PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
+PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 
 
 def nonce(value):
@@ -840,9 +851,345 @@ def terminate(pids, what):
     return pids
 
 
+def portal_dir(key):
+    return pathlib.Path(f"/run/tuna-vm-portal-{key}")
+
+
+def portal_server(key):
+    """Local HTTP/1.1 server for V-CAPTIVE-PORTAL: redirects /nm-check in
+    'portal' mode (302 -> /portal) so NetworkManager reports PORTAL and the
+    helper loads /portal, or answers 200 online in 'online' mode."""
+    import http.server
+    import threading
+    import urllib.parse
+
+    signal.alarm(300)
+    directory = portal_dir(key)
+    mode_path = directory / "mode"
+    log_path = directory / "requests.jsonl"
+    lock = threading.Lock()
+
+    def current_mode():
+        try:
+            return mode_path.read_text().strip() or "portal"
+        except OSError:
+            return "portal"
+
+    def record(row):
+        line = json.dumps({**row, "t": time.monotonic()}, separators=(",", ":")) + "\n"
+        with lock:
+            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            try:
+                os.write(fd, line.encode())
+            finally:
+                os.close(fd)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def handle_probe(self, head_only):
+            parsed = urllib.parse.urlsplit(self.path)
+            port = self.server.server_address[1]
+            mode = current_mode()
+            headers = [("Cache-Control", "no-store"), ("Connection", "close")]
+            body = b""
+            if parsed.path == "/nm-check":
+                if mode == "online":
+                    status = 200
+                    body = b"NetworkManager is online"
+                    headers += [("X-NetworkManager-Status", "online"),
+                                ("Content-Type", "text/plain; charset=utf-8")]
+                else:
+                    status = 302
+                    headers.append(("Location", f"http://127.0.0.1:{port}/portal"))
+            elif parsed.path == "/portal":
+                status = 200
+                body = (b"<!doctype html><html><head><title>Hotspot Login</title></head>"
+                        b"<body><h1>Captive Portal</h1><p>Sign in required</p></body></html>")
+                headers.append(("Content-Type", "text/html; charset=utf-8"))
+            else:
+                status = 404
+                body = b"Not Found"
+                headers.append(("Content-Type", "text/plain; charset=utf-8"))
+            record({"method": "HEAD" if head_only else "GET", "path": parsed.path, "mode": mode,
+                    "status": status, "user_agent": self.headers.get("User-Agent") or ""})
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body and not head_only:
+                self.wfile.write(body)
+            self.close_connection = True
+
+        def do_GET(self):
+            self.handle_probe(False)
+
+        def do_HEAD(self):
+            self.handle_probe(True)
+
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = Server(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ready = directory / "ready.json"
+    tmp = directory / "ready.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"port": port, "pid": os.getpid()}, stream)
+    tmp.replace(ready)
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    while True:
+        signal.pause()
+
+
+def portal_session(operation, arg=None):
+    """Session user: inspect or close org.gnome.Shell.PortalHelper on the session bus."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if operation == "activatable":
+        names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                              "ListActivatableNames", None, GLib.VariantType("(as)"),
+                              Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        return {"activatable": PORTAL_HELPER_NAME in names}
+    owned = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                          "NameHasOwner", GLib.Variant("(s)", (PORTAL_HELPER_NAME,)),
+                          GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    if operation == "pid":
+        if not owned:
+            return {"pid": None}
+        pid = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                            "GetConnectionUnixProcessID", GLib.Variant("(s)", (PORTAL_HELPER_NAME,)),
+                            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        return {"pid": int(pid)}
+    if operation == "close":
+        if not owned or not arg:
+            return {"closed": False}
+        bus.call_sync(PORTAL_HELPER_NAME, PORTAL_HELPER_PATH, PORTAL_HELPER_NAME,
+                      "Close", GLib.Variant("(o)", (arg,)), None, Gio.DBusCallFlags.NONE, 5000, None)
+        return {"closed": True}
+    raise ValueError("unknown portal-session operation")
+
+
+def nm_system_bus():
+    from gi.repository import Gio
+    return Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+
+def nm_props(bus, path=NM_PATH, iface=NM_BUS):
+    from gi.repository import Gio, GLib
+    return bus.call_sync(NM_BUS, path, "org.freedesktop.DBus.Properties", "GetAll",
+                         GLib.Variant("(s)", (iface,)), GLib.VariantType("(a{sv})"),
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+
+def nm_set_check_enabled(bus, enabled):
+    from gi.repository import Gio, GLib
+    bus.call_sync(NM_BUS, NM_PATH, "org.freedesktop.DBus.Properties", "Set",
+                  GLib.Variant("(ssv)", (NM_BUS, "ConnectivityCheckEnabled", GLib.Variant("b", bool(enabled)))),
+                  None, Gio.DBusCallFlags.NONE, 5000, None)
+
+
+def nm_reload(bus):
+    from gi.repository import Gio, GLib
+    bus.call_sync(NM_BUS, NM_PATH, NM_BUS, "Reload", GLib.Variant("(u)", (1,)),
+                  None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+def nm_check_connectivity(bus):
+    from gi.repository import Gio, GLib
+    return int(bus.call_sync(NM_BUS, NM_PATH, NM_BUS, "CheckConnectivity", None,
+                             GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 15000, None).unpack()[0])
+
+
+def nm_main_connection(bus):
+    props = nm_props(bus)
+    path = props.get("PrimaryConnection") or "/"
+    if path == "/":
+        path = props.get("ActivatingConnection") or "/"
+    if path == "/":
+        return None
+    active = nm_props(bus, path=path, iface=NM_ACTIVE_IFACE)
+    return {"path": str(path), "id": str(active.get("Id") or ""), "state": int(active.get("State") or 0)}
+
+
+def portal_requests(key):
+    log_path = portal_dir(key) / "requests.jsonl"
+    if not log_path.exists():
+        return []
+    return [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+
+
+def portal_write(path, content, mode=0o600):
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(content)
+    tmp.replace(path)
+
+
+def portal(action, key):
+    """Drive NetworkManager against a local redirecting HTTP server for V-CAPTIVE-PORTAL."""
+    directory = portal_dir(key)
+    bus = nm_system_bus()
+    if action == "start":
+        if directory.exists():
+            raise RuntimeError("captive portal state directory already exists")
+        if NM_CONF_FILE.exists():
+            raise RuntimeError(f"{NM_CONF_FILE} already exists")
+        if not json.loads(call_user(sys.executable, SELF, "--portal-session", "activatable")).get("activatable"):
+            raise RuntimeError(f"{PORTAL_HELPER_NAME} is not activatable on the session bus")
+        conn = wait_for(lambda: (lambda c: c if c and c["state"] == 2 else None)(nm_main_connection(bus)), 10,
+                        "NetworkManager has no activated primary connection")
+        props = nm_props(bus)
+        orig_enabled = bool(props.get("ConnectivityCheckEnabled"))
+        orig_connectivity = int(props.get("Connectivity") or 0)
+        if orig_connectivity == 2:
+            raise RuntimeError("NetworkManager Connectivity is already PORTAL (2) before the gate")
+        nm_run_existed = NM_CONF_DIR.parent.exists()
+        conf_dir_existed = NM_CONF_DIR.exists()
+        directory.mkdir(mode=0o700)
+        try:
+            portal_write(directory / "orig.json", json.dumps({
+                "orig_enabled": orig_enabled,
+                "orig_connectivity": orig_connectivity,
+                "nm_run_existed": nm_run_existed,
+                "conf_dir_existed": conf_dir_existed,
+                "connection_path": conn["path"],
+                "connection_id": conn["id"],
+            }))
+            portal_write(directory / "mode", "portal")
+            with open(directory / "server.log", "w") as stderr:
+                subprocess.Popen([sys.executable, SELF, "--portal-server", key],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=stderr, start_new_session=True)
+            ready = wait_for(lambda: json.loads((directory / "ready.json").read_text())
+                             if (directory / "ready.json").exists() else None, 10,
+                             "captive-portal HTTP server did not become ready")
+            port = int(ready["port"])
+            uri = f"http://127.0.0.1:{port}/nm-check"
+            NM_CONF_DIR.mkdir(parents=True, exist_ok=True)
+            portal_write(NM_CONF_FILE, (
+                "[connectivity]\n"
+                "enabled=true\n"
+                f"uri={uri}\n"
+                "response=NetworkManager is online\n"
+                "interval=5\n"
+            ), mode=0o644)
+            nm_reload(bus)
+            wait_for(lambda: (lambda p: p.get("ConnectivityCheckAvailable") is True
+                              and p.get("ConnectivityCheckUri") == uri)(nm_props(bus)), 10,
+                     f"NetworkManager did not reload ConnectivityCheckUri={uri}")
+            if not nm_props(bus).get("ConnectivityCheckEnabled"):
+                nm_set_check_enabled(bus, True)
+                wait_for(lambda: nm_props(bus).get("ConnectivityCheckEnabled") is True, 5,
+                         "NetworkManager did not enable ConnectivityCheckEnabled")
+            checked = nm_check_connectivity(bus)
+            wait_for(lambda: int(nm_props(bus).get("Connectivity") or 0) == 2
+                     and any(r.get("path") == "/nm-check" and r.get("status") == 302
+                             for r in portal_requests(key)), 15,
+                     "NetworkManager did not reach PORTAL (2) from the redirecting HTTP server")
+            return {
+                "port": port,
+                "uri": uri,
+                "connection_path": conn["path"],
+                "connection_id": conn["id"],
+                "connectivity": 2,
+                "checked": checked,
+                "original_enabled": orig_enabled,
+                "original_connectivity": orig_connectivity,
+                "requests": portal_requests(key),
+            }
+        except Exception:
+            portal("stop", key)
+            raise
+    if action == "status":
+        return {
+            "connectivity": int(nm_props(bus).get("Connectivity") or 0),
+            "uri": str(nm_props(bus).get("ConnectivityCheckUri") or ""),
+            "requests": portal_requests(key),
+            "scene": scene(),
+        }
+    if action == "online":
+        if not directory.exists():
+            raise RuntimeError("captive portal state directory does not exist")
+        portal_write(directory / "mode", "online")
+        checked = nm_check_connectivity(bus)
+        wait_for(lambda: int(nm_props(bus).get("Connectivity") or 0) == 4, 15,
+                 "NetworkManager did not return to FULL (4) connectivity")
+        return {"connectivity": 4, "checked": checked, "requests": portal_requests(key)}
+    if action == "stop":
+        orig = None
+        if (directory / "orig.json").exists():
+            orig = json.loads((directory / "orig.json").read_text())
+        NM_CONF_FILE.unlink(missing_ok=True)
+        if orig is not None:
+            if not orig.get("conf_dir_existed") and NM_CONF_DIR.exists():
+                try:
+                    NM_CONF_DIR.rmdir()
+                except OSError:
+                    pass
+            if not orig.get("nm_run_existed") and NM_CONF_DIR.parent.exists():
+                try:
+                    NM_CONF_DIR.parent.rmdir()
+                except OSError:
+                    pass
+            try:
+                nm_set_check_enabled(bus, orig["orig_enabled"])
+            except Exception:
+                pass
+            try:
+                nm_reload(bus)
+            except Exception:
+                pass
+            if orig.get("orig_enabled"):
+                try:
+                    nm_check_connectivity(bus)
+                except Exception:
+                    pass
+            try:
+                call_user(sys.executable, SELF, "--portal-session", "close", orig["connection_path"])
+            except Exception:
+                pass
+        stopped = []
+        try:
+            pid = json.loads(call_user(sys.executable, SELF, "--portal-session", "pid")).get("pid")
+            if pid and pathlib.Path(f"/proc/{pid}").exists():
+                stopped += terminate([int(pid)], "portal helper")
+        except Exception:
+            pass
+        if (directory / "ready.json").exists():
+            try:
+                srv_pid = int(json.loads((directory / "ready.json").read_text())["pid"])
+                if pathlib.Path(f"/proc/{srv_pid}").exists():
+                    stopped += terminate([srv_pid], "portal HTTP server")
+            except Exception:
+                pass
+        for proc in pathlib.Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                cmdline = (proc / "cmdline").read_bytes().split(b"\0")
+                if b"--portal-server" in cmdline and key.encode() in cmdline:
+                    stopped += terminate([int(proc.name)], "portal HTTP server")
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+        wait_for(lambda: not any(w.get("app_id") == PORTAL_HELPER_NAME for w in scene()["windows"] or []), 10,
+                 f"{PORTAL_HELPER_NAME} window remains after stop")
+        shutil.rmtree(directory, ignore_errors=True)
+        return {"stopped": stopped, "restored": orig is not None}
+    raise ValueError("unknown portal action")
+
+
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
-    monitor and waiters and the app-grid entries; confirm absence."""
+    monitor and waiters, the captive-portal stub and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
         if value["alive"]:
@@ -850,13 +1197,15 @@ def stop(key):
         state_path(role, key).unlink(missing_ok=True)
     tray_stopped = tray("stop", key)["stopped"]
     notify_stopped = notify("stop", key)["stopped"]
+    portal_stopped = portal("stop", key)["stopped"]
     apps_removed = apps("stop", key)["removed"]
 
     def remaining():
-        return [w["id"] for w in scene()["windows"] or [] if f".n{key}." in (w.get("app_id") or "")]
+        return [w["id"] for w in scene()["windows"] or []
+                if f".n{key}." in (w.get("app_id") or "") or w.get("app_id") == PORTAL_HELPER_NAME]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
-            "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
+            "portal_stopped": portal_stopped, "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
 
 
 def main():
@@ -874,6 +1223,12 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--portal-server":
+        portal_server(nonce(sys.argv[2]))
+        return
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--portal-session":
+        print(json.dumps(portal_session(sys.argv[2], *sys.argv[3:4])))
         return
     if os.geteuid() != 0 or OWNER.pw_uid == 0:
         raise RuntimeError("probe must be root and session owner must not be root")
@@ -900,6 +1255,8 @@ def main():
         result = notify(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
+    elif action == "gates-portal":
+        result = portal(args[0], nonce(args[1]))
     elif action == "gates-stop":
         result = stop(nonce(args[0]))
     else:

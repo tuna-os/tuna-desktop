@@ -1,6 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-TILING-KEYS, V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE and V-A11Y-TREE.
+V-CAPTIVE-PORTAL, V-TILING-KEYS, V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE and
+V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -259,6 +260,34 @@ class Notifications(unittest.TestCase):
         self.assertIsNone(shell.group_node([{"name": "Tuna VM Gates", "description": "expanded"}], "Tuna VM Gates"))
 
 
+class CaptivePortal(unittest.TestCase):
+    OUTPUT = PRIMARY
+    STARTED = {"connectivity": 2, "connection_id": "Wired connection 1"}
+    SHOWN = {"nodes": [{"role": "label", "name": "Sign in to Network", "toplevel": "Notifications"},
+                       {"role": "label", "name": "Wired connection 1", "toplevel": "Notifications"}]}
+    WINDOW = {"id": 99, "app_id": "org.gnome.Shell.PortalHelper", "rect": [240, 100, 800, 600]}
+    REQUESTS = [{"method": "GET", "path": "/nm-check", "status": 302},
+                {"method": "GET", "path": "/portal", "status": 200}]
+    ONLINE = {"connectivity": 4}
+
+    def test_valid_captive_portal_flow_passes(self):
+        self.assertEqual(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS, self.ONLINE, self.OUTPUT), [])
+
+    def test_broken_captive_portal_observations_fail(self):
+        self.assertTrue(shell.captive_portal_problems(
+            {"connectivity": 4, "connection_id": "Wired connection 1"},
+            self.SHOWN, self.WINDOW, self.REQUESTS, self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, {"nodes": []}, self.WINDOW, self.REQUESTS, self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, None, self.REQUESTS, self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS[:1], self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS, {"connectivity": 2}, self.OUTPUT))
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -306,6 +335,8 @@ class World:
         self.ui_focus, self.banner_focus = 0, False
         self.notes, self.events, self.dnd, self.next_note = [], [], False, 1
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
+        self.connectivity, self.portal_requests, self.portal_win = 4, [], None
+        self.portal_conn, self.portal_stopped = "Wired connection 1", False
 
     # -- compositor ---------------------------------------------------------
     def occupied(self):
@@ -550,7 +581,10 @@ class World:
         """Pointer targets the shell and the overview draw, screen rectangles first."""
         rows = []
         for note in self.banners():
-            if note.get("action"):
+            if note.get("title") == "Sign in to Network":
+                rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
+                             lambda n=note: self.activate_portal(n)))
+            elif note.get("action"):
                 rows.append(([self.BANNER[0] + 20, self.BANNER[1] + 60, 120, 30], lambda n=note: self.invoke(n)))
         if self.overview:
             rows.append(([self.DASH[0] + 190, self.DASH[1] + 10, 40, 40], self.show_apps))
@@ -599,8 +633,9 @@ class World:
         shown = [n for n in self.notes if n["state"] == "banner"]
         return shown
 
-    def send(self, title, urgency, action=None):
-        note = {"id": self.next_note, "title": title, "urgency": urgency, "action": action, "state": "list"}
+    def send(self, title, urgency, action=None, body=None):
+        note = {"id": self.next_note, "title": title, "body": body, "urgency": urgency,
+                "action": action, "state": "list"}
         self.next_note += 1
         self.notes.append(note)
         held = (urgency == "low" and "low-banners" not in self.quirks) or \
@@ -609,6 +644,61 @@ class World:
             note["state"] = "queued"
             self.advance()
         return note["id"]
+
+    def start_portal(self):
+        # Any leftover normal banner from an aborted earlier gate expires in 4 s.
+        for note in self.notes:
+            if note["state"] in ("banner", "queued"):
+                note["state"] = "list"
+        self.connectivity = 2
+        self.portal_requests = [{"method": "GET", "path": "/nm-check", "mode": "portal", "status": 302}]
+        self.portal_stopped = False
+        if "portal-no-banner" not in self.quirks:
+            self.send("Sign in to Network", "normal", body=self.portal_conn)
+        return {"port": 41234, "uri": "http://127.0.0.1:41234/nm-check",
+                "connection_path": "/org/freedesktop/NetworkManager/ActiveConnection/1",
+                "connection_id": self.portal_conn, "connectivity": self.connectivity,
+                "requests": list(self.portal_requests)}
+
+    def activate_portal(self, note):
+        note["state"] = "closed"
+        self.banner_focus = False
+        self.advance()
+        if "portal-no-window" not in self.quirks:
+            ident = self.next_id
+            self.next_id += 1
+            self.windows[ident] = {"id": ident, "app_id": shell.PORTAL_APP_ID,
+                                   "rect": [240, 100, 800, 600], "workspace": self.active,
+                                   "layout": "floating", "stash": None}
+            self.stack.append(ident)
+            self.portal_win = ident
+            self.focus(ident)
+        if "portal-no-redirect" not in self.quirks:
+            self.portal_requests.append({"method": "GET", "path": "/portal", "mode": "portal", "status": 200})
+
+    def online_portal(self):
+        self.connectivity = 4
+        if self.portal_win is not None and "portal-stays-open" not in self.quirks:
+            self.close_portal_window()
+        return {"connectivity": self.connectivity, "requests": list(self.portal_requests)}
+
+    def close_portal_window(self):
+        if self.portal_win is not None:
+            self.windows.pop(self.portal_win, None)
+            self.stack = [i for i in self.stack if i != self.portal_win]
+            self.mru = [i for i in self.mru if i != self.portal_win]
+            if self.focused == self.portal_win:
+                self.focused = self.mru[0] if self.mru else None
+            self.portal_win = None
+
+    def stop_portal(self):
+        self.portal_stopped = True
+        self.connectivity = 4
+        self.close_portal_window()
+        for note in self.notes:
+            if note.get("title") == "Sign in to Network":
+                note["state"] = "closed"
+        return {"stopped": [], "restored": True}
 
     def advance(self):
         if self.banners() and "two-banners" not in self.quirks:
@@ -735,7 +825,10 @@ class World:
             # messageList.js: the action bin shows only expanded, which the pointer on the banner does.
             expanded = inside(self.pointer, self.BANNER) and "no-hover-expand" not in self.quirks
             for note in self.banners():
-                add("Notifications", "label", note["title"], focused=self.banner_focus)
+                extents = (10, 10, 200, 20) if note["title"] == "Sign in to Network" else (0, 0, 20, 20)
+                add("Notifications", "label", note["title"], extents=extents, focused=self.banner_focus)
+                if note.get("body"):
+                    add("Notifications", "label", note["body"], extents=(10, 35, 200, 20))
                 if note.get("action") and expanded:
                     add("Notifications", "button", note["action"].split("=")[1], extents=(20, 60, 120, 30))
         return [n for n in nodes if not frames or n["toplevel"] in frames]
@@ -830,6 +923,16 @@ class FakeAgent:
                 w.apps += [f"Tuna VM Gates Page {n:02d}" for n in range(1, 31)] + [w.launch_name]
                 return {"launch_name": w.launch_name, "count": 31}
             return {"removed": 31}
+        if action == "gates-portal":
+            sub = args[0]
+            if sub == "start":
+                return w.start_portal()
+            if sub == "status":
+                return {"connectivity": w.connectivity, "requests": list(w.portal_requests), "scene": w.scene()}
+            if sub == "online":
+                return w.online_portal()
+            if sub == "stop":
+                return w.stop_portal()
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -863,6 +966,7 @@ class EndToEnd(unittest.TestCase):
         failed = {name: detail for name, (ok, detail) in records.items() if not ok}
         self.assertEqual(failed, {})
         self.assertFalse(world.dnd, "banners are back on at the end")
+        self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
         self.assertEqual(steps[-1]["action"], "gates-stop")
 
     def test_each_gate_catches_its_own_breakage(self):
@@ -876,6 +980,10 @@ class EndToEnd(unittest.TestCase):
             "no-ring": ("V-OVERVIEW-PICKER", "accent ring"),
             "two-banners": ("V-NOTIFY", "two banners showed at once"),
             "dnd-leaks": ("V-NOTIFY-DND", "with Do Not Disturb on"),
+            "portal-no-banner": ("V-CAPTIVE-PORTAL", "Sign in to Network"),
+            "portal-no-window": ("V-CAPTIVE-PORTAL", "org.gnome.Shell.PortalHelper"),
+            "portal-no-redirect": ("V-CAPTIVE-PORTAL", "redirect"),
+            "portal-stays-open": ("V-CAPTIVE-PORTAL", "close"),
             "qs-drops-night-light": ("V-A11Y-TREE", "Night Light"),
             "grid-no-launch": ("V-APP-GRID", "did not launch"),
             "no-edge-preview": ("V-WINDOW-MOVE-RESIZE", "no tile preview"),
@@ -980,6 +1088,65 @@ class Guest(unittest.TestCase):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertIn("for gate in SHELL_GATES:", lane)
         self.assertIn('on_tablet("shell-gates"', lane)
+
+    def test_portal_server_redirects_then_answers_online(self):
+        import http.client
+        import subprocess
+        import time
+        source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = (
+                "import ast, json, os, pathlib, signal, sys, time\n"
+                f"src = pathlib.Path({str(source)!r}).read_text()\n"
+                "tree = ast.parse(src)\n"
+                "body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'portal_server']\n"
+                "scope = {'json': json, 'os': os, 'signal': signal, 'time': time,\n"
+                f"         'portal_dir': lambda _k: pathlib.Path({tmp!r})}}\n"
+                "exec(compile(ast.Module(body=body, type_ignores=[]), 'probe', 'exec'), scope)\n"
+                "scope['portal_server']('0123456789abcdef')\n"
+            )
+            proc = subprocess.Popen([sys.executable, "-c", runner])
+            try:
+                ready = Path(tmp, "ready.json")
+                for _ in range(100):
+                    if ready.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), "portal_server never wrote ready.json")
+                port = json.loads(ready.read_text())["port"]
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 302)
+                self.assertEqual(resp.getheader("Location"), f"http://127.0.0.1:{port}/portal")
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/portal")
+                resp = conn.getresponse()
+                body = resp.read().decode()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Hotspot Login", body)
+
+                Path(tmp, "mode").write_text("online")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                body = resp.read().decode()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("X-NetworkManager-Status"), "online")
+                self.assertEqual(body, "NetworkManager is online")
+
+                rows = [json.loads(line) for line in Path(tmp, "requests.jsonl").read_text().splitlines()]
+                self.assertEqual([(r["path"], r["status"]) for r in rows],
+                                 [("/nm-check", 302), ("/portal", 200), ("/nm-check", 200)])
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

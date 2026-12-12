@@ -26,6 +26,11 @@ checking the same user-visible claim on the real Marlin session:
                                  Do Not Disturb from quick settings holds banners
                                  back but not critical ones; turning it off
                                  restores them
+  V-CAPTIVE-PORTAL    P-ST-12    NetworkManager pointed at a local redirecting
+                                 HTTP server reaches PORTAL, the shell posts
+                                 "Sign in to Network", activating it opens
+                                 org.gnome.Shell.PortalHelper and loads the
+                                 redirected page, and FULL connectivity closes it
   V-TILING-KEYS       P-WM-02    Super+Up maximizes, Super+Left and Super+Right
                                  tile halves of the work area, repeats and
                                  Super+Down restore, and the client never sees
@@ -61,7 +66,10 @@ from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+PORTAL_APP_ID = "org.gnome.Shell.PortalHelper"
+CONNECTIVITY_PORTAL = 2
+CONNECTIVITY_FULL = 4
 GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
@@ -442,6 +450,55 @@ def queue_problems(samples, first, second):
     return problems
 
 
+def portal_window(scene):
+    """The captive-portal login window in the compositor snapshot, if one."""
+    rows = [w for w in scene.get("windows") or [] if w.get("app_id") == PORTAL_APP_ID]
+    return rows[0] if len(rows) == 1 else None
+
+
+def portal_requests_ok(requests):
+    """Both NetworkManager's redirected connectivity probe (/nm-check -> 302)
+    and the portal helper's follow of that redirect (/portal -> 200) must
+    have reached the local HTTP server."""
+    nm_redirect = any(
+        r.get("method") == "GET" and r.get("path") == "/nm-check" and r.get("status") == 302
+        for r in requests
+    )
+    login_loaded = any(
+        r.get("method") == "GET" and r.get("path") == "/portal" and r.get("status") == 200
+        for r in requests
+    )
+    return nm_redirect, login_loaded
+
+
+def captive_portal_problems(started, shown, window, requests, online, output):
+    """Check the captive-portal flow end to end: PORTAL reached, banner shown
+    with the connection name, login window opened and redirected page loaded,
+    and FULL connectivity restored."""
+    problems = []
+    if not isinstance(started, dict) or started.get("connectivity") != CONNECTIVITY_PORTAL:
+        got = started.get("connectivity") if isinstance(started, dict) else None
+        problems.append(f"NetworkManager reached connectivity {got}, not PORTAL ({CONNECTIVITY_PORTAL})")
+    conn_id = started.get("connection_id") if isinstance(started, dict) else None
+    if conn_id and not has(shown.get("nodes") or [], conn_id, "Notifications"):
+        problems.append(f"the 'Sign in to Network' banner did not name connection {conn_id!r}")
+    if window is None:
+        problems.append(f"no {PORTAL_APP_ID} window mapped")
+    else:
+        rect = window.get("rect") or [0, 0, 0, 0]
+        if rect[2] <= 0 or rect[3] <= 0 or not contains(output["rect"], rect):
+            problems.append(f"{PORTAL_APP_ID} window rect {rect} is not inside output {output['rect']}")
+    nm_redirect, login_loaded = portal_requests_ok(requests or [])
+    if not nm_redirect:
+        problems.append("the local HTTP server recorded no 302 redirect on /nm-check")
+    if not login_loaded:
+        problems.append("the portal helper never followed the redirect to /portal")
+    if not isinstance(online, dict) or online.get("connectivity") != CONNECTIVITY_FULL:
+        got = online.get("connectivity") if isinstance(online, dict) else None
+        problems.append(f"NetworkManager reached connectivity {got}, not FULL ({CONNECTIVITY_FULL}) after sign-in")
+    return problems
+
+
 # ---- the gates on a live guest ---------------------------------------------
 
 class ShellGates(Gates):
@@ -792,6 +849,71 @@ class ShellGates(Gates):
         return ("Do Not Disturb from quick settings (tile on, show-banners false) holds two notify-send banners back "
                 "but lists them in the date menu as one collapsed per-app group that expands, collapses and clears; "
                 "a critical one still banners; off restores banners (shell-gates/dnd-list.json)")
+
+    # ---- V-CAPTIVE-PORTAL -------------------------------------------------
+    def captive_portal(self):
+        self.idle_desktop()
+        if self.banners_state() != "true":
+            raise GateError("show-banners is off before the gate starts")
+        output = primary_output(self.state()["scene"])
+        if portal_window(self.state()["scene"]) is not None:
+            raise GateError(f"{PORTAL_APP_ID} window already open before the gate")
+        self.move(WIDTH // 2, HEIGHT // 2)
+        try:
+            started = self.guest("gates-portal", "start", self.key, timeout=40)
+            shown = self.see(
+                lambda n: has(n, "Sign in to Network", "Notifications"),
+                "NetworkManager reached PORTAL, but the shell never posted 'Sign in to Network'",
+                "Notifications",
+                timeout=20,
+                interval=0.15,
+            )
+            banner = layer_rect(shown["scene"], "tuna-shell-banners")
+            problems = banner_problems(banner, output)
+            point = node_point(shown["nodes"], "Sign in to Network", shown["scene"], "Notifications")
+            self.qmp.click(*point)
+            self.see(
+                lambda n: not has(n, "Sign in to Network", "Notifications"),
+                "activating 'Sign in to Network' did not dismiss its banner",
+                "Notifications",
+                timeout=10,
+            )
+            opened = self.wait(
+                lambda v: portal_window(v["scene"]) is not None,
+                25,
+                f"activating 'Sign in to Network' did not open {PORTAL_APP_ID}",
+            )
+            window = portal_window(opened["scene"])
+            status = self.guest("gates-portal", "status", self.key, timeout=20)
+            deadline = time.monotonic() + 20
+            while not portal_requests_ok(status.get("requests") or [])[1] and time.monotonic() < deadline:
+                time.sleep(0.3)
+                status = self.guest("gates-portal", "status", self.key, timeout=20)
+            self.frame("captive-portal")
+            online = self.guest("gates-portal", "online", self.key, timeout=30)
+            self.wait(
+                lambda v: portal_window(v["scene"]) is None,
+                20,
+                f"returning to FULL connectivity did not close {PORTAL_APP_ID}",
+            )
+            self.save("captive-portal.json", {
+                "started": started,
+                "banner": banner,
+                "window": window,
+                "status": status,
+                "online": online,
+            })
+            problems += captive_portal_problems(started, shown, window, status.get("requests"), online, output)
+            if problems:
+                raise GateError("; ".join(problems))
+            return (
+                f"NetworkManager pointed at the local redirecting HTTP server reached PORTAL (2) on "
+                f"{started.get('connection_id')!r}, the shell posted 'Sign in to Network', clicking it opened "
+                f"{PORTAL_APP_ID} at {window['rect']} and loaded the redirected /portal page, and FULL (4) "
+                "closed it (shell-gates/captive-portal.json, captive-portal.png)"
+            )
+        finally:
+            self.guest("gates-portal", "stop", self.key, timeout=40)
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -1187,7 +1309,7 @@ class ShellGates(Gates):
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All nine gates; each records pass or fail on its own. Raises only when
+    """All ten gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
     gates = ShellGates(qmp, agent, out, record, read_ppm)
@@ -1202,6 +1324,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-TREE", gates.a11y_tree)
         gates.gate("V-NOTIFY", gates.notify)
         gates.gate("V-NOTIFY-DND", gates.dnd)
+        gates.gate("V-CAPTIVE-PORTAL", gates.captive_portal)
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
