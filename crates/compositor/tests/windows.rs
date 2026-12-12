@@ -24,9 +24,9 @@ use tuna_compositor::windows::{
     AxisStop, FocusIndicator, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide,
     WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
     ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
-    DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
-    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    DOT_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE,
+    LEFT_BRACE_KEYCODE, MINUS_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE,
+    R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -6956,6 +6956,371 @@ fn gnome_mode_forwards_super_f_and_super_c() {
     assert_eq!(rects3(&f), before);
     assert!(f.client_a.keys.contains(&(F_KEYCODE, true)));
     assert!(f.client_a.keys.contains(&(C_KEYCODE, true)));
+}
+
+#[test]
+fn super_minus_and_equal_adjust_column_width_and_shared_height() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
+
+    // Super+Minus / Super+Equal step column width by -10% / +10% of (1280 - 16).
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 489);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 742);
+    // Super+R steps from the proportional width to the next wider preset (2/3 -> 826).
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 826);
+
+    // Super+Shift+Minus is a no-op on a lone window (Tuna keeps lone columns full height).
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, MINUS_KEYCODE],
+    );
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
+
+    // Inside a shared column, Super+Shift+Minus / Equal adjust window height by ±10%.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.size.h, b.size.h), (360, 360));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, MINUS_KEYCODE],
+    );
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.size.h, b.size.h), (284, 436));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.size.h, b.size.h), (360, 360));
+
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b, &f.client_c] {
+        assert!(
+            !client
+                .keys
+                .iter()
+                .any(|(key, pressed)| *pressed && matches!(*key, MINUS_KEYCODE | EQUAL_KEYCODE)),
+            "scroll Minus/Equal presses must be consumed: {:?}",
+            client.keys
+        );
+    }
+
+    // Super+Alt+Minus/Equal must still pass through (GNOME's magnifier zoom).
+    clear_three(&mut f);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, MINUS_KEYCODE],
+    );
+    sync_three(&mut f);
+    assert!(f.client_a.keys.contains(&(EQUAL_KEYCODE, true)));
+    assert!(f.client_a.keys.contains(&(MINUS_KEYCODE, true)));
+}
+
+#[test]
+fn super_ctrl_height_presets_and_reset_like_niri() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+
+    // Lone window stays full height on height preset / reset chords.
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
+
+    // Share A's column with B: both start at 360 (1/2).
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert_eq!(
+        (
+            f.manager.geometry(f.id_a).unwrap().size.h,
+            f.manager.geometry(f.id_b).unwrap().size.h
+        ),
+        (360, 360)
+    );
+
+    // Super+Ctrl+Shift+R cycles 1/2 -> 2/3 (485) -> 1/3 (234) -> 1/2 (360).
+    let height_preset = &[
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    chord3(&mut f, height_preset);
+    assert_eq!(
+        (
+            f.manager.geometry(f.id_a).unwrap().size.h,
+            f.manager.geometry(f.id_b).unwrap().size.h
+        ),
+        (485, 235)
+    );
+    chord3(&mut f, height_preset);
+    assert_eq!(
+        (
+            f.manager.geometry(f.id_a).unwrap().size.h,
+            f.manager.geometry(f.id_b).unwrap().size.h
+        ),
+        (234, 486)
+    );
+    chord3(&mut f, height_preset);
+    assert_eq!(
+        (
+            f.manager.geometry(f.id_a).unwrap().size.h,
+            f.manager.geometry(f.id_b).unwrap().size.h
+        ),
+        (360, 360)
+    );
+
+    // Super+Ctrl+R resets a resized window back to automatic equal share.
+    chord3(&mut f, height_preset);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(
+        (
+            f.manager.geometry(f.id_a).unwrap().size.h,
+            f.manager.geometry(f.id_b).unwrap().size.h
+        ),
+        (360, 360)
+    );
+
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b, &f.client_c] {
+        assert!(
+            !client.keys.contains(&(R_KEYCODE, true)),
+            "Super+Ctrl(+Shift)+R must be consumed in scroll mode: {:?}",
+            client.keys
+        );
+    }
+}
+
+#[test]
+fn strip_double_click_resize_edge_toggles_full_width_and_resets_height() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert!(!f.manager.step_strip_view(0.0));
+
+    let a = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+    let right: Point<f64, Logical> = (
+        f64::from(a.loc.x + a.size.w - 40),
+        f64::from(a.loc.y + a.size.h / 2),
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, right, 90);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    // Click 1: starts resize, no toggle yet.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 100);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 120);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
+    // Click 2 within 400 ms at the same spot: toggles full width.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 200);
+    assert!(!f.manager.grab_active());
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 220);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 1248);
+
+    // Second double click restores the previous width.
+    let a = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+    let right_full: Point<f64, Logical> = (
+        f64::from(a.loc.x + a.size.w - 40),
+        f64::from(a.loc.y + a.size.h / 2),
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, right_full, 290);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 300);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 320);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 400);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 420);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
+
+    // Two clicks more than 400 ms apart do not toggle.
+    f.manager.pointer_motion(&mut f.comp.state, right, 990);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 1000);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 1020);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 1500);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 1520);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
+
+    // Double click on a top/bottom xdg resize edge resets shared window height.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+
+    let edge_pos: Point<f64, Logical> = (100.0, 200.0).into();
+    f.manager.pointer_motion(&mut f.comp.state, edge_pos, 1990);
+    for t in [2000_u32, 2100_u32] {
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, true, t);
+        sync_three(&mut f);
+        let serial = f
+            .client_a
+            .pointer_press_serial
+            .expect("pointer press serial");
+        f.client_a.toplevel.as_ref().unwrap().resize(
+            f.client_a.seat.as_ref().unwrap(),
+            serial,
+            ResizeEdge::Bottom,
+        );
+        sync_three(&mut f);
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, t + 20);
+    }
+    assert_eq!(
+        (
+            f.manager.geometry(f.id_a).unwrap().size.h,
+            f.manager.geometry(f.id_b).unwrap().size.h
+        ),
+        (360, 360)
+    );
+}
+
+#[test]
+fn super_ctrl_f_expands_and_super_ctrl_c_centers_visible_columns() {
+    let mut f = three_windows();
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_three(&mut f);
+    sync_client(&mut f.comp, &conn_d, &mut queue_d, &mut client_d);
+    let id_d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+
+    // Set B and C to 1/3 (405 px) while A and D stay 1/2 (616 px).
+    for id in [f.id_b, f.id_c] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+        assert_eq!(f.manager.geometry(id).unwrap().size.w, 405);
+    }
+    // Scroll to D so C is at the right edge, then back to B/C so only B and C
+    // are fully visible (A is off-screen left, D is off-screen right).
+    f.manager.focus(&mut f.comp.state, Some(id_d));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    clear_three(&mut f);
+
+    // Super+Ctrl+C centers the visible group [B, C] (405 + 16 + 405 = 826 px).
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 421.0);
+    let b = f.manager.geometry(f.id_b).unwrap();
+    let c = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!((b.loc.x, c.loc.x + c.size.w), (227, 1280 - 227));
+
+    // Super+Ctrl+F expands focused B to fill the remaining width beside C
+    // (1248 - 405 - 16 = 827 px), aligning [B, C] cleanly inside [16, 1264].
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, F_KEYCODE]);
+    let b = f.manager.geometry(f.id_b).unwrap();
+    let c = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!((b.loc.x, b.size.w), (16, 827));
+    assert_eq!((c.loc.x, c.size.w, c.loc.x + c.size.w), (859, 405, 1264));
+
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(C_KEYCODE, true)));
+    assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
+}
+
+#[test]
+fn gnome_mode_forwards_remaining_scroll_width_height_binds() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let before = rects3(&f);
+    clear_three(&mut f);
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, MINUS_KEYCODE],
+    );
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE]);
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, F_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE]);
+    sync_three(&mut f);
+
+    assert_eq!(rects3(&f), before);
+    let pressed_count = |code: u32| {
+        f.client_a
+            .keys
+            .iter()
+            .filter(|(k, p)| *k == code && *p)
+            .count()
+    };
+    assert_eq!(pressed_count(MINUS_KEYCODE), 2);
+    assert_eq!(pressed_count(EQUAL_KEYCODE), 2);
+    assert_eq!(pressed_count(R_KEYCODE), 2);
+    assert_eq!(pressed_count(F_KEYCODE), 1);
+    assert_eq!(pressed_count(C_KEYCODE), 1);
 }
 
 #[test]

@@ -11,7 +11,8 @@ TUNA_TEST_POPOVER=1 the popover opens by itself once the window shows
 replaces the 640x420 default size, and TUNA_TEST_APP_ID the app id
 (tuna-test-<lowercased TITLE>); TUNA_TEST_FIXED=1 makes that size
 fixed (not resizable). TUNA_TEST_SCROLL_LOG=FILE appends
-"scroll DX DY" for every scroll the window receives. With TUNA_TEST_DRAG=LOG
+"scroll DX DY" for every scroll the window receives. TUNA_TEST_KEY_LOG=FILE
+appends "key KEYCODE KEYVAL" for every key press the window receives. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
 TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
@@ -218,6 +219,19 @@ def build(loop):
 
         scrolls.connect("scroll", scrolled)
         win.add_controller(scrolls)
+    if key_log := os.environ.get("TUNA_TEST_KEY_LOG"):
+        # Every key press the window receives, before its widgets: one line
+        # "key KEYCODE KEYVAL" per event (key handling itself is unchanged).
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def key_pressed(_controller, keyval, keycode, _state):
+            with open(key_log, "a") as log:
+                log.write(f"key {keycode} {Gdk.keyval_name(keyval) or keyval}\n")
+            return False
+
+        keys.connect("key-pressed", key_pressed)
+        win.add_controller(keys)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]

@@ -63,6 +63,11 @@ Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
 |---|---|---|
 | `<Super><Shift>t` | Floating ⇄ scroll (strip) mode for the whole session | proof:G-SCROLL |
 | `<Super>r`, `<Super><Shift>r` | Scroll mode only: next/previous column width preset | proof:G-SCROLL |
+| `<Super>f`, `<Super>c` | Scroll mode only: toggle full-width column, center focused column | proof:G-SCROLL-FULL-CENTER |
+| `<Super>minus`, `<Super>equal` | Scroll mode only: shrink/grow column width by 10% | proof:G-SCROLL-WIDTH-HEIGHT |
+| `<Super><Shift>minus`, `<Super><Shift>equal` | Scroll mode only, in a shared column: shrink/grow window height by 10% | proof:G-SCROLL-WIDTH-HEIGHT |
+| `<Super><Control><Shift>r`, `<Super><Control>r` | Scroll mode only, in a shared column: cycle height presets, reset window height | proof:G-SCROLL-WIDTH-HEIGHT |
+| `<Super><Control>f`, `<Super><Control>c` | Scroll mode only: expand column to available width, center visible columns | proof:G-SCROLL-WIDTH-HEIGHT |
 | `<Super>[`, `<Super>]`, `<Super>,`, `<Super>.` | Scroll mode only: consume/expel windows between columns | proof:G-SCROLL-COLUMNS |
 | `<Super>Left`/`Right`, `<Super><Shift>Left`/`Right` | Scroll mode only: focus and move columns (instead of tiling and `move-to-monitor`) | proof:G-SCROLL |
 | `<Super>Up`/`Down` (+ Shift) | Scroll mode only, in a shared column: focus and move windows in it | proof:G-SCROLL-COLUMNS |
