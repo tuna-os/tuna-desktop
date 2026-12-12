@@ -353,5 +353,66 @@ class GuestEdsContactsExport(unittest.TestCase):
         self.assertIn(self.NONCE, result['records'][0]['payload'])
 
 
+class ContactsInAppImportCancel(unittest.TestCase):
+    """Runs 48944140730 and 48953847090: the installed Contacts desktop
+    file declares no MimeType and no file argument, so GIO falls back to
+    Text Editor for an exported .vcf and the default-handler import
+    premise cannot hold. Contacts imports only through its in-app Import
+    action, so the leg drives that path: menu, chooser, consent dialog
+    showing the contact's name, Cancel, and EDS unchanged."""
+
+    def test_import_goes_through_the_menu_and_chooser_not_a_default_handler(self):
+        name = "Edited Contact nonce"
+        uid = "uid-1"
+        nodes = [node("Main Menu", "button", [0, 1]),
+                 node("Import…", "menu item", [0, 2]),
+                 node("Cancel", "push button", [0, 3])]
+        calls = []
+
+        class Desktop:
+            fixture = "/fixture"
+
+            def tree(self, actor):
+                return {"nodes": nodes}
+
+            def press(self, actor, name, role=None):
+                calls.append(("press", name, role))
+
+            def choose_file(self, actor, path, cancel_first=False):
+                calls.append(("choose_file", path, cancel_first))
+                return {"chooser": "picked"}
+
+            def observe(self, label, actor):
+                return {"nodes": [node("Continue Import?", "dialog", [0, 1]),
+                                  node(name, "label", [0, 2])]}
+
+            def select(self, actor):
+                calls.append(("select",))
+
+            def guest(self, domain, operation, **kwargs):
+                calls.append(("guest", domain, operation, kwargs))
+                return {"available": True, "service": {"available": True},
+                        "registry": {"available": True},
+                        "records": [{"full_name": name, "uid": uid, "payload": "FN:" + name}]}
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+
+        desktop = Desktop()
+        result = core_apps_data._contacts_in_app_import_cancel(
+            desktop, {"id": "org.gnome.Contacts"}, "data/contacts-export.vcf",
+            "contacts", name, "system-address-book", uid)
+        self.assertEqual(result["import_path"], "in-app")
+        self.assertEqual(calls[0], ("press", "Main Menu", "button"))
+        self.assertEqual(calls[1], ("press", "Import…", "menu item"))
+        self.assertEqual(calls[2], ("choose_file", "/fixture/data/contacts-export.vcf", False))
+        self.assertEqual(calls[-2], ("select",))
+        self.assertTrue(any(call == ("press", "Cancel", "push button") for call in calls))
+        self.assertTrue(any(call[0] == "guest" and call[1:3] == ("data", "eds") for call in calls))
+
+
 if __name__ == '__main__':
     unittest.main()

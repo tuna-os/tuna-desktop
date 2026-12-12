@@ -61,6 +61,36 @@ def _click(desktop, actor, *names, roles=None):
     return node
 
 
+def _remove_confirmation(desktop, actor, label):
+    """Click Uninstall/Remove and wait for the removal confirmation dialog.
+
+    The click can be consumed by the details page re-rendering once the
+    install lands (run 48953847090 tree 00511 reads "Loading App Details"
+    between the control read and the click), so when the confirmation does
+    not appear the control is re-read fresh and clicked once more. The
+    confirmation itself is the effect; a longer blind timeout would only
+    wait out a click that never landed.
+    """
+    def cancel_dialog(tree):
+        return any(n.get("name") == "Cancel" and n.get("role") in ("push button", "button")
+                   and n.get("sensitive", True) for n in _visible(tree))
+
+    def uninstall_control(tree):
+        return any(n.get("name") in ("Uninstall", "Remove") and n.get("role") in ("push button", "button")
+                   and n.get("sensitive", True) for n in _visible(tree))
+
+    for attempt in range(2):
+        _click(desktop, actor, "Uninstall", "Remove", roles=("push button", "button"))
+        try:
+            desktop.await_state(label, lambda: desktop.tree(actor), cancel_dialog)
+            return
+        except TimeoutError:
+            if attempt == 1:
+                raise
+            desktop.await_state(label + "-uninstall-control", lambda: desktop.tree(actor),
+                                uninstall_control, timeout=30)
+
+
 def _click_described(desktop, actor, description):
     """Click the one live button described by `description`: a GTK 3 tooltip
     (gtkwidgetaccessible.c gtk_widget_accessible_get_description)."""
@@ -570,8 +600,7 @@ def _software(desktop):
                                 and n.get("sensitive", True) for n in _visible(tree))
     desktop.await_state("software-installed-uninstall-control", lambda: desktop.tree(actor),
                         control("Uninstall", "Remove"), timeout=30)
-    _click(desktop, actor, "Uninstall", "Remove", roles=("push button", "button"))
-    desktop.await_state("software-remove-confirmation", lambda: desktop.tree(actor), control("Cancel"))
+    _remove_confirmation(desktop, actor, "software-remove-confirmation")
     _click(desktop, actor, "Cancel", roles=("push button", "button"))
     cancelled = desktop.guest("system", "flatpak-read", **args)
     _require(cancelled["installed"] and cancelled["commit"] == installed["commit"], "cancelled Software removal changed installed state")
@@ -642,10 +671,7 @@ def _software(desktop):
         data = probe(current, phase)
         _click(desktop, current, "gitg", roles=("label",))
         _await_text(desktop, current, "software-remove-after-restart", "Uninstall")
-        _click(desktop, current, "Uninstall", "Remove", roles=("push button", "button"))
-        # The confirmation opens asynchronously, as before the update.
-        desktop.await_state("software-remove-after-restart-confirmation", lambda: desktop.tree(current),
-                            control("Cancel"))
+        _remove_confirmation(desktop, current, "software-remove-after-restart-confirmation")
         _click(desktop, current, "Uninstall", "Remove", roles=("push button", "button"))
         removed = desktop.await_state("software-native-ui-remove", lambda: desktop.guest("system", "flatpak-read", **args),
                                        lambda state: not state["installed"], timeout=30)

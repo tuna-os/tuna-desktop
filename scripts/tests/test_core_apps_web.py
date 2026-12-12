@@ -590,5 +590,54 @@ class WeatherSearchEntry(unittest.TestCase):
         self.assertEqual(desktop.clicks, [[0, 1, 0]])
 
 
+class AlarmDialogButton(unittest.TestCase):
+    """Runs 48944140730 and 48953847090: Clocks 51's recreated New Alarm
+    dialog exposes its headerbar buttons with empty accessible names at
+    [174,55,85,34] and [618,55,64,34]; upstream alarm-setup-dialog.ui
+    defines _Cancel then _Add in that order."""
+
+    DIALOG = {'name': 'New Alarm', 'role': 'dialog', 'path': [0, 0, 1], 'showing': True,
+              'sensitive': True, 'bounds': [0, 0, 870, 690]}
+
+    def desktop(self, cancel_name, add_name):
+        cancel = {'name': cancel_name, 'role': 'button', 'path': [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+                  'showing': True, 'sensitive': True, 'bounds': [174, 55, 85, 34]}
+        add = {'name': add_name, 'role': 'button', 'path': [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0],
+               'showing': True, 'sensitive': True, 'bounds': [618, 55, 64, 34]}
+        nodes = [self.DIALOG, cancel, add]
+        clicks = []
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': nodes}
+
+            def click_path(self, actor, path):
+                clicks.append(list(path))
+        return Desktop(), clicks, cancel['path'], add['path']
+
+    def test_nameless_buttons_resolve_by_size_and_order(self):
+        from core_apps_web import alarm_dialog_button
+        desktop, clicks, cancel_path, add_path = self.desktop('', '')
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
+        self.assertEqual(clicks, [cancel_path])
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Add')
+        self.assertEqual(clicks, [cancel_path, add_path])
+
+    def test_named_buttons_are_preferred(self):
+        from core_apps_web import alarm_dialog_button
+        desktop, clicks, cancel_path, add_path = self.desktop('Cancel', 'Add')
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Add')
+        self.assertEqual(clicks, [cancel_path, add_path])
+
+    def test_wrong_sizes_still_fail(self):
+        from core_apps_web import alarm_dialog_button
+        desktop, clicks, _, _ = self.desktop('', '')
+        desktop.tree({'id': 'org.gnome.Clocks'})['nodes'][1]['bounds'] = [174, 55, 90, 34]
+        with self.assertRaises(RuntimeError):
+            alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
+        self.assertEqual(clicks, [])
+
+
 if __name__ == '__main__':
     unittest.main()

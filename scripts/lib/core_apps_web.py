@@ -87,6 +87,48 @@ def press(desktop, actor, names, roles=None):
     return desktop.press(actor, node["name"], role=node["role"])
 
 
+def alarm_dialog_button(desktop, actor, name):
+    """Press the New Alarm dialog's Cancel/Add headerbar button.
+
+    Clocks 51's recreated New Alarm dialog exposes its headerbar buttons
+    with empty accessible names and no label children (runs 48944140730
+    and 48953847090: the dialog, title New Alarm, spin buttons and Name
+    entry holding typed text, shows nameless buttons at [174,55,85,34]
+    and [618,55,64,34] across many trees), while upstream
+    alarm-setup-dialog.ui defines _Cancel then _Add in that order. The
+    named button is used when the dialog exposes it; otherwise the buttons
+    are identified by size and left/right order inside the dialog subtree:
+    the 85x34 button on the left is Cancel, the 64x34 button on the right
+    is Add. The press goes by path, since a nameless button is not
+    uniquely addressable by name.
+    """
+    require(name in ("Cancel", "Add"), "New Alarm dialog offers only Cancel and Add")
+    tree = desktop.tree(actor)
+    dialogs = [node for node in nodes(tree) if node.get("role") == "dialog" and node.get("name") == "New Alarm"]
+    require(len(dialogs) == 1, f"expected one actual New Alarm dialog, observed {len(dialogs)}")
+    dialog = dialogs[0]
+    subtree = [node for node in nodes(tree) if node["path"][:len(dialog["path"])] == dialog["path"]]
+    buttons = [node for node in subtree if node.get("role") in ("push button", "button") and node.get("sensitive")]
+    named = [node for node in buttons if node.get("name") == name]
+    if named:
+        require(len(named) == 1, f"expected one actual New Alarm {name} button, observed {len(named)}")
+        desktop.click_path(actor, named[0]["path"])
+        return
+    nameless = [node for node in buttons if not node.get("name")]
+    by_size = {}
+    for node in nameless:
+        bounds = node.get("bounds")
+        if bounds and (bounds[2], bounds[3]) in ((85, 34), (64, 34)):
+            by_size.setdefault((bounds[2], bounds[3]), []).append(node)
+    cancel = by_size.get((85, 34), [])
+    add = by_size.get((64, 34), [])
+    require(len(cancel) == 1 and len(add) == 1,
+            "expected one 85x34 Cancel and one 64x34 Add in the New Alarm dialog, observed "
+            + repr([node.get("bounds") for node in nameless]))
+    require(cancel[0]["bounds"][0] < add[0]["bounds"][0], "New Alarm dialog Cancel is not left of Add")
+    desktop.click_path(actor, (cancel if name == "Cancel" else add)[0]["path"])
+
+
 def labelled_row(desktop, actor, label):
     """The unique sensitive list row whose own content shows `label`.
 
@@ -1032,14 +1074,14 @@ def _clocks(desktop):
     alarm_name = "core-alarm-" + desktop.nonce
     replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
-    press(desktop, actor, "Cancel")
+    alarm_dialog_button(desktop, actor, "Cancel")
     negative = desktop.guest("web", "state", app=actor["id"])
     require(not any(a.get("name") == alarm_name for a in negative["values"]["alarms"]), "cancelled native alarm was persisted")
     evidence["alarm_cancel"] = negative
     desktop.keys("ctrl", "n")
     replace_field(desktop, actor, alarm_name, roles=("text", "entry"))
     _alarm_time(desktop, actor, alarm_hour, alarm_minute, initial_clock["clock_format"])
-    press(desktop, actor, "Add")
+    alarm_dialog_button(desktop, actor, "Add")
     content(desktop, actor, "clocks-real-alarm-config", alarm_name)
     saved = desktop.guest("web", "state", app=actor["id"])
     alarm = [a for a in saved["values"]["alarms"] if a.get("name") == alarm_name]

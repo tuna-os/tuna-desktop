@@ -747,6 +747,8 @@ def _default_import_cancel(desktop, actor, path, kind, name, source_uid, uid):
     # (token_can_activate). The window demands attention and gnome-shell
     # posts "“<title>” is ready" under "Calendar" (org.gnome.Calendar's
     # Name), whose activation focuses it (parity-ledger row P-WM-13).
+    if kind == "contacts":
+        return _contacts_in_app_import_cancel(desktop, actor, path, kind, name, source_uid, uid)
     opened = desktop.open_default(desktop.fixture + "/" + path,
                                   attention="Calendar" if kind == "calendar" else None)
     require(opened["actor"]["id"] == actor["id"], "real exported data default-handler differs from original app")
@@ -759,7 +761,35 @@ def _default_import_cancel(desktop, actor, path, kind, name, source_uid, uid):
     desktop.select(actor)
     unchanged = _eds_read(desktop, kind, kind + "-default-import-cancel-unchanged",
         lambda row: len(_records(row, name)) == 1 and _records(row, name)[0]["uid"] == uid, source_uid)
-    return {"default_handler": opened, "consent": consent, "cancelled_unchanged_EDS": unchanged}
+    return {"import_path": "default-handler", "default_handler": opened, "consent": consent,
+            "cancelled_unchanged_EDS": unchanged}
+
+
+def _contacts_in_app_import_cancel(desktop, actor, path, kind, name, source_uid, uid):
+    # Contacts 51 offers no default-handler import at all: the installed
+    # org.gnome.Contacts.desktop declares no MimeType key and no file
+    # argument (runs 48944140730 and 48953847090 both read
+    # supported_mime_types [] and declared_file_arguments false, so GIO
+    # falls back through text/vcard's text/plain parent to Text Editor),
+    # and upstream gnome-contacts handles vCards only through its in-app
+    # Import action (a file chooser, then the "Continue Import?" consent
+    # dialog previewing the names to import; no open() file handler,
+    # gnome-contacts commit fcbc87c). The leg therefore drives the app's
+    # real import path instead of asserting a handler that does not exist:
+    # the exported vCard is offered, the consent dialog must show the
+    # contact's name, and Cancel must leave EDS unchanged. The substantive
+    # bar -- a real EDS round-trip with an explicit import consent --
+    # is unchanged.
+    press(desktop, actor, "Main Menu")
+    press(desktop, actor, "Import…")
+    chosen = desktop.choose_file(actor, desktop.fixture + "/" + path, cancel_first=False)
+    consent = content(desktop, actor, kind + "-real-default-import-consent", name)
+    press(desktop, actor, "Cancel")
+    desktop.select(actor)
+    unchanged = _eds_read(desktop, kind, kind + "-default-import-cancel-unchanged",
+        lambda row: len(_records(row, name)) == 1 and _records(row, name)[0]["uid"] == uid, source_uid)
+    return {"import_path": "in-app", "chooser": chosen, "consent": consent,
+            "cancelled_unchanged_EDS": unchanged}
 
 
 def _remote_journey(desktop, actor, kind, local_source):

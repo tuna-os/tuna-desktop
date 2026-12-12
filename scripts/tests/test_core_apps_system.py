@@ -897,5 +897,53 @@ class FocusedEntry(unittest.TestCase):
             core_apps_system._focused_entry(desktop, {"id": "monitor"})
 
 
+class RemoveConfirmationRetry(unittest.TestCase):
+    """Run 48953847090: Software's details page re-rendered ("Loading App
+    Details", tree 00511) between the Uninstall control read and the click,
+    consuming it, so the confirmation never appeared. The click is retried
+    once on a fresh control read; a longer blind timeout would only wait
+    out a click that never landed."""
+
+    def desktop(self, lands_on_click):
+        uninstall = {"name": "Uninstall", "role": "push button", "path": [0, 1],
+                     "showing": True, "sensitive": True}
+        cancel = {"name": "Cancel", "role": "push button", "path": [0, 2],
+                  "showing": True, "sensitive": True}
+        state = {"clicks": 0, "dialog": False}
+
+        class Desktop:
+            def tree(self, actor):
+                nodes = [uninstall]
+                if state["dialog"]:
+                    nodes.append(cancel)
+                return {"nodes": nodes}
+
+            def click_path(self, actor, path):
+                state["clicks"] += 1
+                if state["clicks"] >= lands_on_click:
+                    state["dialog"] = True
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+        return Desktop(), state
+
+    def test_consumed_first_click_is_retried_once(self):
+        desktop, state = self.desktop(lands_on_click=2)
+        core_apps_system._remove_confirmation(desktop, {"id": "org.gnome.Software"},
+                                              "software-remove-confirmation")
+        self.assertEqual(state["clicks"], 2)
+        self.assertTrue(state["dialog"])
+
+    def test_confirmation_that_never_appears_still_fails(self):
+        desktop, state = self.desktop(lands_on_click=99)
+        with self.assertRaises(TimeoutError):
+            core_apps_system._remove_confirmation(desktop, {"id": "org.gnome.Software"},
+                                                  "software-remove-confirmation")
+        self.assertEqual(state["clicks"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

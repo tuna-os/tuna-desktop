@@ -367,11 +367,15 @@ def user_observe(operation, arguments):
     class Changed(Exception):
         """A node departed between its parent's child count and its read."""
 
-    def walk(node, path, ancestors):
+        def __init__(self, path):
+            super().__init__(path)
+            self.path = list(path)
+
+    def walk(node, path, ancestors, tolerate=False, departed=None):
         if len(nodes) >= 8192:
             raise RuntimeError('over-bound accessibility tree')
         if node is None or node.app is None:
-            raise Changed()
+            raise Changed(path)
         try:
             node.clear_cache()
             states = node.get_state_set()
@@ -403,7 +407,7 @@ def user_observe(operation, arguments):
                 row['bounds'] = [rect.x, rect.y, rect.width, rect.height]
             count = node.get_child_count()
         except GLib.Error as error:
-            raise Changed() from error
+            raise Changed(path) from error
         if row['text'] is not None and len(row['text']) > 131072:
             raise RuntimeError('accessible public fixture text exceeded bound')
         nodes.append(row)
@@ -412,23 +416,48 @@ def user_observe(operation, arguments):
             try:
                 child = node.get_child_at_index(index)
             except GLib.Error as error:
-                raise Changed() from error
-            walk(child, path + (index,), ancestors + [{'name': row['name'], 'role': role}])
+                if tolerate:
+                    departed.append(list(path) + [index])
+                    continue
+                raise Changed(list(path) + [index]) from error
+            if tolerate:
+                try:
+                    walk(child, path + (index,), ancestors + [{'name': row['name'], 'role': role}],
+                         tolerate, departed)
+                except Changed as departed_node:
+                    departed.append(departed_node.path)
+            else:
+                walk(child, path + (index,), ancestors + [{'name': row['name'], 'role': role}])
 
     # A live view replaces accessibles while it is walked: Maps' vector map
     # exposes its place labels and replaces them as the view moves (run
     # 46227664534: the walk right after Current Location, as the map flew
     # to the fix, failed). A walk that met a departed node is discarded and
     # repeated; one still meeting departures after the bounded attempts
-    # fails as before.
+    # fails as before -- except that Snapshot's live camera preview
+    # replaces its accessibles faster than any walk completes (runs
+    # 48944140730 and 48953847090: every walk failed from the moment the
+    # stream started), so the final attempt keeps the partial tree and
+    # records the departed paths instead of discarding it. Callers' strict
+    # assertions on the nodes they need (the shutter, the photo count) are
+    # unchanged: a press on a departed path still fails, and a tree with
+    # no shutter is still a failure.
+    departed = []
     for attempt in range(5):
         nodes, objects = [], {}
         try:
             walk(root, (), [])
             break
-        except Changed:
+        except Changed as departed_node:
             if attempt == 4:
-                raise RuntimeError('incomplete accessibility tree: it kept changing during the walk')
+                nodes, objects, departed = [], {}, []
+                try:
+                    walk(root, (), [], tolerate=True, departed=departed)
+                except Changed as root_departed:
+                    raise RuntimeError(
+                        'incomplete accessibility tree: it kept changing during the walk; '
+                        f'last departed path {root_departed.path}') from root_departed
+                break
             time.sleep(0.25)
     if dbus(bus, 'GetConnectionUnixProcessID', name, '(u)') != pid:
         raise RuntimeError('accessibility owner changed during complete walk')
@@ -449,7 +478,7 @@ def user_observe(operation, arguments):
             raise RuntimeError('actual native accessible action rejected; not replayed')
     elif operation != 'tree':
         raise ValueError('unknown original user observer operation')
-    return {'a11y_bus': name, 'nodes': nodes}
+    return {'a11y_bus': name, 'nodes': nodes, 'departed': departed}
 
 
 if __name__ == '__main__':
