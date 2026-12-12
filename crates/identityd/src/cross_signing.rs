@@ -116,7 +116,7 @@ where
     if key_id.algorithm() != DeviceKeyAlgorithm::Ed25519 {
         return None;
     }
-    if key_id.key_name() != pubkey.to_base64() {
+    if key_id.key_name().as_str() != pubkey.to_base64().as_str() {
         return None;
     }
     signable_canonical_json(value)?;
