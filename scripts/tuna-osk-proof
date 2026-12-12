@@ -669,12 +669,14 @@ osk_wait_log() {
 osk_anim_clock 0
 cstate '.animation_clock_manual' "osk popup frozen clock" ||
     { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "clock did not freeze"; }
-# shellcheck disable=SC2046
-set -- $(osk_rect)
-# shellcheck disable=SC2046
-set -- $(key_xy "On-Screen Keyboard" "$1" "$2" e G-OSK-POPUP-MOTION)
+read -r osk_rect_x osk_rect_y _ _ <<EOF
+$(osk_rect)
+EOF
+read -r osk_key_x osk_key_y <<EOF
+$(key_xy "On-Screen Keyboard" "$osk_rect_x" "$osk_rect_y" e G-OSK-POPUP-MOTION)
+EOF
 osk_ext_mark=$(($(wc -l < "$LOG") + 1))
-xdotool mousemove --window "$WID" "$1" "$2" mousedown 1
+xdotool mousemove --window "$WID" "$osk_key_x" "$osk_key_y" mousedown 1
 sleep 0.6
 xdotool mouseup 1
 osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
