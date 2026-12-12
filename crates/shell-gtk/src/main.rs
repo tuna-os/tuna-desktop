@@ -168,6 +168,7 @@ mod osk;
 mod overview;
 mod pad_osd;
 mod pad_osd_dbus;
+mod panel_fade;
 mod panel_focus;
 mod pointer_a11y;
 mod polkit;
@@ -2608,7 +2609,8 @@ fn build(app: &adw::Application) {
     // The shell chrome is always dark, as in GNOME.
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
-    let window = gtk::ApplicationWindow::new(app);
+    let panel_window_widget = panel_fade::PanelWindow::new(app);
+    let window: gtk::ApplicationWindow = panel_window_widget.clone().upcast();
     window.add_css_class("tuna-panel");
     window.set_title(Some("Top Bar"));
     window.init_layer_shell();
@@ -3520,6 +3522,7 @@ fn build(app: &adw::Application) {
     // The folder dialog's shade reaches under the top bar, as GNOME's.
     {
         let panel = window.clone();
+        let panel_fade = panel_window_widget.clone();
         overview::OverviewUi::set_folder_shade(
             &overview_ui,
             Rc::new(move |on| {
@@ -3528,6 +3531,7 @@ fn build(app: &adw::Application) {
                 } else {
                     panel.remove_css_class("shaded");
                 }
+                panel_fade.set_shaded(on);
             }),
         );
     }
@@ -4671,6 +4675,7 @@ fn build(app: &adw::Application) {
         let overview_ui = overview_ui.clone();
         let switcher_ui = switcher_ui.clone();
         let panel_window = window.clone();
+        let panel_fade_loop = panel_window_widget.clone();
         let shell_blur = shell_blur.clone();
         let panel_focus_window = window.clone();
         let panel_focus_held = panel_held.clone();
@@ -5073,6 +5078,7 @@ fn build(app: &adw::Application) {
                 // The bar goes see-through and Activities shows as checked
                 // while the overview is open, as GNOME draws them; it is a
                 // toggle button (panel.js), pressed while the overview is open.
+                let was_blurred = panel_window.has_css_class("tuna-blur");
                 if open {
                     panel_window.add_css_class("overview");
                     activities_button.add_css_class("checked");
@@ -5081,6 +5087,7 @@ fn build(app: &adw::Application) {
                     activities_button.remove_css_class("checked");
                 }
                 shell_blur.set_overview(open);
+                panel_fade_loop.set_overview(open, was_blurred);
                 if let Some(near) = window_near_panel {
                     shell_blur.set_window_near_panel(near);
                 }

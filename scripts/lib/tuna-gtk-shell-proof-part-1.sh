@@ -1245,6 +1245,108 @@ xdotool key Escape
 cstate '.overview_open | not' "dash overview closed" || fail G-DASH-MOTION "the overview would not close"
 pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-quad, a leaving item reverses from where it stands, hover labels fade 150/100 ms after 300 ms; Reduced Motion only fades, off is instant"
 
+# GNOME 51's dash dims to opacity 128/255 and back over 125 ms
+# ease-out-quad while a window preview is dragged (`_onWindowDragBegin`/
+# `_onWindowDragEnd`, dash.js; wire 0.67 `OverviewWindowDrag`, #499).
+motion_policy Full
+xdotool key Super_L
+cstate '.overview_open and .overview_progress == 1' "overview for drag fade" ||
+    fail G-DASH-DRAG-FADE "the overview did not open"
+sleep 0.5
+dash_window Zeta '#3584e4'
+zeta_pid=$dash_pid
+cstate '.previews | any(.app_id == "tuna-test-zeta")' "Zeta preview" ||
+    fail G-DASH-DRAG-FADE "no preview for Zeta"
+drag_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+drag_x="${drag_px% *}"
+drag_y="${drag_px#* }"
+cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer for drag" ||
+    fail G-DASH-DRAG-FADE "dash layer missing"
+dash_rect="$(jq -r '[.layers[] | select(.namespace == "tuna-shell-dash")][0].rect | "\(.[0] + 6) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+sleep 0.5
+scrot "$ARTIFACTS/dash-drag-before.png" >/dev/null
+# shellcheck disable=SC2086
+dash_before_px="$(px "$ARTIFACTS/dash-drag-before.png" $dash_rect)"
+anim_clock 0
+cstate '.animation_clock_manual' "frozen drag-fade clock" ||
+    fail G-DASH-DRAG-FADE "the clock file did not freeze animation time"
+dash_clock=0
+drag_mark="$(log_mark)"
+xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$WID" $((drag_x + 24)) $((drag_y + 24))
+log_wait "$drag_mark" "dash drag-fade dim start from=1.0000 ms=125 motion=full clock=manual" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "dragging a preview did not start the dash's 125 ms dim"; }
+dash_after 62
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.6285" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "62 ms in, the dash was not on its ease-out-quad curve"; }
+dash_after 63
+log_wait "$drag_mark" "dash drag-fade settle opacity=0.5020" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "125 ms in, the dash did not settle at opacity 128/255"; }
+sleep 0.3
+scrot "$ARTIFACTS/dash-drag-dimmed.png" >/dev/null
+# shellcheck disable=SC2086
+dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" $dash_rect)"
+[ "$dash_dim_px" != "$dash_before_px" ] ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
+drag_mark="$(log_mark)"
+xdotool mouseup 1
+log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
+    { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
+dash_after 62
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.8735" ||
+    { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-out-quad curve"; }
+dash_after 63
+log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
+    { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
+# Wait out the compositor's 250 ms snap-back on the frozen clock so the
+# preview sits back in its resting rect for the policy checks.
+dash_after 250
+# Reduced Motion: dimming the dash is a fade, so it still runs over 125 ms.
+motion_policy FadesOnly
+drag_mark="$(log_mark)"
+xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$WID" $((drag_x + 24)) $((drag_y + 24))
+log_wait "$drag_mark" "dash drag-fade dim start from=1.0000 ms=125 motion=fade-only clock=manual" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "Reduced Motion dropped the dash drag fade"; }
+dash_after 62
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.6285" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "62 ms in under Reduced Motion, the dash was not on its fade curve"; }
+dash_after 63
+log_wait "$drag_mark" "dash drag-fade settle opacity=0.5020" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "under Reduced Motion the dash did not settle at 128/255"; }
+drag_mark="$(log_mark)"
+xdotool mouseup 1
+log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=fade-only clock=manual" ||
+    { real_clock; fail G-DASH-DRAG-FADE "under Reduced Motion releasing the drag did not restore the dash"; }
+dash_after 125
+log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
+    { real_clock; fail G-DASH-DRAG-FADE "under Reduced Motion the dash did not finish restoring"; }
+# Animations off: both dim and restore land at once.
+motion_policy Off
+drag_mark="$(log_mark)"
+xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$WID" $((drag_x + 24)) $((drag_y + 24))
+log_wait "$drag_mark" "dash drag-fade dim instant opacity=0.5020 motion=off" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "with animations off the dash dim did not land at once"; }
+drag_mark="$(log_mark)"
+xdotool mouseup 1
+log_wait "$drag_mark" "dash drag-fade restore instant opacity=1.0000 motion=off" ||
+    { real_clock; fail G-DASH-DRAG-FADE "with animations off the dash restore did not land at once"; }
+motion_policy Full
+real_clock || fail G-DASH-DRAG-FADE "removing the clock file did not resume real time"
+dash_windows=$(($(jq '.windows | length' "$CSTATE") - 1))
+dash_close "$zeta_pid"
+xdotool key Escape
+cstate '.overview_open | not' "drag-fade overview closed" ||
+    fail G-DASH-DRAG-FADE "the overview would not close"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restores it over 125 ms ease-out-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
+
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape
 if ! cstate '.overview_open | not' "closed" 3; then

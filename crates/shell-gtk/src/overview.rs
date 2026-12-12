@@ -3538,6 +3538,7 @@ impl OverviewUi {
                 me = ui.borrow();
             } else {
                 me.dash.set_visible(false);
+                me.dash_drag_fade.set(&me.dash, false);
             }
             me.grid_fade.stop();
             me.apps_shown.set(false);

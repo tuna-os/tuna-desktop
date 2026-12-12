@@ -2190,6 +2190,133 @@ jq -e '
     fail G-OVERVIEW-EASING "drawn progress did not follow out-sine opening and out-quad closing"
 pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition"
 
+# GNOME 51's top panel fades between #000000 and transparent over 250 ms
+# ease-out-quad as the overview opens and closes (_panel.scss:11-18).
+# The fade runs on the frozen proof clock (TUNA_ANIMATION_CLOCK); Reduced
+# Motion keeps it and animations off lands it at once (#499).
+motion_policy Full
+anim_clock 0
+cstate '.animation_clock_manual' "frozen panel clock" ||
+    fail G-PANEL-TRANSITION "the clock file did not freeze animation time"
+panel_clock=0
+panel_after() {
+    panel_clock=$((panel_clock + $1))
+    anim_clock "$panel_clock"
+}
+scrot "$ARTIFACTS/panel-trans-0ms.png" >/dev/null
+panel_0ms="$(px "$ARTIFACTS/panel-trans-0ms.png" 300 5)"
+[ "$panel_0ms" = "0 0 0" ] ||
+    fail G-PANEL-TRANSITION "panel did not start black ($panel_0ms)"
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "opening the overview did not start the panel's 250 ms fade"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into opening, panel alpha was not ease-out-quad 0.2500"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-open-125ms.png" >/dev/null
+panel_open_mid="$(px "$ARTIFACTS/panel-trans-open-125ms.png" 300 5)"
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "250 ms into opening, the panel did not settle transparent"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-open-250ms.png" >/dev/null
+panel_open_end="$(px "$ARTIFACTS/panel-trans-open-250ms.png" 300 5)"
+# Compositor overview backdrop is rgb(34, 34, 38): 125 ms ease-out-quad
+# puts black panel alpha at 0.25, so rgb is ~75% of the settled pixel.
+"$PY" -c '
+import sys
+mid = [int(x) for x in sys.argv[1].split()]
+end = [int(x) for x in sys.argv[2].split()]
+assert sum(end) > 60, f"settled overview panel not transparent over backdrop: {end}"
+for m, e in zip(mid, end):
+    want = e * 0.75
+    assert 0 < m < e and abs(m - want) <= 4, f"mid {mid} not 75% of {end}"
+' "$panel_open_mid" "$panel_open_end" ||
+    { real_clock; fail G-PANEL-TRANSITION "open pixels did not follow out-quad fade (mid='$panel_open_mid' end='$panel_open_end')"; }
+
+# Closing fades back to #000000 over 250 ms ease-out-quad.
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.0000 to=1.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "closing the overview did not start the panel's 250 ms fade back"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.7500" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into closing, panel alpha was not ease-out-quad 0.7500"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-close-125ms.png" >/dev/null
+panel_close_mid="$(px "$ARTIFACTS/panel-trans-close-125ms.png" 300 5)"
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "250 ms into closing, the panel did not settle black"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-close-250ms.png" >/dev/null
+panel_close_end="$(px "$ARTIFACTS/panel-trans-close-250ms.png" 300 5)"
+[ "$panel_close_end" = "0 0 0" ] ||
+    { real_clock; fail G-PANEL-TRANSITION "closed panel did not return to black ($panel_close_end)"; }
+"$PY" -c '
+import sys
+mid = [int(x) for x in sys.argv[1].split()]
+end = [int(x) for x in sys.argv[2].split()]
+for m, e in zip(mid, end):
+    want = e * 0.25
+    assert 0 < m < e and abs(m - want) <= 4, f"close mid {mid} not 25% of {end}"
+' "$panel_close_mid" "$panel_open_end" ||
+    { real_clock; fail G-PANEL-TRANSITION "close pixels did not follow out-quad fade (mid='$panel_close_mid' end='$panel_open_end')"; }
+
+# Reversal mid-fade starts from the currently drawn alpha without jumping.
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "second open did not start"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
+    { real_clock; fail G-PANEL-TRANSITION "second open did not reach 0.2500"; }
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.2500 to=1.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "closing mid-open did not reverse from alpha=0.2500"; }
+panel_after 250
+log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "reversed close did not settle black"; }
+
+# Reduced Motion keeps the panel's 250 ms fade; animations off is instant.
+motion_policy FadesOnly
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=fade-only clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "Reduced Motion dropped the panel's 250 ms fade"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms in under Reduced Motion, panel alpha was not 0.2500"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion the panel did not settle transparent"; }
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.0000 to=1.0000 ms=250 motion=fade-only clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion closing did not fade"; }
+panel_after 250
+log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion closing did not settle black"; }
+
+motion_policy Off
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview instant to=0.0000 motion=off" ||
+    { real_clock; fail G-PANEL-TRANSITION "with animations off opening did not switch at once"; }
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop instant to=1.0000 motion=off" ||
+    { real_clock; fail G-PANEL-TRANSITION "with animations off closing did not switch at once"; }
+
+motion_policy Full
+real_clock || fail G-PANEL-TRANSITION "removing the clock file did not resume real time"
+cstate '(.overview_open | not) and .overview_progress == 0' "panel transition finished closed" ||
+    fail G-PANEL-TRANSITION "the overview stayed open after panel transition checks"
+pass G-PANEL-TRANSITION "panel fades between #000000 ($panel_0ms) and transparent ($panel_open_end) over 250 ms ease-out-quad (mid open=$panel_open_mid, close=$panel_close_mid), reverses smoothly, keeps fade under Reduced Motion, and is instant with animations off"
+
 # A quick upward flick opens the overview from a quarter of the way,
 # as GNOME's swipe tracker projects it, and the fingers' 3.75 px/ms (75
 # px over the 20 ms after the still sample the tracker starts with,
