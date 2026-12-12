@@ -40,6 +40,13 @@ pub struct MenuItem {
     /// Greyed out and not activatable when false.
     #[serde(default = "yes")]
     pub sensitive: bool,
+    /// Trailing text, dimmed (a device's battery level or "Disconnected").
+    /// Optional; added within v1 (append-only).
+    #[serde(default)]
+    pub detail: String,
+    /// Trailing icon before `detail` (a battery level icon). Optional.
+    #[serde(default)]
+    pub detail_icon: String,
 }
 
 fn yes() -> bool {
@@ -55,6 +62,8 @@ impl MenuItem {
             kind: MenuItemKind::Action,
             checked: false,
             sensitive: true,
+            detail: String::new(),
+            detail_icon: String::new(),
         }
     }
 
@@ -85,6 +94,13 @@ impl MenuItem {
         self
     }
 
+    /// Trailing detail text and icon.
+    pub fn with_detail(mut self, detail: &str, icon: &str) -> Self {
+        self.detail = detail.to_owned();
+        self.detail_icon = icon.to_owned();
+        self
+    }
+
     pub fn insensitive(mut self) -> Self {
         self.sensitive = false;
         self
@@ -100,6 +116,24 @@ pub enum MenuItemKind {
     Radio,
     Header,
     Separator,
+}
+
+/// Where an indicator sits in the top bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndicatorArea {
+    /// A status icon inside the Quick Settings button, among the system
+    /// indicators (GNOME's `QuickSettingsMenu.addExternalIndicator`).
+    /// Pressing it opens Quick Settings and reports nothing. Added
+    /// within v1 (append-only); an older shell ignores it and draws a
+    /// panel button.
+    QuickSettings,
+    /// Its own button in the status area that reports presses (GNOME's
+    /// `Main.panel.addToStatusArea`). Also what an area this shell does
+    /// not know becomes.
+    #[default]
+    #[serde(other)]
+    Panel,
 }
 
 /// Extension to shell. Each contribution has a `key` chosen by the
@@ -118,6 +152,9 @@ pub enum Request {
         label: String,
         #[serde(default)]
         tooltip: String,
+        /// Optional; see [`IndicatorArea`].
+        #[serde(default)]
+        area: IndicatorArea,
     },
     /// Needs [`Capability::AddPanelMenu`].
     SetPanelMenu {

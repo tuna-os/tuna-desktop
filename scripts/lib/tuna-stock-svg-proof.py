@@ -368,6 +368,18 @@ if PHASE=='initial':
     # them. The current screensaver URI is the rewritten light variant.
     subprocess.run(['gdbus','call','--session','--dest','org.gnome.ScreenSaver','--object-path','/org/gnome/ScreenSaver','--method','org.gnome.ScreenSaver.Lock'],check=True)
     wait_for(lambda:scene()['locked'],'actual compositor did not lock')
+    # A manual lock (org.gnome.ScreenSaver.Lock) is GNOME's `lock(true)`: after
+    # its curtain lands, a 300 ms beat and a 300 ms short-lightbox fade to black
+    # (MANUAL_FADE_TIME) darken the lock screen until the user acts. Let the
+    # fade finish, then move the pointer: user activity lights the lightbox off
+    # (`_onUserBecameActive`) and the lock background shows its own pixels.
+    def manual_fade_phase():
+        return scene().get('transitions',{}).get('manual_fade',{}).get('phase')
+    wait_for(lambda:manual_fade_phase()=='lit','manual lock short lightbox did not finish fading',15)
+    host,original=verified_host()
+    for x in (700,720):
+        subprocess.run(['xdotool','mousemove','--window',host,str(x),'400'],check=True,timeout=budget('wake manual lock with pointer',5))
+    wait_for(lambda:manual_fade_phase()=='off','user activity did not light the manual lock fade off',5)
     def locked_pixels():
         path=OUT/'initial-lock.png';subprocess.run(['scrot','-o',str(path)],check=True)
         image=GdkPixbuf.Pixbuf.new_from_file(str(path));data=image.get_pixels();stride=image.get_rowstride();channels=image.get_n_channels()

@@ -42,6 +42,15 @@ session bus, AT-SPI bus and keyfile settings, and asserts:
                             closed, and the panel offers no Activities,
                             Settings, Lock, Log Out, Switch User or text
                             entry.
+  G-INITIAL-SETUP-OSK       (#1503) with Screen Keyboard off a click into a
+                            GTK 4 entry (text-input-v3) shows no keyboard;
+                            the menu's Screen Keyboard sets
+                            screen-keyboard-enabled and a click into the
+                            entry opens the session keyboard (layer
+                            tuna-osk across the bottom) without taking the
+                            focus; its keys type into the entry and into a
+                            GtkPasswordEntry, as gnome-initial-setup's
+                            account page; Screen Keyboard off closes it.
   G-INITIAL-SETUP-ORCA      (--orca-only, needs Orca 50 or later) Screen
                             Reader in the panel's menu starts the compositor's
                             Orca, which says "Screen reader on."; Super+Alt+S
@@ -96,6 +105,50 @@ def activate(app):
     print("ready", flush=True)
 app.connect("activate", activate)
 app.run([])
+'''
+OSK_PROBE_APP = "tuna-initial-setup-osk-probe"
+# gnome-initial-setup's account page in small: a name entry and a
+# password entry over GTK's own Wayland input method (text-input-v3).
+# Appends JSON lines to argv[1]: {"bounds": {...}} in window coordinates
+# once mapped, then {"text": {...}} on every change.
+OSK_PROBE = r'''
+import json, sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+LOG = sys.argv[1]
+def log(record):
+    with open(LOG, "a") as out:
+        out.write(json.dumps(record) + "\n")
+GLib.set_prgname("tuna-initial-setup-osk-probe")
+loop = GLib.MainLoop()
+win = Gtk.Window(title="Initial Setup OSK Probe")
+win.set_default_size(600, 300)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+for side in ("top", "start", "end"):
+    getattr(box, f"set_margin_{side}")(12)
+name, password, done = Gtk.Entry(), Gtk.PasswordEntry(), Gtk.Button(label="Done")
+fields = {"name": name, "password": password}
+for widget in (name, password, done):
+    widget.set_size_request(-1, 48)
+    box.append(widget)
+win.set_child(box)
+win.set_focus(done)
+for widget in fields.values():
+    widget.connect("changed", lambda *_: log({"text": {k: w.get_text() for k, w in fields.items()}}))
+def report():
+    found = {}
+    for key, widget in dict(fields, done=done).items():
+        ok, rect = widget.compute_bounds(win)
+        if not ok:
+            return True
+        found[key] = [round(rect.origin.x), round(rect.origin.y), round(rect.size.width), round(rect.size.height)]
+    log({"bounds": found})
+    return False
+win.connect("map", lambda *_: GLib.timeout_add(300, report))
+win.connect("close-request", lambda *_: loop.quit() or False)
+win.present()
+loop.run()
 '''
 
 
@@ -615,6 +668,88 @@ while True:
                            f"pressed, no process started (still {[n for _, n in after]}), no window or layer mapped "
                            "and the overview stayed closed; the panel offers none of "
                            f"{', '.join(FORBIDDEN)} and no text entry")
+
+        # --- G-INITIAL-SETUP-OSK: the session keyboard (#1503) -------------
+        gate = "G-INITIAL-SETUP-OSK"
+        osk_log = out / "osk-probe.jsonl"
+        osk_log.write_text("")
+
+        def osk_records(key):
+            records = []
+            for line in osk_log.read_text(errors="replace").splitlines():
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if key in record:
+                    records.append(record[key])
+            return records
+
+        def osk_layer():
+            return next((l for l in state().get("layers", []) if l.get("namespace") == "tuna-osk"), None)
+
+        def osk_window():
+            return next((w for w in state().get("windows", []) if w.get("app_id") == OSK_PROBE_APP), None)
+
+        launch([PY, "-c", OSK_PROBE, str(osk_log)], "osk-probe",
+               dict(probe_env, GTK_IM_MODULE="wayland", ADW_DISABLE_PORTAL="1"))
+        wait_for("the entry probe maps", osk_window)
+        bounds = wait_for("the entry probe's widget bounds", lambda: (osk_records("bounds") or [None])[-1], 15)
+        # The first mapped size races the initial configure.
+        time.sleep(2)
+        frame = osk_window()["rect"]
+
+        def click(widget):
+            x, y, w, h = bounds[widget]
+            subprocess.run(["xdotool", "mousemove", "--window", wid, str(frame[0] + x + w // 2),
+                            str(frame[1] + y + h // 2), "click", "1"], env=env, check=True)
+            time.sleep(1.5)
+
+        def typed(field):
+            texts = osk_records("text")
+            return texts[-1].get(field, "") if texts else ""
+
+        click("name")
+        if osk_layer():
+            fail("a keyboard showed with screen-keyboard-enabled off")
+        dump("osk-menu", "--press", "Accessibility")
+        mark = trace_mark()
+        dump("osk-toggle", "--press", "Screen Keyboard")
+        traced(mark, "greeter a11y screen-keyboard=true")
+        if gs("get", "org.gnome.desktop.a11y.applications", "screen-keyboard-enabled") != "true":
+            fail("Screen Keyboard did not set screen-keyboard-enabled")
+        dump("osk-menu-close", "--press", "Accessibility")
+        wait_for("the entry probe to have the focus again",
+                 lambda: state().get("focused") == osk_window()["id"], 10)
+        click("done")
+        click("name")
+        layer = wait_for("the session keyboard to open over the focused entry", osk_layer, 10)
+        rect = layer.get("rect") or [0, 0, 0, 0]
+        if rect[0] != 0 or rect[2] != WIDTH or rect[1] + rect[3] != HEIGHT or rect[3] <= 0:
+            fail(f"the keyboard is at {rect}, not across the bottom of the {WIDTH}x{HEIGHT} screen")
+        if state().get("focused") != osk_window()["id"]:
+            fail(f"opening the keyboard moved the focus to {state().get('focused')}")
+        for key in "tuna":
+            dump(f"osk-name-{key}", "--press", key)
+            time.sleep(0.3)
+        wait_for("the keys to type 'tuna' into the entry", lambda: typed("name") == "tuna", 10)
+        click("password")
+        wait_for("the keyboard over the password entry", osk_layer, 10)
+        for key in "osk":
+            dump(f"osk-password-{key}", "--press", key)
+            time.sleep(0.3)
+        wait_for("the keys to type into the password entry", lambda: typed("password") == "osk", 10)
+        if typed("name") != "tuna":
+            fail(f"typing the password changed the name entry to {typed('name')!r}")
+        if state().get("focused") != osk_window()["id"]:
+            fail(f"typing moved the focus to {state().get('focused')}")
+        gs("set", "org.gnome.desktop.a11y.applications", "screen-keyboard-enabled", "false")
+        wait_for("Screen Keyboard off to close the keyboard", lambda: osk_layer() is None, 10)
+        shutil.copy(state_path, out / "osk-state.json")
+        record(gate, True, f"with Screen Keyboard off a click into a GTK 4 entry showed no keyboard; the menu's "
+                           f"Screen Keyboard set screen-keyboard-enabled and a click opened the session keyboard "
+                           f"(tuna-osk at {rect}) keeping the entry's focus; its keys typed 'tuna' into the entry and "
+                           "'osk' into a GtkPasswordEntry; turning the key off closed it")
     except GateFailure as error:
         record(error.gate, False, str(error))
         return 1

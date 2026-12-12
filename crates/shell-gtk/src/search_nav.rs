@@ -280,6 +280,21 @@ fn is_result(widget: &gtk::Widget) -> bool {
         && widget.is_focusable()
 }
 
+/// The stability rule for the default result (#1759): the default
+/// shown for a query stays while it is still a live result, so a provider
+/// that answers later, even one earlier in provider order, never moves
+/// the selection under the person typing (and Enter activates what they
+/// saw as default). A new query drops the old results, so the first
+/// answered result becomes the default again. `first` is the first result
+/// of the first section showing any, in provider order.
+fn keep_or_first<T>(
+    current: Option<T>,
+    live: impl Fn(&T) -> bool,
+    first: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    current.filter(live).or_else(first)
+}
+
 impl Selection {
     pub fn new(roots: Vec<gtk::Widget>, surface: gtk::Widget) -> Self {
         Self {
@@ -297,31 +312,39 @@ impl Selection {
 
     /// `_maybeSetInitialSelection`: the first result of the first
     /// section showing any becomes the default (search.js: a list
-    /// section's first result is its first row, not its provider icon).
+    /// section's first result is its first row, not its provider icon),
+    /// and then stays the default until it goes (#1759).
     pub fn refresh(&self) {
-        let first = self.roots.iter().find_map(|root| {
-            if !root.is_visible() {
-                return None;
-            }
-            if root.first_child().is_some_and(|c| is_result(&c)) {
-                // The app row: its first tile.
-                return root.first_child();
-            }
-            // Provider sections: each holds its provider button, then a
-            // box of result rows.
-            let mut section = root.first_child();
-            while let Some(s) = section {
-                section = s.next_sibling();
-                if !s.is_visible() {
-                    continue;
+        let first = || {
+            self.roots.iter().find_map(|root| {
+                if !root.is_visible() {
+                    return None;
                 }
-                let rows = s.last_child();
-                if let Some(row) = rows.and_then(|r| r.first_child()).filter(is_result) {
-                    return Some(row);
+                if root.first_child().is_some_and(|c| is_result(&c)) {
+                    // The app row: its first tile.
+                    return root.first_child();
                 }
-            }
-            None
-        });
+                // Provider sections: each holds its provider button, then a
+                // box of result rows.
+                let mut section = root.first_child();
+                while let Some(s) = section {
+                    section = s.next_sibling();
+                    if !s.is_visible() {
+                        continue;
+                    }
+                    let rows = s.last_child();
+                    if let Some(row) = rows.and_then(|r| r.first_child()).filter(is_result) {
+                        return Some(row);
+                    }
+                }
+                None
+            })
+        };
+        let live = |result: &gtk::Widget| {
+            is_result(result) && self.roots.iter().any(|root| result.is_ancestor(root))
+        };
+        let current = self.default.borrow().clone();
+        let first = keep_or_first(current, live, first);
         let mut default = self.default.borrow_mut();
         if *default != first {
             if let Some(old) = default.as_ref() {
@@ -526,6 +549,36 @@ mod tests {
     ) -> Option<&'static str> {
         let from = from.map(|name| tree.find(&|i| *i == name).expect("known result"));
         navigate(tree, from.as_deref(), d, wrap).map(|p| tree.at(&p).unwrap().item)
+    }
+
+    /// Replies in an order different from provider order: `beta`, `alpha`,
+    /// `slow` in `sort-order`, answering alpha, beta, then nothing.
+    #[test]
+    fn the_default_does_not_move_when_an_earlier_provider_answers_later() {
+        // Results shown so far, in provider order, each a first row.
+        let first_of = |shown: &[&'static str]| shown.first().copied();
+        let mut default: Option<&'static str> = None;
+        let mut shown: Vec<&'static str> = Vec::new();
+        // alpha answers first: it is the default.
+        shown.push("alpha-1");
+        default = keep_or_first(default, |d| shown.contains(d), || first_of(&shown));
+        assert_eq!(default, Some("alpha-1"));
+        // beta (earlier in provider order) answers later: no steal.
+        shown.insert(0, "beta-1");
+        default = keep_or_first(default, |d| shown.contains(d), || first_of(&shown));
+        assert_eq!(default, Some("alpha-1"));
+        // slow times out: still no move.
+        default = keep_or_first(default, |d| shown.contains(d), || first_of(&shown));
+        assert_eq!(default, Some("alpha-1"));
+        // A new query drops the old results: the default is resolved
+        // afresh, in provider order among what has answered.
+        shown = vec!["beta-2"];
+        default = keep_or_first(default, |d| shown.contains(d), || first_of(&shown));
+        assert_eq!(default, Some("beta-2"));
+        // And an empty result list leaves no default.
+        shown.clear();
+        default = keep_or_first(default, |d| shown.contains(d), || first_of(&shown));
+        assert_eq!(default, None);
     }
 
     #[test]

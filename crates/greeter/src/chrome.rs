@@ -3,7 +3,8 @@
 //! banner and logo (`branding.rs`), the accessibility menu and its
 //! effects (`a11y.rs`), and the prompt's on-screen keyboard, over the
 //! window's content. GNOME Initial Setup's panel (`initial_setup.rs`)
-//! takes the same chrome without a prompt.
+//! takes the same chrome without a prompt, and with the session keyboard
+//! the shell has instead of the prompt's (#1503).
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -12,9 +13,11 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use tuna_auth_prompt::entry::PromptEntry;
 use tuna_osk::prompt::PromptKeyboard;
+use tuna_osk::session::SessionKeyboard;
 
+use crate::a11y::ScreenKeyboard;
 use crate::branding::Branding;
-use crate::control::Control;
+use crate::control::{Control, OskEvent};
 use crate::input::InputSources;
 use crate::quick::QuickSettings;
 
@@ -25,7 +28,7 @@ pub struct Chrome {
     pub input: Rc<InputSources>,
     pub quick: Rc<QuickSettings>,
     pub branding: Rc<Branding>,
-    _keyboard: Option<Rc<PromptKeyboard>>,
+    _keyboard: ScreenKeyboard,
     /// The accessibility menu button: the login dialog's bottom-right
     /// one, or the initial-setup panel's indicator.
     pub a11y: gtk::MenuButton,
@@ -54,12 +57,15 @@ impl Chrome {
         let branding = Branding::new();
         let (keyboard, a11y) = match host {
             Host::LoginScreen { entry } => (
-                Some(prompt_keyboard(overlay, &input, entry)),
+                ScreenKeyboard::Prompt(prompt_keyboard(overlay, &input, entry)),
                 crate::a11y::menu_button(),
             ),
-            Host::InitialSetup => (None, crate::a11y::panel_button()),
+            Host::InitialSetup => (
+                ScreenKeyboard::Session(session_keyboard(&control, &input)),
+                crate::a11y::panel_button(),
+            ),
         };
-        crate::a11y::follow(window, &control, keyboard.as_ref());
+        crate::a11y::follow(window, &control, &keyboard);
         crate::a11y::screen_reader_key(&control);
         Self {
             _control: control,
@@ -116,12 +122,69 @@ fn prompt_keyboard(
     keyboard
 }
 
+/// GNOME Initial Setup's session keyboard: GNOME Shell's
+/// `KeyboardManager` in its `initial-setup` mode, which keeps the
+/// keyboard. It follows the compositor's input-method focus and types
+/// into gnome-initial-setup's fields, password fields included, through
+/// the compositor (`OskInput`), as the shell's keyboard does.
+fn session_keyboard(control: &Rc<Control>, input: &Rc<InputSources>) -> Rc<SessionKeyboard> {
+    let typing = Rc::downgrade(control);
+    let keyboard = SessionKeyboard::new(
+        &input.current_id(),
+        None,
+        Rc::new(move |osk_input| {
+            if let Some(control) = typing.upgrade() {
+                control.osk_input(osk_input);
+            }
+        }),
+        Rc::new(|| {
+            gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations())
+        }),
+    );
+    let weak = Rc::downgrade(&keyboard);
+    control.connect_osk(move |event| {
+        if let Some(keyboard) = weak.upgrade() {
+            session_event(&keyboard, event);
+        }
+    });
+    input.connect_changed(follow_group(Rc::downgrade(&keyboard)));
+    keyboard
+}
+
+/// One of the compositor's on-screen keyboard frames, to the session
+/// keyboard.
+fn session_event(keyboard: &Rc<SessionKeyboard>, event: OskEvent) {
+    match event {
+        OskEvent::State {
+            focus,
+            show,
+            touch_auto,
+        } => keyboard.update(focus, show, touch_auto),
+        OskEvent::HidePanel => keyboard.hide_panel(),
+        OskEvent::AutoShift(shift) => keyboard.auto_shift(shift),
+        OskEvent::Gesture(phase) => keyboard.gesture(phase),
+    }
+    crate::trace(&format!(
+        "initial-setup osk enabled={} visible={}",
+        keyboard.enabled(),
+        keyboard.visible()
+    ));
+}
+
 /// What the chrome tells the prompt's keyboard.
 pub trait PromptKeys {
     /// `_onKeyFocusChanged`: the prompt gained or lost the key focus.
     fn prompt_focus(self: &Rc<Self>, focused: bool);
     /// `_onGroupChanged`: the current input source's layout.
     fn set_group(&self, group: &str);
+}
+
+impl PromptKeys for SessionKeyboard {
+    fn prompt_focus(self: &Rc<Self>, _focused: bool) {}
+
+    fn set_group(&self, group: &str) {
+        SessionKeyboard::set_group(self, group);
+    }
 }
 
 impl PromptKeys for PromptKeyboard {

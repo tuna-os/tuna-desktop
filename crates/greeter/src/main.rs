@@ -29,6 +29,7 @@ mod i18n;
 mod initial_setup;
 mod input;
 mod logind;
+mod portal_opt_out;
 mod power;
 mod presence;
 mod quick;
@@ -1531,6 +1532,9 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     glib::set_prgname(Some("tuna-greeter"));
+    // GTK and libadwaita must not block startup on portal activation:
+    // the greeter session can never activate the portal.
+    portal_opt_out::disable();
     i18n::init();
     let mode =
         initial_setup::Mode::from_env(std::env::var(initial_setup::MODE_ENV).ok().as_deref());
@@ -1555,14 +1559,15 @@ fn main() -> glib::ExitCode {
             }
             gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Greeter/icons");
         }
+        // GNOME Shell's on-screen keyboard layouts and emoji list: the
+        // prompt's keyboard, or GNOME Initial Setup's session keyboard.
+        tuna_osk::register_layouts();
         if mode == initial_setup::Mode::InitialSetup {
             let panel = initial_setup::SetupPanel::new(app);
             panel.window.present();
             SETUP_PANEL.with(|p| *p.borrow_mut() = Some(panel));
             return;
         }
-        // GNOME Shell's on-screen keyboard layouts and emoji list.
-        tuna_osk::register_layouts();
         let greeter = Greeter::new(app);
         greeter.window.present();
         greeter.connect();

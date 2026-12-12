@@ -35,6 +35,84 @@ pub const SCHEMA: &str = "org.tuna.shell.blur";
 pub const EXTENSION_UUID: &str = "blur-my-shell@aunetx";
 /// GNOME Shell's extension list.
 const SHELL_SCHEMA: &str = "org.gnome.shell";
+/// Blur my Shell's `applications` component, at the extension's dconf
+/// path: which windows the compositor blurs behind as a whole.
+pub const APPS_SCHEMA: &str = "org.tuna.shell.blur-my-shell.applications";
+
+/// Blur my Shell's root keys (`sigma`, `brightness`), at the extension's
+/// dconf path.
+pub const STYLE_SCHEMA: &str = "org.tuna.shell.blur-my-shell";
+
+/// `sigma` (logical pixels) and `brightness` (thousandths) as
+/// `SetBlurStyle` carries them; a missing schema or key is Mutter's look
+/// (sigma 12, the radius 24 it blurs with, brightness 1).
+pub fn blur_style(style: Option<&gio::Settings>) -> (u32, u32) {
+    let defaults = (12, 1000);
+    let Some(style) = style else {
+        return defaults;
+    };
+    let Some(schema) = style.settings_schema() else {
+        return defaults;
+    };
+    let sigma = if schema.has_key("sigma") {
+        style.int("sigma").clamp(0, 100) as u32
+    } else {
+        defaults.0
+    };
+    let brightness = if schema.has_key("brightness") {
+        let b = style.double("brightness");
+        if b.is_finite() {
+            (b.clamp(0.0, 2.0) * 1000.0).round() as u32
+        } else {
+            defaults.1
+        }
+    } else {
+        defaults.1
+    };
+    (sigma, brightness)
+}
+
+/// Which windows to blur behind as a whole: the shell's half of
+/// `SetBlurWindows`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowBlur {
+    pub apps: Vec<String>,
+    pub all: bool,
+    pub except: Vec<String>,
+}
+
+/// The windows `apps` (the [`APPS_SCHEMA`] keys) asks to blur while the
+/// shell blur is on (`on`): `whitelist`, or every window with
+/// `enable-all`, never one in `blacklist`; nothing with `blur` off. A
+/// missing schema blurs nothing.
+pub fn window_blur(apps: Option<&gio::Settings>, on: bool) -> WindowBlur {
+    let Some(apps) = apps.filter(|_| on) else {
+        return WindowBlur::default();
+    };
+    let Some(schema) = apps.settings_schema() else {
+        return WindowBlur::default();
+    };
+    let flag = |name: &str| schema.has_key(name) && apps.boolean(name);
+    let list = |name: &str| -> Vec<String> {
+        if schema.has_key(name) {
+            apps.strv(name)
+                .iter()
+                .map(|s| s.to_string())
+                .take(tuna_shell_control::MAX_BLUR_APPS)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    if !flag("blur") {
+        return WindowBlur::default();
+    }
+    WindowBlur {
+        apps: list("whitelist"),
+        all: flag("enable-all"),
+        except: list("blacklist"),
+    }
+}
 /// GNOME's high contrast key lives here.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 /// The class a blurred part carries.
@@ -288,6 +366,10 @@ pub struct ShellBlur {
     settings: Option<gio::Settings>,
     a11y: Option<gio::Settings>,
     shell: Option<gio::Settings>,
+    apps: Option<gio::Settings>,
+    style_settings: Option<gio::Settings>,
+    /// The windows blurred behind now ([`window_blur`]).
+    windows: std::cell::RefCell<WindowBlur>,
     now: Cell<Conditions>,
     shown: Cell<Blurred>,
     /// Whether GTK and the compositor blur, once known. The compositor
@@ -318,6 +400,9 @@ impl ShellBlur {
             settings: crate::settings(SCHEMA),
             a11y: crate::settings(A11Y_SCHEMA),
             shell: crate::settings(SHELL_SCHEMA),
+            apps: crate::settings(APPS_SCHEMA),
+            style_settings: crate::settings(STYLE_SCHEMA),
+            windows: Default::default(),
             now: Cell::default(),
             shown: Cell::default(),
             supported: Cell::new(None),
@@ -330,6 +415,22 @@ impl ShellBlur {
         if let Some(settings) = &blur.settings {
             let weak = weak.clone();
             settings.connect_changed(None, move |_, _| {
+                if let Some(blur) = weak.upgrade() {
+                    blur.apply();
+                }
+            });
+        }
+        if let Some(style) = &blur.style_settings {
+            let weak = weak.clone();
+            style.connect_changed(None, move |_, _| {
+                if let Some(blur) = weak.upgrade() {
+                    blur.apply();
+                }
+            });
+        }
+        if let Some(apps) = &blur.apps {
+            let weak = weak.clone();
+            apps.connect_changed(None, move |_, _| {
                 if let Some(blur) = weak.upgrade() {
                     blur.apply();
                 }
@@ -358,6 +459,16 @@ impl ShellBlur {
         }
         blur.apply();
         blur
+    }
+
+    /// Blur my Shell's sigma and brightness now, for `SetBlurStyle`.
+    pub fn blur_style(&self) -> (u32, u32) {
+        blur_style(self.style_settings.as_ref())
+    }
+
+    /// The windows blurred behind as a whole now.
+    pub fn window_blur(&self) -> WindowBlur {
+        self.windows.borrow().clone()
     }
 
     /// Whether GTK sends blur regions and the compositor blurs: GTK's
@@ -424,6 +535,16 @@ impl ShellBlur {
                 .is_some_and(|s| s.has_key("high-contrast"))
                 && a11y.boolean("high-contrast")
         });
+        // Windows are blurred by the compositor alone: no GTK support
+        // needed, but high contrast keeps them unblurred too.
+        let windows = window_blur(self.apps.as_ref(), prefs.enabled && !now.high_contrast);
+        if *self.windows.borrow() != windows {
+            eprintln!(
+                "tuna-shell-gtk: blur behind windows: {:?} all {} except {:?}",
+                windows.apps, windows.all, windows.except
+            );
+            *self.windows.borrow_mut() = windows;
+        }
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
@@ -551,6 +672,72 @@ mod tests {
                 ..ALL
             }
         );
+    }
+
+    #[test]
+    fn the_installed_schema_blurs_blueshell_and_ghostty_once_blur_is_on() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let apps = fixture.settings(APPS_SCHEMA);
+        assert_eq!(
+            apps.path().unwrap().as_str(),
+            "/org/gnome/shell/extensions/blur-my-shell/applications/"
+        );
+        // Off with the shell blur, GNOME 51's default.
+        assert_eq!(window_blur(Some(&apps), false), WindowBlur::default());
+        assert_eq!(window_blur(None, true), WindowBlur::default());
+        assert_eq!(
+            window_blur(Some(&apps), true),
+            WindowBlur {
+                apps: vec![
+                    "org.tunaos.blueshell".into(),
+                    "com.mitchellh.ghostty".into()
+                ],
+                all: false,
+                except: vec!["Plank".into(), "Conky".into()],
+            }
+        );
+        apps.set_boolean("enable-all", true).unwrap();
+        assert!(window_blur(Some(&apps), true).all);
+        apps.set_boolean("blur", false).unwrap();
+        assert_eq!(window_blur(Some(&apps), true), WindowBlur::default());
+        // Blur my Shell's own types, so its values read the same here.
+        let schema = apps.settings_schema().unwrap();
+        for (name, ty) in [
+            ("blur", "b"),
+            ("enable-all", "b"),
+            ("whitelist", "as"),
+            ("blacklist", "as"),
+        ] {
+            assert_eq!(schema.key(name).value_type().as_str(), ty, "{name}");
+        }
+    }
+
+    #[test]
+    fn sigma_and_brightness_default_to_mutters_look_and_are_bounded() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let style = fixture.settings(STYLE_SCHEMA);
+        assert_eq!(
+            style.path().unwrap().as_str(),
+            "/org/gnome/shell/extensions/blur-my-shell/"
+        );
+        assert_eq!(blur_style(Some(&style)), (12, 1000));
+        assert_eq!(blur_style(None), (12, 1000));
+        style.set_int("sigma", 30).unwrap();
+        style.set_double("brightness", 0.6).unwrap();
+        assert_eq!(blur_style(Some(&style)), (30, 600));
+        // The schema allows sigma up to 200; the radius stops at 200.
+        style.set_int("sigma", 150).unwrap();
+        style.set_double("brightness", 1.0).unwrap();
+        assert_eq!(blur_style(Some(&style)), (100, 1000));
+        // Out of the schema's range is refused, as Blur my Shell's are.
+        assert!(style.set_double("brightness", 9.0).is_err());
+        let schema = style.settings_schema().unwrap();
+        assert_eq!(schema.key("sigma").value_type().as_str(), "i");
+        assert_eq!(schema.key("brightness").value_type().as_str(), "d");
     }
 
     #[test]

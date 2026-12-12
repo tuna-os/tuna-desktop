@@ -53,6 +53,13 @@ const BOOLEAN_ITEMS: &[(&str, &str, &str)] = &[
         "org.gnome.desktop.a11y.keyboard",
         "mousekeys-enable",
     ),
+    // Tuna's colour-vision filter (#1643), beyond GNOME 51's ten rows:
+    // the compositor draws the screen through `filter` while it is on.
+    (
+        "Color Filter",
+        tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
+        "enabled",
+    ),
 ];
 fn has_key(settings: &gio::Settings, key: &str) -> bool {
     settings.settings_schema().is_some_and(|s| s.has_key(key))
@@ -374,10 +381,10 @@ mod tests {
     use super::*;
     #[test]
     fn indicator_follows_gnome_enabled_or_requested_rule() {
-        assert!(!indicator_visible(false, [false; 10].into_iter()));
-        assert!(indicator_visible(true, [false; 10].into_iter()));
-        for active in 0..10 {
-            assert!(indicator_visible(false, (0..10).map(|i| i == active)));
+        assert!(!indicator_visible(false, [false; 11].into_iter()));
+        assert!(indicator_visible(true, [false; 11].into_iter()));
+        for active in 0..11 {
+            assert!(indicator_visible(false, (0..11).map(|i| i == active)));
         }
     }
     #[test]
@@ -483,7 +490,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 10);
+        assert_eq!(count, 11);
         iface.set_double("text-scaling-factor", 1.0).unwrap();
         drain(0.1);
         for (label, schema, key) in BOOLEAN_ITEMS {
