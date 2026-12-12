@@ -181,6 +181,15 @@ impl FrameColor {
             wellbeing,
         })
     }
+    /// Colour program applying only Night Light `gains` (no wellbeing
+    /// desaturation, brightness, or colour-vision filter), used for the
+    /// cursor and locate-pointer ripples on outputs that tint in GL.
+    pub fn night_light(
+        renderer: &mut GlesRenderer,
+        gains: Option<crate::night_light::ColorGains>,
+    ) -> Option<Self> {
+        Self::new(renderer, Sample::default(), gains)
+    }
     pub fn uniforms(&self, brightness: f32) -> Vec<Uniform<'static>> {
         let mut uniforms = vec![
             Uniform::new("brightness", brightness),
