@@ -197,6 +197,7 @@ state records its state observation next to its stills and clips.
 | P-IN-09 | Keyboard lock LEDs follow the seat lock state | `nonvisual` | No adequate capture | the LEDs are on physical keyboards; D-KEYBOARD-LEDS reads two uinput keyboards' LEDs back from the kernel in CI |
 | P-ST-14 | Lowest screen brightness floor (opt-in) | `unproven` | No adequate capture | the floors are proof-gated against the synthetic raw backlight fixture (G-BRIGHTNESS-FLOOR); no physical panel capture exists yet |
 | P-EX-SHORTCUTS | Super+? keyboard shortcuts overlay | `unproven` | No adequate capture | the overlay is proof-gated in the nested session; no visual-capture stage collects it yet |
+| P-WM-14 | Mosaic tiling mode (opt-in experiment) | `unproven` | No adequate capture | the centred-shelf arrangement and overflow float are proof-gated in the nested session (`scripts/tuna-mosaic-proof`: G-MOSAIC-SETTING, G-MOSAIC-ARRANGE, G-MOSAIC-OVERFLOW, G-MOSAIC-DRAG, G-MOSAIC-RELAYOUT); no visual-capture stage collects them yet |
 
 ## Walkthrough states
 
