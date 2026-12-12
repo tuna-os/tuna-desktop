@@ -117,6 +117,7 @@ mod calendar;
 mod captive_portal;
 mod cli;
 mod clipboard;
+mod clipboard_consent;
 mod close_dialog;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -280,6 +281,7 @@ struct Drained {
     accelerators: Vec<(u32, u32, u32, bool)>,
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
+    clipboard_consent: Option<Option<(u64, String)>>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
     /// Close dialogs over windows that stopped answering pings, in order.
@@ -430,6 +432,7 @@ fn drain(
             }
             Handled::WindowMenu(request) => out.menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
+            Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
             Handled::ConfirmDisplayChange(secs) => out.display_change = Some(secs),
             Handled::ShowCloseDialog(request) => {
                 out.close_dialogs.push(close_dialog::Update::Show(request));
@@ -4600,6 +4603,18 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    let clipboard_consent = {
+        let shell = shell.clone();
+        clipboard_consent::Consent::new(
+            app.upcast_ref(),
+            clipboard_settings.clone(),
+            Rc::new(move |request, allow| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    let _ = control.clipboard_consent(request, allow);
+                }
+            }),
+        )
+    };
     let display_change_dialog = {
         let shell = shell.clone();
         display_change::DisplayChange::new(
@@ -4710,6 +4725,8 @@ fn build(app: &adw::Application) {
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
+        let clipboard_clients_sent: Rc<RefCell<Option<(u64, Vec<String>, Vec<String>)>>> =
+            Rc::default();
         let activities_button = activities.clone();
         // Where Activities is, for the compositor's Activities press:
         // after each panel frame (an extension menu placed ahead of it
@@ -4789,8 +4806,11 @@ fn build(app: &adw::Application) {
             let gnome_shell = gnome_shell.clone();
             let window_attention = window_attention.clone();
             let brightness_controller = brightness_controller.clone();
-            let (clipboard_ui, clipboard_settings) =
-                (clipboard_ui.clone(), clipboard_settings.clone());
+            let (clipboard_ui, clipboard_settings, clipboard_consent) = (
+                clipboard_ui.clone(),
+                clipboard_settings.clone(),
+                clipboard_consent.clone(),
+            );
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4798,6 +4818,7 @@ fn build(app: &adw::Application) {
                     accelerators,
                     menus,
                     consent,
+                    clipboard_consent: clipboard_consent_update,
                     display_change,
                     close_dialogs: close_dialog_updates,
                     popups,
@@ -4975,8 +4996,14 @@ fn build(app: &adw::Application) {
                 }
                 if locked {
                     shortcut_consent.dismiss();
-                } else if let Some(request) = consent {
-                    shortcut_consent.sync(request);
+                    clipboard_consent.dismiss();
+                } else {
+                    if let Some(request) = consent {
+                        shortcut_consent.sync(request);
+                    }
+                    if let Some(request) = clipboard_consent_update {
+                        clipboard_consent.sync(request);
+                    }
                 }
                 if locked {
                     display_change_dialog.close();
@@ -5141,6 +5168,19 @@ fn build(app: &adw::Application) {
                                 .is_ok()
                         {
                             clipboard_sent.set(Some(key));
+                        }
+                        let (allowed, denied) =
+                            clipboard_consent::read_clients(clipboard_settings.as_ref());
+                        let clients_key = (control.connection_generation(), allowed, denied);
+                        if clipboard_clients_sent.borrow().as_ref() != Some(&clients_key)
+                            && control
+                                .set_clipboard_history_clients(
+                                    clients_key.1.clone(),
+                                    clients_key.2.clone(),
+                                )
+                                .is_ok()
+                        {
+                            *clipboard_clients_sent.borrow_mut() = Some(clients_key);
                         }
                     }
                 }
