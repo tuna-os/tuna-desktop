@@ -97,7 +97,8 @@ def spawn_user(*command, extra=()):
 
 def scene():
     state = json.loads(SCENE.read_text())
-    return {key: state.get(key) for key in ("focused", "windows", "locked", "stacking", "display_config", "layers")}
+    return {key: state.get(key) for key in ("focused", "windows", "locked", "stacking", "display_config",
+                                            "layers", "outputs", "pointer_position", "interactive_move_window")}
 
 
 def owned_json(path):
@@ -264,11 +265,186 @@ def user_display():
     return {"serial": serial,
             "monitors": [{"connector": spec[0], "builtin": bool(props.get("is-builtin")),
                           "modes": [[mode[1], mode[2]] for mode in modes],
-                          "preferred": flagged(modes, "is-preferred"), "current": flagged(modes, "is-current")}
+                          "preferred": flagged(modes, "is-preferred"), "current": flagged(modes, "is-current"),
+                          "mode_details": [{"id": mode[0], "width": mode[1], "height": mode[2],
+                                            "refresh": mode[3], "preferred_scale": float(mode[4]),
+                                            "supported_scales": [float(s) for s in mode[5]],
+                                            "current": bool(mode[6].get("is-current")),
+                                            "preferred": bool(mode[6].get("is-preferred"))}
+                                           for mode in modes]}
                          for spec, modes, props in monitors],
             "logical": [{"x": x, "y": y, "scale": scale, "transform": transform, "primary": primary,
                          "monitors": [m[0] for m in mons]}
                         for x, y, scale, transform, primary, mons, _ in logical]}
+
+
+def user_apply_monitors(serial, method, config_json):
+    """Mutter's DisplayConfig.ApplyMonitorsConfig; returns {ok, error?}."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    dest = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig")
+    raw = json.loads(config_json)
+    config = [(int(x), int(y), float(s), int(t), bool(p), [(str(c), str(m), {}) for c, m in mons])
+              for x, y, s, t, p, mons in raw]
+    try:
+        bus.call_sync(*dest, "ApplyMonitorsConfig",
+                      GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (int(serial), int(method), config, {})),
+                      None, Gio.DBusCallFlags.NONE, 10000, None)
+        return {"ok": True}
+    except GLib.Error as error:
+        return {"ok": False, "error": str(error)}
+
+
+def scale_client_path(role, key):
+    return RUNTIME / f"tuna-vm-scale-{role}-{key}.json"
+
+
+def scale_client_window(client, current):
+    if not client.get("mapped"):
+        return None
+    if client["role"] == "x11":
+        windows = [w for w in current["windows"] if client.get("xid") and w.get("x11_window_id") == client["xid"]]
+    else:
+        windows = [w for w in current["windows"] if w.get("app_id") == client["app_id"]
+                   and w.get("x11_window_id") is None]
+    return windows[0] if len(windows) == 1 else None
+
+
+def scale_client_worker(role, key):
+    if role not in ("wayland", "x11"):
+        raise ValueError("unknown scale role")
+    nonce(key)
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+    if role == "x11":
+        gi.require_version("GdkX11", "4.0")
+        from gi.repository import GdkX11
+    else:
+        GdkX11 = None
+
+    signal.alarm(300)
+    path = scale_client_path(role, key)
+    app_id = f"org.tuna.VmScale.n{key}.{role}"
+    state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
+             "app_id": app_id, "xid": None, "mapped": False, "active": False,
+             "size": [0, 0], "scale": None, "scale_factor": None,
+             "motion": None, "motions": 0, "click_at": None, "clicks": 0}
+
+    def publish():
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title=f"Tuna VM scale {role}")
+        window.set_decorated(False)
+        window.set_default_size(360, 240)
+        area = Gtk.DrawingArea()
+        area.set_draw_func(lambda _area, cr, *_: (cr.set_source_rgb(1.0, 0.0, 1.0), cr.paint()))
+        window.set_child(area)
+
+        motion = Gtk.EventControllerMotion()
+
+        def on_motion(_controller, x, y):
+            state["motion"] = [float(x), float(y)]
+            state["motions"] += 1
+            publish()
+
+        motion.connect("motion", on_motion)
+        window.add_controller(motion)
+
+        clicks = Gtk.GestureClick()
+        clicks.set_button(0)
+        clicks.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def on_pressed(_gesture, _n, x, y):
+            state["click_at"] = [float(x), float(y)]
+            state["clicks"] += 1
+            publish()
+
+        clicks.connect("pressed", on_pressed)
+        window.add_controller(clicks)
+
+        def sync():
+            surface = window.get_surface()
+            scale = None
+            scale_factor = None
+            xid = state["xid"]
+            if surface is not None:
+                scale = float(surface.get_scale()) if hasattr(surface, "get_scale") else float(surface.get_scale_factor())
+                scale_factor = int(surface.get_scale_factor())
+                if GdkX11 is not None and isinstance(surface, GdkX11.X11Surface):
+                    xid = int(surface.get_xid())
+            current = {"mapped": bool(window.get_mapped()), "active": bool(window.is_active()),
+                       "size": [window.get_width(), window.get_height()],
+                       "scale": scale, "scale_factor": scale_factor, "xid": xid}
+            if any(state[k] != v for k, v in current.items()):
+                state.update(current)
+                publish()
+
+        def on_map(*_):
+            surface = window.get_surface()
+            if surface is not None and hasattr(surface, "connect"):
+                surface.connect("notify::scale", lambda *_: sync())
+            sync()
+
+        window.connect("map", on_map)
+        GLib.timeout_add(50, lambda *_: (sync(), GLib.SOURCE_CONTINUE)[1])
+        window.present()
+
+    publish()
+    application = Gtk.Application(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+    application.connect("activate", activate)
+    application.run([])
+
+
+def scale_client(action, role, key):
+    if role not in ("wayland", "x11"):
+        raise ValueError("unknown scale role")
+    path = scale_client_path(role, nonce(key))
+    if action == "start":
+        if path.exists():
+            raise RuntimeError("scale fixture already exists")
+        extra = ("GDK_BACKEND=x11",) if role == "x11" else ("GDK_BACKEND=wayland",)
+        spawn_user(sys.executable, __file__, "--scale-client", role, key, extra=extra)
+
+        def ready():
+            if not path.exists():
+                return None
+            client = owned_json(path)
+            current = scene()
+            window = scale_client_window(client, current)
+            if window is None or client.get("size") == [0, 0]:
+                return None
+            return {"client": client, "window": window, "scene": current}
+
+        return wait_for(ready, 40, f"{role} scale probe did not map")
+    client = owned_json(path)
+    client_pid(client["pid"], "tuna-vm-app-integration")
+    if action == "state":
+        current = scene()
+        return {"client": client, "window": scale_client_window(client, current), "scene": current}
+    if action == "stop":
+        os.kill(client["pid"], signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "scale probe did not exit")
+        path.unlink()
+        return {"stopped": client["pid"]}
+    raise ValueError("unknown scale action")
+
+
+def monitors_xml(action):
+    path = pathlib.Path(OWNER.pw_dir) / ".config" / "tuna" / "monitors.xml"
+    if action == "read":
+        return {"exists": path.exists(), "content": path.read_text() if path.exists() else None}
+    if action == "clear":
+        if path.exists():
+            path.unlink()
+        return {"exists": path.exists()}
+    raise ValueError("unknown monitors-xml action")
 
 
 def flatpak(action):
@@ -364,8 +540,14 @@ def service_boundary():
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--scale-client":
+        scale_client_worker(sys.argv[2], sys.argv[3])
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == "user-rotate":
         print(json.dumps(user_rotate(sys.argv[2], int(sys.argv[3]))))
+        return
+    if len(sys.argv) == 5 and sys.argv[1] == "user-apply-monitors":
+        print(json.dumps(user_apply_monitors(sys.argv[2], sys.argv[3], sys.argv[4])))
         return
     if len(sys.argv) == 2 and sys.argv[1] == "user-display":
         print(json.dumps(user_display()))
@@ -381,11 +563,18 @@ def main():
         result = picker(action.removeprefix("app-picker-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-introspect-"):
         result = introspect(action.removeprefix("app-introspect-"), sys.argv[2])
+    elif action.startswith("app-scale-"):
+        result = scale_client(action.removeprefix("app-scale-"), sys.argv[2], sys.argv[3])
     elif action == "app-rotate":
         connector, transform = sys.argv[2], int(sys.argv[3])
         if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", connector) or transform not in range(8):
             raise ValueError("invalid rotation")
         result = json.loads(as_user(sys.executable, __file__, "user-rotate", connector, str(transform)).stdout)
+    elif action == "app-apply-monitors":
+        result = json.loads(as_user(sys.executable, __file__, "user-apply-monitors",
+                                    sys.argv[2], sys.argv[3], sys.argv[4]).stdout)
+    elif action == "app-monitors-xml":
+        result = monitors_xml(sys.argv[2])
     elif action.startswith("app-flatpak-"):
         result = flatpak(action.removeprefix("app-flatpak-"))
     elif action.startswith("app-drm-"):

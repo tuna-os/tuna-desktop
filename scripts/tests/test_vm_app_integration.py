@@ -168,10 +168,12 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']):
+                mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
+                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-1], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-2], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-1][0:2], ('V-SCALE-MIXED', True))
 
 
 class Choices(unittest.TestCase):
@@ -243,6 +245,308 @@ class Layouts(unittest.TestCase):
         self.assertIsNone(app.join_problem(three))
         three['logical'][2]['x'] = 1664
         self.assertIn('Virtual-3 at 1664,0, not beside the previous at 1408,0', app.join_problem(three))
+
+
+def write_ppm(path, width, height, fill=(20, 40, 60), rects=()):
+    buf = bytearray(fill * (width * height))
+    for rx, ry, rw, rh, rgb in rects:
+        for y in range(max(0, ry), min(height, ry + rh)):
+            row = (y * width + max(0, rx)) * 3
+            span = max(0, min(width, rx + rw) - max(0, rx))
+            buf[row:row + span * 3] = bytes(rgb) * span
+    Path(path).write_bytes(f'P6\n# test\n{width} {height}\n255\n'.encode('ascii') + bytes(buf))
+
+
+class ScaleGuest:
+    """Simulated multi-output guest for V-SCALE-MIXED."""
+    def __init__(self, *, accept_bad_scale=False, keep_old_scale=False, physical_pointer=False,
+                 lose_hotplug_scale=False):
+        self.accept_bad_scale = accept_bad_scale
+        self.keep_old_scale = keep_old_scale
+        self.physical_pointer = physical_pointer
+        self.lose_hotplug_scale = lose_hotplug_scale
+        self.serial = 1
+        self.plugged = False
+        self.awaiting = False
+        self.pending = None
+        self.previous = None
+        self.saved = {}
+        self.modes = {
+            'Virtual-1': {'id': '1280x800@60.000', 'width': 1280, 'height': 800, 'scale': 1.0, 'x': 0},
+            'Virtual-2': {'id': '1920x1080@60.000', 'width': 1920, 'height': 1080, 'scale': 1.0, 'x': 1536},
+        }
+        self.pointer = [100.0, 100.0]
+        self.held = set()
+        self.moving = None
+        self.clients = {}
+
+    def _details(self):
+        return [
+            {'id': '1920x1080@60.000', 'width': 1920, 'height': 1080, 'refresh': 60.0,
+             'preferred_scale': 1.0, 'supported_scales': [1.0, 1.25, 1.5, 2.0],
+             'current': False, 'preferred': False},
+            {'id': '1280x800@60.000', 'width': 1280, 'height': 800, 'refresh': 60.0,
+             'preferred_scale': 1.0, 'supported_scales': [1.0, 1.25],
+             'current': True, 'preferred': True},
+        ]
+
+    def _display(self):
+        mons = ['Virtual-1', 'Virtual-2'] if self.plugged else ['Virtual-1']
+        logical = []
+        for idx, name in enumerate(mons):
+            m = self.modes[name]
+            logical.append({'x': m['x'], 'y': 0, 'scale': m['scale'], 'transform': 0,
+                            'primary': idx == 0, 'monitors': [name]})
+        return {
+            'serial': self.serial,
+            'monitors': [
+                {'connector': name, 'builtin': False, 'modes': [[1920, 1080], [1280, 800]],
+                 'preferred': [1280, 800] if name == 'Virtual-1' else [1920, 1080],
+                 'current': [self.modes[name]['width'], self.modes[name]['height']],
+                 'mode_details': self._details()}
+                for name in mons
+            ],
+            'logical': logical,
+        }
+
+    def _scene(self):
+        mons = ['Virtual-1', 'Virtual-2'] if self.plugged else ['Virtual-1']
+        outputs = []
+        for idx, name in enumerate(mons):
+            m = self.modes[name]
+            lw, lh = round(m['width'] / m['scale']), round(m['height'] / m['scale'])
+            outputs.append({'name': name, 'primary': idx == 0, 'rect': [m['x'], 0, lw, lh]})
+        layers = [{'namespace': 'tuna-panel', 'rect': [0, 0, outputs[0]['rect'][2], 32]}]
+        if self.awaiting:
+            layers.append({'namespace': 'tuna-display-change', 'rect': [0, 0, outputs[0]['rect'][2], outputs[0]['rect'][3]]})
+        windows = []
+        for (role, key), c in self.clients.items():
+            windows.append({'id': c['wid'], 'app_id': c['app_id'],
+                            'x11_window_id': c['xid'], 'rect': list(c['rect'])})
+        return {'outputs': outputs, 'layers': layers, 'windows': windows,
+                'pointer_position': list(self.pointer),
+                'interactive_move_window': self.moving,
+                'display_config': {'awaiting_confirmation': self.awaiting}}
+
+    def _save_xml(self):
+        parts = ['<monitors version="2">']
+        for key, items in sorted(self.saved.items()):
+            parts.append('  <configuration><layoutmode>logical</layoutmode>')
+            for x, scale, primary, conn in items:
+                parts.append(f'    <logicalmonitor><x>{x}</x><y>0</y><scale>{scale}</scale>'
+                             f'{"<primary>yes</primary>" if primary else ""}'
+                             f'<monitor><monitorspec><connector>{conn}</connector></monitorspec></monitor></logicalmonitor>')
+            parts.append('  </configuration>')
+        parts.append('</monitors>\n')
+        return '\n'.join(parts)
+
+    def _scale_at(self, rect):
+        scene = self._scene()
+        owner = app.output_overlapping_most(rect, scene) or 'Virtual-1'
+        return self.modes[owner]['scale']
+
+    def _update_client_scales(self):
+        for (role, _), c in self.clients.items():
+            if role == 'wayland' and not self.keep_old_scale:
+                c['scale'] = self._scale_at(c['rect'])
+
+    def plug(self, width, height, x=0):
+        if width == 0:
+            self.plugged = False
+            if tuple(['Virtual-1']) in self.saved:
+                for x0, s, _, c in self.saved[('Virtual-1',)]:
+                    self.modes[c]['x'], self.modes[c]['scale'] = x0, s
+        else:
+            self.plugged = True
+            if ('Virtual-1', 'Virtual-2') in self.saved and not self.lose_hotplug_scale:
+                for x0, s, _, c in self.saved[('Virtual-1', 'Virtual-2')]:
+                    self.modes[c]['x'], self.modes[c]['scale'] = x0, s
+            else:
+                self.modes['Virtual-2']['width'] = width
+                self.modes['Virtual-2']['height'] = height
+                self.modes['Virtual-2']['x'] = x
+                self.modes['Virtual-2']['scale'] = 1.0
+        self.serial += 1
+
+    def keys(self, *names):
+        return self.cmd('send-key', keys=[{'type': 'qcode', 'data': n} for n in names])
+
+    def cmd(self, command, **args):
+        if command == 'screendump':
+            head = args.get('head', 0)
+            name = 'Virtual-1' if head == 0 else 'Virtual-2'
+            m = self.modes[name]
+            scale = m['scale']
+            rects = []
+            if head == 0:
+                rects.append((0, 0, m['width'], round(32 * scale), (0, 0, 0)))
+            for c in self.clients.values():
+                rx, ry, rw, rh = c['rect']
+                ox = m['x']
+                if rx + rw > ox and rx < ox + round(m['width'] / scale):
+                    px = round((max(rx, ox) - ox) * scale)
+                    py = round(ry * scale)
+                    pw = round((min(rx + rw, ox + round(m['width'] / scale)) - max(rx, ox)) * scale)
+                    ph = round(rh * scale)
+                    rects.append((px, py, pw, ph, (255, 0, 255)))
+            write_ppm(args['filename'], m['width'], m['height'], rects=rects)
+            return {}
+        if command == 'send-key':
+            key = args['keys'][0]['data']
+            if self.awaiting and key == 'ret':
+                self.awaiting = False
+                key_tuple = tuple(sorted(c for _, _, _, c in self.pending))
+                self.saved[key_tuple] = list(self.pending)
+                self.pending = None
+            elif self.awaiting and key == 'esc':
+                self.awaiting = False
+                for x0, s, _, c in self.previous:
+                    self.modes[c]['x'], self.modes[c]['scale'] = x0, s
+                self.pending = None
+            return {}
+        if command == 'input-send-event':
+            scene = self._scene()
+            sw, sh = app.stage_extents(scene)
+            ev = args['events'][0]
+            if ev['type'] == 'abs':
+                ax = next(e['data']['value'] for e in args['events'] if e['data']['axis'] == 'x')
+                ay = next(e['data']['value'] for e in args['events'] if e['data']['axis'] == 'y')
+                lx, ly = ax * sw / 32767.0, ay * sh / 32767.0
+                dx, dy = lx - self.pointer[0], ly - self.pointer[1]
+                self.pointer = [lx, ly]
+                if self.moving is not None:
+                    for c in self.clients.values():
+                        if c['wid'] == self.moving:
+                            c['rect'][0] = round(c['rect'][0] + dx)
+                            c['rect'][1] = round(c['rect'][1] + dy)
+                    self._update_client_scales()
+                else:
+                    for c in self.clients.values():
+                        rx, ry, rw, rh = c['rect']
+                        if rx <= lx < rx + rw and ry <= ly < ry + rh:
+                            factor = self._scale_at(c['rect']) if self.physical_pointer else 1.0
+                            c['motion'] = [(lx - rx) * factor, (ly - ry) * factor]
+                            c['motions'] += 1
+            elif ev['type'] == 'key':
+                name, down = ev['data']['key']['data'], ev['data']['down']
+                (self.held.add if down else self.held.discard)(name)
+            elif ev['type'] == 'btn':
+                down = ev['data']['down']
+                if down and 'meta_l' in self.held:
+                    for c in self.clients.values():
+                        rx, ry, rw, rh = c['rect']
+                        if rx <= self.pointer[0] < rx + rw and ry <= self.pointer[1] < ry + rh:
+                            self.moving = c['wid']
+                elif not down:
+                    if self.moving is not None:
+                        self.moving = None
+                    else:
+                        for c in self.clients.values():
+                            rx, ry, rw, rh = c['rect']
+                            if rx <= self.pointer[0] < rx + rw and ry <= self.pointer[1] < ry + rh:
+                                c['clicks'] += 1
+            return {}
+        raise AssertionError(command)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-display':
+            return self._display()
+        if action == 'app-scene':
+            return self._scene()
+        if action == 'app-monitors-xml':
+            if args[0] == 'clear':
+                self.saved.clear()
+            return {'exists': bool(self.saved), 'content': self._save_xml() if self.saved else None}
+        if action == 'app-apply-monitors':
+            serial, method, cfg = int(args[0]), int(args[1]), json.loads(args[2])
+            if serial != self.serial:
+                return {'ok': False, 'error': 'AccessDenied: stale information'}
+            for _x, _y, scale, _t, _p, mons in cfg:
+                conn, mode_id = mons[0]
+                if abs(scale - 1.3) < 1e-3 and not self.accept_bad_scale:
+                    return {'ok': False, 'error': 'InvalidArgs: Scale 1.3 not valid'}
+                if mode_id == '1280x800@60.000' and abs(scale - 2.0) < 1e-3:
+                    return {'ok': False, 'error': 'InvalidArgs: Scale 2 not valid for 1280x800'}
+            self.previous = [(self.modes[c]['x'], self.modes[c]['scale'], i == 0, c)
+                             for i, c in enumerate(['Virtual-1', 'Virtual-2'] if self.plugged else ['Virtual-1'])]
+            applied = []
+            for x, _y, scale, _t, primary, mons in cfg:
+                conn, mode_id = mons[0]
+                w, h = (1920, 1080) if mode_id.startswith('1920x1080') else (1280, 800)
+                self.modes[conn].update(id=mode_id, width=w, height=h, scale=scale, x=x)
+                applied.append((x, scale, primary, conn))
+            self.serial += 1
+            if method == 2:
+                self.awaiting = True
+                self.pending = applied
+            return {'ok': True}
+        if action == 'app-scale-start':
+            role, key = args[0], args[1]
+            c = {'role': role, 'nonce': key, 'pid': 100 + len(self.clients),
+                 'app_id': f'org.tuna.VmScale.n{key}.{role}',
+                 'xid': 0x1000 if role == 'x11' else None,
+                 'wid': 50 + len(self.clients),
+                 'rect': [120, 120, 360, 240], 'size': [360, 240],
+                 'scale': 1.0, 'motion': None, 'motions': 0, 'clicks': 0}
+            if role == 'wayland':
+                c['scale'] = self._scale_at(c['rect'])
+            self.clients[(role, key)] = c
+            return {'client': dict(c), 'window': {'id': c['wid'], 'rect': list(c['rect'])}, 'scene': self._scene()}
+        if action == 'app-scale-state':
+            c = self.clients[(args[0], args[1])]
+            return {'client': dict(c), 'window': {'id': c['wid'], 'rect': list(c['rect'])}, 'scene': self._scene()}
+        if action == 'app-scale-stop':
+            self.clients.pop((args[0], args[1]), None)
+            return {'stopped': 1}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class ScaleMixed(unittest.TestCase):
+    def drive(self, guest):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', clock), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(width, height, x)):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_scale_mixed()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/scale-mixed.json').read_text())
+        return failures, evidence
+
+    def test_mixed_dpi_passes_on_simulated_guest(self):
+        failures, evidence = self.drive(ScaleGuest())
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['client_125']['scale'], 1.25)
+        self.assertEqual(evidence['wl_on_a']['scale'], 1.5)
+        self.assertEqual(evidence['wl_on_b']['scale'], 2.0)
+        self.assertEqual(evidence['wl_back_a']['scale'], 1.5)
+        self.assertGreaterEqual(evidence['x11_150']['clicks'], 1)
+        self.assertIn('hotplug_replugged', evidence)
+
+    def test_rejects_unsupported_scale_old_scale_physical_pointer_and_lost_hotplug(self):
+        self.assertTrue(any('unsupported scale 1.3' in f for f in self.drive(ScaleGuest(accept_bad_scale=True))[0]))
+        self.assertTrue(any('scale 2.0' in f for f in self.drive(ScaleGuest(keep_old_scale=True))[0]))
+        self.assertTrue(any('pointer' in f for f in self.drive(ScaleGuest(physical_pointer=True))[0]))
+        self.assertTrue(any('monitors.xml' in f for f in self.drive(ScaleGuest(lose_hotplug_scale=True))[0]))
+
+    def test_pure_scale_pointer_and_ppm_helpers(self):
+        self.assertEqual(app.scale_problems({'scale': 1.5}, 1.5), [])
+        self.assertTrue(app.scale_problems({'scale': 1.0}, 1.5))
+        self.assertEqual(app.pointer_problems({'motion': [40.0, 50.0]}, {'pointer_position': [140.0, 150.0]},
+                                              [100, 100, 360, 240]), [])
+        self.assertTrue(app.pointer_problems({'motion': [60.0, 75.0]}, {'pointer_position': [140.0, 150.0]},
+                                             [100, 100, 360, 240]))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'shot.ppm'
+            write_ppm(p, 10, 8, fill=(0, 0, 0), rects=[(2, 3, 4, 2, (250, 10, 240))])
+            w, h, data = app.read_ppm(p)
+            self.assertEqual((w, h), (10, 8))
+            self.assertTrue(app.is_marker_rgb(app.ppm_pixel(w, h, data, 3, 4)))
+            self.assertFalse(app.is_marker_rgb(app.ppm_pixel(w, h, data, 0, 0)))
 
 
 if __name__ == '__main__':

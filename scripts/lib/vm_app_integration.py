@@ -1,5 +1,5 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
-V-XWAYLAND, V-MULTI-OUTPUT, V-SWITCH-MONITOR).
+V-XWAYLAND, V-MULTI-OUTPUT, V-SWITCH-MONITOR, V-SCALE-MIXED).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -11,10 +11,12 @@ USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
 """
 import json
+import math
 import os
 import secrets
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
 QCODES = {"/": "slash", "-": "minus", ".": "dot", "_": ("shift", "minus")}
@@ -838,10 +840,458 @@ class Lane:
             self.save("switch-monitor.json", evidence)
         return failures
 
+    # ---- V-SCALE-MIXED ---------------------------------------------------
+    def head_frame(self, head, name):
+        """Capture one virtio-gpu head's scanout via QMP screendump (PPM)."""
+        path = os.path.join(self.evidence, name)
+        if os.path.exists(path):
+            os.remove(path)
+        self.qmp.cmd("screendump", filename=path, format="ppm", device="tuna-gpu", head=head)
+        for _ in range(50):
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
+            time.sleep(0.1)
+        raise AppError(f"screendump head {head} did not write {name}")
+
+    def tablet_move(self, lx, ly, stage):
+        sw, sh = stage
+        ax = max(0, min(32767, round(lx * 32767 / sw)))
+        ay = max(0, min(32767, round(ly * 32767 / sh)))
+        self.qmp.cmd("input-send-event", events=[
+            {"type": "abs", "data": {"axis": "x", "value": ax}},
+            {"type": "abs", "data": {"axis": "y", "value": ay}},
+        ])
+        time.sleep(0.06)
+
+    def tablet_click(self, lx, ly, stage, button="left"):
+        self.tablet_move(lx, ly, stage)
+        for down in (True, False):
+            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+            time.sleep(0.08)
+
+    def super_drag(self, start, end, stage, steps=12):
+        held_key = False
+        held_btn = False
+        try:
+            self.key("meta_l", True)
+            held_key = True
+            self.tablet_move(start[0], start[1], stage)
+            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+            held_btn = True
+            time.sleep(0.08)
+            for step in range(1, steps + 1):
+                lx = start[0] + (end[0] - start[0]) * step / steps
+                ly = start[1] + (end[1] - start[1]) * step / steps
+                self.tablet_move(lx, ly, stage)
+            time.sleep(0.25)
+        finally:
+            if held_btn:
+                self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+                time.sleep(0.08)
+            if held_key:
+                self.key("meta_l", False)
+        wait_for(lambda: self.app("app-scene").get("interactive_move_window") is None,
+                 10, "Super+drag move did not release")
+
+    def run_scale_mixed(self):
+        failures = []
+        steps = {}
+        active_clients = []
+        initial_mode = None
+        primary_name = None
+        try:
+            initial = steps["initial_display"] = self.app("app-display")
+            steps["initial_xml"] = xml_before = self.app("app-monitors-xml", "read")
+            if len(initial["monitors"]) != 1:
+                return [f"expected 1 initial monitor, got {len(initial['monitors'])}"]
+            mon_a = initial["monitors"][0]
+            primary_name = mon_a["connector"]
+            initial_mode = pick_exact_mode(mon_a, *mon_a["preferred"])
+            mode_a = pick_scale_mode(mon_a, (1.0, 1.25, 1.5, 2.0))
+            if mode_a is None:
+                return [f"{primary_name} lacks a mode supporting 1.0/1.25/1.5/2.0: {mon_a.get('mode_details')}"]
+            wa, ha = mode_a["width"], mode_a["height"]
+
+            # 1. Denied / unsupported cases and Revert Settings without saving.
+            bad_scale = self.app("app-apply-monitors", str(initial["serial"]), "1",
+                                 json.dumps([[0, 0, 1.3, 0, True, [[primary_name, mode_a["id"]]]]]))
+            steps["denied_scale"] = bad_scale
+            if bad_scale.get("ok"):
+                failures.append("ApplyMonitorsConfig accepted unsupported scale 1.3")
+            if initial_mode is not None:
+                tiny = self.app("app-apply-monitors", str(initial["serial"]), "1",
+                                json.dumps([[0, 0, 2.0, 0, True, [[primary_name, initial_mode["id"]]]]]))
+                steps["denied_area"] = tiny
+                if tiny.get("ok"):
+                    failures.append(f"ApplyMonitorsConfig accepted scale 2.0 on {initial_mode['width']}x{initial_mode['height']}")
+            stale = self.app("app-apply-monitors", str(initial["serial"] + 1), "1",
+                             json.dumps([[0, 0, 1.25, 0, True, [[primary_name, mode_a["id"]]]]]))
+            steps["denied_stale"] = stale
+            if stale.get("ok"):
+                failures.append("ApplyMonitorsConfig accepted a stale serial")
+
+            reverted_apply = self.app("app-apply-monitors", str(initial["serial"]), "2",
+                                      json.dumps([[0, 0, 1.25, 0, True, [[primary_name, mode_a["id"]]]]]))
+            steps["revert_apply"] = reverted_apply
+            if not reverted_apply.get("ok"):
+                failures.append(f"persistent 125% before revert failed: {reverted_apply}")
+            else:
+                wait_for(lambda: (s := self.app("app-scene"))["display_config"].get("awaiting_confirmation")
+                         and any(l.get("namespace") == "tuna-display-change" for l in s.get("layers") or ()),
+                         10, "Keep these display settings? dialog did not appear for revert")
+                xml_pending = self.app("app-monitors-xml", "read")
+                if xml_pending != xml_before:
+                    failures.append("monitors.xml changed before Keep Changes was confirmed")
+                self.qmp.keys("esc")
+                wait_for(lambda: (not self.app("app-scene")["display_config"].get("awaiting_confirmation")
+                                  and abs(self.app("app-display")["logical"][0]["scale"] - 1.0) < 1e-3),
+                         10, "Escape did not revert scale to 1.0")
+                if self.app("app-monitors-xml", "read") != xml_before:
+                    failures.append("Revert Settings wrote monitors.xml")
+
+            # 2. Persistent 125% on primary output, saved to monitors.xml.
+            cur = self.app("app-display")
+            keep_125 = self.app("app-apply-monitors", str(cur["serial"]), "2",
+                                json.dumps([[0, 0, 1.25, 0, True, [[primary_name, mode_a["id"]]]]]))
+            if not keep_125.get("ok"):
+                return failures + [f"persistent 125% failed: {keep_125}"]
+            wait_for(lambda: self.app("app-scene")["display_config"].get("awaiting_confirmation"),
+                     10, "125% persistent change did not await confirmation")
+            self.qmp.keys("ret")
+            wait_for(lambda: (not self.app("app-scene")["display_config"].get("awaiting_confirmation")
+                              and self.app("app-monitors-xml", "read").get("exists")),
+                     10, "Keep Changes did not confirm 125% and write monitors.xml")
+            la125, lh125 = round(wa / 1.25), round(ha / 1.25)
+            wait_for(lambda: output_rects(self.app("app-scene")) == {primary_name: [0, 0, la125, lh125]},
+                     10, f"125% logical output was not {la125}x{lh125}")
+            steps["xml_125"] = self.app("app-monitors-xml", "read")
+            failures.extend(check_kept_scales(steps["xml_125"]["content"], {primary_name: 1.25}))
+
+            key_125 = secrets.token_hex(8)
+            active_clients.append(("wayland", key_125))
+            self.app("app-scale-start", "wayland", key_125, timeout=60)
+            st_125 = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_125))
+                              and not scale_problems(v["client"], 1.25) and v,
+                              10, "Wayland client did not receive wp_fractional_scale 1.25")
+            steps["client_125"] = st_125["client"]
+            self.app("app-scale-stop", "wayland", key_125)
+            active_clients.remove(("wayland", key_125))
+
+            # 3. Plug second output and apply persistent mixed DPI: 150% + 200%.
+            self.set_head(1, 1920, 1080, x=la125, y=0)
+            plugged = steps["plugged_display"] = wait_for(
+                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+                45, "second virtio-gpu output did not plug for mixed DPI", interval=1)
+            mon_b = next(m for m in plugged["monitors"] if m["connector"] != primary_name)
+            secondary_name = mon_b["connector"]
+            mode_b = pick_scale_mode(mon_b, (2.0,))
+            if mode_b is None:
+                return failures + [f"{secondary_name} lacks a mode supporting 2.0: {mon_b.get('mode_details')}"]
+            wb, hb = mode_b["width"], mode_b["height"]
+            la, lha = round(wa / 1.5), round(ha / 1.5)
+            lb, lhb = round(wb / 2.0), round(hb / 2.0)
+
+            mixed_apply = self.app("app-apply-monitors", str(plugged["serial"]), "2", json.dumps([
+                [0, 0, 1.5, 0, True, [[primary_name, mode_a["id"]]]],
+                [la, 0, 2.0, 0, False, [[secondary_name, mode_b["id"]]]],
+            ]))
+            if not mixed_apply.get("ok"):
+                return failures + [f"mixed DPI 150%+200% ApplyMonitorsConfig failed: {mixed_apply}"]
+            wait_for(lambda: self.app("app-scene")["display_config"].get("awaiting_confirmation"),
+                     10, "mixed DPI change did not await confirmation")
+            self.qmp.keys("ret")
+            wait_for(lambda: not self.app("app-scene")["display_config"].get("awaiting_confirmation"),
+                     10, "Keep Changes did not confirm mixed DPI")
+            expected_outs = {primary_name: [0, 0, la, lha], secondary_name: [la, 0, lb, lhb]}
+            mixed_scene = wait_for(
+                lambda: (s := self.app("app-scene")) and output_rects(s) == expected_outs and s,
+                10, f"mixed DPI outputs did not settle to {expected_outs}")
+            steps["mixed_scene"] = mixed_scene
+            steps["mixed_display"] = self.app("app-display")
+            failures.extend(top_bar_problems(mixed_scene, 2))
+            if sorted(steps["mixed_display"]["logical"], key=lambda lm: lm["x"]) != [
+                {"x": 0, "y": 0, "scale": 1.5, "transform": 0, "primary": True, "monitors": [primary_name]},
+                {"x": la, "y": 0, "scale": 2.0, "transform": 0, "primary": False, "monitors": [secondary_name]},
+            ]:
+                failures.append(f"unexpected GetCurrentState logical layout: {steps['mixed_display']['logical']}")
+            steps["xml_mixed"] = self.app("app-monitors-xml", "read")
+            failures.extend(check_kept_scales(steps["xml_mixed"]["content"], {primary_name: 1.25}))
+            failures.extend(check_kept_scales(steps["xml_mixed"]["content"], {primary_name: 1.5, secondary_name: 2.0}))
+
+            panel_ppm = self.head_frame(0, "scale-mixed-panel-150.ppm")
+            pw, ph, pdata = read_ppm(panel_ppm)
+            if (pw, ph) != (wa, ha):
+                failures.append(f"head 0 physical capture is {pw}x{ph}, not {wa}x{ha}")
+            else:
+                bar_in = ppm_pixel(pw, ph, pdata, 100, round(16 * 1.5))
+                bar_out = ppm_pixel(pw, ph, pdata, 100, round(38 * 1.5))
+                if bar_in != (0, 0, 0) or bar_out == (0, 0, 0):
+                    failures.append(f"150% top bar physical pixels unexpected: inside={bar_in}, below={bar_out}")
+
+            # 4. Wayland client across 150%/200% boundary: fractional scale, pointer, physical pixels.
+            stage = stage_extents(mixed_scene)
+            self.tablet_move(la // 2, lha // 2, stage)
+            key_wl = secrets.token_hex(8)
+            active_clients.append(("wayland", key_wl))
+            self.app("app-scale-start", "wayland", key_wl, timeout=60)
+            st_a = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_wl))
+                            and v["window"] and not scale_problems(v["client"], 1.5) and v,
+                            10, f"Wayland client on {primary_name} did not get scale 1.5")
+            rect_a = st_a["window"]["rect"]
+            before_clicks = st_a["client"]["clicks"]
+            self.tablet_click(rect_a[0] + 180, rect_a[1] + 120, stage)
+            self.tablet_move(rect_a[0] + 220, rect_a[1] + 150, stage)
+            st_a_ptr = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_wl))
+                                and v["client"]["clicks"] > before_clicks
+                                and not pointer_problems(v["client"], v["scene"], v["window"]["rect"]) and v,
+                                10, f"pointer click/motion mismatch on {primary_name} at 150%")
+            steps["wl_on_a"] = st_a_ptr["client"]
+            # Move pointer off the sampled corner before capturing head 0 pixels.
+            head0_ppm = self.head_frame(0, "scale-mixed-wl-head0.ppm")
+            w0, h0, d0 = read_ppm(head0_ppm)
+            sx0, sy0 = round((rect_a[0] + 40) * 1.5), round((rect_a[1] + 40) * 1.5)
+            rgb0 = ppm_pixel(w0, h0, d0, sx0, sy0)
+            if not is_marker_rgb(rgb0):
+                failures.append(f"head 0 client pixel at ({sx0},{sy0}) is {rgb0}, not magenta")
+
+            # Drag to span A and B, overlapping B (200%) most.
+            target_bx = la - round(rect_a[2] * 0.3)
+            target_by = 120
+            self.super_drag((rect_a[0] + rect_a[2] // 2, rect_a[1] + rect_a[3] // 2),
+                            (target_bx + rect_a[2] // 2, target_by + rect_a[3] // 2), stage)
+            st_b = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_wl))
+                            and v["window"] and spans_outputs(v["window"]["rect"], v["scene"], primary_name, secondary_name)
+                            and output_overlapping_most(v["window"]["rect"], v["scene"]) == secondary_name
+                            and not scale_problems(v["client"], 2.0) and v,
+                            10, f"spanning window mostly on {secondary_name} did not switch to scale 2.0")
+            rect_b = st_b["window"]["rect"]
+            before_clicks = st_b["client"]["clicks"]
+            self.tablet_click(la + 140, rect_b[1] + 120, stage)
+            self.tablet_move(la + 170, rect_b[1] + 150, stage)
+            st_b_ptr = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_wl))
+                                and v["client"]["clicks"] > before_clicks
+                                and not pointer_problems(v["client"], v["scene"], v["window"]["rect"]) and v,
+                                10, f"pointer click/motion mismatch on {secondary_name} at 200%")
+            steps["wl_on_b"] = st_b_ptr["client"]
+            head1_ppm = self.head_frame(1, "scale-mixed-wl-head1.ppm")
+            w1, h1, d1 = read_ppm(head1_ppm)
+            if (w1, h1) != (wb, hb):
+                failures.append(f"head 1 physical capture is {w1}x{h1}, not {wb}x{hb}")
+            else:
+                sx1, sy1 = round(60 * 2.0), round((rect_b[1] + 40) * 2.0)
+                rgb1 = ppm_pixel(w1, h1, d1, sx1, sy1)
+                if not is_marker_rgb(rgb1):
+                    failures.append(f"head 1 client pixel at ({sx1},{sy1}) is {rgb1}, not magenta")
+
+            # Drag back left so the spanning window overlaps A (150%) most again.
+            target_ax = la - round(rect_b[2] * 0.7)
+            self.super_drag((rect_b[0] + rect_b[2] // 2, rect_b[1] + rect_b[3] // 2),
+                            (target_ax + rect_b[2] // 2, target_by + rect_b[3] // 2), stage)
+            st_back = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_wl))
+                               and v["window"] and spans_outputs(v["window"]["rect"], v["scene"], primary_name, secondary_name)
+                               and output_overlapping_most(v["window"]["rect"], v["scene"]) == primary_name
+                               and not scale_problems(v["client"], 1.5) and v,
+                               10, f"spanning window mostly back on {primary_name} did not return to scale 1.5")
+            rect_back = st_back["window"]["rect"]
+            before_clicks = st_back["client"]["clicks"]
+            self.tablet_click(rect_back[0] + 80, rect_back[1] + 120, stage)
+            self.tablet_move(rect_back[0] + 110, rect_back[1] + 140, stage)
+            st_back_ptr = wait_for(lambda: (v := self.app("app-scale-state", "wayland", key_wl))
+                                   and v["client"]["clicks"] > before_clicks
+                                   and not pointer_problems(v["client"], v["scene"], v["window"]["rect"]) and v,
+                                   10, f"pointer click/motion mismatch returning to {primary_name} at 150%")
+            steps["wl_back_a"] = st_back_ptr["client"]
+            self.app("app-scale-stop", "wayland", key_wl)
+            active_clients.remove(("wayland", key_wl))
+
+            # 5. Genuine X11 client on fractional 150% output.
+            self.tablet_move(la // 2, lha // 2, stage)
+            key_x11 = secrets.token_hex(8)
+            active_clients.append(("x11", key_x11))
+            st_x11 = self.app("app-scale-start", "x11", key_x11, timeout=60)
+            rx = st_x11["window"]["rect"]
+            self.tablet_click(rx[0] + rx[2] // 2, rx[1] + rx[3] // 2, stage)
+            self.tablet_move(rx[0] + rx[2] // 2 + 40, rx[1] + rx[3] // 2 + 40, stage)
+            st_x11_after = wait_for(lambda: (v := self.app("app-scale-state", "x11", key_x11))
+                                    and v["client"]["clicks"] >= 1 and v,
+                                    10, "X11 client at 150% did not receive QMP click")
+            steps["x11_150"] = st_x11_after["client"]
+            x11_ppm = self.head_frame(0, "scale-mixed-x11-head0.ppm")
+            wx0, hx0, dx0 = read_ppm(x11_ppm)
+            sxx, syx = round((rx[0] + 40) * 1.5), round((rx[1] + 40) * 1.5)
+            rgb_x11 = ppm_pixel(wx0, hx0, dx0, sxx, syx)
+            if not is_marker_rgb(rgb_x11):
+                failures.append(f"X11 pixel at 150% ({sxx},{syx}) is {rgb_x11}, not magenta")
+            self.app("app-scale-stop", "x11", key_x11)
+            active_clients.remove(("x11", key_x11))
+
+            # 6. Hotplug scale preservation from tuna/monitors.xml.
+            self.set_head(1, 0, 0)
+            unplugged = wait_for(
+                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 1
+                and len(d["logical"]) == 1 and abs(d["logical"][0]["scale"] - 1.25) < 1e-3 and d,
+                30, "unplugging second head did not restore saved 1.25 scale for primary", interval=1)
+            steps["hotplug_unplugged"] = unplugged
+            self.set_head(1, 1920, 1080, x=la125, y=0)
+            replugged = wait_for(
+                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2
+                and len(d["logical"]) == 2
+                and any(lm["monitors"] == [primary_name] and abs(lm["scale"] - 1.5) < 1e-3 for lm in d["logical"])
+                and any(lm["monitors"] == [secondary_name] and abs(lm["scale"] - 2.0) < 1e-3 for lm in d["logical"])
+                and d,
+                45, "replugging second head did not restore saved 1.5 + 2.0 mixed-DPI layout from monitors.xml",
+                interval=1)
+            steps["hotplug_replugged"] = replugged
+        except (AppError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            for role, key in list(active_clients):
+                try:
+                    self.app("app-scale-stop", role, key)
+                except AppError:
+                    pass
+            try:
+                self.app("app-monitors-xml", "clear")
+            except AppError:
+                pass
+            try:
+                self.set_head(1, 0, 0)
+                wait_for(lambda: (d := self.app("app-display")) and len(d["monitors"]) == 1 and d,
+                         20, "cleanup: second head unplug", interval=1)
+                if primary_name and initial_mode is not None:
+                    cur = self.app("app-display")
+                    self.app("app-apply-monitors", str(cur["serial"]), "1",
+                             json.dumps([[0, 0, 1.0, 0, True, [[primary_name, initial_mode["id"]]]]]))
+            except AppError:
+                pass
+            self.save("scale-mixed.json", steps)
+        return failures
+
+
+def pick_exact_mode(monitor, width, height):
+    for mode in monitor.get("mode_details") or ():
+        if mode["width"] == width and mode["height"] == height:
+            return mode
+    return None
+
+
+def pick_scale_mode(monitor, required_scales):
+    candidates = []
+    for mode in monitor.get("mode_details") or ():
+        supported = mode.get("supported_scales") or ()
+        if all(any(abs(s - req) < 1e-3 for s in supported) for req in required_scales):
+            candidates.append((mode["width"] * mode["height"], mode))
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def output_rects(scene):
+    return {o["name"]: o["rect"] for o in scene.get("outputs") or ()}
+
+
+def stage_extents(scene):
+    rects = [o["rect"] for o in scene.get("outputs") or ()]
+    if not rects:
+        return TOPLEVEL
+    return (max(r[0] + r[2] for r in rects), max(r[1] + r[3] for r in rects))
+
+
+def overlap_area(rect, other):
+    w = min(rect[0] + rect[2], other[0] + other[2]) - max(rect[0], other[0])
+    h = min(rect[1] + rect[3], other[1] + other[3]) - max(rect[1], other[1])
+    return max(w, 0) * max(h, 0)
+
+
+def output_overlapping_most(rect, scene):
+    best, best_area = None, -1
+    for out in sorted(scene.get("outputs") or (), key=lambda item: not item.get("primary")):
+        area = overlap_area(rect, out["rect"])
+        if area > best_area:
+            best, best_area = out["name"], area
+    return best if best_area > 0 else None
+
+
+def spans_outputs(rect, scene, first, second):
+    rects = output_rects(scene)
+    return (first in rects and second in rects
+            and overlap_area(rect, rects[first]) > 0 and overlap_area(rect, rects[second]) > 0)
+
+
+def scale_problems(client, expected_scale):
+    reported = (client or {}).get("scale")
+    wire = round(expected_scale * 120) / 120
+    if reported is None or abs(reported - wire) > 1e-3:
+        return [f"client scale is {reported}, not {wire:g} (output {expected_scale:g})"]
+    return []
+
+
+def pointer_problems(client, scene, rect, tolerance=1.5):
+    motion = (client or {}).get("motion")
+    pointer = (scene or {}).get("pointer_position")
+    if motion is None or pointer is None or rect is None:
+        return [f"missing pointer sample (client={motion}, pointer={pointer}, rect={rect})"]
+    want = (pointer[0] - rect[0], pointer[1] - rect[1])
+    if math.hypot(motion[0] - want[0], motion[1] - want[1]) > tolerance:
+        return [f"client motion {motion} != logical {want} (pointer={pointer}, rect={rect[:2]})"]
+    return []
+
+
+def check_kept_scales(xml_text, expected):
+    root = ET.fromstring(xml_text)
+    want = sorted(expected)
+    for config in root.findall("configuration"):
+        found = {}
+        for lm in config.findall("logicalmonitor"):
+            scale = float(lm.findtext("scale", "1"))
+            for c in lm.findall("monitor/monitorspec/connector"):
+                if c.text:
+                    found[c.text] = scale
+        if sorted(found) == want:
+            mismatches = {k: (found[k], v) for k, v in expected.items() if abs(found[k] - v) > 1e-3}
+            return [f"monitors.xml scales for {want} are {found}, not {expected}"] if mismatches else []
+    return [f"no saved monitors.xml configuration for {want}"]
+
+
+def read_ppm(path):
+    with open(path, "rb") as stream:
+        data = stream.read()
+    tokens = []
+    idx = 0
+    n = len(data)
+    while len(tokens) < 4 and idx < n:
+        if data[idx:idx + 1] == b"#":
+            end = data.find(b"\n", idx)
+            idx = n if end < 0 else end + 1
+        elif data[idx:idx + 1] in b" \t\r\n":
+            idx += 1
+        else:
+            start = idx
+            while idx < n and data[idx:idx + 1] not in b" \t\r\n#":
+                idx += 1
+            tokens.append(data[start:idx].decode("ascii"))
+    if len(tokens) != 4 or tokens[0] != "P6" or tokens[3] != "255":
+        raise ValueError(f"unsupported PPM header: {tokens}")
+    # Exactly one whitespace byte separates maxval (255) from pixel bytes.
+    idx += 1
+    width, height = int(tokens[1]), int(tokens[2])
+    pixels = data[idx:idx + width * height * 3]
+    if len(pixels) != width * height * 3:
+        raise ValueError(f"truncated PPM {width}x{height}: {len(pixels)} bytes")
+    return width, height, pixels
+
+
+def ppm_pixel(width, height, pixels, x, y):
+    if not (0 <= x < width and 0 <= y < height):
+        raise ValueError(f"pixel ({x},{y}) outside {width}x{height}")
+    offset = (y * width + x) * 3
+    return (pixels[offset], pixels[offset + 1], pixels[offset + 2])
+
+
+def is_marker_rgb(rgb):
+    return rgb[0] > 200 and rgb[1] < 60 and rgb[2] > 200
 
 
 GATES = ("V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-SWITCH-MONITOR")
+         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-SWITCH-MONITOR", "V-SCALE-MIXED")
 
 
 def boundary_problems(report):
@@ -944,5 +1394,13 @@ def run(qmp, connect, out, record, display_bus):
                "until Mirror is selected and Super released applies Mirror (GetCurrentState: one logical "
                "monitor, both heads at the largest common mode), then Super+P applies Join Displays (side by "
                "side at their preferred modes), with no confirmation asked (app-integration/switch-monitor.json)")
+        scale_mixed = lane.run_scale_mixed()
+        record("V-SCALE-MIXED", not scale_mixed,
+               "; ".join(scale_mixed)[:900] if scale_mixed else
+               "installed mixed DPI (100/125/150/200%): unsupported scales and stale serials refused, "
+               "Revert Settings discards without saving, persistent 125% and 150%+200% save to tuna/monitors.xml; "
+               "GTK 4 Wayland client switches wp_fractional_scale across the 150%/200% boundary (both ways) with "
+               "matching logical pointer events and physical pixels on both virtio-gpu heads; X11 client paints and "
+               "takes clicks at 150%; unplug/replug restores saved per-topology scales (app-integration/scale-mixed.json)")
     finally:
         lane.close()
