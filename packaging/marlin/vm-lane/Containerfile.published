@@ -68,7 +68,7 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
         set -- /etc/systemd/user/org.gnome.Shell@gdm.service.d/tunaos-gdm-theme.conf /usr/share/tunaos/gdm-theme/gnome-shell-*.css; \
     fi \
     && sha256sum /usr/bin/tuna-session /usr/bin/tuna-compositor \
-         /usr/bin/tuna-shell-host /usr/bin/tuna-shell-gtk \
+         /usr/bin/tuna-shell-gtk \
          /usr/bin/tuna-ibus-bridge \
          /usr/share/wayland-sessions/*.desktop /etc/pam.d/tuna-lock \
          /usr/lib/pam.d/gdm-password /usr/lib/pam.d/gdm-launch-environment \

@@ -89,7 +89,7 @@ install -d -m0755 "$STAGE/DEBIAN" "$STAGE/usr" "$STAGE/usr/bin" \
     "$STAGE/usr/libexec" "$STAGE/usr/share" "$STAGE/usr/share/wayland-sessions" \
     "$STAGE/etc" "$STAGE/etc/pam.d"
 
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-shell-host tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
     install -m0755 "target/release/$bin" "$STAGE/usr/bin/$bin"
 done
 # The Extensions window (docs/extensions.md), built with tuna-shell-gtk.
@@ -176,7 +176,7 @@ chmod 0644 "$STAGE/DEBIAN/conffiles"
 LEGACY_PACKAGE=roost  # tuna-rename: keep
 
 # Agreement check: the stamped binaries must report the stamped version.
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-shell-host tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
     (ulimit -f 8; timeout 10 "$STAGE/usr/bin/$bin" --version) >"$STAGE/version-output" || { echo "tuna-release: version command failed" >&2; exit 1; }
     [ "$(wc -c <"$STAGE/version-output")" -le 256 ] || exit 1
     LINE="$(cat "$STAGE/version-output")"
@@ -197,7 +197,7 @@ rm "$STAGE/version-output" "$STAGE/version-expected"
 # shlibs/symbols information. Explicit dependencies below cover dlopen/tools.
 mkdir "$STAGE/debian"
 printf 'Source: tuna-desktop\nSection: x11\nPriority: optional\nMaintainer: Tuna Desktop Developers <tuna@example.invalid>\n\nPackage: tuna\nArchitecture: any\nDescription: Tuna Desktop\n' >"$STAGE/debian/control"
-SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-shell-host -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions)" || exit 1
+SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions)" || exit 1
 case "$SHLIBS" in shlibs:Depends=*) SHLIBS="${SHLIBS#shlibs:Depends=}" ;; *) echo "tuna-release: missing ELF dependency closure" >&2; exit 1 ;; esac
 [ -n "$SHLIBS" ] || exit 1
 rm -r "$STAGE/debian"

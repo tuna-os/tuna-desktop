@@ -57,9 +57,12 @@ ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
 LOG="$ARTIFACTS/nested.log"
 # shellcheck source=scripts/lib/tuna-introspect.sh
 . "$ROOT/scripts/lib/tuna-introspect.sh"
+TUNA_COMPOSITOR_STATE="$TUNA_INTROSPECT_FILE"
+export TUNA_COMPOSITOR_STATE
 OWNED_XVFB=""
 COMPOSITOR_PID=""
 OWNED_RUNTIME=""
+AT_SPI_PID=""
 
 # Launch probe: a fake app only this journey can see. Its Exec runs
 # probe-launch.sh, which touches the marker (proof overview search
@@ -104,6 +107,10 @@ cleanup() {
     if [ -n "$COMPOSITOR_PID" ] && kill -0 "$COMPOSITOR_PID" 2>/dev/null; then
         kill "$COMPOSITOR_PID" 2>/dev/null || true
         wait "$COMPOSITOR_PID" 2>/dev/null || true
+    fi
+    if [ -n "$AT_SPI_PID" ] && kill -0 "$AT_SPI_PID" 2>/dev/null; then
+        kill "$AT_SPI_PID" 2>/dev/null || true
+        wait "$AT_SPI_PID" 2>/dev/null || true
     fi
     if [ -n "$OWNED_XVFB" ]; then
         kill "$OWNED_XVFB" 2>/dev/null || true
@@ -163,11 +170,37 @@ echo "tuna-journey: display $DISPLAY geometry $(xdotool getdisplaygeometry)"
 
 echo "tuna-journey: building"
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" \
-    -p tuna-compositor -p tuna-shell-host
+    -p tuna-compositor -p tuna-shell-gtk
+
+if [ -x /usr/libexec/at-spi-bus-launcher ]; then
+    /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
+    AT_SPI_PID=$!
+    AT_SPI_BUS_ADDRESS="$("$PY" - <<'AT_SPI_ADDRESS'
+import time
+from gi.repository import Gio
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+end = time.monotonic() + 10
+while True:
+    try:
+        reply = bus.call_sync(
+            "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+            None, None, Gio.DBusCallFlags.NONE, 1000, None)
+        addr = reply.unpack()[0]
+        if addr:
+            print(addr)
+            break
+    except Exception:
+        if time.monotonic() >= end:
+            raise
+        time.sleep(0.1)
+AT_SPI_ADDRESS
+)"
+    export AT_SPI_BUS_ADDRESS
+fi
 
 echo "tuna-journey: starting compositor on socket $SOCKET"
 "$ROOT/target/debug/tuna-compositor" --socket "$SOCKET" \
-    --shell-bin "$ROOT/target/debug/tuna-shell-host" \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" \
     >"$LOG" 2>&1 &
 COMPOSITOR_PID=$!
 
@@ -231,36 +264,88 @@ shot() {
     echo "tuna-journey: shot $1"
 }
 
-assert_state J-BASE '.overview.open == false and .locked == false and .notifications.banners == 0' \
-    "session idle: overview closed, unlocked, no stray banners" 30
+assert_state J-BASE '.overview_open == false and .locked == false and (.layers | any(.namespace == "tuna-panel"))' \
+    "session idle: overview closed, unlocked, panel mapped" 30
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-baseline.json" 30 >/dev/null 2>&1 || {
+    echo "J-BASE fail GTK shell never registered on the accessibility bus" >>"$ASSERTIONS"
+    echo "tuna-journey: J-BASE FAIL: GTK shell never registered on the accessibility bus" >&2
+    exit 1
+}
 keep_state 01-baseline
 shot "01-baseline.png"
 
-# A desktop key changes while the shell runs; assert its consumed snapshot.
+# A desktop key changes while the shell runs; assert its live panel clock.
 # A private keyfile backend avoids writing the host user's preferences.
+gsettings set org.gnome.desktop.interface clock-show-date false
 gsettings set org.gnome.desktop.interface clock-format '12h'
-assert_state J-SETTINGS-LIVE '.settings.clock_format == "12h"' "GSettings changes the live shell clock"
+clock_12h_ok=0
+for _ in $(seq 1 20); do
+    if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-settings-live.json" 10 >/dev/null 2>&1 &&
+        "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" clock-check "$ARTIFACTS/a11y-settings-live.json" --format 12h --date off >/dev/null 2>&1; then
+        clock_12h_ok=1
+        break
+    fi
+    sleep 0.5
+done
+if [ "$clock_12h_ok" = 1 ]; then
+    echo "J-SETTINGS-LIVE pass GSettings changes the live shell clock" >>"$ASSERTIONS"
+    echo "tuna-introspect: J-SETTINGS-LIVE pass: GSettings changes the live shell clock"
+else
+    echo "J-SETTINGS-LIVE fail GSettings did not change the live shell clock to 12h" >>"$ASSERTIONS"
+    echo "tuna-introspect: J-SETTINGS-LIVE FAIL: GSettings did not change the live shell clock to 12h" >&2
+    exit 1
+fi
 keep_state 01b-settings-live
 shot "01b-settings-live.png"
 gsettings set org.gnome.desktop.interface clock-format '24h'
-assert_state J-SETTINGS-RESTORE '.settings.clock_format == "24h"' "clock setting restored"
+clock_24h_ok=0
+for _ in $(seq 1 20); do
+    if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-settings-restore.json" 10 >/dev/null 2>&1 &&
+        "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" clock-check "$ARTIFACTS/a11y-settings-restore.json" --format 24h --date off >/dev/null 2>&1; then
+        clock_24h_ok=1
+        break
+    fi
+    sleep 0.5
+done
+if [ "$clock_24h_ok" = 1 ]; then
+    echo "J-SETTINGS-RESTORE pass clock setting restored" >>"$ASSERTIONS"
+    echo "tuna-introspect: J-SETTINGS-RESTORE pass: clock setting restored"
+else
+    echo "J-SETTINGS-RESTORE fail clock setting did not restore to 24h" >>"$ASSERTIONS"
+    echo "tuna-introspect: J-SETTINGS-RESTORE FAIL: clock setting did not restore to 24h" >&2
+    exit 1
+fi
 
 # Lone Super tap: overview opens (tap, not hold — no chord).
 xdotool key Super_L
-assert_state J-OV-OPEN '.overview.open == true' "Super opens the overview"
+assert_state J-OV-OPEN '.overview_open == true' "Super opens the overview"
 keep_state 02-overview
 shot "02-overview.png"
 
 # Typing filters; Enter picks; Escape returns. The query matches
 # only the probe app, so Enter must spawn it (marker below).
 xdotool type "tunaterm"
-assert_state J-OV-SEARCH \
-    '.overview.query == "tunaterm" and (.overview.results | length) >= 1 and (.overview.results[0].target | tostring | test("tunaterm-probe"))' \
-    "typed query lists the probe app as the top hit"
+search_ok=0
+for _ in $(seq 1 20); do
+    if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-search.json" 10 >/dev/null 2>&1 &&
+        jq -e 'any(.[]; .name == "Tunaterm Probe" and .showing)' "$ARTIFACTS/a11y-search.json" >/dev/null 2>&1; then
+        search_ok=1
+        break
+    fi
+    sleep 0.5
+done
+if [ "$search_ok" = 1 ]; then
+    echo "J-OV-SEARCH pass typed query lists the probe app as the top hit" >>"$ASSERTIONS"
+    echo "tuna-introspect: J-OV-SEARCH pass: typed query lists the probe app as the top hit"
+else
+    echo "J-OV-SEARCH fail typed query did not list the probe app" >>"$ASSERTIONS"
+    echo "tuna-introspect: J-OV-SEARCH FAIL: typed query did not list the probe app" >&2
+    exit 1
+fi
 keep_state 03-search
 shot "03-search.png"
 xdotool key Return
-assert_state J-OV-LAUNCH-DISMISS '.overview.open == false' \
+assert_state J-OV-LAUNCH-DISMISS '.overview_open == false' \
     "launching from search dismisses the overview"
 keep_state 04-after-enter
 shot "04-after-enter.png"
@@ -295,7 +380,7 @@ fi
 echo "J-OV-WINDOW pass probe window process is running" >>"$ASSERTIONS"
 shot "04b-probe-window.png"
 xdotool key Escape
-assert_state J-OV-ESC '.overview.open == false' "Escape leaves the overview closed"
+assert_state J-OV-ESC '.overview_open == false' "Escape leaves the overview closed"
 keep_state 05-after-escape
 shot "05-after-escape.png"
 
@@ -303,7 +388,7 @@ shot "05-after-escape.png"
 # on workspace 0, so this frame is the empty workspace); the compositor's
 # "workspace now" log line is the signal, asserted below.
 xdotool key Super_L+Page_Down
-assert_state J-WS-NEXT '.workspaces.active == 1' "Super+PageDown activates workspace 1"
+assert_state J-WS-NEXT '.active_workspace == 1' "Super+PageDown activates workspace 1"
 keep_state 06-workspace
 shot "06-workspace.png"
 

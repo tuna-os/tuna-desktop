@@ -76,13 +76,13 @@ cargo build --frozen --release \
     -p tuna-x11-frames -p tuna-greeter -p tuna-identityd
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 install -Dpm0644 share/wayland-sessions/tuna.desktop %{buildroot}%{_datadir}/wayland-sessions/tuna.desktop

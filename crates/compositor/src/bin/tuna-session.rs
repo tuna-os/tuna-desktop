@@ -154,7 +154,7 @@ mod tests {
     fn argv_pins_shell_before_passthrough() {
         let argv = session_argv(
             std::path::Path::new("/usr/bin/tuna-compositor"),
-            std::path::Path::new("/usr/bin/tuna-shell-host"),
+            std::path::Path::new("/usr/bin/tuna-shell-gtk"),
             &[OsString::from("--socket"), OsString::from("s0")],
         );
         let text: Vec<String> = argv
@@ -166,7 +166,7 @@ mod tests {
             vec![
                 "/usr/bin/tuna-compositor",
                 "--shell-bin",
-                "/usr/bin/tuna-shell-host",
+                "/usr/bin/tuna-shell-gtk",
                 "--startup-overview",
                 "--socket",
                 "s0",
@@ -178,7 +178,7 @@ mod tests {
     fn argv_without_extra_is_just_the_pin() {
         let argv = session_argv(
             std::path::Path::new("tuna-compositor"),
-            std::path::Path::new("tuna-shell-host"),
+            std::path::Path::new("tuna-shell-gtk"),
             &[],
         );
         assert_eq!(

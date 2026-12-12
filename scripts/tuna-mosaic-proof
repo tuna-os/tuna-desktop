@@ -2,7 +2,7 @@
 """tuna-mosaic-proof — Mosaic layout (experiment) inside the nested session.
 
 Usage: scripts/tuna-mosaic-proof --bin-dir TARGET/debug --artifacts DIR [--display :N]
-                                 [--shell tuna-shell-gtk|tuna-shell-host]
+                                 [--shell tuna-shell-gtk]
 
 Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
 there). Starts a private Xvfb, settings (keyfile backend with
@@ -53,7 +53,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument("--bin-dir", type=Path, required=True)
 p.add_argument("--artifacts", type=Path, required=True)
 p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
-p.add_argument("--shell", default="tuna-shell-gtk", choices=["tuna-shell-gtk", "tuna-shell-host"])
+p.add_argument("--shell", default="tuna-shell-gtk", choices=["tuna-shell-gtk"])
 a = p.parse_args()
 root = Path(__file__).resolve().parent.parent
 art = a.artifacts.resolve()

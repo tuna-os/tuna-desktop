@@ -29,8 +29,9 @@ Features: `drm` and `xwayland`, both on by default.
 
 ## Depends on / dependents
 
-Uses `tuna-shell-control` and `tuna-wallpaper`. `tuna-shell-host` uses it
-as a dev-dependency for its live tests. Integration tests are in `tests/`.
+Uses `tuna-shell-control` and `tuna-wallpaper`. `tuna-shell-host` (shared shell
+support library and `tuna-ibus-bridge`) uses it as a dev-dependency for its
+live tests. Integration tests are in `tests/`.
 
 ## Docs
 

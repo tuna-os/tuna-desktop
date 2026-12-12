@@ -35,7 +35,7 @@ RUN case "$REFERENCE_SESSION" in gnome|tuna) ;; *) exit 1 ;; esac \
     && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt \
     && python3 -c 'from pathlib import Path; p=Path("/usr/share/tuna-vm"); before=set((p/"reference-packages.txt").read_text().splitlines()); after=set((p/"fixture-packages.txt").read_text().splitlines()); assert before <= after, "paired fixture changed an original package version"' \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/current-package.txt \
-    && sha256sum /usr/bin/tuna-session /usr/bin/tuna-compositor /usr/bin/tuna-shell-host \
+    && sha256sum /usr/bin/tuna-session /usr/bin/tuna-compositor \
        /usr/bin/tuna-shell-gtk /usr/bin/tuna-ibus-bridge /usr/bin/tuna-wallpaper-svg \
        /usr/bin/tuna-x11-frames \
        > /usr/share/tuna-vm/current-payload.sha256 \

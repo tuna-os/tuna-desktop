@@ -1,44 +1,46 @@
 # tuna-shell-host
 
-The original Tuna Desktop shell, a supervised Wayland client that draws its own
-pixels (panel, overview, dock, tray, notification banners), plus the
-toolkit-free shell logic the GTK shell reuses.
+Toolkit-free shared shell logic used by `tuna-shell-gtk` (app discovery,
+shell control client, notifications store and D-Bus intake, StatusNotifier
+watcher, settings/lockdown snapshots, XDG helpers), plus the standalone
+`tuna-ibus-bridge` helper binary.
+
+The legacy self-drawn `tuna-shell-host` painter binary was retired per
+[ADR 0006](../../docs/adr/0006-gtk4-libadwaita-shell.md).
 
 ## Binary
 
-`tuna-shell-host` (`src/main.rs`): the compositor spawns it as a
-supervised child with `WAYLAND_DISPLAY` and `TUNA_CONTROL_SOCKET` set
-for the child only. It attaches to `zwlr_layer_shell_v1` and exits with an
-error if the compositor does not offer it. `scripts/tuna-nested run` starts
-this shell; packaged sessions prefer `tuna-shell-gtk` when it is installed
-(`SHELL_BINARIES` in `crates/compositor/src/runtime.rs`).
+- `tuna-ibus-bridge` (`src/bin/tuna-ibus-bridge.rs`): Wayland text-input /
+  input-method bridge to `ibus-daemon`, spawned by the compositor on a private
+  socket when IBus is installed.
 
 ## Public API (`src/lib.rs`)
 
-- `model`, `panel`, `overview`, `popup`, `dock`, `tiles`: view state and
-  the self-drawn surfaces.
+- `model`: shared shell presentation model (window lists, workspaces, switcher
+  items, dock/overview filters).
 - `control`: client for the shell control protocol (hello, snapshot,
   ordered changes with gap resnapshot, token activation).
-- `apps`, `search`, `favorites`, `icons`, `keyboard`: desktop entries,
-  search, launching, pinned favorites, icon theme lookup, xkb input.
-- `intake`, `notifications`, `watcher`: the freedesktop notifications bus
-  edge and store, and the StatusNotifier (AppIndicator) watcher.
-- `settings`, `prefs`, `xdg`: GNOME settings snapshot, Tuna Desktop prefs,
-  fail-closed XDG directories.
-- `extensions`: sandboxed Rhai extension host.
-- `introspect`: read-only state snapshot for the proof scripts.
+- `apps`, `fuzzy`, `search`, `favorites`: desktop entries, fuzzy matching,
+  search, launching, pinned favorites.
+- `gtk_notifications`, `intake`, `notifications`, `notification_policy`:
+  freedesktop notifications D-Bus intake, resident store and policy.
+- `watcher`: StatusNotifier (AppIndicator) D-Bus watcher (`org.kde.StatusNotifierWatcher`)
+  and MenuImporter helpers, including the replaceable early watcher hosted by
+  `tuna-shell-gtk --status-notifier-watcher`.
+- `settings`, `lockdown`, `xdg`, `error`: GNOME settings snapshot, Tuna portal
+  lockdown/access D-Bus backend, fail-closed XDG directories, shared errors.
 
 ## Dependents
 
-`tuna-shell-gtk` uses `apps`, `control`, `favorites`, `intake`, `model`,
-`notifications` and `watcher`. Live tests in `tests/` run against
-`tuna-compositor`.
+`tuna-shell-gtk` uses these modules directly (`apps`, `control`, `favorites`,
+`gtk_notifications`, `intake`, `lockdown`, `model`, `notification_policy`,
+`notifications`, `search`, `settings`, `watcher`, `xdg`). Live integration tests
+in `crates/shell-host/tests/live_roundtrip.rs` run against `tuna-compositor`.
 
 ## Docs
 
 [ADR 0003](../../docs/adr/0003-nested-supervision-and-recovery.md),
 [ADR 0006](../../docs/adr/0006-gtk4-libadwaita-shell.md),
-[extensions](../../docs/extensions.md),
 [settings map](../../docs/settings-map.md),
 [nested session](../../docs/nested-session.md).
 

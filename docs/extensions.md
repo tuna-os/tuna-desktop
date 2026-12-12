@@ -9,10 +9,9 @@ and follows [ADR 0012](adr/0012-out-of-process-panel-applet-contract.md)'s
 declarative applets. Which GNOME Shell extensions are ported, and how, is
 in [extension ports](extension-ports.md).
 
-The legacy shell's in-process Rhai scripts are described
-[below](#legacy-rhai-scripts-in-tuna-shell-host). The planning record
-that v1 implements part of is under
-[Architecture and constraints](#architecture-and-constraints).
+The planning record that v1 implements part of is under
+[Architecture and constraints](#architecture-and-constraints). The legacy
+in-process Rhai script host (`tuna-shell-host`) was retired in #1261.
 
 ## Tuna extensions (API v1)
 
@@ -280,74 +279,6 @@ It reads live state from the shell's `org.tuna.Shell.Extensions`
   out and the extension is turned off. After Restart from
   `org.tuna.Shell.Extensions` it hides again, and it comes back when the
   sample is disabled. `--extensions-only` runs this gate alone.
-
-## Legacy: Rhai scripts in tuna-shell-host
-
-Small Rhai scripts can extend the shell without rebuilding it. A script
-can add a bar cell, set a dock badge and post user-visible notes.
-
-**Only the legacy `tuna-shell-host` runs them.** The host lives in
-`crates/shell-host/src/extensions.rs` and is driven from the legacy panel
-(`crates/shell-host/src/panel.rs:1781-1787`). The default GTK shell
-(`tuna-shell-gtk`, [ADR 0006](adr/0006-gtk4-libadwaita-shell.md)) loads no
-scripts. To try them, choose the legacy shell with
-`TUNA_SHELL_BIN=tuna-shell-host` ([packaging](../packaging/README.md)).
-
-### Install
-
-Copy a `.rhai` file into `$XDG_DATA_HOME/tuna-shell/extensions/`. The
-default is `~/.local/share/tuna-shell/extensions/`
-(`extension_dir()` in `extensions.rs`, `DATA_DIR_NAME` in `favorites.rs`).
-When neither `XDG_DATA_HOME` nor `HOME` is an absolute path, no scripts are
-loaded. The shell rescans the directory on its status tick, every two
-seconds, and compares file modification times. Adding, editing or
-deleting a file takes effect without a restart.
-
-### API (allowlist; nothing else is reachable)
-
-- `bar_cell(text, icon)`: contribute the strip cell (text plus an icon name
-  from the theme).
-- `on_press(id)`: declare the press action id for the cell.
-- `press(id)`: optional script function the shell calls on press.
-- `dock_badge(text)`: contribute the dock badge text.
-- `notice(text)`: record a user-visible note.
-- `print(text)`: captured into notes (never reaches stdout).
-
-### How scripts run
-
-Scripts run on the shell host's status tick with an operation budget of
-`MAX_OPS` (200,000 Rhai operations). They are kept off the paint and event
-paths. Painters read only the cached plain-data `ScriptOutput`. A press on
-the strip is queued and delivered to the script's `press` function on the
-next tick.
-
-The engine replaces the module resolver with a dummy, so `import` cannot
-read files. It silences `debug`, captures `print`, and registers only the
-functions above (`extensions.rs:100-146`). There is no filesystem, network
-or process surface. A script that fails is disabled with a visible note
-naming the reason. Failures include a parse error, a runtime error, an
-exceeded budget and a failing press handler. Fix the file and the shell
-reloads it.
-
-### Example
-
-`crates/shell-host/sample-extensions/hello_cell.rhai` is a greeting cell
-that notes its own presses.
-
-### What this host is not
-
-This is containment inside the shell process, not process isolation.
-
-- Scripts share the shell host's address space and thread. A Rhai engine
-  bug is a shell host bug.
-- The engine configures no string, array or memory limits, so a script can
-  exhaust the shell host's memory within its operation budget.
-- Any process running as the user can write to the extension directory.
-- The compositor is unaffected by all of this: the shell is a separate,
-  supervised process, and apps stay connected across a shell restart
-  ([ADR 0003](adr/0003-nested-supervision-and-recovery.md)).
-
-These limits are recorded in the [security model](security-model.md#known-limitations).
 
 ## Architecture and constraints
 
