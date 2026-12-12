@@ -475,6 +475,10 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                 shutil.copyfile(ROOT / name, path)
                 path.chmod(0o644)
             copy_shipped_icons(root / 'share/tuna-desktop/icons')
+            # tuna-release stages the Extensions manifests, schemas and
+            # icons wholesale; the fixture tree needs them too.
+            shutil.copytree(ROOT / 'share/tuna/extensions',
+                            root / 'share/tuna/extensions')
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
