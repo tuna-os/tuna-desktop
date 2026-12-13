@@ -61,6 +61,15 @@ pub fn shake_to_find(settings: Option<&gio::Settings>) -> bool {
     settings.is_some_and(|s| has(s, "shake-to-find") && s.boolean("shake-to-find"))
 }
 
+/// Tuna's window-manager preferences schema (#1644): `corner-tiling`.
+pub const WM_SCHEMA: &str = "org.tuna.shell.wm";
+
+/// Whether `org.tuna.shell.wm corner-tiling` is on; off without the
+/// schema (GNOME 51 has no quarter tiling).
+pub fn corner_tiling(settings: Option<&gio::Settings>) -> bool {
+    settings.is_some_and(|s| has(s, "corner-tiling") && s.boolean("corner-tiling"))
+}
+
 /// `schema`'s settings, when the schema is installed.
 pub fn settings(schema: &str) -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;

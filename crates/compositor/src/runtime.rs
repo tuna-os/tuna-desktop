@@ -1531,7 +1531,9 @@ impl Runtime {
                         let corners_active = !rt.is_locked()
                             && !rt.manager.pointer_constraint_owns_motion(&rt.state)
                             && !rt.overlay.visible
-                            && crate::layer::exclusive_popup_keyboard_layer(&rt.state).is_none();
+                            && crate::layer::exclusive_popup_keyboard_layer(&rt.state).is_none()
+                            && !rt.manager.grab_active()
+                            && !rt.manager.toplevel_drag_active();
                         let corner_layout = rt.state.hot_corner_outputs();
                         rt.triggers.set_pressure_only(true);
                         let (inputs, from) = match &mut rt.backend {
@@ -3157,7 +3159,11 @@ impl Runtime {
                 TriggerAction::None => {}
                 TriggerAction::Toggle => {
                     if let ManagerInput::CornerPressure { pos, .. } = input {
-                        if !self.control.overview_open() && self.manager.fullscreen_at(pos) {
+                        if !self.control.overview_open()
+                            && (self.manager.grab_active()
+                                || self.manager.toplevel_drag_active()
+                                || self.manager.fullscreen_at(pos))
+                        {
                             return;
                         }
                     }
@@ -3174,11 +3180,14 @@ impl Runtime {
                     }
                 }
                 TriggerAction::Open => {
-                    // GNOME's corner cannot open over a fullscreen monitor.
+                    // GNOME's corner cannot open over a fullscreen monitor
+                    // or while a window move/resize drag is in progress.
                     // Super and Activities remain deliberate toggles; only
                     // the motion-driven corner uses this guard.
-                    let blocked = matches!(&input, ManagerInput::Motion { pos, .. }
-                        if self.manager.fullscreen_at(*pos));
+                    let blocked = self.manager.grab_active()
+                        || self.manager.toplevel_drag_active()
+                        || matches!(&input, ManagerInput::Motion { pos, .. }
+                            if self.manager.fullscreen_at(*pos));
                     if !blocked {
                         self.control.set_overview(true);
                         if let ManagerInput::Motion { pos, .. } = input {
@@ -3752,6 +3761,7 @@ impl Runtime {
             "num_workspaces": policy.fixed_count,
             "workspaces_only_on_primary": policy.only_on_primary,
             "edge_tiling": policy.edge_tiling,
+            "corner_tiling": self.input_settings.corner_tiling,
             "center_new_windows": self.input_settings.center_new_windows,
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
@@ -6152,6 +6162,7 @@ impl Runtime {
         self.manager
             .set_window_placement(settings.center_new_windows, settings.right_to_left);
         self.manager.set_auto_maximize(settings.auto_maximize);
+        self.manager.set_corner_tiling(settings.corner_tiling);
         // Release delayed/synthetic input under the OLD map. An unrelated
         // preference change must not reinstall the map or lose held state.
         if aids::keymap_changed(&self.input_settings, &settings) {

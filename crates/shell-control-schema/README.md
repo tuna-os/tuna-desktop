@@ -167,6 +167,10 @@ before decoding.
 - Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
   width }` tells the compositor where the shell drew Activities, so its
   overview press follows the button when an extension menu sits first.
+- Quarter tiling (0.79): `InputSettings.corner_tiling` carries
+  `org.tuna.shell.wm corner-tiling` (#1644), and `WindowAction` appends
+  `ToggleTiledTopLeft`, `ToggleTiledTopRight`, `ToggleTiledBottomLeft`
+  and `ToggleTiledBottomRight`.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

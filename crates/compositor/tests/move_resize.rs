@@ -11,8 +11,8 @@ use std::os::unix::net::UnixStream;
 use smithay::utils::{Logical, Point};
 use tuna_compositor::focus_policy::FocusPolicy;
 use tuna_compositor::windows::{
-    ManagerInput, WindowLayout, WindowManager, ALT_LEFT_KEYCODE, MIN_WINDOW_SIZE,
-    SUPER_LEFT_KEYCODE,
+    ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE,
+    MIN_WINDOW_SIZE, SUPER_LEFT_KEYCODE, T_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use wayland_client::{
@@ -32,7 +32,7 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup::{Event as PopupEvent, XdgPopup},
     xdg_positioner::XdgPositioner,
     xdg_surface::XdgSurface,
-    xdg_toplevel::{Event as ToplevelEvent, ResizeEdge, XdgToplevel},
+    xdg_toplevel::{Event as ToplevelEvent, ResizeEdge, State as ToplevelState, XdgToplevel},
     xdg_wm_base::XdgWmBase,
 };
 
@@ -59,6 +59,8 @@ struct Client {
     keyboard_entered: Vec<u32>,
     /// Every toplevel configure size, in order.
     sizes: Vec<(i32, i32)>,
+    /// States in the latest toplevel configure.
+    last_states: Vec<u32>,
 }
 
 impl Client {
@@ -230,8 +232,17 @@ impl Dispatch<XdgToplevel, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ToplevelEvent::Configure { width, height, .. } = event {
+        if let ToplevelEvent::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
             state.sizes.push((width, height));
+            state.last_states = states
+                .chunks_exact(4)
+                .map(|chunk| u32::from_ne_bytes(chunk.try_into().unwrap()))
+                .collect();
         }
     }
 }
@@ -1058,4 +1069,284 @@ fn keyboard_moves_step_and_stop_at_edges() {
     key(&mut f, ESCAPE_KEYCODE, false, time + 1);
     assert!(!f.manager.grab_active(), "Escape ends the move");
     assert_eq!(geometry(&f).loc, start.loc, "and restores where it began");
+}
+
+#[test]
+fn corner_tiling_defaults_off_and_reproduces_gnome_51() {
+    let mut f = fixture();
+    let start = geometry(&f);
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+
+    // Top-left corner with corner-tiling off behaves like GNOME 51: maximizes.
+    press_inside(&mut f);
+    f.toplevel
+        ._move(f.client.seat.as_ref().unwrap(), f.client.press_serial);
+    sync(&mut f);
+    f.manager
+        .pointer_motion(&mut f.comp.state, Point::from((1.0, 1.0)), 3);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("top preview");
+    assert_eq!(
+        (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h),
+        (0, top, 1280, 800 - top)
+    );
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    sync(&mut f);
+    assert_eq!(
+        f.manager.window_layout(id(&f)),
+        Some(WindowLayout::Maximized)
+    );
+    assert!(f.manager.restore_window(id(&f)));
+    sync(&mut f);
+    assert_eq!(geometry(&f), start);
+
+    // Bottom-left corner with corner-tiling off behaves like GNOME 51: left half.
+    press_inside(&mut f);
+    f.toplevel
+        ._move(f.client.seat.as_ref().unwrap(), f.client.press_serial);
+    sync(&mut f);
+    f.manager
+        .pointer_motion(&mut f.comp.state, Point::from((1.0, 798.0)), 5);
+    let (_, rect) = f
+        .manager
+        .tile_preview(&f.comp.state)
+        .expect("left half preview");
+    assert_eq!(
+        (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h),
+        (0, top, 640, 800 - top)
+    );
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 6);
+    sync(&mut f);
+    assert_eq!(
+        f.manager.window_layout(id(&f)),
+        Some(WindowLayout::Tiled(TileSide::Left))
+    );
+}
+
+#[test]
+fn dragging_to_corners_previews_and_tiles_quarters() {
+    let mut f = fixture();
+    f.manager.set_corner_tiling(true);
+    let window = id(&f);
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    let half_w = 640;
+    let half_h = (800 - top) / 2;
+
+    let cases = [
+        (
+            TileSide::TopLeft,
+            (1.0, 1.0),
+            (0, top, half_w, half_h),
+            vec![
+                ToplevelState::TiledTop as u32,
+                ToplevelState::TiledLeft as u32,
+                ToplevelState::ConstrainedTop as u32,
+                ToplevelState::ConstrainedLeft as u32,
+            ],
+            vec![
+                ToplevelState::TiledRight as u32,
+                ToplevelState::TiledBottom as u32,
+                ToplevelState::Maximized as u32,
+            ],
+        ),
+        (
+            TileSide::TopRight,
+            (1278.0, 1.0),
+            (half_w, top, half_w, half_h),
+            vec![
+                ToplevelState::TiledTop as u32,
+                ToplevelState::TiledRight as u32,
+                ToplevelState::ConstrainedTop as u32,
+                ToplevelState::ConstrainedRight as u32,
+            ],
+            vec![
+                ToplevelState::TiledLeft as u32,
+                ToplevelState::TiledBottom as u32,
+                ToplevelState::Maximized as u32,
+            ],
+        ),
+        (
+            TileSide::BottomLeft,
+            (1.0, 798.0),
+            (0, top + half_h, half_w, half_h),
+            vec![
+                ToplevelState::TiledBottom as u32,
+                ToplevelState::TiledLeft as u32,
+                ToplevelState::ConstrainedBottom as u32,
+                ToplevelState::ConstrainedLeft as u32,
+            ],
+            vec![
+                ToplevelState::TiledTop as u32,
+                ToplevelState::TiledRight as u32,
+                ToplevelState::Maximized as u32,
+            ],
+        ),
+        (
+            TileSide::BottomRight,
+            (1278.0, 798.0),
+            (half_w, top + half_h, half_w, half_h),
+            vec![
+                ToplevelState::TiledRight as u32,
+                ToplevelState::TiledBottom as u32,
+                ToplevelState::ConstrainedRight as u32,
+                ToplevelState::ConstrainedBottom as u32,
+            ],
+            vec![
+                ToplevelState::TiledTop as u32,
+                ToplevelState::TiledLeft as u32,
+                ToplevelState::Maximized as u32,
+            ],
+        ),
+    ];
+
+    let mut time = 10u32;
+    for (side, pos, want_rect, want_states, forbid_states) in cases {
+        f.manager.size_changes_mut().take_requests();
+        press_inside(&mut f);
+        f.toplevel
+            ._move(f.client.seat.as_ref().unwrap(), f.client.press_serial);
+        sync(&mut f);
+        f.manager
+            .pointer_motion(&mut f.comp.state, Point::from(pos), time);
+        time += 1;
+        let (dragged, rect) = f
+            .manager
+            .tile_preview(&f.comp.state)
+            .expect("corner preview");
+        assert_eq!(dragged, window);
+        assert_eq!(
+            (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h),
+            want_rect,
+            "preview for {side:?}"
+        );
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, time);
+        time += 1;
+        sync(&mut f);
+        assert_eq!(
+            f.manager.window_layout(window),
+            Some(WindowLayout::Tiled(side))
+        );
+        let g = geometry(&f);
+        assert_eq!((g.loc.x, g.loc.y, g.size.w, g.size.h), want_rect);
+        assert!(
+            f.manager.size_changes().holds(window),
+            "quarter tile queues size-change transition (#496)"
+        );
+        for state in want_states {
+            assert!(
+                f.client.last_states.contains(&state),
+                "{side:?} missing xdg_toplevel state {state}: {:?}",
+                f.client.last_states
+            );
+        }
+        for state in forbid_states {
+            assert!(
+                !f.client.last_states.contains(&state),
+                "{side:?} unexpectedly carried xdg_toplevel state {state}: {:?}",
+                f.client.last_states
+            );
+        }
+        assert!(f.manager.restore_window(window));
+        sync(&mut f);
+    }
+
+    // edge-tiling=false suppresses corner tiling too.
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            edge_tiling: false,
+            ..Default::default()
+        },
+    );
+    press_inside(&mut f);
+    f.toplevel
+        ._move(f.client.seat.as_ref().unwrap(), f.client.press_serial);
+    sync(&mut f);
+    f.manager
+        .pointer_motion(&mut f.comp.state, Point::from((1.0, 1.0)), time);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 1);
+    sync(&mut f);
+    assert_eq!(
+        f.manager.window_layout(window),
+        Some(WindowLayout::Floating)
+    );
+}
+
+#[test]
+fn quarter_tiling_actions_toggle_and_strip_mode_keeps_columns() {
+    use tuna_shell_control::WindowAction;
+    let mut f = fixture();
+    let window = id(&f);
+    let floating = geometry(&f);
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    let half_w = 640;
+    let half_h = (800 - top) / 2;
+
+    for (action, side, want_rect) in [
+        (
+            WindowAction::ToggleTiledTopLeft,
+            TileSide::TopLeft,
+            (0, top, half_w, half_h),
+        ),
+        (
+            WindowAction::ToggleTiledTopRight,
+            TileSide::TopRight,
+            (half_w, top, half_w, half_h),
+        ),
+        (
+            WindowAction::ToggleTiledBottomLeft,
+            TileSide::BottomLeft,
+            (0, top + half_h, half_w, half_h),
+        ),
+        (
+            WindowAction::ToggleTiledBottomRight,
+            TileSide::BottomRight,
+            (half_w, top + half_h, half_w, half_h),
+        ),
+    ] {
+        assert!(f.manager.window_action(&mut f.comp.state, window, action));
+        sync(&mut f);
+        assert_eq!(
+            f.manager.window_layout(window),
+            Some(WindowLayout::Tiled(side))
+        );
+        let g = geometry(&f);
+        assert_eq!((g.loc.x, g.loc.y, g.size.w, g.size.h), want_rect);
+        // Repeating the same action toggles back to floating.
+        assert!(f.manager.window_action(&mut f.comp.state, window, action));
+        sync(&mut f);
+        assert_eq!(
+            f.manager.window_layout(window),
+            Some(WindowLayout::Floating)
+        );
+        assert_eq!(geometry(&f), floating);
+    }
+
+    // Strip mode keeps its own behaviour even with corner-tiling on.
+    f.manager.set_corner_tiling(true);
+    key(&mut f, SUPER_LEFT_KEYCODE, true, 50);
+    key(
+        &mut f,
+        tuna_compositor::windows::SHIFT_LEFT_KEYCODE,
+        true,
+        51,
+    );
+    key(&mut f, T_KEYCODE, true, 52);
+    assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
+    key(&mut f, T_KEYCODE, false, 53);
+    key(
+        &mut f,
+        tuna_compositor::windows::SHIFT_LEFT_KEYCODE,
+        false,
+        54,
+    );
+    key(&mut f, SUPER_LEFT_KEYCODE, false, 55);
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, window, WindowAction::ToggleTiledTopLeft));
+    assert_eq!(f.manager.window_layout(window), Some(WindowLayout::Strip));
 }

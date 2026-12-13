@@ -131,7 +131,8 @@ impl WindowManager {
                 }
             }
             Some(DragEnd::Dropped) if self.workspace_policy.edge_tiling => {
-                match snap_target(self.pointer_pos, state.primary_size().w) {
+                let work = Self::snap_work_area(state, self.pointer_pos);
+                match snap_target(self.pointer_pos, work, self.corner_tiling) {
                     Some(Snap::Maximize) => {
                         self.set_maximized(state, drag.id, true);
                     }

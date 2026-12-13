@@ -4324,6 +4324,9 @@ fn build(app: &adw::Application) {
                 );
                 let mut list = list;
                 list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
+                list.extend(keybindings::corner_tiling_bindings(
+                    shortcuts_settings.as_ref(),
+                ));
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -4450,10 +4453,15 @@ fn build(app: &adw::Application) {
         let pointer = Rc::new(tuna_shell_control::gsettings::settings(
             tuna_shell_control::gsettings::POINTER_SCHEMA,
         ));
+        // Tuna's quarter (corner) tiling (#1644) rides along too.
+        let wm_tiling = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::WM_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
             let color_filter = color_filter.clone();
             let pointer = pointer.clone();
+            let wm_tiling = wm_tiling.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4467,6 +4475,8 @@ fn build(app: &adw::Application) {
                     tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
                 out.shake_to_find =
                     tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
+                out.corner_tiling =
+                    tuna_shell_control::gsettings::corner_tiling(wm_tiling.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4485,6 +4495,7 @@ fn build(app: &adw::Application) {
             .iter()
             .chain(std::iter::once(&*color_filter))
             .chain(std::iter::once(&*pointer))
+            .chain(std::iter::once(&*wm_tiling))
             .flatten()
         {
             let send = send.clone();
@@ -4493,6 +4504,7 @@ fn build(app: &adw::Application) {
         std::mem::forget(all);
         std::mem::forget(color_filter);
         std::mem::forget(pointer);
+        std::mem::forget(wm_tiling);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock

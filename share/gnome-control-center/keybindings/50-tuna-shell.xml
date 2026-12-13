@@ -4,4 +4,8 @@
      keybindings directory). No wm_name: listed under any window manager. -->
 <KeyListEntries group="system" schema="org.tuna.shell.keybindings" name="System" package="tuna-desktop">
   <KeyListEntry name="show-keyboard-shortcuts" description="Show keyboard shortcuts"/>
+  <KeyListEntry name="toggle-tiled-top-left" description="View split on top left"/>
+  <KeyListEntry name="toggle-tiled-top-right" description="View split on top right"/>
+  <KeyListEntry name="toggle-tiled-bottom-left" description="View split on bottom left"/>
+  <KeyListEntry name="toggle-tiled-bottom-right" description="View split on bottom right"/>
 </KeyListEntries>

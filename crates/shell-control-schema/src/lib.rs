@@ -341,9 +341,14 @@ impl ProtocolVersion {
     /// Activities, so the compositor's Activities press follows it when an
     /// extension's menu sits ahead of it. Positional postcard peers must
     /// ship together.
+    /// `0.79` appends `corner_tiling` (`org.tuna.shell.wm corner-tiling`,
+    /// #1644) to `InputSettings` and `ToggleTiledTopLeft`,
+    /// `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and
+    /// `ToggleTiledBottomRight` to `WindowAction`. Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 78,
+        minor: 79,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1206,6 +1211,15 @@ pub enum WindowAction {
     /// Not per window: the window id is ignored, and it applies with no
     /// window at all.
     ToggleShowDesktop,
+    /// Tile the top-left quarter, or untile (`org.tuna.shell.keybindings
+    /// toggle-tiled-top-left`, #1644).
+    ToggleTiledTopLeft,
+    /// Tile the top-right quarter, or untile (`toggle-tiled-top-right`).
+    ToggleTiledTopRight,
+    /// Tile the bottom-left quarter, or untile (`toggle-tiled-bottom-left`).
+    ToggleTiledBottomLeft,
+    /// Tile the bottom-right quarter, or untile (`toggle-tiled-bottom-right`).
+    ToggleTiledBottomRight,
 }
 
 /// A direction on screen.
@@ -1983,6 +1997,12 @@ pub struct InputSettings {
     /// the cursor. GNOME 51 has none; off (the default) reproduces it.
     #[serde(default)]
     pub shake_to_find: bool,
+    /// Since 0.79: Tuna's quarter (corner) tiling (`org.tuna.shell.wm
+    /// corner-tiling`, #1644): dragging a window to a corner tiles it to
+    /// that quarter instead of a half or maximizing it. GNOME 51 has
+    /// none; off (the default) reproduces it.
+    #[serde(default)]
+    pub corner_tiling: bool,
 }
 
 /// Tuna's colour-vision filters (#1643): `org.tuna.shell.color-filter`'s
@@ -2425,6 +2445,7 @@ impl Default for InputSettings {
             xkb_model: String::new(),
             color_filter: ColorFilter::None,
             shake_to_find: false,
+            corner_tiling: false,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -3498,11 +3519,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_78() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 78));
-        // A 0.77 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_79() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 79));
+        // A 0.78 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -3540,6 +3561,30 @@ mod tests {
         let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
         let back: InputSettings = postcard::from_bytes(bytes).unwrap();
         assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn corner_tiling_defaults_off_and_round_trips() {
+        assert!(!InputSettings::default().corner_tiling);
+        let settings = InputSettings {
+            corner_tiling: true,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
+        for action in [
+            WindowAction::ToggleTiledTopLeft,
+            WindowAction::ToggleTiledTopRight,
+            WindowAction::ToggleTiledBottomLeft,
+            WindowAction::ToggleTiledBottomRight,
+        ] {
+            roundtrip(&Message::Command {
+                id: 99,
+                kind: CommandKind::WindowAction { window: 7, action },
+            });
+        }
     }
 
     fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {

@@ -174,6 +174,56 @@
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
       </description>
     </key>
+    <key name="toggle-tiled-top-left" type="as">
+      <default>[]</default>
+      <summary>View split on top left</summary>
+      <description>
+        Tile the focused window into the top-left quarter of the work
+        area, or return it to floating. Unset by default: GNOME 51 has
+        only left and right splits.
+      </description>
+    </key>
+    <key name="toggle-tiled-top-right" type="as">
+      <default>[]</default>
+      <summary>View split on top right</summary>
+      <description>
+        Tile the focused window into the top-right quarter of the work
+        area, or return it to floating. Unset by default: GNOME 51 has
+        only left and right splits.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-left" type="as">
+      <default>[]</default>
+      <summary>View split on bottom left</summary>
+      <description>
+        Tile the focused window into the bottom-left quarter of the work
+        area, or return it to floating. Unset by default: GNOME 51 has
+        only left and right splits.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-right" type="as">
+      <default>[]</default>
+      <summary>View split on bottom right</summary>
+      <description>
+        Tile the focused window into the bottom-right quarter of the work
+        area, or return it to floating. Unset by default: GNOME 51 has
+        only left and right splits.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
+    <key name="corner-tiling" type="b">
+      <default>false</default>
+      <summary>Quarter (corner) tiling</summary>
+      <description>
+        Ahead of GNOME (mutter!2597, stalled). When true and
+        org.gnome.mutter edge-tiling is on, dragging a window to a
+        corner of the work area tiles it to that quarter instead of a
+        half or maximizing it, with a matching tile preview. False is
+        GNOME 51: corners follow the top edge (maximize) or side edge
+        (half tile).
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->

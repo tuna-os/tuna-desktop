@@ -724,7 +724,11 @@ impl Action {
                 | W::MaximizeVertically
                 | W::MaximizeHorizontally
                 | W::MoveTo { .. }
-                | W::ToggleAbove,
+                | W::ToggleAbove
+                | W::ToggleTiledTopLeft
+                | W::ToggleTiledTopRight
+                | W::ToggleTiledBottomLeft
+                | W::ToggleTiledBottomRight,
             ) => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             _ => 0,
         }
@@ -788,6 +792,42 @@ pub fn bindings(
         .filter(|binding| !taken.contains(&binding.accelerator.to_ascii_lowercase()))
         .chain(clipboard)
         .collect()
+}
+
+/// Tuna's optional quarter-tiling bindings from `org.tuna.shell.keybindings`
+/// (#1644): each defaults to `[]` (unset, changing nothing).
+pub fn corner_tiling_bindings(tuna_keys: Option<&gio::Settings>) -> Vec<Binding> {
+    use tuna_shell_control::WindowAction as W;
+    let Some(settings) = tuna_keys else {
+        return Vec::new();
+    };
+    let Some(schema) = settings.settings_schema() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, what) in [
+        ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
+        ("toggle-tiled-top-right", W::ToggleTiledTopRight),
+        ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
+        ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+    ] {
+        if !schema.has_key(key) {
+            continue;
+        }
+        let action = Action::Window(what);
+        let flags = action.grab_flags();
+        for accel in settings.strv(key).iter() {
+            if !accel.is_empty() {
+                out.push(Binding {
+                    action,
+                    accelerator: accel.to_string(),
+                    modes: NORMAL_OVERVIEW,
+                    flags,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Whether a fired binding runs while Ctrl+Alt+Tab holds the bar's
@@ -1378,5 +1418,49 @@ mod tests {
         assert!(!none
             .iter()
             .any(|b| b.accelerator.eq_ignore_ascii_case("<Super><Shift>v")));
+    }
+
+    #[test]
+    fn corner_tiling_keys_default_unset_and_bind_when_set() {
+        use tuna_shell_control::WindowAction as W;
+        assert!(corner_tiling_bindings(None).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg("--strict")
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+
+        let wm_schema = source.lookup("org.tuna.shell.wm", false).unwrap();
+        let wm = gio::Settings::new_full(&wm_schema, Some(&backend), None);
+        assert!(!tuna_shell_control::gsettings::corner_tiling(Some(&wm)));
+        wm.set_boolean("corner-tiling", true).unwrap();
+        assert!(tuna_shell_control::gsettings::corner_tiling(Some(&wm)));
+
+        let keys_schema = source.lookup("org.tuna.shell.keybindings", false).unwrap();
+        let keys = gio::Settings::new_full(&keys_schema, Some(&backend), None);
+        assert!(corner_tiling_bindings(Some(&keys)).is_empty());
+
+        keys.set_strv("toggle-tiled-top-left", ["<Super><Alt>q"])
+            .unwrap();
+        keys.set_strv("toggle-tiled-bottom-right", ["<Super><Alt>m"])
+            .unwrap();
+        let bound = corner_tiling_bindings(Some(&keys));
+        assert_eq!(bound.len(), 2);
+        assert_eq!(bound[0].action, Action::Window(W::ToggleTiledTopLeft));
+        assert_eq!(bound[0].accelerator, "<Super><Alt>q");
+        assert_eq!(bound[0].modes, NORMAL_OVERVIEW);
+        assert_eq!(bound[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+        assert_eq!(bound[1].action, Action::Window(W::ToggleTiledBottomRight));
+        assert_eq!(bound[1].accelerator, "<Super><Alt>m");
     }
 }

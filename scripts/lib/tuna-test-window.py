@@ -218,6 +218,47 @@ def build(loop):
 
         scrolls.connect("scroll", scrolled)
         win.add_controller(scrolls)
+    if state_log := os.environ.get("TUNA_TEST_STATE_LOG"):
+        # Log every xdg_toplevel state change GTK observes (notify::state).
+        def record_state(surface, *_args):
+            state = surface.get_state()
+            flags = [
+                name
+                for name, flag in (
+                    ("maximized", Gdk.ToplevelState.MAXIMIZED),
+                    ("fullscreen", Gdk.ToplevelState.FULLSCREEN),
+                    ("tiled", Gdk.ToplevelState.TILED),
+                    ("top-tiled", Gdk.ToplevelState.TOP_TILED),
+                    ("right-tiled", Gdk.ToplevelState.RIGHT_TILED),
+                    ("bottom-tiled", Gdk.ToplevelState.BOTTOM_TILED),
+                    ("left-tiled", Gdk.ToplevelState.LEFT_TILED),
+                )
+                if state & flag
+            ]
+            for name, attr in (
+                ("top-resizable", "TOP_RESIZABLE"),
+                ("right-resizable", "RIGHT_RESIZABLE"),
+                ("bottom-resizable", "BOTTOM_RESIZABLE"),
+                ("left-resizable", "LEFT_RESIZABLE"),
+            ):
+                flag = getattr(Gdk.ToplevelState, attr, None)
+                if flag is not None and (state & flag):
+                    flags.append(name)
+            entry = {
+                "flags": flags,
+                "width": win.get_width(),
+                "height": win.get_height(),
+            }
+            with open(state_log, "a") as log:
+                log.write(json.dumps(entry) + "\n")
+
+        def on_realize(*_args):
+            surface = win.get_surface()
+            if surface is not None:
+                surface.connect("notify::state", record_state)
+                record_state(surface)
+
+        win.connect("realize", on_realize)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]

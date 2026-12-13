@@ -396,6 +396,10 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::Maximize => s("Maximize window"),
         W::ToggleTiledLeft => s("View split on left"),
         W::ToggleTiledRight => s("View split on right"),
+        W::ToggleTiledTopLeft => s("View split on top left"),
+        W::ToggleTiledTopRight => s("View split on top right"),
+        W::ToggleTiledBottomLeft => s("View split on bottom left"),
+        W::ToggleTiledBottomRight => s("View split on bottom right"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),
@@ -792,6 +796,7 @@ impl Watched {
             &clipboard::accelerators(self.clipboard.as_ref()),
         );
         bindings.extend(own_bindings(self.own.as_ref()));
+        bindings.extend(keybindings::corner_tiling_bindings(self.own.as_ref()));
         let overlay_key = match self.mutter.as_ref() {
             Some(m)
                 if m.settings_schema()
@@ -1596,6 +1601,16 @@ mod tests {
         for b in all.iter().chain(own_bindings(None).iter()) {
             let (_, title, _) = describe(b.action);
             assert_ne!(title, format!("{:?}", b.action), "no description");
+        }
+        for action in [
+            tuna_shell_control::WindowAction::ToggleTiledTopLeft,
+            tuna_shell_control::WindowAction::ToggleTiledTopRight,
+            tuna_shell_control::WindowAction::ToggleTiledBottomLeft,
+            tuna_shell_control::WindowAction::ToggleTiledBottomRight,
+        ] {
+            let (category, title, _) = describe(Action::Window(action));
+            assert_eq!(category, Category::Windows);
+            assert!(!title.is_empty());
         }
     }
 }

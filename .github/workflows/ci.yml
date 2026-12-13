@@ -1402,6 +1402,21 @@ jobs:
           name: startup-animation-proof
           path: ${{ runner.temp }}/startup-animation/
           retention-days: 14
+      # Ahead of GNOME (#1644, mutter!2597 stalled): quarter (corner) tiling,
+      # off by default; dragging to a corner previews and tiles a quarter and
+      # delivers matching xdg_toplevel tiled states, unset keybindings change
+      # nothing, and strip mode keeps its own behaviour.
+      - name: Prove quarter (corner) tiling
+        run: |
+          /usr/bin/python3 scripts/tuna-corner-tiling-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/corner-tiling" --display :122
+          mkdir -p gtk-shell-artifacts/corner-tiling
+          cp "$RUNNER_TEMP/corner-tiling/assertions.txt" "$RUNNER_TEMP/corner-tiling/manifest.json" gtk-shell-artifacts/corner-tiling/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: corner-tiling-proof
+          path: ${{ runner.temp }}/corner-tiling/
+          retention-days: 14
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
       # installed schema.
@@ -3227,6 +3242,7 @@ jobs:
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
           --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt
           --assertions ledger-in/gtk-shell/startup-animation/assertions.txt
+          --assertions ledger-in/gtk-shell/corner-tiling/assertions.txt
           --assertions ledger-in/gtk-shell/lock-auth/assertions.txt
           --assertions ledger-in/gtk-shell/colour/assertions.txt
           --assertions ledger-in/gtk-shell/colour-icc/assertions.txt

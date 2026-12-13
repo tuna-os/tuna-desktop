@@ -182,27 +182,90 @@ pub enum Snap {
     Tile(TileSide),
 }
 
-/// Where a window dropped with the pointer at `pos` snaps on an output
-/// `width` wide (GNOME edge tiling), if anywhere.
-pub fn snap_target(pos: Point<f64, Logical>, width: i32) -> Option<Snap> {
-    if pos.y <= f64::from(WORK_AREA_TOP) + SNAP_EDGE_PX {
-        Some(Snap::Maximize)
-    } else if pos.x <= SNAP_EDGE_PX {
-        Some(Snap::Tile(TileSide::Left))
-    } else if pos.x >= f64::from(width) - 1.0 - SNAP_EDGE_PX {
-        Some(Snap::Tile(TileSide::Right))
+/// Where a window dropped with the pointer at `pos` snaps in `work`
+/// (GNOME edge tiling, plus corners when `corner_tiling` is on), if
+/// anywhere.
+pub fn snap_target(
+    pos: Point<f64, Logical>,
+    work: Rectangle<i32, Logical>,
+    corner_tiling: bool,
+) -> Option<Snap> {
+    if work.size.w <= 0 || work.size.h <= 0 {
+        return None;
+    }
+    let left = f64::from(work.loc.x);
+    let top = f64::from(work.loc.y);
+    let right = f64::from(work.loc.x + work.size.w) - 1.0;
+    let bottom = f64::from(work.loc.y + work.size.h) - 1.0;
+    let at_top = pos.y <= top + SNAP_EDGE_PX;
+    let at_left = pos.x <= left + SNAP_EDGE_PX;
+    let at_right = pos.x >= right - SNAP_EDGE_PX;
+    if !corner_tiling {
+        return if at_top {
+            Some(Snap::Maximize)
+        } else if at_left {
+            Some(Snap::Tile(TileSide::Left))
+        } else if at_right {
+            Some(Snap::Tile(TileSide::Right))
+        } else {
+            None
+        };
+    }
+    let at_bottom = pos.y >= bottom - SNAP_EDGE_PX;
+    let corner_h = f64::from(work.size.h) / 4.0;
+    let corner_w = f64::from(work.size.w) / 6.0;
+    if at_left {
+        if pos.y < top + corner_h {
+            Some(Snap::Tile(TileSide::TopLeft))
+        } else if pos.y > bottom - corner_h {
+            Some(Snap::Tile(TileSide::BottomLeft))
+        } else {
+            Some(Snap::Tile(TileSide::Left))
+        }
+    } else if at_right {
+        if pos.y < top + corner_h {
+            Some(Snap::Tile(TileSide::TopRight))
+        } else if pos.y > bottom - corner_h {
+            Some(Snap::Tile(TileSide::BottomRight))
+        } else {
+            Some(Snap::Tile(TileSide::Right))
+        }
+    } else if at_top {
+        if pos.x < left + corner_w {
+            Some(Snap::Tile(TileSide::TopLeft))
+        } else if pos.x > right - corner_w {
+            Some(Snap::Tile(TileSide::TopRight))
+        } else {
+            Some(Snap::Maximize)
+        }
+    } else if at_bottom {
+        if pos.x < left + corner_w {
+            Some(Snap::Tile(TileSide::BottomLeft))
+        } else if pos.x > right - corner_w {
+            Some(Snap::Tile(TileSide::BottomRight))
+        } else {
+            None
+        }
     } else {
         None
     }
 }
 
-/// Which work-area half a tiled window fills.
+/// Which work-area half or quarter a tiled window fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileSide {
     /// Left half.
     Left,
     /// Right half.
     Right,
+    /// Top-left quarter.
+    TopLeft,
+    /// Top-right quarter.
+    TopRight,
+    /// Bottom-left quarter.
+    BottomLeft,
+    /// Bottom-right quarter.
+    BottomRight,
 }
 
 const TILED_STATES: [xdg_toplevel::State; 4] = [
@@ -253,6 +316,16 @@ pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
             State::ConstrainedRight,
             State::ConstrainedBottom,
         ],
+        WindowLayout::Tiled(TileSide::TopLeft) => &[State::ConstrainedTop, State::ConstrainedLeft],
+        WindowLayout::Tiled(TileSide::TopRight) => {
+            &[State::ConstrainedTop, State::ConstrainedRight]
+        }
+        WindowLayout::Tiled(TileSide::BottomLeft) => {
+            &[State::ConstrainedBottom, State::ConstrainedLeft]
+        }
+        WindowLayout::Tiled(TileSide::BottomRight) => {
+            &[State::ConstrainedRight, State::ConstrainedBottom]
+        }
     };
     let tiled = constrained.iter().map(|state| match state {
         State::ConstrainedTop => State::TiledTop,
@@ -760,6 +833,8 @@ pub struct WindowManager {
     center_new_windows: bool,
     /// `org.gnome.mutter auto-maximize` (default on, as in GNOME).
     auto_maximize: bool,
+    /// `org.tuna.shell.wm corner-tiling` (default off, reproducing GNOME 51).
+    corner_tiling: bool,
     /// Per workspace, the windows GNOME's `show-desktop` key hid, bottom
     /// to top (mutter's `MetaWorkspace::showing_desktop`).
     showing_desktop: HashMap<u32, Vec<u64>>,
@@ -939,6 +1014,12 @@ impl WindowManager {
         self.auto_maximize = enabled;
     }
 
+    /// Follow `org.tuna.shell.wm corner-tiling` live (ahead of GNOME,
+    /// mutter!2597; off reproduces GNOME 51).
+    pub fn set_corner_tiling(&mut self, enabled: bool) {
+        self.corner_tiling = enabled;
+    }
+
     /// Last known pointer position, for position-less events (button
     /// presses) that need a location, e.g. the Activities-strip trigger.
     pub fn pointer_pos(&self) -> Point<f64, Logical> {
@@ -1067,6 +1148,7 @@ impl WindowManager {
             workspace_policy: Default::default(),
             center_new_windows: true,
             auto_maximize: true,
+            corner_tiling: false,
             showing_desktop: HashMap::new(),
             partial_maximized: HashMap::new(),
             right_to_left: false,
@@ -2794,10 +2876,10 @@ impl WindowManager {
                 None,
             ),
             WindowLayout::Maximized => (WindowState::Maximized, window.restore, Some(geometry)),
-            WindowLayout::Tiled(TileSide::Left) => {
+            WindowLayout::Tiled(TileSide::Left | TileSide::TopLeft | TileSide::BottomLeft) => {
                 (WindowState::TiledLeft, window.restore, Some(geometry))
             }
-            WindowLayout::Tiled(TileSide::Right) => {
+            WindowLayout::Tiled(TileSide::Right | TileSide::TopRight | TileSide::BottomRight) => {
                 (WindowState::TiledRight, window.restore, Some(geometry))
             }
             WindowLayout::Fullscreen => (WindowState::Fullscreen, window.restore, Some(geometry)),
@@ -4757,6 +4839,11 @@ impl WindowManager {
         self.grab.is_some()
     }
 
+    /// Whether a client `xdg_toplevel_drag_v1` window move is in progress.
+    pub fn toplevel_drag_active(&self) -> bool {
+        self.toplevel_drag.is_some()
+    }
+
     /// The window owning a native move, not a pending client request or resize.
     pub(crate) fn interactive_move_window(&self) -> Option<u64> {
         match self.grab? {
@@ -4951,7 +5038,8 @@ impl WindowManager {
             if !self.workspace_policy.edge_tiling || snapped {
                 return;
             }
-            match snap_target(point, state.primary_size().w) {
+            let work = Self::snap_work_area(state, point);
+            match snap_target(point, work, self.corner_tiling) {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
@@ -5040,9 +5128,11 @@ impl WindowManager {
         let Some(PointerGrab::Move { id, .. }) = self.grab else {
             return None;
         };
-        let rect = match snap_target(self.grab_point(), state.primary_size().w)? {
-            Snap::Maximize => Self::work_area(state),
-            Snap::Tile(side) => Self::tile_area(state, side),
+        let point = self.grab_point();
+        let work = Self::snap_work_area(state, point);
+        let rect = match snap_target(point, work, self.corner_tiling)? {
+            Snap::Maximize => work,
+            Snap::Tile(side) => tile_rect(work, side),
         };
         Some((id, rect))
     }
@@ -6930,6 +7020,14 @@ impl WindowManager {
             WindowAction::Maximize => self.set_maximized(state, id, true),
             WindowAction::ToggleTiledLeft => self.toggle_tiled(state, id, TileSide::Left),
             WindowAction::ToggleTiledRight => self.toggle_tiled(state, id, TileSide::Right),
+            WindowAction::ToggleTiledTopLeft => self.toggle_tiled(state, id, TileSide::TopLeft),
+            WindowAction::ToggleTiledTopRight => self.toggle_tiled(state, id, TileSide::TopRight),
+            WindowAction::ToggleTiledBottomLeft => {
+                self.toggle_tiled(state, id, TileSide::BottomLeft)
+            }
+            WindowAction::ToggleTiledBottomRight => {
+                self.toggle_tiled(state, id, TileSide::BottomRight)
+            }
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
@@ -7485,9 +7583,19 @@ impl WindowManager {
         work_area_within(w, h, state.primary_reserved())
     }
 
-    /// One work-area half for tiled windows.
-    fn tile_area(state: &State, side: TileSide) -> Rectangle<i32, Logical> {
-        half_of(Self::work_area(state), side)
+    /// Work area for pointer edge/corner snapping at `pos`: the output
+    /// containing `pos`, else the primary work area.
+    pub(super) fn snap_work_area(
+        state: &State,
+        pos: Point<f64, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let outputs = state.output_slices();
+        let point = Point::from((pos.x.floor() as i32, pos.y.floor() as i32));
+        let target = outputs
+            .iter()
+            .find(|(_, rect)| rect.contains(point))
+            .map(|(_, rect)| *rect);
+        Self::placement_work_area(state, target)
     }
 
     /// Whole output, including the panel strip, for a fullscreen window
@@ -9196,7 +9304,7 @@ impl WindowManager {
             WindowLayout::Maximized => self
                 .window_work_area(state, id)
                 .unwrap_or_else(|| Self::work_area(state)),
-            WindowLayout::Tiled(side) => half_of(
+            WindowLayout::Tiled(side) => tile_rect(
                 self.window_work_area(state, id)
                     .unwrap_or_else(|| Self::work_area(state)),
                 side,
@@ -11704,16 +11812,25 @@ fn rect_tuple(rect: Rectangle<i32, Logical>) -> crate::output_constraints::Rect 
 
 /// The rectangle a window floats at: its geometry while floating, else
 /// the restore rectangle its managed layout stashed.
-/// One half of a work area.
-fn half_of(work: Rectangle<i32, Logical>, side: TileSide) -> Rectangle<i32, Logical> {
-    let half = work.size.w / 2;
-    let (x, w) = match side {
-        TileSide::Left => (work.loc.x, half),
-        TileSide::Right => (work.loc.x + work.size.w - half, half),
+/// One half or quarter of a work area.
+fn tile_rect(work: Rectangle<i32, Logical>, side: TileSide) -> Rectangle<i32, Logical> {
+    let half_w = work.size.w / 2;
+    let half_h = work.size.h / 2;
+    let left_x = work.loc.x;
+    let right_x = work.loc.x + work.size.w - half_w;
+    let top_y = work.loc.y;
+    let bottom_y = work.loc.y + work.size.h - half_h;
+    let (x, y, w, h) = match side {
+        TileSide::Left => (left_x, top_y, half_w, work.size.h),
+        TileSide::Right => (right_x, top_y, half_w, work.size.h),
+        TileSide::TopLeft => (left_x, top_y, half_w, half_h),
+        TileSide::TopRight => (right_x, top_y, half_w, half_h),
+        TileSide::BottomLeft => (left_x, bottom_y, half_w, half_h),
+        TileSide::BottomRight => (right_x, bottom_y, half_w, half_h),
     };
     Rectangle {
-        loc: (x, work.loc.y).into(),
-        size: (w, work.size.h).into(),
+        loc: (x, y).into(),
+        size: (w, h).into(),
     }
 }
 
@@ -12898,6 +13015,22 @@ mod introspect_type_tests {
             x11_edge_constraints(&WindowLayout::Tiled(TileSide::Right)).to_gtk(),
             0b10_01_01_01
         );
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Tiled(TileSide::TopLeft)).to_gtk(),
+            0b01_10_10_01
+        );
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Tiled(TileSide::TopRight)).to_gtk(),
+            0b10_10_01_01
+        );
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Tiled(TileSide::BottomLeft)).to_gtk(),
+            0b01_01_10_10
+        );
+        assert_eq!(
+            x11_edge_constraints(&WindowLayout::Tiled(TileSide::BottomRight)).to_gtk(),
+            0b10_01_01_10
+        );
     }
 }
 
@@ -13007,4 +13140,158 @@ fn x11_size_requests_preserve_unspecified_and_invalid_dimensions() {
         requested_x11_size((1, 1).into(), Some(1100), Some(700)),
         (1100, 700).into()
     );
+}
+
+#[cfg(test)]
+mod corner_tiling_tests {
+    use super::*;
+
+    #[test]
+    fn snap_target_with_corner_tiling_off_matches_gnome_51() {
+        let work = Rectangle::new((0, 32).into(), (1280, 768).into());
+        // Top edge (including corners) maximizes.
+        for x in [1.0, 640.0, 1278.0] {
+            assert_eq!(
+                snap_target(Point::from((x, 1.0)), work, false),
+                Some(Snap::Maximize)
+            );
+            assert_eq!(
+                snap_target(Point::from((x, 34.0)), work, false),
+                Some(Snap::Maximize)
+            );
+        }
+        // Left/right edges (including bottom corners) half-tile.
+        for y in [100.0, 400.0, 798.0] {
+            assert_eq!(
+                snap_target(Point::from((1.0, y)), work, false),
+                Some(Snap::Tile(TileSide::Left))
+            );
+            assert_eq!(
+                snap_target(Point::from((1278.0, y)), work, false),
+                Some(Snap::Tile(TileSide::Right))
+            );
+        }
+        // Bottom edge does nothing.
+        assert_eq!(snap_target(Point::from((640.0, 798.0)), work, false), None);
+        assert_eq!(snap_target(Point::from((50.0, 798.0)), work, false), None);
+    }
+
+    #[test]
+    fn snap_target_with_corner_tiling_on_hits_quarters_and_keeps_edge_halves() {
+        let work = Rectangle::new((0, 32).into(), (1280, 768).into());
+        // Four corners (exact corners and along edge corner zones).
+        for p in [(1.0, 1.0), (1.0, 34.0), (1.0, 100.0), (100.0, 1.0)] {
+            assert_eq!(
+                snap_target(Point::from(p), work, true),
+                Some(Snap::Tile(TileSide::TopLeft)),
+                "{p:?}"
+            );
+        }
+        for p in [
+            (1278.0, 1.0),
+            (1278.0, 34.0),
+            (1278.0, 100.0),
+            (1180.0, 1.0),
+        ] {
+            assert_eq!(
+                snap_target(Point::from(p), work, true),
+                Some(Snap::Tile(TileSide::TopRight)),
+                "{p:?}"
+            );
+        }
+        for p in [(1.0, 798.0), (1.0, 700.0), (100.0, 798.0)] {
+            assert_eq!(
+                snap_target(Point::from(p), work, true),
+                Some(Snap::Tile(TileSide::BottomLeft)),
+                "{p:?}"
+            );
+        }
+        for p in [(1278.0, 798.0), (1278.0, 700.0), (1180.0, 798.0)] {
+            assert_eq!(
+                snap_target(Point::from(p), work, true),
+                Some(Snap::Tile(TileSide::BottomRight)),
+                "{p:?}"
+            );
+        }
+        // Edge middles keep GNOME's maximize, left/right half, and bottom none.
+        assert_eq!(
+            snap_target(Point::from((640.0, 1.0)), work, true),
+            Some(Snap::Maximize)
+        );
+        assert_eq!(
+            snap_target(Point::from((1.0, 400.0)), work, true),
+            Some(Snap::Tile(TileSide::Left))
+        );
+        assert_eq!(
+            snap_target(Point::from((1278.0, 400.0)), work, true),
+            Some(Snap::Tile(TileSide::Right))
+        );
+        assert_eq!(snap_target(Point::from((640.0, 798.0)), work, true), None);
+        assert_eq!(
+            snap_target(
+                Point::from((1.0, 1.0)),
+                Rectangle::new((0, 0).into(), (0, 0).into()),
+                true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn quarter_tile_rects_and_edge_states_cover_each_corner() {
+        use xdg_toplevel::State;
+        let work = Rectangle::new((0, 32).into(), (1280, 768).into());
+        assert_eq!(
+            tile_rect(work, TileSide::TopLeft),
+            Rectangle::new((0, 32).into(), (640, 384).into())
+        );
+        assert_eq!(
+            tile_rect(work, TileSide::TopRight),
+            Rectangle::new((640, 32).into(), (640, 384).into())
+        );
+        assert_eq!(
+            tile_rect(work, TileSide::BottomLeft),
+            Rectangle::new((0, 416).into(), (640, 384).into())
+        );
+        assert_eq!(
+            tile_rect(work, TileSide::BottomRight),
+            Rectangle::new((640, 416).into(), (640, 384).into())
+        );
+        assert_eq!(
+            edge_states(&WindowLayout::Tiled(TileSide::TopLeft)),
+            vec![
+                State::TiledTop,
+                State::TiledLeft,
+                State::ConstrainedTop,
+                State::ConstrainedLeft,
+            ]
+        );
+        assert_eq!(
+            edge_states(&WindowLayout::Tiled(TileSide::TopRight)),
+            vec![
+                State::TiledTop,
+                State::TiledRight,
+                State::ConstrainedTop,
+                State::ConstrainedRight,
+            ]
+        );
+        assert_eq!(
+            edge_states(&WindowLayout::Tiled(TileSide::BottomLeft)),
+            vec![
+                State::TiledBottom,
+                State::TiledLeft,
+                State::ConstrainedBottom,
+                State::ConstrainedLeft,
+            ]
+        );
+        assert_eq!(
+            edge_states(&WindowLayout::Tiled(TileSide::BottomRight)),
+            vec![
+                State::TiledRight,
+                State::TiledBottom,
+                State::ConstrainedRight,
+                State::ConstrainedBottom,
+            ]
+        );
+    }
 }
