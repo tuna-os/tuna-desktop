@@ -4381,53 +4381,14 @@ impl Runtime {
             return;
         };
         self.proof_swipe_sequence = value["sequence"].as_u64();
-        // Proofs may stamp phases to shape the release velocity.
-        let time = value["time"]
-            .as_u64()
-            .map_or(crate::state::system_millis() as u32, |t| t as u32);
-        let input = match value["phase"].as_str() {
-            Some("begin") => ManagerInput::SwipeBegin {
-                fingers: value["fingers"].as_u64().map_or(3, |f| f as u32),
-                time,
-            },
-            Some("update") => {
-                let delta: Point<f64, Logical> = (
-                    value["dx"].as_f64().unwrap_or(0.0),
-                    value["dy"].as_f64().unwrap_or(0.0),
-                )
-                    .into();
-                ManagerInput::SwipeUpdate {
-                    delta,
-                    delta_unaccel: delta,
-                    time,
-                }
-            }
-            Some("end") => ManagerInput::SwipeEnd {
-                cancelled: value["cancelled"].as_bool().unwrap_or(false),
-                time,
-            },
-            // A two-finger touchpad scroll step (pixels), or with
-            // `stop` libinput's terminating zero for the vertical axis.
-            // `"source": "wheel"` makes it a mouse wheel in value120
-            // (120 per notch), as libinput reports one.
-            Some("scroll") => ManagerInput::Axis {
-                horizontal: value["dx"].as_f64().unwrap_or(0.0),
-                vertical: value["dy"].as_f64().unwrap_or(0.0),
-                source: match value["source"].as_str() {
-                    Some("wheel") => crate::windows::ScrollSource::Wheel,
-                    Some("continuous") => crate::windows::ScrollSource::Continuous,
-                    _ => crate::windows::ScrollSource::Finger,
-                },
-                inverted: value["inverted"].as_bool().unwrap_or(false),
-                stop: crate::windows::AxisStop {
-                    horizontal: false,
-                    vertical: value["stop"].as_bool().unwrap_or(false),
-                },
-                time,
-            },
-            _ => return,
+        let Some((input, touch_frame)) = parse_proof_swipe_input(&value) else {
+            return;
         };
+        let time = input_time(&input) as u32;
         self.on_manager_input(input);
+        if touch_frame {
+            self.on_manager_input(ManagerInput::TouchFrame { time });
+        }
     }
 
     /// Track a touchpad swipe as GNOME's swipe trackers do; returns
@@ -11443,6 +11404,106 @@ fn run_loop(
     }
 }
 
+/// Parse one `TUNA_PROOF_SWIPE_INPUT` JSON payload into a [`ManagerInput`]
+/// and whether a terminating `TouchFrame` follows it.
+fn parse_proof_swipe_input(value: &serde_json::Value) -> Option<(ManagerInput, bool)> {
+    // Proofs may stamp phases to shape the release velocity or edge-drag timing.
+    let time = value["time"]
+        .as_u64()
+        .map_or(crate::state::system_millis() as u32, |t| t as u32);
+    match value["phase"].as_str() {
+        Some("begin") => Some((
+            ManagerInput::SwipeBegin {
+                fingers: value["fingers"].as_u64().map_or(3, |f| f as u32),
+                time,
+            },
+            false,
+        )),
+        Some("update") => {
+            let delta: Point<f64, Logical> = (
+                value["dx"].as_f64().unwrap_or(0.0),
+                value["dy"].as_f64().unwrap_or(0.0),
+            )
+                .into();
+            Some((
+                ManagerInput::SwipeUpdate {
+                    delta,
+                    delta_unaccel: delta,
+                    time,
+                },
+                false,
+            ))
+        }
+        Some("end") => Some((
+            ManagerInput::SwipeEnd {
+                cancelled: value["cancelled"].as_bool().unwrap_or(false),
+                time,
+            },
+            false,
+        )),
+        // A two-finger touchpad scroll step (pixels), or with
+        // `stop` libinput's terminating zero for the vertical axis.
+        // `"source": "wheel"` makes it a mouse wheel in value120
+        // (120 per notch), as libinput reports one.
+        Some("scroll") => Some((
+            ManagerInput::Axis {
+                horizontal: value["dx"].as_f64().unwrap_or(0.0),
+                vertical: value["dy"].as_f64().unwrap_or(0.0),
+                source: match value["source"].as_str() {
+                    Some("wheel") => crate::windows::ScrollSource::Wheel,
+                    Some("continuous") => crate::windows::ScrollSource::Continuous,
+                    _ => crate::windows::ScrollSource::Finger,
+                },
+                inverted: value["inverted"].as_bool().unwrap_or(false),
+                stop: crate::windows::AxisStop {
+                    horizontal: false,
+                    vertical: value["stop"].as_bool().unwrap_or(false),
+                },
+                time,
+            },
+            false,
+        )),
+        Some("touch_down") => {
+            let pos: Point<f64, Logical> = (
+                value["x"].as_f64().unwrap_or(0.0),
+                value["y"].as_f64().unwrap_or(0.0),
+            )
+                .into();
+            Some((
+                ManagerInput::TouchDown {
+                    slot: value["slot"].as_u64().unwrap_or(0) as u32,
+                    pos,
+                    time,
+                },
+                true,
+            ))
+        }
+        Some("touch_motion") => {
+            let pos: Point<f64, Logical> = (
+                value["x"].as_f64().unwrap_or(0.0),
+                value["y"].as_f64().unwrap_or(0.0),
+            )
+                .into();
+            Some((
+                ManagerInput::TouchMotion {
+                    slot: value["slot"].as_u64().unwrap_or(0) as u32,
+                    pos,
+                    time,
+                },
+                true,
+            ))
+        }
+        Some("touch_up") => Some((
+            ManagerInput::TouchUp {
+                slot: value["slot"].as_u64().unwrap_or(0) as u32,
+                time,
+            },
+            true,
+        )),
+        _ => None,
+    }
+}
+
 /// Input-event timestamp in the backend event base, for the session-lock
 /// idle accumulator. Every [`ManagerInput`] variant carries one; axis
 /// scroll counts as activity like any other event.
@@ -11912,6 +11973,60 @@ mod power_save_frame_tests {
         assert!(power_save_flip(&mut comp.state, &manager, &unlocked));
         sync(&mut comp, &conn, &mut queue, &mut app);
         assert_eq!(app.frames_done, 2);
+    }
+
+    #[test]
+    fn proof_swipe_input_parses_touch_phases_with_frames() {
+        let down = serde_json::json!({"phase": "touch_down", "slot": 1, "x": 640.0, "y": 795.0, "time": 1000});
+        assert_eq!(
+            parse_proof_swipe_input(&down),
+            Some((
+                ManagerInput::TouchDown {
+                    slot: 1,
+                    pos: (640.0, 795.0).into(),
+                    time: 1000,
+                },
+                true,
+            ))
+        );
+        let motion = serde_json::json!({"phase": "touch_motion", "slot": 1, "x": 640.0, "y": 710.0, "time": 1050});
+        assert_eq!(
+            parse_proof_swipe_input(&motion),
+            Some((
+                ManagerInput::TouchMotion {
+                    slot: 1,
+                    pos: (640.0, 710.0).into(),
+                    time: 1050,
+                },
+                true,
+            ))
+        );
+        let up = serde_json::json!({"phase": "touch_up", "slot": 1, "time": 1100});
+        assert_eq!(
+            parse_proof_swipe_input(&up),
+            Some((
+                ManagerInput::TouchUp {
+                    slot: 1,
+                    time: 1100,
+                },
+                true,
+            ))
+        );
+        let swipe = serde_json::json!({"phase": "begin", "fingers": 3, "time": 500});
+        assert_eq!(
+            parse_proof_swipe_input(&swipe),
+            Some((
+                ManagerInput::SwipeBegin {
+                    fingers: 3,
+                    time: 500,
+                },
+                false,
+            ))
+        );
+        assert_eq!(
+            parse_proof_swipe_input(&serde_json::json!({"phase": "unknown"})),
+            None
+        );
     }
 }
 

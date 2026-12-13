@@ -14,6 +14,7 @@
 #   M-FOCUS    focused-window tracking centers the view with mouse tracking
 #              off (window-centre fallback: the window runs with GTK_A11Y=none)
 #   M-ATSPI-FOCUS AT-SPI focus events center the view on the focused GTK widget
+#   M-CARET    live AT-SPI text-caret-moved events follow typing and cursor moves
 # Live output frames (x11grab of the nested window, so the magnified
 # pointer sprite is in them, unlike captures):
 #   M-LIVE     factor 2 around the pointer doubles a known two-colour widget
@@ -21,6 +22,7 @@
 #   M-KEYS     Super+Alt+8 toggles, Super+Alt+=/- step the zoom factor
 #   M-CURSOR   the magnified sprite's footprint is twice the unmagnified one
 #   M-INVERT   invert-lightness recolours the magnified pixels
+#   M-COLOR-EFFECTS color-saturation, brightness and contrast recolour the pixels
 #   M-CROSSHAIRS cross-hairs drawn through the magnified pointer
 #   M-HALF     left-half screen position: zoom on the left, desktop on the right
 #   M-DISABLE  disabling restores the unmagnified frame
@@ -473,6 +475,47 @@ focus_gate focus-entry entry
 focus_gate focus-button button
 pass M-ATSPI-FOCUS "AT-SPI focus centers the view on the${FOCUS_SEEN}, not the window centre ($WCX,$WCY)"
 
+# M-CARET (#1201): live AT-SPI caret tracking in the probe's entry.
+# Focus tracking is off so focusing the entry does not steer the view;
+# typing and cursor motion emit object:text-caret-moved and move the ROI.
+gsettings set org.gnome.desktop.a11y.magnifier focus-tracking 'none'
+gsettings set org.gnome.desktop.a11y.magnifier caret-tracking 'centered'
+snapshot '.mag_factor == 4.0 and .mouse_tracking == "none" and .focus_tracking == "none" and .caret_tracking == "centered"' ||
+    fail M-CARET "caret-tracking centered never reached the snapshot"
+focus_widget focus-entry
+# Wait past POINTER_REST (1 s) and AT-SPI listener registration before typing.
+sleep 1.5
+CARET_SAMPLE="MMMMMMMMMMMMMMMMMMMMMMMM"
+xdotool type --clearmodifiers --delay 25 "$CARET_SAMPLE"
+caret_text_end=$(($(date +%s) + 15))
+while [ "$(date +%s)" -le "$caret_text_end" ]; do
+    [ "$(jq -rs 'map(select(has("text"))) | last | .text // ""' "$PROBE_LOG")" = "$CARET_SAMPLE" ] && break
+    sleep 0.2
+done
+[ "$(jq -rs 'map(select(has("text"))) | last | .text // ""' "$PROBE_LOG")" = "$CARET_SAMPLE" ] ||
+    fail M-CARET "probe entry never received typed text"
+xdotool key --clearmodifiers Home
+read -r co0 cx0 cy0 _ _ <<EOF
+$("$PY" "$PIX" caret tuna-magnifier-probe "$CLIENT_PID" 0)
+EOF
+[ "$co0" = 0 ] || fail M-CARET "caret at Home reported offset $co0, expected 0"
+gx0=$((PX + cx0)) gy0=$((PY0 + cy0))
+centered_on "$gx0" "$gy0" ||
+    fail M-CARET "caret at offset 0 ($gx0,$gy0) did not center the magnified view"
+xdotool key --clearmodifiers --repeat 18 --delay 25 Right
+read -r co1 cx1 cy1 _ _ <<EOF
+$("$PY" "$PIX" caret tuna-magnifier-probe "$CLIENT_PID" 18)
+EOF
+[ "$co1" = 18 ] || fail M-CARET "caret after 18 Rights reported offset $co1, expected 18"
+gx1=$((PX + cx1)) gy1=$((PY0 + cy1))
+[ $((gx1 - gx0)) -ge 100 ] || fail M-CARET "caret moved only $((gx1 - gx0)) px from ($gx0,$gy0) to ($gx1,$gy1)"
+centered_on "$gx1" "$gy1" ||
+    fail M-CARET "live caret move to offset 18 ($gx1,$gy1) did not center the magnified view"
+xdotool key --clearmodifiers ctrl+a BackSpace
+gsettings set org.gnome.desktop.a11y.magnifier caret-tracking 'none'
+snapshot '.caret_tracking == "none"' || fail M-CARET "caret-tracking never reset"
+pass M-CARET "live caret tracking followed the entry caret from offset 0 ($gx0,$gy0) to offset 18 ($gx1,$gy1)"
+
 # M-LIVE: factor 2, centered mouse tracking, pointer on the boundary
 # between the probe's green and orange halves. The ROI is 640x400
 # around it, so output row 520 shows source row CY+60 and each half,
@@ -582,6 +625,57 @@ expect M-INVERT 16-invert 840 520 "255 122 25" 14 "inverted orange"
 gsettings set org.gnome.desktop.a11y.magnifier invert-lightness false
 snapshot '.invert_lightness == false' || fail M-INVERT "invert-lightness never reset"
 pass M-INVERT "invert lightness turns green into 93 217 160 and orange into 255 122 25"
+
+# M-COLOR-EFFECTS (#1201): color-saturation, brightness and contrast in
+# live output pixels, matching Clutter's offscreen shader math.
+sleep 0.4
+mag_gen() { jq -r '.magnifier.generation // 0' "$CSTATE"; }
+wait_mag_gen() {
+    cstate ".magnifier.generation > $1" "$2" 10 || fail M-COLOR-EFFECTS "compositor never picked up $2"
+}
+g0="$(mag_gen)"
+gsettings set org.gnome.desktop.a11y.magnifier color-saturation 0.0
+snapshot '.color_saturation == 0.0' || fail M-COLOR-EFFECTS "color-saturation never reached the snapshot"
+wait_mag_gen "$g0" "color-saturation 0.0"
+grab 16a-saturation M-COLOR-EFFECTS
+expect M-COLOR-EFFECTS 16a-saturation 440 520 "118 118 118" 14 "desaturated green"
+expect M-COLOR-EFFECTS 16a-saturation 840 520 "126 126 126" 14 "desaturated orange"
+g0="$(mag_gen)"
+gsettings set org.gnome.desktop.a11y.magnifier color-saturation 1.0
+snapshot '.color_saturation == 1.0' || fail M-COLOR-EFFECTS "color-saturation never reset"
+wait_mag_gen "$g0" "color-saturation 1.0"
+
+g0="$(mag_gen)"
+gsettings set org.gnome.desktop.a11y.magnifier brightness-red -0.5
+gsettings set org.gnome.desktop.a11y.magnifier brightness-green 0.5
+gsettings set org.gnome.desktop.a11y.magnifier brightness-blue 0.0
+snapshot '.brightness == [-0.5, 0.5, 0.0]' || fail M-COLOR-EFFECTS "brightness never reached the snapshot"
+wait_mag_gen "$g0" "brightness"
+grab 16b-brightness M-COLOR-EFFECTS
+expect M-COLOR-EFFECTS 16b-brightness 440 520 "19 208 105" 14 "brightness-shifted green"
+expect M-COLOR-EFFECTS 16b-brightness 840 520 "115 176 0" 14 "brightness-shifted orange"
+g0="$(mag_gen)"
+gsettings set org.gnome.desktop.a11y.magnifier brightness-red 0.0
+gsettings set org.gnome.desktop.a11y.magnifier brightness-green 0.0
+snapshot '.brightness == [0.0, 0.0, 0.0]' || fail M-COLOR-EFFECTS "brightness never reset"
+wait_mag_gen "$g0" "brightness reset"
+
+g0="$(mag_gen)"
+gsettings set org.gnome.desktop.a11y.magnifier contrast-red 0.5
+gsettings set org.gnome.desktop.a11y.magnifier contrast-green -1.0
+gsettings set org.gnome.desktop.a11y.magnifier contrast-blue 0.5
+snapshot '.contrast == [0.5, -1.0, 0.5]' || fail M-COLOR-EFFECTS "contrast never reached the snapshot"
+wait_mag_gen "$g0" "contrast"
+grab 16c-contrast M-COLOR-EFFECTS
+expect M-COLOR-EFFECTS 16c-contrast 440 520 "0 128 73" 14 "contrast-shifted green"
+expect M-COLOR-EFFECTS 16c-contrast 840 520 "255 128 0" 14 "contrast-shifted orange"
+g0="$(mag_gen)"
+gsettings set org.gnome.desktop.a11y.magnifier contrast-red 0.0
+gsettings set org.gnome.desktop.a11y.magnifier contrast-green 0.0
+gsettings set org.gnome.desktop.a11y.magnifier contrast-blue 0.0
+snapshot '.contrast == [0.0, 0.0, 0.0]' || fail M-COLOR-EFFECTS "contrast never reset"
+wait_mag_gen "$g0" "contrast reset"
+pass M-COLOR-EFFECTS "saturation (0.0 -> 118/126 luma), brightness (-0.5/0.5/0 -> 19 208 105 / 115 176 0) and contrast (0.5/-1/0.5 -> 0 128 73 / 255 128 0) recolour live output pixels"
 
 # M-CROSSHAIRS: opaque red hairs through the magnified pointer.
 gsettings set org.gnome.desktop.a11y.magnifier cross-hairs-color '#ff0000'

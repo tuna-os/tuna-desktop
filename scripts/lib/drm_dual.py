@@ -497,3 +497,49 @@ def check_popup_on(state, output, namespace="tuna-workspace-popup"):
         if where != output or not origin:
             problems.append(f"the popup at {rect} is on {where}, not {output}")
     return problems
+
+
+def clamp_magnifier_center(local_pos, physical_size, mag):
+    """Expected ROI center in output-local physical pixels (`clamp_center`)."""
+    roi_w, roi_h = physical_size[0] / mag, physical_size[1] / mag
+    cx = min(physical_size[0] - roi_w / 2.0, max(roi_w / 2.0, local_pos[0]))
+    cy = min(physical_size[1] - roi_h / 2.0, max(roi_h / 2.0, local_pos[1]))
+    return (cx, cy)
+
+
+def check_magnifier_regions(state, expected_outputs, expected_centers, mag=2.0, tolerance=3.0):
+    """Both outputs have active magnifier regions at `mag`, and each output
+    in `expected_centers` tracks its target within `tolerance` physical px."""
+    mag_state = state.get("magnifier") or {}
+    if mag_state.get("active") is not True:
+        return [f"magnifier is not active: {mag_state}"]
+    if abs((mag_state.get("mag_factor") or 0.0) - mag) > 1e-3:
+        return [f"magnifier mag_factor is {mag_state.get('mag_factor')}, not {mag}"]
+    regions = mag_state.get("regions") or {}
+    problems = []
+    for name in expected_outputs:
+        region = regions.get(name)
+        if not region:
+            problems.append(f"no active zoom region for output {name}: {sorted(regions)}")
+            continue
+        if abs((region.get("mag") or 0.0) - mag) > 1e-3:
+            problems.append(f"{name} zoom region mag is {region.get('mag')}, not {mag}")
+    for name, want in expected_centers.items():
+        region = regions.get(name)
+        if not region:
+            continue
+        got = region.get("center") or []
+        if len(got) != 2 or abs(got[0] - want[0]) > tolerance or abs(got[1] - want[1]) > tolerance:
+            problems.append(f"{name} zoom center is {got}, expected {list(want)} (+/- {tolerance})")
+    return problems
+
+
+def check_magnifier_zoom_share(label, size, share, expected_size, min_share, max_share=1.0):
+    """A magnified output capture keeps its physical dimensions and its
+    marker share falls inside `[min_share, max_share]`."""
+    problems = []
+    if size != expected_size:
+        problems.append(f"{label}: capture is {size[0]}x{size[1]}, not {expected_size[0]}x{expected_size[1]}")
+    if share < min_share or share > max_share:
+        problems.append(f"{label}: marker share is {share:.1%}, expected [{min_share:.1%}, {max_share:.1%}]")
+    return problems

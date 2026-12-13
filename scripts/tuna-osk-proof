@@ -42,6 +42,9 @@
 #              back on the XKB engine the text commits natively
 #   G-OSK-IBUS-REPEAT a held OSK Backspace repeats through a real libpinyin
 #              composition without deleting committed text
+#   G-OSK-X11   a bottom-edge drag opens the keyboard over a focused
+#              XWayland GTK3 window (no text-input-v3) and tapping keys
+#              types into its entry via X11 key events (#1201)
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -72,6 +75,7 @@ ASSERTIONS="$ARTIFACTS/assertions.txt"
 CSTATE="$ARTIFACTS/compositor-state.json"
 WATCH="$ARTIFACTS/osk-watch.jsonl"
 PROBE_LOG="$ARTIFACTS/probe.jsonl"
+SWIPE_INPUT="$ARTIFACTS/swipe.json"
 : >"$WATCH"
 : >"$PROBE_LOG"
 HOME_PRIV="$ARTIFACTS/home"
@@ -98,9 +102,11 @@ LIB="$ROOT/scripts/lib/tuna-osk-proof.py"
 OWNED_XVFB=""
 COMPOSITOR_PID=""
 CLIENT_PID=""
+X11_PID=""
 WATCH_PID=""
 cleanup() {
     if [ -n "$WATCH_PID" ]; then kill "$WATCH_PID" 2>/dev/null || true; fi
+    if [ -n "$X11_PID" ]; then kill "$X11_PID" 2>/dev/null || true; fi
     if [ -n "$CLIENT_PID" ]; then kill "$CLIENT_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
     if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
@@ -266,7 +272,7 @@ RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk" "$BIN_DIR/tuna-ibus-bridge"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-OSK-SHOW "build identity failed"
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
-TUNA_IBUS_DEBUG=1 RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
+TUNA_IBUS_DEBUG=1 TUNA_PROOF_SWIPE_INPUT="$SWIPE_INPUT" RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
     PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
     "$BIN_DIR/tuna-compositor" --backend winit --socket "tuna-osk-proof-$$" \
     --width "$WIDTH" --height "$HEIGHT" --shell-bin "$BIN_DIR/tuna-shell-gtk" >"$LOG" 2>&1 &
@@ -641,6 +647,81 @@ expect_text a x G-OSK-IBUS
 jq -es --argjson t "$xkb_start" 'all(.[]; .t < $t or .key != 120 or .pressed != true)' "$PROBE_LOG" >/dev/null ||
     fail G-OSK-IBUS "confirmed XKB text used raw keys instead of native commit"
 pass G-OSK-IBUS "real libpinyin OSK preedit/candidates and Space→你好; declined 1 exactly once; focus retirement and XKB native commit"
+
+# ---- G-OSK-X11 (#1201): nested XWayland typing via bottom-edge drag.
+x11_display="$(jq -r '.x11_display' "$CSTATE")"
+[ -n "$x11_display" ] && [ "$x11_display" != "null" ] || fail G-OSK-X11 "no XWayland display in state"
+X11_LOG="$ARTIFACTS/x11-probe.jsonl"
+: >"$X11_LOG"
+DISPLAY="$x11_display" GDK_BACKEND=x11 GTK_IM_MODULE=gtk-im-context-simple \
+    "$PY" "$ROOT/scripts/lib/tuna-osk-probe-x11.py" "$X11_LOG" >"$ARTIFACTS/x11-probe.log" 2>&1 &
+X11_PID=$!
+cstate '.windows | any(.app_id == "tuna-osk-x11-probe")' "X11 probe mapped" 30 ||
+    fail G-OSK-X11 "the X11 probe window never mapped"
+x11_rect() {
+    jq -r '.windows[] | select(.app_id == "tuna-osk-x11-probe") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE"
+}
+sleep 1
+xr1="$(x11_rect)" && sleep 0.5 && xr2="$(x11_rect)"
+[ -n "$xr1" ] && [ "$xr1" = "$xr2" ] || fail G-OSK-X11 "X11 probe geometry never settled ($xr1 vs $xr2)"
+read -r X11_X X11_Y X11_W X11_H <<EOF
+$xr2
+EOF
+[ $((X11_Y + X11_H)) -lt 520 ] || fail G-OSK-X11 "X11 probe ($xr2) sits where the keyboard opens"
+xdotool mousemove --window "$WID" $((X11_X + X11_W / 2)) $((X11_Y + X11_H / 2)) click 1
+cstate '.focused_app_id == "tuna-osk-x11-probe" and .text_input == null' "X11 probe focused" 10 ||
+    fail G-OSK-X11 "the X11 probe never took keyboard focus"
+cstate "$OSK_GONE" "OSK closed on X11 focus" 10 ||
+    fail G-OSK-X11 "the keyboard did not hide when focus moved to X11"
+swipe_seq=0
+send_touch() {
+    swipe_seq=$((swipe_seq + 1))
+    printf '%s\n' "$1" >"$SWIPE_INPUT.tmp"
+    mv "$SWIPE_INPUT.tmp" "$SWIPE_INPUT"
+    cstate ".proof_swipe_sequence == $swipe_seq" "touch step $swipe_seq" 10 ||
+        fail G-OSK-X11 "compositor never consumed touch step $swipe_seq"
+}
+send_touch '{"phase":"touch_down","slot":0,"x":640,"y":795,"time":1000,"sequence":1}'
+send_touch '{"phase":"touch_motion","slot":0,"x":640,"y":770,"time":1050,"sequence":2}'
+send_touch '{"phase":"touch_motion","slot":0,"x":640,"y":710,"time":1100,"sequence":3}'
+send_touch '{"phase":"touch_up","slot":0,"time":1150,"sequence":4}'
+cstate "$OSK_MAPPED" "OSK opened over X11" 10 ||
+    fail G-OSK-X11 "bottom-edge drag did not open the keyboard over X11"
+osk_settled G-OSK-X11
+cstate '.focused_app_id == "tuna-osk-x11-probe" and .text_input == null' 5 ||
+    fail G-OSK-X11 "opening the keyboard moved focus off the X11 window"
+x11_text() { jq -rs 'map(select(has("text"))) | last | .text // ""' "$X11_LOG"; }
+expect_x11_text() {
+    for _ in $(seq 1 50); do
+        [ "$(x11_text)" = "$1" ] && return 0
+        sleep 0.1
+    done
+    fail G-OSK-X11 "X11 entry holds '$(x11_text)', expected '$1'"
+}
+x11_a_before="$(text_of a)"
+x11_b_before="$(text_of b)"
+x11_typed=""
+for letter in t u n a; do
+    session_tap "$letter" G-OSK-X11
+    x11_typed="$x11_typed$letter"
+    expect_x11_text "$x11_typed"
+done
+session_tap Shift G-OSK-X11
+session_tap X G-OSK-X11
+expect_x11_text "tunaX"
+session_tap Backspace G-OSK-X11
+expect_x11_text "tuna"
+[ "$(text_of a)" = "$x11_a_before" ] || fail G-OSK-X11 "Wayland entry a changed to '$(text_of a)'"
+[ "$(text_of b)" = "$x11_b_before" ] || fail G-OSK-X11 "Wayland entry b changed to '$(text_of b)'"
+kill "$X11_PID" 2>/dev/null || true
+wait "$X11_PID" 2>/dev/null || true
+X11_PID=""
+cstate '.windows | all(.app_id != "tuna-osk-x11-probe")' "X11 probe closed" 10 ||
+    fail G-OSK-X11 "the X11 probe never unmapped"
+press "$AX" "$AY" G-OSK-X11
+cstate "$OSK_MAPPED" 10 || fail G-OSK-X11 "a click into entry a never restored the keyboard"
+osk_settled G-OSK-X11
+pass G-OSK-X11 "bottom-edge drag opened the keyboard over a focused XWayland GTK3 entry; tapping t u n a, Shift+X and Backspace typed 'tuna' via X11 key events"
 
 # ---- G-OSK-LOCK
 cstate "$OSK_MAPPED" 5 || fail G-OSK-LOCK "the session keyboard was not up before locking"

@@ -45,6 +45,13 @@ the compositor's state document:
                     Left then Escape cancels without a capture and the next
                     Enter captures A (P-SY-10, gnome-shell 51 screenshot.js
                     `_rebuildMonitorBins`, `_moveFocus`)
+  D-MAGNIFIER-MULTI with A at scale 1 and B at scale 2, enabling the screen
+                    magnifier lights active zoom regions on both CRTCs;
+                    moving the pointer onto a marker client on B centers B's
+                    region at B's scaled physical coordinates and doubles the
+                    marker's captured dimensions (P-A11Y-03, #1201); moving
+                    the pointer onto A centers A's region on A while both
+                    CRTCs keep scanning out
   D-LID-DOCKED      with A as the built-in panel (the proof-only
                     TUNA_PROOF_BUILTIN_CONNECTOR) and a uinput lid switch,
                     closing the lid turns A's CRTC off in the kernel and
@@ -989,6 +996,64 @@ def run(args):
                f"{A} at 1 ({wa}x{ha}), {B} at 2 ({lb}x{lhb} logical, {wm}x{hm}): Print and C mapped one overlay "
                f"per monitor; with the pointer on {B}, Enter saved {A} {first}; Right Right Enter saved {B} "
                f"{right}; reopened, Enter kept {B} {kept}; Left Escape saved nothing and Enter then saved {A} {left}")
+
+        # D-MAGNIFIER-MULTI (#1201): two outputs at different scales with
+        # live magnifier zoom regions and magnified pixels on the secondary.
+        gate[0] = "D-MAGNIFIER-MULTI"
+        start_session("magnifier")
+        wait_state("magnifier outputs", lambda s: dual.check_outputs(s, monitors))
+        wait_kernel("magnifier-outputs", lambda k: dual.check_extended(k, {A: size, B: f"{wm}x{hm}"}))
+        open_client(MARKER_CLIENT, B)
+        marker_rect = window(MARKER_CLIENT)["rect"]
+        point_to(marker_rect[0] + marker_rect[2] / 2, marker_rect[1] + marker_rect[3] / 2, 2)
+        wait_state("magnifier starts off",
+                   lambda s: [] if s.get("magnifier", {}).get("active") is False
+                   else [f"magnifier unexpectedly active: {s.get('magnifier')}"])
+
+        def capture_b_raw(label):
+            before = shots()
+            open_screen_mode(label)
+            for key in ("KEY_RIGHT", "KEY_RIGHT", "KEY_ENTER"):
+                send(f"tap {key}")
+            new = wait_for(f"{label}: a new screenshot", lambda: shots() - before, 15)
+            wait_state(f"{label}: the screenshot UI closes", dual.check_no_screenshot_layers)
+            path = sorted(new)[-1]
+            shutil.copy(path, out / f"shot-{label}.png")
+            return picture(path)
+
+        got_off, share_off = capture_b_raw("mag-off")
+        problems = dual.check_magnifier_zoom_share("mag-off", got_off, share_off, shot_b, 0.10, 0.45)
+        if problems:
+            raise GateFailure("; ".join(problems))
+        gsettings("org.gnome.desktop.a11y.magnifier", "mag-factor", "2.0")
+        gsettings("org.gnome.desktop.a11y.magnifier", "mouse-tracking", "'centered'")
+        gsettings("org.gnome.desktop.a11y.applications", "screen-magnifier-enabled", "true")
+        pos_b = pointer()
+        want_b = dual.clamp_magnifier_center(((pos_b[0] - wa) * 2.0, pos_b[1] * 2.0), (wm, hm), 2.0)
+        wait_state("magnifier tracking on B",
+                   lambda s: dual.check_magnifier_regions(s, [A, B], {B: want_b}, mag=2.0))
+        wait_kernel("magnifier-active", lambda k: dual.check_extended(k, {A: size, B: f"{wm}x{hm}"}))
+        got_2x, share_2x = capture_b_raw("mag-2x")
+        min_2x = max(0.55, share_off * 2.5)
+        problems = dual.check_magnifier_zoom_share("mag-2x", got_2x, share_2x, shot_b, min_2x)
+        if problems:
+            raise GateFailure("; ".join(problems))
+        point_into(A)
+        pos_a = pointer()
+        want_a = dual.clamp_magnifier_center((pos_a[0], pos_a[1]), (wa, ha), 2.0)
+        wait_state("magnifier tracking on A",
+                   lambda s: dual.check_magnifier_regions(s, [A, B], {A: want_a}, mag=2.0))
+        gsettings("org.gnome.desktop.a11y.applications", "screen-magnifier-enabled", "false")
+        gsettings("org.gnome.desktop.a11y.magnifier", "mouse-tracking", "'proportional'")
+        wait_state("magnifier disabled again",
+                   lambda s: [] if s.get("magnifier", {}).get("active") is False
+                   else [f"magnifier stayed active: {s.get('magnifier')}"])
+        close_clients()
+        stop_session()
+        record("D-MAGNIFIER-MULTI", True,
+               f"{A} at 1 ({wa}x{ha}) and {B} at 2 ({wm}x{hm} physical) ran simultaneous active zoom regions at 2x "
+               f"with both CRTCs scanning out; {B}'s marker capture grew from {share_off:.1%} unmagnified to "
+               f"{share_2x:.1%} at 2x, and tracking followed the pointer onto {A} ({want_a[0]:.0f},{want_a[1]:.0f})")
 
         # D-LID-DOCKED: Mutter's lid-is-closed with A as the laptop panel.
         gate[0] = "D-LID-DOCKED"

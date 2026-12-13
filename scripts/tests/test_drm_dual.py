@@ -485,5 +485,51 @@ class Sampler(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
 
+class MagnifierMulti(unittest.TestCase):
+    def test_magnifier_regions_require_both_outputs_and_tracking(self):
+        good = state()
+        good["magnifier"] = {
+            "active": True,
+            "mag_factor": 2.0,
+            "regions": {
+                "Virtual-1": {"mag": 2.0, "center": [800.0, 384.0]},
+                "Virtual-2": {"mag": 2.0, "center": [640.0, 480.0]},
+            },
+        }
+        self.assertEqual(
+            dual.check_magnifier_regions(good, ["Virtual-2", "Virtual-1"], {"Virtual-2": (640.0, 480.0)}),
+            [],
+        )
+        # Clamped target at the edge of B (1280x960 at 2x -> x in [320, 960]).
+        self.assertEqual(dual.clamp_magnifier_center((100.0, 480.0), (1280, 960), 2.0), (320.0, 480.0))
+        # Missing secondary region or untracked center fails.
+        missing = state()
+        missing["magnifier"] = {
+            "active": True,
+            "mag_factor": 2.0,
+            "regions": {"Virtual-2": {"mag": 2.0, "center": [512.0, 384.0]}},
+        }
+        self.assertTrue(dual.check_magnifier_regions(missing, ["Virtual-2", "Virtual-1"], {}))
+        off_center = state()
+        off_center["magnifier"] = {
+            "active": True,
+            "mag_factor": 2.0,
+            "regions": {
+                "Virtual-1": {"mag": 2.0, "center": [400.0, 480.0]},
+                "Virtual-2": {"mag": 2.0, "center": [512.0, 384.0]},
+            },
+        }
+        self.assertTrue(
+            dual.check_magnifier_regions(off_center, ["Virtual-2", "Virtual-1"], {"Virtual-1": (640.0, 480.0)})
+        )
+
+    def test_magnifier_zoom_share_checks_scale_and_growth(self):
+        self.assertEqual(dual.check_magnifier_zoom_share("mag-off", (1600, 1200), 0.18, (1600, 1200), 0.10, 0.45), [])
+        self.assertEqual(dual.check_magnifier_zoom_share("mag-2x", (1600, 1200), 0.72, (1600, 1200), 0.55), [])
+        # Unzoomed pixels or wrong physical size fail.
+        self.assertTrue(dual.check_magnifier_zoom_share("mag-2x", (1600, 1200), 0.18, (1600, 1200), 0.55))
+        self.assertTrue(dual.check_magnifier_zoom_share("mag-2x", (800, 600), 0.72, (1600, 1200), 0.55))
+
+
 if __name__ == "__main__":
     unittest.main()
