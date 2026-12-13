@@ -25,6 +25,14 @@ Gio._promisify(Gio.Subprocess.prototype, 'wait_async');
 Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
 
 const OUT = GLib.getenv('GREF_OUT') ?? '/out';
+// GNOME's slow-down factor, read by St from GNOME_SHELL_SLOWDOWN_FACTOR.
+// The captured delays are physical animation time: the same nominal delays
+// multiplied by the factor, so the same transition fraction is sampled.
+const SLOWDOWN = (() => {
+    const value = Number.parseFloat(GLib.getenv('GNOME_SHELL_SLOWDOWN_FACTOR') ?? '1');
+    return Number.isFinite(value) && value > 0 ? value : 1;
+})();
+const atFactor = delays => delays.map(ms => Math.round(ms * SLOWDOWN));
 const COMMAND = `${GLib.get_tmp_dir()}/gref-lifecycle-command.json`;
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
     'autoReverse', 'animationRequired', 'onComplete', 'onStopped']);
@@ -160,6 +168,7 @@ function record(actor) {
 const reference = {
     gnome_shell: Config.PACKAGE_VERSION,
     monitor: GLib.getenv('GREF_SIZE') ?? '1280x800',
+    slowdown: SLOWDOWN,
     families: {},
 };
 
@@ -272,11 +281,11 @@ async function dialogFamilies(prefix) {
     command('dialog');
     // The dialog's own map effect and its parent's dim start together.
     await held(h => has(h, 'window', DIM_BRIGHTNESS), `${prefix}dialog-map`);
-    await sample(`${prefix}dialog-map-dim`, DIALOG_IN, {attached: dialog()?.meta_window.is_attached_dialog() ?? null});
+    await sample(`${prefix}dialog-map-dim`, atFactor(DIALOG_IN), {attached: dialog()?.meta_window.is_attached_dialog() ?? null});
     arm(anyWindowActor);
     command('close-dialog');
     await held(h => has(h, 'window', DIM_BRIGHTNESS), `${prefix}dialog-destroy`);
-    await sample(`${prefix}dialog-destroy-undim`, DIALOG_OUT);
+    await sample(`${prefix}dialog-destroy-undim`, atFactor(DIALOG_OUT));
 }
 
 async function minimizeFamilies(prefix) {
@@ -284,7 +293,7 @@ async function minimizeFamilies(prefix) {
     arm(anyWindowActor);
     command('minimize');
     await held(h => has(h, 'window', 'opacity'), `${prefix}minimize`);
-    await sample(`${prefix}minimize`, MINIMIZE, {icon_geometry: win.get_icon_geometry()[0]});
+    await sample(`${prefix}minimize`, atFactor(MINIMIZE), {icon_geometry: win.get_icon_geometry()[0]});
     arm(anyWindowActor);
     if (!win.minimized)
         throw new Error(`GREF ${prefix}minimize: the window is not minimized`);
@@ -293,7 +302,7 @@ async function minimizeFamilies(prefix) {
     // fade on a still-hidden actor, so Clutter skips the implicit
     // transition and the window shows at once; record what GNOME draws.
     if (await held(h => has(h, 'window'), `${prefix}unminimize`, {optional: prefix !== ''}))
-        await sample(`${prefix}unminimize`, MINIMIZE);
+        await sample(`${prefix}unminimize`, atFactor(MINIMIZE));
     else
         await instant(`${prefix}unminimize`);
 }
@@ -304,7 +313,7 @@ async function sizeChange(family, trigger) {
     // The clone of the old frame and the window both ease once the client
     // has drawn its new size (_sizeChangedWindow).
     await held(h => has(h, 'clone', 'opacity'), family);
-    await sample(family, SIZE);
+    await sample(family, atFactor(SIZE));
 }
 
 export async function run() {
@@ -314,7 +323,7 @@ export async function run() {
     reference.baseline_png = await screenshot('baseline');
 
     // Full motion.
-    const client = await mapNormal('map', MAP);
+    const client = await mapNormal('map', atFactor(MAP));
     await dialogFamilies('');
     await minimizeFamilies('');
     for (const [family, keys] of [
@@ -330,18 +339,18 @@ export async function run() {
     // A monitor-sized window only fades (windowManager.js:1174).
     await minimizeFamilies('fullscreen-');
     await sizeChange('unfullscreen', async () => command('unfullscreen'));
-    await closeNormal('destroy', DESTROY, client);
+    await closeNormal('destroy', atFactor(DESTROY), client);
 
     // Reduced motion: fades only (St.Settings reads this key live).
     const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     a11y.set_string('reduced-motion', 'reduce');
     await Scripting.sleep(500);
-    const reduced = await mapNormal('reduced-map', MAP);
+    const reduced = await mapNormal('reduced-map', atFactor(MAP));
     await dialogFamilies('reduced-');
     await minimizeFamilies('reduced-');
     await sizeChange('reduced-maximize', () => chord([Clutter.KEY_Super_L, Clutter.KEY_Up]));
     await sizeChange('reduced-unmaximize', () => chord([Clutter.KEY_Super_L, Clutter.KEY_Down]));
-    await closeNormal('reduced-destroy', DESTROY, reduced);
+    await closeNormal('reduced-destroy', atFactor(DESTROY), reduced);
     a11y.reset('reduced-motion');
 
     // Animations off: GNOME starts no transition at all.

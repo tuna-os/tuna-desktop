@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion] [--out DIR]
+# Usage: tuna-gnome-reference [--motion] [--motion-slowdown FACTOR] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -12,22 +12,36 @@
 # --motion runs motion.js instead: GNOME's window effects sampled at fixed
 # animation times into DIR/motion.json and frames (default DIR
 # target/gnome-reference-motion); scripts/tuna-motion-reference turns them
-# into tests/gnome-reference/motion-reference.json. PODMAN overrides the
-# podman command (e.g. PODMAN="sudo -n podman").
+# into tests/gnome-reference/motion-reference.json. --motion-slowdown N
+# captures a second reference at GNOME's slow-down factor N, with the same
+# nominal delays scaled by N in animation time (default DIR
+# target/gnome-reference-motion-slow). PODMAN overrides the podman command
+# (e.g. PODMAN="sudo -n podman").
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT=""
 SCRIPT=capture.js
 DONE='GREF done'
+SLOWDOWN=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --motion) SCRIPT=motion.js; DONE='GREF motion done'; shift ;;
+        --motion-slowdown) SCRIPT=motion.js; DONE='GREF motion done'; SLOWDOWN="$2"; shift 2 ;;
         --help|-h) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
-[ -n "$OUT" ] || if [ "$SCRIPT" = motion.js ]; then OUT="$ROOT/target/gnome-reference-motion"; else OUT="$ROOT/target/gnome-reference"; fi
+if [ -n "$SLOWDOWN" ]; then
+    if ! [[ "$SLOWDOWN" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "tuna-gnome-reference: --motion-slowdown takes a positive number" >&2; exit 1
+    fi
+    [ -n "$OUT" ] || OUT="$ROOT/target/gnome-reference-motion-slow"
+elif [ "$SCRIPT" = motion.js ]; then
+    [ -n "$OUT" ] || OUT="$ROOT/target/gnome-reference-motion"
+else
+    [ -n "$OUT" ] || OUT="$ROOT/target/gnome-reference"
+fi
 PODMAN="${PODMAN:-podman}"
 # PODMAN may carry a wrapper such as sudo: split it into words once.
 read -ra podman <<<"$PODMAN"
@@ -56,6 +70,7 @@ capture() {
     "${podman[@]}" run --rm "${gref_podman_flags[@]}" \
         -e GREF_USER_NAME="$USER_NAME" \
         -e GREF_SCRIPT="$SCRIPT" \
+        ${SLOWDOWN:+-e GNOME_SHELL_SLOWDOWN_FACTOR="$SLOWDOWN"} \
         -v "$ROOT/tests/gnome-reference:/gref:ro,Z" \
         -v "$ROOT/scripts/lib:/proof-lib:ro,Z" \
         -v "$OUT:/out:Z" \

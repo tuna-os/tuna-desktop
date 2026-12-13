@@ -17,6 +17,8 @@ animation clock (scripts/tuna-motion-pairing-proof) compare directly:
 - pixel probes on the screenshots: window-body opacity and parent
   brightness estimated from actual pixels against the frames without them.
 """
+from pathlib import Path
+
 from PIL import Image
 
 TOLERANCE = {
@@ -143,6 +145,93 @@ def pixel_multiplier(image, undimmed, point):
 def parent_probe(parent_frame):
     # Inside the parent, clear of the centred attached dialog.
     return body_point(parent_frame, 0.1, 0.85)
+
+
+def reference_file(root, slowdown):
+    """The committed GNOME capture a proof at `slowdown` must compare to."""
+    name = ("motion-reference.json" if slowdown in (None, 1, 1.0)
+            else "motion-slow-reference.json")
+    return Path(root) / "tests/gnome-reference" / name
+
+
+def reference_slowdown(reference):
+    """The factor a capture was taken at; captures before the field were 1."""
+    return float(reference["gnome"].get("slowdown", 1))
+
+
+def scaled_delays(delays, factor):
+    """Nominal animation delays as physical delays at `factor`."""
+    return [int(round(ms * factor)) for ms in delays]
+
+
+def slow_capture_failures(normal, slow, factor=2):
+    """Check a slow-down capture is the same animation sampled later.
+
+    The slow reference must have the same families and the same GNOME
+    version, delays scaled by the factor, and at each corresponding
+    fraction the same actor values: a slow-down capture is the normal
+    capture stretched in time, not a different animation.
+    """
+    failures = []
+    if normal["gnome"]["gnome_shell"] != slow["gnome"]["gnome_shell"]:
+        failures.append("GNOME Shell versions differ")
+    # image.txt is `image ID` then package NEVRAs; a capture that records
+    # where its RPMs came from adds a URL after each one.
+    def packages(reference):
+        return [entry for entry in reference["gnome"].get("image", [])[2:]
+                if not entry.startswith("http://") and not entry.startswith("https://")]
+    if not packages(normal) or packages(normal) != packages(slow):
+        failures.append("GNOME package sets differ")
+    if reference_slowdown(slow) != factor:
+        failures.append(f"slow reference is at {reference_slowdown(slow)}, not {factor}")
+    if reference_slowdown(normal) != 1:
+        failures.append(f"normal reference is at {reference_slowdown(normal)}, not 1")
+    if set(normal["families"]) != set(slow["families"]):
+        failures.append("family sets differ")
+        return failures
+    for name, base in normal["families"].items():
+        other = slow["families"][name]
+        if base["class"] != other["class"]:
+            failures.append(f"{name}: class differs")
+            continue
+        if base["class"] == "instant":
+            if base.get("instant") != other.get("instant"):
+                failures.append(f"{name}: instant differs")
+            continue
+        want_t = scaled_delays([s["t_ms"] for s in base["samples"]], factor)
+        got_t = [s["t_ms"] for s in other["samples"]]
+        if want_t != got_t:
+            failures.append(f"{name}: delays {got_t} are not {want_t}")
+            continue
+        base_transitions = [(t["role"], t["property"], t["duration_ms"])
+                            for t in base["transitions"]]
+        other_transitions = [(t["role"], t["property"], t["duration_ms"])
+                             for t in other["transitions"]]
+        scaled = [(r, p, d * factor) for r, p, d in base_transitions]
+        if other_transitions != scaled:
+            failures.append(f"{name}: transitions {other_transitions} are not {scaled}")
+        by_base = {s["t_ms"]: s for s in base["samples"]}
+        for sample in other["samples"]:
+            reference = by_base[round(sample["t_ms"] / factor)]
+            for key in ("opacity", "rect", "progress", "multiplier",
+                        "snapshot_alpha", "live_size", "body_alpha",
+                        "pixel_multiplier"):
+                if key not in reference or reference[key] is None:
+                    continue
+                if key not in sample:
+                    continue
+                want, got = reference[key], sample[key]
+                if isinstance(want, list) and isinstance(got, list):
+                    pairs = zip(want, got)
+                else:
+                    pairs = [(want, got)]
+                for a, b in pairs:
+                    if a is None or b is None:
+                        continue
+                    if abs(a - b) > TOLERANCE.get(key, 0.01):
+                        failures.append(
+                            f"{name} {sample['t_ms']} ms {key}: {a} at 1x, {b} at {factor}x")
+    return failures
 
 
 # ---- comparison -----------------------------------------------------------

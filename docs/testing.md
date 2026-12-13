@@ -1708,6 +1708,31 @@ Proof `G-ANIMATION-CLOCK` samples the overview this way at 125 and 250 ms
 in both directions. `G-ANIMATIONS-OFF` and `G-INTROSPECT-MOTION` check the
 live motion policy: animations off snaps everything, Reduced Motion
 (fade-only) snaps overview and strip motion but keeps the idle-shield fade.
+
+### Slow-down factor pairing
+
+`scripts/tuna-gnome-reference --motion-slowdown 2` captures GNOME 51 at
+`GNOME_SHELL_SLOWDOWN_FACTOR=2`. The committed 2x reference was captured
+from the same package NEVRAs as the 1x capture: gnome-shell/mutter 51.1,
+gtk4 4.24.1 and mesa-dri-drivers 26.2.6, installed into a Fedora 45
+user-space root from Koji
+(`https://kojipkgs.fedoraproject.org/packages/gnome-shell/51.1/1.fc45/` for
+GNOME Shell; matching builds for the other packages). `motion.js` samples
+each transition at the nominal delay multiplied by the factor (0/20/50/100/150/300 ms for the map
+instead of 0/10/25/50/75/150), so the frames show the same fraction of the
+animation, stretched in time. `scripts/tuna-motion-reference` distils that
+capture into `tests/gnome-reference/motion-slow-reference.json`, which keeps
+the factor alongside the GNOME image identity.
+
+`scripts/tuna-motion-pairing-proof --slowdown 2` replays the same clients and
+actions on Tuna Desktop with `GNOME_SHELL_SLOWDOWN_FACTOR=2` in the shell
+(inherited by the compositor's `InputSettings` and every `adjust_ms`), on the
+frozen clock at the same scaled delays. It fails unless the reference was
+captured at that factor. CI runs both pairings: MP-* for the 1x families and
+MP-SLOWDOWN for the 2x ones.
+`scripts/tests/test_motion_slowdown_reference.py` checks that the committed
+2x capture is the committed 1x capture stretched in time (same families,
+same transition roles/durations scaled, same actor values at each fraction).
 A held touchpad swipe is not an animation. As in GNOME 51 (overview.js:359-380,
 animationUtils.js:23-33), the overview follows the fingers under every
 policy, across the desktop, the window picker and the app grid, and so do

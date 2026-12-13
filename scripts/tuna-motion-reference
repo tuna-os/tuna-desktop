@@ -8,7 +8,8 @@ its frames and image.txt; default target/gnome-reference-motion). The
 reference keeps GNOME's actor values and the pixel probes measured on its
 frames, reduced by scripts/lib/motion_pairing.py to the numbers
 scripts/tuna-motion-pairing-proof measures on Tuna Desktop at the same
-animation times.
+animation times. A capture made with --motion-slowdown N keeps the factor
+and the sampled delays are already N times the nominal animation times.
 """
 import argparse
 import hashlib
@@ -104,6 +105,7 @@ reference = {
     "gnome": {
         "gnome_shell": capture["gnome_shell"],
         "monitor": capture["monitor"],
+        "slowdown": capture.get("slowdown", 1),
         "image": (a.capture / "image.txt").read_text().split(),
         "motion_js_sha256": hashlib.sha256((root / "tests/gnome-reference/motion.js").read_bytes()).hexdigest(),
         "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/windowManager.js",
