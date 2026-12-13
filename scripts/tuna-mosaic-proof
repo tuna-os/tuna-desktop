@@ -29,6 +29,10 @@ Gates (assertions.txt):
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back
                      to their own sizes
+  G-MOSAIC-ORDER     the same four fixed-size windows opened in two
+                     different orders: all four tile both times, because
+                     Mosaic tries other window orders before overflowing
+                     (#1721)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -349,6 +353,32 @@ try:
     screenshot("05-grown-back")
     valid_arrangement(three, "grown")
     results.append("G-MOSAIC-GROW pass closing 5 of 8 lets A, B and E grow back to their own sizes")
+
+    # Other window orders before overflowing (#1721): the evaluation's
+    # four sizes, all fixed so shrinking cannot change the result. The
+    # open order alone overflows one of them in each run; Mosaic tries
+    # the other orders and tiles all four, whichever opened first.
+    order_runs = []
+    for label, order in [("first", [0, 1, 2, 3]), ("reverse", [3, 2, 1, 0])]:
+        for title in list(clients):
+            stop(clients.pop(title))
+        wait(lambda d: not d["windows"], "order-empty")
+        fixed_sizes = [(360, 480), (420, 300), (300, 240), (480, 360)]
+        for n, index in enumerate(order, 1):
+            title = f"Order{n}"
+            clients[title] = open_window(title, fixed_sizes[index], colors[n % len(colors)], fixed=True)
+            wait(settled(n), f"order-{label}-{title.lower()}")
+        tiled = wait(lambda d: settled(4)(d) and len(d["mosaic"]["tiled"]) == 4,
+                     f"order-{label}-all-tiled", timeout=30)
+        time.sleep(.5)
+        tiled = wait(lambda d: settled(4)(d) and len(d["mosaic"]["tiled"]) == 4,
+                     f"order-{label}-all-tiled")
+        assert not tiled["mosaic"]["overflow"], f"{label}: {tiled['mosaic']}"
+        valid_arrangement(tiled, f"order-{label}")
+        order_runs.append(sorted((r[2], r[3]) for r in rects(tiled).values()))
+        screenshot(f"06-order-{label}")
+    assert order_runs[0] == order_runs[1], f"the two open orders tiled different windows: {order_runs}"
+    results.append("G-MOSAIC-ORDER pass the same four fixed-size windows all tile in both open orders")
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"

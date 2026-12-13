@@ -11,9 +11,10 @@
 //!
 //! The arrangement is centred "shelves", the shape the MosaicWM GNOME
 //! Shell extension (Cleo Menezes Jr., GPL-2.0-or-later) packs into. This
-//! is a reimplementation of the idea, not of its code: no search budget,
-//! no stability heuristics, one total order of candidates so a layout is a
-//! function of its inputs alone.
+//! is a reimplementation of the idea, not of its code: no search budget
+//! and no history, one total order of candidates so a layout is a
+//! function of its inputs alone. The only "stability" term is a
+//! function of the rectangles last applied, which are an input too.
 //!
 //! - The windows keep their given order (open order, later the user's
 //!   drags). Every way to cut that order into consecutive shelves is a
@@ -39,6 +40,17 @@
 //!   newer, smaller one. So the newest window overflows first, and a
 //!   single window larger than the work area overflows too. The others
 //!   land exactly where they would without the overflowing windows.
+//! - The open order is the tie-breaker, not the only candidate (#1721).
+//!   When it overflows, every permutation of up to
+//!   [`PERMUTATION_LIMIT`] windows is tried, then the area-descending
+//!   and height-descending orders. The order that overflows the fewest
+//!   windows wins; ties prefer the one that moves already placed
+//!   windows the least (fewest moved, then the smallest distance from
+//!   their current rectangles). The chosen order is part of the result,
+//!   and the search has no clock budget: the layout is still a function
+//!   of its inputs alone.
+
+use std::collections::HashMap;
 
 /// Scores closer than this are a tie.
 const SCORE_EPSILON: f64 = 1e-9;
@@ -50,6 +62,10 @@ pub const GAP: i32 = 8;
 /// Up to this many windows every cut into shelves is a candidate
 /// (2^(n-1) cuts per orientation: 512 at ten).
 pub const EXHAUSTIVE_LIMIT: usize = 10;
+
+/// Up to this many windows every permutation is a candidate order
+/// (5! = 120 at five).
+pub const PERMUTATION_LIMIT: usize = 5;
 
 /// `shrink` moves in steps of this many thousandths.
 pub const SHRINK_STEP: u32 = 50;
@@ -165,6 +181,9 @@ pub struct Layout {
     /// How far the tiled windows sit from their minimum toward their own
     /// size, in thousandths: [`NATURAL`] when nothing shrank.
     pub shrink: u32,
+    /// The window order the arrangement used, oldest first: the input
+    /// order when no other order avoided more overflow.
+    pub order: Vec<u64>,
 }
 
 impl Default for Layout {
@@ -175,18 +194,92 @@ impl Default for Layout {
             orientation: None,
             shelves: Vec::new(),
             shrink: NATURAL,
+            order: Vec::new(),
         }
     }
 }
 
 /// Arrange `tiles`, in this order, inside `work`.
+///
+/// This is [`layout_with_current`] with no current rectangles, so the
+/// open order wins every tie between orders that overflow equally.
 pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
+    layout_with_current(work, tiles, &[])
+}
+
+/// Arrange `tiles` inside `work`, preferring an order that keeps the
+/// windows in `current` (their rectangles from the last arrangement)
+/// where they are.
+///
+/// The open order is used as is when it overflows nothing. Otherwise
+/// candidate orders are tried: every permutation up to
+/// [`PERMUTATION_LIMIT`] windows, or the area-descending and
+/// height-descending orders past it. The candidate that overflows the
+/// fewest windows wins; ties go to the one that moves the fewest windows
+/// in `current`, then to the smallest total distance from their current
+/// rectangles. There is no clock budget: the result depends on
+/// `work`, `tiles` and `current` alone.
+pub fn layout_with_current(work: Rect, tiles: &[Tile], current: &[(u64, Rect)]) -> Layout {
     let inner = Rect::new(
         work.x + GAP,
         work.y + GAP,
         work.w - 2 * GAP,
         work.h - 2 * GAP,
     );
+    let mut best = arrange(inner, tiles);
+    if !best.overflow.is_empty() {
+        let mut best_stability = stability(work, tiles, current, &best);
+        for order in candidate_orders(tiles).into_iter().skip(1) {
+            let candidate = arrange(inner, &order);
+            let score = stability(work, tiles, current, &candidate);
+            if steadier(score, best_stability) {
+                best = candidate;
+                best_stability = score;
+            }
+        }
+    }
+    // The result reads in the open order, whichever order won.
+    let position = |id: u64| tiles.iter().position(|t| t.id == id).unwrap_or(usize::MAX);
+    let mut placed = best.placed;
+    placed.sort_by_key(|(id, _)| position(*id));
+    let mut overflow = best.overflow;
+    overflow.sort_by_key(|id| position(*id));
+    Layout {
+        placed,
+        overflow,
+        orientation: best.orientation,
+        shelves: best.shelves,
+        shrink: best.shrink,
+        order: best.order,
+    }
+}
+
+/// The arrangement of one candidate order.
+struct Found {
+    placed: Vec<(u64, Rect)>,
+    overflow: Vec<u64>,
+    orientation: Option<Orientation>,
+    shelves: Vec<usize>,
+    shrink: u32,
+    order: Vec<u64>,
+}
+
+impl Found {
+    fn empty() -> Self {
+        Self {
+            placed: Vec::new(),
+            overflow: Vec::new(),
+            orientation: None,
+            shelves: Vec::new(),
+            shrink: NATURAL,
+            order: Vec::new(),
+        }
+    }
+}
+
+/// Join `tiles` in their given order: the open-order algorithm, without
+/// trying any other order.
+fn arrange(inner: Rect, tiles: &[Tile]) -> Found {
     // The windows in so far, how far they shrank, and the best
     // arrangement of exactly them at that.
     let mut kept: Vec<Tile> = Vec::with_capacity(tiles.len());
@@ -207,18 +300,117 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
         }
     }
     match found {
-        Some(found) => Layout {
+        Some(found) => Found {
             placed: found.placed,
             overflow,
             orientation: Some(found.orientation),
             shelves: found.shelves,
             shrink,
+            order: tiles.iter().map(|t| t.id).collect(),
         },
-        None => Layout {
+        None => Found {
             overflow,
-            ..Layout::default()
+            order: tiles.iter().map(|t| t.id).collect(),
+            ..Found::empty()
         },
     }
+}
+
+/// Every candidate order, the open order first: all permutations up to
+/// [`PERMUTATION_LIMIT`] windows, then area-descending and
+/// height-descending (ties keep the open order, as `sort_by_key` is
+/// stable). Duplicate heuristic orders are dropped.
+fn candidate_orders(tiles: &[Tile]) -> Vec<Vec<Tile>> {
+    let mut orders = vec![tiles.to_vec()];
+    if tiles.len() <= PERMUTATION_LIMIT {
+        let mut indices: Vec<usize> = (0..tiles.len()).collect();
+        while next_permutation(&mut indices).is_some() {
+            orders.push(indices.iter().map(|&i| tiles[i]).collect());
+        }
+    } else {
+        let by_area = {
+            let mut order = tiles.to_vec();
+            order.sort_by_key(|t| std::cmp::Reverse(i64::from(t.w) * i64::from(t.h)));
+            order
+        };
+        let by_height = {
+            let mut order = tiles.to_vec();
+            order.sort_by_key(|t| std::cmp::Reverse(t.h));
+            order
+        };
+        for order in [by_area, by_height] {
+            let same = |a: &[Tile], b: &[Tile]| a.iter().map(|t| t.id).eq(b.iter().map(|t| t.id));
+            if !orders.iter().any(|seen| same(seen, &order)) {
+                orders.push(order);
+            }
+        }
+    }
+    orders
+}
+
+/// The next lexicographic permutation of `indices`, or `None` after the
+/// last one.
+fn next_permutation(indices: &mut [usize]) -> Option<()> {
+    let pivot = (0..indices.len().checked_sub(1)?)
+        .rev()
+        .find(|&i| indices[i] < indices[i + 1])?;
+    let successor = (pivot + 1..indices.len())
+        .rev()
+        .find(|&i| indices[i] > indices[pivot])?;
+    indices.swap(pivot, successor);
+    indices[pivot + 1..].reverse();
+    Some(())
+}
+
+/// How a candidate fares: windows overflowing, windows in `current`
+/// that moved, and their total distance from `current`.
+fn stability(
+    work: Rect,
+    tiles: &[Tile],
+    current: &[(u64, Rect)],
+    found: &Found,
+) -> (usize, usize, f64) {
+    let placed: HashMap<u64, Rect> = found.placed.iter().copied().collect();
+    let ids: Vec<u64> = tiles.iter().map(|t| t.id).collect();
+    let mut moved = 0;
+    let mut distance = 0.0;
+    for (id, from) in current {
+        // A window that left the arrangement is not a move.
+        if !ids.contains(id) {
+            continue;
+        }
+        match placed.get(id) {
+            Some(to) if to == from => {}
+            Some(to) => {
+                moved += 1;
+                distance += centre_distance(work, *from, *to);
+            }
+            None => {
+                moved += 1;
+                distance += 1.0;
+            }
+        }
+    }
+    (found.overflow.len(), moved, distance)
+}
+
+/// Strictly better on overflow count, then moved count, then distance.
+fn steadier(a: (usize, usize, f64), b: (usize, usize, f64)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && (a.1 < b.1 || (a.1 == b.1 && a.2 < b.2 - SCORE_EPSILON)))
+}
+
+/// Distance between two rectangles' centres, each axis in work-area
+/// fractions.
+fn centre_distance(work: Rect, a: Rect, b: Rect) -> f64 {
+    let centre = |r: &Rect| {
+        (
+            (f64::from(r.x) + f64::from(r.w) / 2.0) / f64::from(work.w.max(1)),
+            (f64::from(r.y) + f64::from(r.h) / 2.0) / f64::from(work.h.max(1)),
+        )
+    };
+    let (ax, ay) = centre(&a);
+    let (bx, by) = centre(&b);
+    (ax - bx).hypot(ay - by)
 }
 
 /// `tiles` at `shrink`.
@@ -253,8 +445,9 @@ fn fit(inner: Rect, tiles: &[Tile], from: u32) -> Option<(Candidate, u32)> {
 
 /// Whether `layout` is a valid arrangement of `tiles` in `work`: every
 /// placed window has its size at `layout.shrink` (between its minimum and
-/// its own size), lies inside the work area and overlaps no other, and every window is either placed or overflows. The proofs and
-/// the tests both hold layouts to this.
+/// its own size), lies inside the work area and overlaps no other, and
+/// every window is either placed or overflows. The proofs and the tests
+/// both hold layouts to this.
 pub fn validate(work: Rect, tiles: &[Tile], layout: &Layout) -> Result<(), String> {
     let mut seen: Vec<u64> = layout.placed.iter().map(|(id, _)| *id).collect();
     seen.extend(&layout.overflow);
@@ -550,6 +743,191 @@ mod tests {
     }
 
     #[test]
+    fn the_same_windows_tile_whichever_opened_first() {
+        // The two evaluation runs of #1721: the four windows
+        // 360x480, 420x300 fixed, 480x360 and 300x240. In the first
+        // the 360x480 window opened first and the 420x300 last, and all
+        // four tiled. In the second the order was the other way round,
+        // and the 360x480 window overflowed.
+        let sizes = [(1, 360, 480), (2, 420, 300), (3, 480, 360), (4, 300, 240)];
+        let tiles: Vec<Tile> = sizes.iter().map(|&(id, w, h)| tile(id, w, h)).collect();
+        // Run one: the 360x480 window opens first, the 420x300 last.
+        let b_then_e = [tiles[0], tiles[3], tiles[2], tiles[1]];
+        // Run two: the same four windows, the outer two opened the
+        // other way round.
+        let e_then_b = [tiles[1], tiles[3], tiles[2], tiles[0]];
+        let inner = Rect::new(GAP, 32 + GAP, 1280 - 2 * GAP, 768 - 2 * GAP);
+        // The open order alone is exactly the unpredictable behaviour.
+        let first = checked(WORK, &b_then_e);
+        assert!(first.overflow.is_empty(), "{first:?}");
+        let second_open = arrange(inner, &e_then_b);
+        assert_eq!(second_open.overflow, vec![1]);
+        // Trying other orders first tiles all four in both runs.
+        let second = checked(WORK, &e_then_b);
+        assert!(second.overflow.is_empty(), "{second:?}");
+        assert_eq!(second.placed.len(), 4);
+        assert_ne!(second.order, vec![2, 4, 3, 1]);
+        let mut tiled: Vec<u64> = second.placed.iter().map(|(id, _)| *id).collect();
+        tiled.sort_unstable();
+        assert_eq!(tiled, vec![1, 2, 3, 4]);
+        // Determinism: the same inputs give the same order every time.
+        for _ in 0..5 {
+            assert_eq!(layout(WORK, &e_then_b), second);
+        }
+    }
+
+    #[test]
+    fn every_permutation_of_the_same_windows_tiles_the_same_set() {
+        let tiles = [
+            tile(1, 360, 480),
+            tile(2, 420, 300),
+            tile(3, 480, 360),
+            tile(4, 300, 240),
+        ];
+        // Open order alone tiles some permutations and overflows
+        // another window in others; the order search makes the tiled
+        // set independent of the order the windows opened in.
+        let mut opens_overflow = false;
+        for permutation in permutations(&tiles) {
+            let open = arrange(
+                Rect::new(GAP, 32 + GAP, 1280 - 2 * GAP, 768 - 2 * GAP),
+                &permutation,
+            );
+            opens_overflow |= !open.overflow.is_empty();
+            let out = checked(WORK, &permutation);
+            let mut tiled: Vec<u64> = out.placed.iter().map(|(id, _)| *id).collect();
+            tiled.sort_unstable();
+            assert_eq!(tiled, vec![1, 2, 3, 4], "{:?}", out.order);
+        }
+        assert!(opens_overflow, "the case must exercise the order search");
+    }
+
+    #[test]
+    fn order_search_leaves_already_placed_windows_where_they_are() {
+        let base = [tile(1, 600, 700), tile(2, 600, 700)];
+        let before = checked(WORK, &base);
+        let mut more = base.to_vec();
+        more.push(tile(3, 600, 700));
+        let after = layout_with_current(WORK, &more, &before.placed);
+        assert_eq!(after.overflow, vec![3]);
+        assert_eq!(after.placed, before.placed);
+        assert_eq!(after.order, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn order_search_prefers_fewer_moves_when_overflow_counts_tie() {
+        // The first three tile at these rectangles. The fourth
+        // overflows in every order, and two orders overflow one window:
+        // the open order leaves the first three exactly where they
+        // are, the other moves all three.
+        let tiles = [
+            tile(1, 599, 308),
+            tile(2, 303, 476),
+            tile(3, 321, 413),
+            tile(4, 820, 747),
+        ];
+        let before = checked(WORK, &tiles[..3]);
+        let after = layout_with_current(WORK, &tiles, &before.placed);
+        assert_eq!(after.overflow, vec![4]);
+        assert_eq!(after.order, vec![1, 2, 3, 4]);
+        assert_eq!(after.placed, before.placed);
+    }
+
+    #[test]
+    fn order_search_prefers_shorter_moves_when_move_counts_tie() {
+        // Two orders tile all four, but the first moves three windows
+        // (all that were placed before) and the second moves the same
+        // three farther. The closer one wins.
+        let tiles = [
+            tile(1, 249, 260),
+            tile(2, 281, 640),
+            tile(3, 511, 196),
+            tile(4, 262, 617),
+        ];
+        let before = checked(WORK, &tiles[..3]);
+        let after = layout_with_current(WORK, &tiles, &before.placed);
+        assert!(after.overflow.is_empty(), "{after:?}");
+        assert_eq!(after.order, vec![4, 2, 1, 3]);
+    }
+
+    #[test]
+    fn more_than_five_windows_try_heuristic_orders() {
+        // Open order overflows 6. Area descending (2, 3, 4, 6, 1, 5)
+        // tiles all six.
+        let tiles = [
+            tile(1, 505, 161),
+            tile(2, 622, 331),
+            tile(3, 322, 462),
+            tile(4, 269, 402),
+            tile(5, 210, 261),
+            tile(6, 444, 216),
+        ];
+        let open = arrange(
+            Rect::new(GAP, 32 + GAP, 1280 - 2 * GAP, 768 - 2 * GAP),
+            &tiles,
+        );
+        assert_eq!(open.overflow, vec![6]);
+        let out = checked(WORK, &tiles);
+        assert!(out.overflow.is_empty(), "{out:?}");
+        assert_eq!(out.order, vec![2, 3, 4, 6, 1, 5]);
+    }
+
+    #[test]
+    fn candidate_orders_are_the_permutations_or_heuristics() {
+        let five = [
+            tile(1, 1, 1),
+            tile(2, 2, 2),
+            tile(3, 3, 3),
+            tile(4, 4, 4),
+            tile(5, 5, 5),
+        ];
+        let orders = candidate_orders(&five);
+        assert_eq!(orders.len(), 120);
+        assert_eq!(
+            orders[0].iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        let mut seen: Vec<Vec<u64>> = orders
+            .iter()
+            .map(|order| order.iter().map(|t| t.id).collect())
+            .collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 120);
+        let six: Vec<Tile> = (1..=6)
+            .map(|id| tile(id, 10 * id as i32, id as i32))
+            .collect();
+        // Area and height both descend here, so the duplicate
+        // heuristic order is dropped.
+        assert_eq!(candidate_orders(&six).len(), 2);
+        assert_eq!(
+            candidate_orders(&six)[1]
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>(),
+            vec![6, 5, 4, 3, 2, 1]
+        );
+    }
+
+    /// Every permutation of `items`, lexicographically.
+    fn permutations<T: Copy>(items: &[T]) -> Vec<Vec<T>> {
+        fn visit<T: Copy>(items: &[T], at: usize, out: &mut Vec<Vec<T>>) {
+            if at == items.len() {
+                out.push(items.to_vec());
+                return;
+            }
+            for i in at..items.len() {
+                let mut next = items.to_vec();
+                next.swap(at, i);
+                visit(&next, at + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        visit(items, 0, &mut out);
+        out
+    }
+
+    #[test]
     fn layouts_are_deterministic() {
         let tiles = [
             tile(4, 640, 420),
@@ -614,6 +992,7 @@ mod tests {
     #[test]
     fn random_inputs_always_validate() {
         let mut rng = Lcg(51);
+        let inner = Rect::new(GAP, 32 + GAP, 1280 - 2 * GAP, 768 - 2 * GAP);
         for round in 0..400 {
             let n = rng.next(1, 8) as usize;
             let tiles: Vec<Tile> = (0..n)
@@ -621,34 +1000,36 @@ mod tests {
                 .collect();
             let out = checked(WORK, &tiles);
             assert_eq!(layout(WORK, &tiles), out, "round {round}");
-            // Overflow keeps the input order, and the tiled windows sit
-            // exactly where they would without the overflowing ones.
+            // The result reads in the open order, whichever order won.
             let order: Vec<u64> = tiles
                 .iter()
                 .map(|t| t.id)
                 .filter(|id| out.overflow.contains(id))
                 .collect();
             assert_eq!(out.overflow, order, "round {round}");
-            let kept: Vec<Tile> = tiles
+            let mut tiled: Vec<u64> = out.placed.iter().map(|(id, _)| *id).collect();
+            let mut want: Vec<u64> = tiles
                 .iter()
-                .copied()
-                .filter(|t| !out.overflow.contains(&t.id))
+                .map(|t| t.id)
+                .filter(|id| !out.overflow.contains(id))
                 .collect();
-            assert_eq!(layout(WORK, &kept).placed, out.placed, "round {round}");
-            // Each overflowing window fits with none of the windows
-            // before it that were kept.
-            let inner = Rect::new(GAP, 32 + GAP, 1280 - 2 * GAP, 768 - 2 * GAP);
-            for id in &out.overflow {
-                let at = tiles.iter().position(|t| t.id == *id).unwrap();
-                let mut with: Vec<Tile> = tiles[..at]
-                    .iter()
-                    .copied()
-                    .filter(|t| !out.overflow.contains(&t.id))
-                    .collect();
-                with.push(tiles[at]);
+            tiled.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(tiled, want, "round {round}");
+            // The searched order is a permutation of the input.
+            let mut searched = out.order.clone();
+            searched.sort_unstable();
+            let mut ids: Vec<u64> = tiles.iter().map(|t| t.id).collect();
+            ids.sort_unstable();
+            assert_eq!(searched, ids, "round {round}");
+            // No candidate order overflows fewer windows than the
+            // chosen one.
+            for candidate in candidate_orders(&tiles) {
                 assert!(
-                    best(inner, &scaled(&with, 0)).is_none(),
-                    "round {round}: {id} fits"
+                    arrange(inner, &candidate).overflow.len() >= out.overflow.len(),
+                    "round {round}: {:?} beats {:?}",
+                    candidate.iter().map(|t| t.id).collect::<Vec<_>>(),
+                    out.order
                 );
             }
         }

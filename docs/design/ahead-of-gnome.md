@@ -189,7 +189,7 @@ not to offer it in Ohio yet.
 - The gaps are filed, in priority order:
   1. shrink toward the minimum before overflowing (#1720);
   2. stash overflowing windows, and no churn on maximize (#1722);
-  3. try other window orders (#1721).
+  3. try other window orders (#1721) — landed: deterministic order search before overflow.
 
 ## Policy notes
 

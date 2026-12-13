@@ -64,7 +64,14 @@ and the windows, in order, with the size each one wants. The result
 depends on those inputs alone.
 
 1. **Order.** Windows are laid out in a fixed order. For now this is open
-   order. Later, the user's drags will set it.
+   order. Later, the user's drags will set it. When that order would
+   overflow a window, other orders are tried before any overflow
+   (#1721): every permutation for up to five windows, or the
+   area-descending and height-descending orders for more. The order
+   that overflows the fewest windows wins. Ties keep the existing
+   windows where they are: fewer moved, then less distance from their
+   current rectangles, then the open order. The chosen order is part
+   of the result.
 2. **Candidates.** Each candidate cuts that order into consecutive
    *shelves*. Shelves can run as rows (stacked top to bottom) or as
    columns (side by side).
@@ -104,17 +111,22 @@ depends on those inputs alone.
 Why this design:
 
 - **Determinism.** The result depends only on its inputs. MosaicWM's wall
-  clock budget and stability heuristics can make the same windows land
-  differently.
+  clock budget and history-dependent stability bonuses can make the same
+  windows land differently. Tuna's order search has no clock budget; the
+  candidate order is in the inputs, so the same windows always give the
+  same result.
 - **Testability.** The unit tests compare exact rectangles. One test
   checks 400 seeded random inputs against `mosaic_layout::validate`: no
   overlap, inside the work area, sizes kept. It also checks that no
-  overflowing window fits with the kept windows before it.
-- **Stability without history.** Two things keep windows from jumping
-  around. The order is fixed, and an overflowing window never moves the
-  others.
-- **Cost.** Ten windows give 1024 candidates. Each candidate is O(n²) to
-  score, and the layout reruns only when its inputs change.
+  candidate order overflows fewer windows than the one chosen.
+- **Stability without history.** Three things keep windows from jumping
+  around. The order is fixed once it tiles, an overflowing window never
+  moves the others, and the order search prefers the candidate that
+  moves already placed windows the least.
+- **Cost.** Ten windows give 1024 cuts per order. Each candidate is O(n²)
+  to score, and the layout reruns only when its inputs change. Five
+  windows give 120 orders; more windows give three orders (open, area
+  descending, height descending).
 
 ### How the compositor uses it
 
@@ -159,8 +171,9 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 22 tests,
-    covering the algorithm, overflow, re-layout and determinism.
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: 29 tests,
+    covering the algorithm, overflow, order search, re-layout and
+    determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
@@ -187,8 +200,8 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 - No transient stash at the screen edge, and no rule that only one
   transient window can be in the foreground. Several overflowing windows
   open centred on top of one another.
-- The order is the open order. No other order is tried, so the same
-  windows can tile or overflow depending on which opened first.
+- The order is the open order while it tiles, and otherwise the best of
+  the candidate orders. Drag to rearrange does not set it yet.
 - Shrinking is uniform: every window moves the same fraction toward its
   minimum. MosaicWM shrinks the least recently used windows first;
   that, and mutter!5520's preferred widths, are later refinements.

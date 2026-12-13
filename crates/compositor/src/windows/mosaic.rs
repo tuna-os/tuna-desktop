@@ -86,6 +86,9 @@ struct Applied {
     tiled: Vec<u64>,
     overflow: Vec<u64>,
     shrink: u32,
+    /// Where the tiled windows went, for the next arrangement's
+    /// stability term.
+    placed: Vec<(u64, Rect)>,
 }
 
 impl WindowManager {
@@ -344,7 +347,13 @@ impl WindowManager {
         if self.mosaic.applied.as_ref() == Some(&inputs) {
             return;
         }
-        let arranged = mosaic_layout::layout(inputs.work, &inputs.tiles);
+        let current: Vec<(u64, Rect)> = self
+            .mosaic
+            .last
+            .as_ref()
+            .map(|last| last.placed.clone())
+            .unwrap_or_default();
+        let arranged = mosaic_layout::layout_with_current(inputs.work, &inputs.tiles, &current);
         let work = inputs.work;
         let mut targets: Vec<(u64, (i32, i32))> = arranged
             .placed
@@ -395,18 +404,20 @@ impl WindowManager {
         }
         self.pointer_scene_dirty.set(true);
         eprintln!(
-            "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?} shrink={}",
+            "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?} shrink={} order={:?}",
             workspace,
             arranged.placed.len(),
             arranged.overflow.len(),
             arranged.shelves,
             arranged.shrink,
+            arranged.order,
         );
         self.mosaic.last = Some(Applied {
             work,
             tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
             overflow: arranged.overflow,
             shrink: arranged.shrink,
+            placed: arranged.placed,
         });
         self.mosaic.applied = Some(inputs);
     }

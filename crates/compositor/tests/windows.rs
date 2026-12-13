@@ -8958,6 +8958,56 @@ fn mosaic_arranges_floating_windows_without_overlap() {
     assert_eq!(f.manager.mosaic_summary()["active"], false);
 }
 
+/// Mosaic tries window orders other than the open order before
+/// overflowing (#1721): alpha 998x446, beta 1049x235 and gamma 217x464,
+/// all fixed-size, cannot tile in open order, but alpha, gamma, beta
+/// tiles all three.
+#[test]
+fn mosaic_tries_other_window_orders_before_overflowing() {
+    let mut f = three_windows();
+    for (id, w, h) in [(f.id_a, 998, 446), (f.id_b, 1049, 235), (f.id_c, 217, 464)] {
+        assert!(f.manager.resize_window(id, w, h));
+        // Fixed-size windows cannot shrink out of the way.
+        let client = client_of(&mut f, id);
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(w, h);
+        toplevel.set_max_size(w, h);
+        client.surface.as_ref().unwrap().commit();
+    }
+    sync_three(&mut f);
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    let mut tiled: Vec<u64> = summary["tiled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    tiled.sort_unstable();
+    let mut want = vec![f.id_a, f.id_b, f.id_c];
+    want.sort_unstable();
+    assert_eq!(tiled, want, "{summary}");
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+    let work = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
+        (0, 32).into(),
+        (1280, 768).into(),
+    );
+    let geometries: Vec<_> = [f.id_a, f.id_b, f.id_c]
+        .iter()
+        .map(|id| f.manager.geometry(*id).unwrap())
+        .collect();
+    for (i, a) in geometries.iter().enumerate() {
+        assert!(work.contains_rect(*a), "{a:?} leaves {work:?}");
+        for b in &geometries[i + 1..] {
+            assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
+        }
+    }
+    // Re-running the same arrangement is deterministic.
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_summary(), summary);
+}
+
 /// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
 /// the parent, and a window on another output is left where it is.
 #[test]
