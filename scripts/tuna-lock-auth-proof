@@ -17,7 +17,9 @@
 # over fprintd's D-Bus API, then an account stack the proof can expire.
 # fprintd is scripts/lib/tuna-fprintd-mock.py on a private bus handed to
 # the compositor only as DBUS_SYSTEM_BUS_ADDRESS. GNOME 51's behaviour:
+# https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authMenuButton.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authPrompt.js
+# https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authServices.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authServicesLegacy.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js
 # https://gitlab.gnome.org/GNOME/gdm/-/blob/51.0/daemon/gdm-session-worker.c
@@ -50,6 +52,11 @@
 #   G-LOCK-AUTH-NO-PRINTS
 #     F-NO-PRINTS   without enrolled prints there is no hint and no claim;
 #                   the password unlocks
+#   G-LOCK-AUTH-INDICATOR
+#     INDICATOR     the AuthMenuButtonIndicator shows bottom-left with
+#                   "Unlock with fingerprint" while fingerprint verifies
+#                   alongside Password and OTP, stays hidden on the clock,
+#                   and hides on fingerprint unavailable or no prints
 #   G-LOCK-AUTH-HYGIENE
 #     Z-HYGIENE     no secret in any log; no panic; the compositor's
 #                   `lock conversation` trace is one JSON object per line
@@ -138,6 +145,7 @@ ledger_id() {
         X-*) echo G-LOCK-AUTH-FPRINT-EXPIRED ;;
         E-*) echo G-LOCK-AUTH-FPRINT-MAXTRIES ;;
         F-*) echo G-LOCK-AUTH-NO-PRINTS ;;
+        INDICATOR) echo G-LOCK-AUTH-INDICATOR ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
         *) echo "G-LOCK-AUTH-$1" ;;
     esac
@@ -590,7 +598,10 @@ shot 00-session
 # --- A: password + code, fingerprint running alongside ------------------
 CURRENT_CASE=A-MULTI-STEP
 lock_session
+dump A-0-locked
 shot A-0-locked
+hidden A-0-locked "Background Authentication Methods" || fail INDICATOR "the auth-method indicator showed on the clock curtain"
+hidden A-0-locked "Unlock with fingerprint" || fail INDICATOR "the fingerprint indicator description showed on the clock curtain"
 m="$(mark)"; f="$(fp_mark)"
 lift
 twaitre "$m" "begin service=password request=[0-9]+$" 20 >/dev/null ||
@@ -609,6 +620,20 @@ shot A-1-password
 showing A-1-password "Password" || fail A-MULTI-STEP "no showing Password entry"
 showing A-1-password "$HINT_PRESS" || fail A-MULTI-STEP "the fingerprint hint is not showing"
 hidden A-1-password "Back" || fail A-MULTI-STEP "Back is offered on the first step"
+showing A-1-password "Background Authentication Methods" ||
+    fail INDICATOR "the auth-method indicator was not exposed while fingerprint verifies"
+showing A-1-password "Unlock with fingerprint" ||
+    fail INDICATOR "the 'Unlock with fingerprint' description was not shown"
+jq -e '
+    (first(.[] | select(.role == "frame" and .name == "Lock Screen" and .showing and .bounds != null)) | .bounds) as $f
+    | first(.[] | select(.name == "Unlock with fingerprint" and .showing and .bounds != null) | .bounds) as $b
+    | ($f != null and $b != null
+       and $b[2] > 0 and $b[3] > 0
+       and $b[0] >= $f[0]
+       and ($b[0] + $b[2]) < ($f[0] + ($f[2] / 2))
+       and $b[1] > ($f[1] + ($f[3] / 2)))
+' "$ARTIFACTS/a11y-A-1-password.json" >/dev/null ||
+    fail INDICATOR "the auth-method indicator was not bottom-start of Lock Screen in A-1-password"
 m2="$(mark)"
 to_code_step
 twait "$m2" "message type=info text=$OTP_INFO" 10 >/dev/null ||
@@ -619,6 +644,8 @@ shot A-2-code
 showing A-2-code "$OTP_INFO" || fail A-MULTI-STEP "the info message is not on screen"
 showing A-2-code "Verification code" || fail A-MULTI-STEP "no showing Verification code entry"
 showing A-2-code "Back" || fail A-MULTI-STEP "Back is not offered on the second step"
+showing A-2-code "Unlock with fingerprint" ||
+    fail INDICATOR "the auth-method indicator vanished during step 2 (Verification code)"
 jq -e 'any(.[]; .name == "Verification code" and .showing and .role != "password text")' \
     "$ARTIFACTS/a11y-A-2-code.json" >/dev/null || fail A-MULTI-STEP "the code entry is a hidden-text entry"
 still_locked 0.2 || fail A-MULTI-STEP "the password alone unlocked the session"
@@ -752,6 +779,10 @@ fp_state | jq -e '.claimed | not' >/dev/null || fail C-CANCEL "fprintd was claim
 dump C-2-clock
 shot C-2-clock
 hidden C-2-clock "Password" || fail C-CANCEL "the prompt is still showing on the clock"
+hidden C-2-clock "Background Authentication Methods" ||
+    fail INDICATOR "the auth-method indicator stayed visible after Escape returned to the clock"
+hidden C-2-clock "Unlock with fingerprint" ||
+    fail INDICATOR "the fingerprint indicator description stayed visible on the clock"
 pass C-CANCEL "Escape to the clock stays locked and releases fprintd ($(fp_calls "$f"))"
 
 # --- D: fingerprint no-match, then match --------------------------------
@@ -764,6 +795,8 @@ sleep 0.3
 dump D-1-hint
 shot D-1-hint
 showing D-1-hint "$HINT_PRESS" || fail D-FINGERPRINT "the hint is not on screen"
+showing D-1-hint "Unlock with fingerprint" ||
+    fail INDICATOR "the auth-method indicator was missing on D-1-hint"
 m2="$(mark)"
 press verify-no-match true
 twait "$m2" "message type=problem text=$NO_MATCH" 10 >/dev/null || fail D-FINGERPRINT "no-match was not reported"
@@ -771,6 +804,8 @@ still_locked 0.5 || fail D-FINGERPRINT "a no-match unlocked the session"
 dump D-2-no-match
 shot D-2-no-match
 showing D-2-no-match "$NO_MATCH" || fail D-FINGERPRINT "'$NO_MATCH' is not on screen"
+showing D-2-no-match "Unlock with fingerprint" ||
+    fail INDICATOR "the auth-method indicator hid while fingerprint retried after no-match"
 fp_until '.claimed and .action == "verify" and (.verify_done | not)' 15 ||
     fail D-FINGERPRINT "fingerprint did not retry after a no-match"
 press verify-match true
@@ -844,6 +879,10 @@ dump E-2-after
 shot E-2-after
 showing E-2-after "Password" || fail E-MAX-TRIES "the prompt went back to the clock after max tries"
 hidden E-2-after "$MAX_TRIES" || fail E-MAX-TRIES "the maximum-attempts message outstayed its read time"
+hidden E-2-after "Background Authentication Methods" ||
+    fail INDICATOR "the auth-method indicator remained visible after max tries made fingerprint unavailable"
+hidden E-2-after "Unlock with fingerprint" ||
+    fail INDICATOR "the fingerprint indicator description remained visible after max tries"
 # The rest of the password completes what was typed before max tries.
 m2="$(mark)"
 answer "${PASSWORD:$half}"
@@ -867,6 +906,10 @@ sleep 2
 dump F-1-password
 shot F-1-password
 hidden F-1-password "$HINT_PRESS" || fail F-NO-PRINTS "a fingerprint hint shows without enrolled prints"
+hidden F-1-password "Background Authentication Methods" ||
+    fail INDICATOR "the auth-method indicator showed with no enrolled prints"
+hidden F-1-password "Unlock with fingerprint" ||
+    fail INDICATOR "the fingerprint indicator description showed with no enrolled prints"
 tnone "$m" "message type=hint text=$HINT_PRESS" || fail F-NO-PRINTS "a fingerprint hint was traced"
 case " $(fp_calls "$f") " in *" Claim "*) fail F-NO-PRINTS "fprintd was claimed without enrolled prints" ;; esac
 fp_detail="the shell did not begin fingerprint"
@@ -880,6 +923,10 @@ fi
 to_code_step
 unlock_with_code
 pass F-NO-PRINTS "no enrolled prints: no hint, no claim ($fp_detail); password and code unlock"
+
+# --- INDICATOR: AuthMenuButtonIndicator -------------------------------
+CURRENT_CASE=INDICATOR
+pass INDICATOR "AuthMenuButtonIndicator ('Background Authentication Methods' / 'Unlock with fingerprint') appears bottom-start while fingerprint verifies (password and OTP steps, and through no-match retry), and hides on the clock, after max-tries unavailable, and with no enrolled prints"
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE

@@ -189,6 +189,21 @@ impl Ask {
     }
 }
 
+/// A background authentication method shown by the lock screen's
+/// auth-method indicator (`unlockDialog.js` `_authIndicatorButton`,
+/// `authServices.js` `RoleProperties`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthMethodIndicator {
+    pub icon_name: &'static str,
+    pub description: &'static str,
+}
+
+/// GNOME 51 `Role.FINGERPRINT` indicator properties (`authServices.js:42-45`).
+pub const FINGERPRINT_INDICATOR: AuthMethodIndicator = AuthMethodIndicator {
+    icon_name: "fingerprint-auth-symbolic",
+    description: "Unlock with fingerprint",
+};
+
 /// What the prompt widgets show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
@@ -211,6 +226,9 @@ pub struct View {
     pub entry: bool,
     /// The entry's hint is a question's (`clear()` blanks it otherwise).
     pub hinted: bool,
+    /// Background authentication methods currently ready alongside the
+    /// primary prompt.
+    pub indicators: Vec<AuthMethodIndicator>,
 }
 
 /// One-shot work for the widgets.
@@ -280,6 +298,8 @@ pub struct AuthMachine {
     fingerprint_problem: bool,
     /// Fingerprint said Unavailable: no hint, no restart until a reset.
     fingerprint_unavailable: bool,
+    /// Fingerprint has started scanning for this lock attempt.
+    fingerprint_ready: bool,
     /// Password said Unavailable this lock cycle: single-password unlock.
     legacy: bool,
     legacy_pending: Option<u64>,
@@ -338,6 +358,7 @@ impl AuthMachine {
             password_problem: false,
             fingerprint_problem: false,
             fingerprint_unavailable: false,
+            fingerprint_ready: false,
             legacy: false,
             legacy_pending: None,
             retiring: Vec::new(),
@@ -372,6 +393,10 @@ impl AuthMachine {
     }
 
     pub fn view(&self) -> View {
+        let mut indicators = Vec::new();
+        if self.fingerprint_ready {
+            indicators.push(FINGERPRINT_INDICATOR);
+        }
         View {
             secret: self.secret,
             hint: self.hint.clone(),
@@ -382,6 +407,7 @@ impl AuthMachine {
             loading: self.loading,
             entry: self.entry,
             hinted: self.hinted,
+            indicators,
         }
     }
 
@@ -573,6 +599,7 @@ impl AuthMachine {
         self.preemptive_input = false;
         self.resume_wanted = false;
         self.fingerprint_unavailable = false;
+        self.fingerprint_ready = false;
         self.clear_message_queue();
         self.drop_waiters();
         self.clear_entry();
@@ -641,6 +668,9 @@ impl AuthMachine {
             }
             // The reader is waiting: GNOME's own hint, not fprintd's text.
             (AuthService::Fingerprint, AuthEvent::FingerprintScan { swipe }) => {
+                if !self.fingerprint_unavailable {
+                    self.fingerprint_ready = true;
+                }
                 self.queue_message(
                     host,
                     service,
@@ -651,6 +681,7 @@ impl AuthMachine {
             }
             (AuthService::Fingerprint, AuthEvent::Unavailable) => {
                 self.fingerprint_unavailable = true;
+                self.fingerprint_ready = false;
                 self.filter_service_messages(host, service, MessageKind::Error);
                 if self.shown == Some((AuthService::Fingerprint, MessageKind::Hint)) {
                     self.message = None;
@@ -721,6 +752,7 @@ impl AuthMachine {
             }
             AuthService::Fingerprint => {
                 self.fingerprint = None;
+                self.fingerprint_ready = false;
                 (
                     std::mem::take(&mut self.fingerprint_problem),
                     self.fingerprint_unavailable,
@@ -884,6 +916,7 @@ impl AuthMachine {
         self.queried = false;
         self.drop_waiters();
         self.fingerprint_unavailable = false;
+        self.fingerprint_ready = false;
         if !reuse {
             self.clear_entry();
             self.entry = false;
@@ -911,6 +944,7 @@ impl AuthMachine {
         }
         self.password_problem = false;
         self.fingerprint_problem = false;
+        self.fingerprint_ready = false;
         self.begin_wanted = false;
     }
 
@@ -2159,6 +2193,45 @@ mod tests {
         assert_eq!(host.begins().len(), 2);
         m.resume(&host);
         assert_eq!(host.begins().len(), 2, "resumes once");
+    }
+
+    #[test]
+    fn fingerprint_scan_sets_auth_indicator_until_unavailable_or_stop() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, fp) = started(&mut m, &host);
+        assert!(
+            m.view().indicators.is_empty(),
+            "hidden until the fingerprint reader scans"
+        );
+        m.event(&host, pw, PW, &query(1, "Password:", true));
+        assert!(m.view().indicators.is_empty());
+
+        // Reader waits: indicator shows alongside the password and across
+        // non-fatal no-matches and further password steps.
+        m.event(&host, fp, FP, &AuthEvent::FingerprintScan { swipe: false });
+        assert_eq!(m.view().indicators, vec![FINGERPRINT_INDICATOR]);
+        m.event(&host, fp, FP, &problem("Failed to match fingerprint"));
+        assert_eq!(m.view().indicators, vec![FINGERPRINT_INDICATOR]);
+        m.submit(&host, "pw".into());
+        m.event(&host, pw, PW, &query(2, "Verification code:", false));
+        assert_eq!(m.view().indicators, vec![FINGERPRINT_INDICATOR]);
+
+        // Max tries / unavailable clears the indicator while password stays.
+        m.event(&host, fp, FP, &AuthEvent::Unavailable);
+        assert!(m.view().indicators.is_empty());
+
+        // Returning to the clock also clears it after a fresh scan.
+        assert!(!m.cancel(&host), "step 2 soft-resets");
+        m.result(&host, pw, false);
+        m.result(&host, fp, false);
+        let (pw2, fp2) = (host.begins()[0].1, host.begins()[1].1);
+        host.take();
+        m.event(&host, pw2, PW, &query(1, "Password:", true));
+        m.event(&host, fp2, FP, &AuthEvent::FingerprintScan { swipe: true });
+        assert_eq!(m.view().indicators, vec![FINGERPRINT_INDICATOR]);
+        assert!(m.cancel(&host));
+        assert!(m.view().indicators.is_empty());
     }
 }
 

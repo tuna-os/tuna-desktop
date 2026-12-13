@@ -186,13 +186,23 @@ XML = """
     <property name="Name" type="s" access="read"/>
     <property name="Class" type="s" access="read"/>
     <property name="State" type="s" access="read"/>
+    <property name="Service" type="s" access="read"/>
     <property name="Type" type="s" access="read"/>
     <property name="Remote" type="b" access="read"/>
+    <property name="Seat" type="(so)" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.login1.User">
+    <property name="Sessions" type="a(so)" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.login1.Seat">
+    <property name="CanMultiSession" type="b" access="read"/>
+    <property name="Sessions" type="a(so)" access="read"/>
   </interface>
   <interface name="org.freedesktop.Accounts">
     <method name="FindUserByName">
       <arg type="s" direction="in"/><arg type="o" direction="out"/>
     </method>
+    <property name="HasMultipleUsers" type="b" access="read"/>
   </interface>
   <interface name="org.freedesktop.Accounts.User">
     <property name="UserName" type="s" access="read"/>
@@ -208,6 +218,11 @@ XML = """
   <interface name="org.gnome.DisplayManager.Manager">
     <property name="Version" type="s" access="read"/>
   </interface>
+  <interface name="org.gnome.DisplayManager.LocalDisplayFactory">
+    <method name="CreateTransientDisplay">
+      <arg type="o" direction="out"/>
+    </method>
+  </interface>
   <interface name="org.freedesktop.login1.Manager">
     <method name="Suspend"><arg type="b" direction="in"/></method>
     <method name="SuspendWithFlags"><arg type="t" direction="in"/></method>
@@ -216,6 +231,15 @@ XML = """
     <method name="ListSessions"><arg type="a(susso)" direction="out"/></method>
     <method name="GetSessionByPID">
       <arg type="u" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="GetUser">
+      <arg type="u" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="GetSeat">
+      <arg type="s" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="ActivateSessionOnSeat">
+      <arg type="s" direction="in"/><arg type="s" direction="in"/>
     </method>
     <method name="Inhibit">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -268,6 +292,8 @@ KBD = "org.freedesktop.UPower.KbdBacklight"
 KBD_MAX = 2
 KBD_LEVEL = [0]
 SESSION = "/org/freedesktop/login1/session/auto"
+SEAT0 = "/org/freedesktop/login1/seat/seat0"
+USER_PATH = f"/org/freedesktop/login1/user/_{os.getuid()}"
 ME = os.environ.get("USER") or __import__("pwd").getpwuid(os.getuid()).pw_name
 OWN_SESSION = os.environ.get("XDG_SESSION_ID") or "c1"
 # id, uid, user, seat, path, class, state, type, remote
@@ -353,8 +379,22 @@ state = {
     **{(path, "org.freedesktop.login1.Session"): {
         "Id": GLib.Variant("s", sid), "Name": GLib.Variant("s", user),
         "Class": GLib.Variant("s", cls), "State": GLib.Variant("s", st),
+        "Service": GLib.Variant("s", "gdm-launch-environment" if cls == "greeter" else ""),
         "Type": GLib.Variant("s", kind), "Remote": GLib.Variant("b", remote),
-    } for sid, _, user, _, path, cls, st, kind, remote in SESSIONS},
+        "Seat": GLib.Variant("(so)", (seat, SEAT0 if seat == "seat0" else "/")),
+    } for sid, _, user, seat, path, cls, st, kind, remote in SESSIONS},
+    (USER_PATH, "org.freedesktop.login1.User"): {
+        "Sessions": GLib.Variant("a(so)", [
+            (sid, path) for sid, uid, _, _, path, *_ in SESSIONS if uid == os.getuid()]),
+    },
+    (SEAT0, "org.freedesktop.login1.Seat"): {
+        "CanMultiSession": GLib.Variant("b", True),
+        "Sessions": GLib.Variant("a(so)", [
+            (sid, path) for sid, _, _, seat, path, *_ in SESSIONS if seat == "seat0"]),
+    },
+    ("/org/freedesktop/Accounts", "org.freedesktop.Accounts"): {
+        "HasMultipleUsers": GLib.Variant("b", True),
+    },
     **{(path, "org.freedesktop.Accounts.User"): {
         "UserName": GLib.Variant("s", user), "RealName": GLib.Variant("s", real),
         "IconFile": GLib.Variant("s", ""),
@@ -403,6 +443,22 @@ def proof_connection(kind):
                             "password-flags": GLib.Variant("u", 1),
                             "private-key-password-flags": GLib.Variant("u", 1)}
     return connection, "802-1x", (["private-key-password"] if kind == "tls" else ["identity", "password"])
+
+
+def log_power(c, sender, text):
+    if not POWER_LOG:
+        return
+    # The caller's process, so proofs see who asked logind (the
+    # session manager or shell, not an unrelated caller).
+    try:
+        pid = c.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                          "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+                          GLib.Variant("(s)", (sender,)), GLib.VariantType("(u)"),
+                          Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+    except GLib.Error:
+        pid = 0
+    with open(POWER_LOG, "a") as fh:
+        fh.write(f"{text} pid={pid}\n")
 
 
 def proof_request(c, kind, flags, delete=False):
@@ -572,6 +628,28 @@ def method_call(c, sender, path, iface, method, params, invocation):
             [(sid, uid, user, seat, path) for sid, uid, user, seat, path, *_ in SESSIONS],)))
     elif method == "GetSessionByPID":
         invocation.return_value(GLib.Variant("(o)", (SESSION,)))
+    elif method == "GetUser":
+        uid = params.unpack()[0]
+        if uid != os.getuid():
+            invocation.return_dbus_error("org.freedesktop.login1.NoSuchUser", f"unknown uid {uid}")
+            return
+        invocation.return_value(GLib.Variant("(o)", (USER_PATH,)))
+    elif method == "GetSeat":
+        seat = params.unpack()[0]
+        if seat != "seat0":
+            invocation.return_dbus_error("org.freedesktop.login1.NoSuchSeat", f"unknown seat {seat}")
+            return
+        invocation.return_value(GLib.Variant("(o)", (SEAT0,)))
+    elif method == "ActivateSessionOnSeat":
+        sid, seat = params.unpack()
+        if not any(s_id == sid and s_seat == seat for s_id, _, _, s_seat, *_ in SESSIONS):
+            invocation.return_dbus_error("org.freedesktop.login1.NoSuchSession", f"no session {sid} on {seat}")
+            return
+        log_power(c, sender, f"ActivateSessionOnSeat {sid} {seat}")
+        invocation.return_value(None)
+    elif method == "CreateTransientDisplay":
+        log_power(c, sender, "CreateTransientDisplay")
+        invocation.return_value(GLib.Variant("(o)", ("/org/gnome/DisplayManager/Displays/1",)))
     elif method == "Inhibit" and params.unpack()[3] == "block-weak":
         # gnome-session's weak inhibitor (the session manager's logout and
         # suspend flags). The caller holds the write end of a pipe; its
@@ -611,18 +689,7 @@ def method_call(c, sender, path, iface, method, params, invocation):
         if method.startswith("Suspend"):
             c.emit_signal(None, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
                           "PrepareForSleep", GLib.Variant("(b)", (True,)))
-        if POWER_LOG:
-            # The caller's process, so proofs see who asked logind (the
-            # session manager, not the shell, ends the session).
-            try:
-                pid = c.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
-                                  "org.freedesktop.DBus", "GetConnectionUnixProcessID",
-                                  GLib.Variant("(s)", (sender,)), GLib.VariantType("(u)"),
-                                  Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
-            except GLib.Error:
-                pid = 0
-            with open(POWER_LOG, "a") as fh:
-                fh.write(f"{method} {params.unpack()[0]} pid={pid}\n")
+        log_power(c, sender, f"{method} {params.unpack()[0]}")
         invocation.return_value(None)
     elif method == "RegisterAuthenticationAgent":
         _, _, agent_path = params.unpack()
@@ -744,12 +811,15 @@ SERVICES = {
     ]),
     "gdm": (["org.gnome.DisplayManager"], [
         ("/org/gnome/DisplayManager/Manager", "org.gnome.DisplayManager.Manager"),
+        ("/org/gnome/DisplayManager/LocalDisplayFactory", "org.gnome.DisplayManager.LocalDisplayFactory"),
     ]),
     "polkit": (["org.freedesktop.PolicyKit1"], [
         ("/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority"),
     ]),
     "logind": (["org.freedesktop.login1"], [
         *[(path, "org.freedesktop.login1.Session") for _, _, _, _, path, *_ in SESSIONS],
+        (USER_PATH, "org.freedesktop.login1.User"),
+        (SEAT0, "org.freedesktop.login1.Seat"),
         ("/org/freedesktop/login1", "org.freedesktop.login1.Manager"),
     ]),
     "accounts": (["org.freedesktop.Accounts"], [

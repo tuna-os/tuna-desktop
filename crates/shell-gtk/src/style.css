@@ -1602,6 +1602,35 @@ window.tuna-lock .message-media-control {
 window.tuna-lock .message-media-control:disabled {
   opacity: 0.5;
 }
+/* _otherUserButton (_login-lock.scss): round 16px-padded icon button. */
+window.tuna-lock button.login-dialog-button {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 16px;
+  border-radius: 999px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+  box-shadow: none;
+  filter: none;
+}
+window.tuna-lock button.login-dialog-button:hover {
+  background-color: rgba(250, 250, 251, 0.2);
+}
+/* AuthMenuButtonIndicator (_login-lock.scss): bottom start, 32px
+   margin, 32px symbolic icon(s) and description 12px after. */
+window.tuna-lock .login-dialog-auth-menu-button-indicator {
+  background: none;
+  margin: 32px;
+  color: #fafafb;
+}
+window.tuna-lock .login-dialog-auth-menu-button-indicator-icon {
+  -gtk-icon-size: 32px;
+  color: #fafafb;
+}
+window.tuna-lock .login-dialog-auth-menu-button-indicator-description {
+  font-weight: normal;
+  color: #fafafb;
+}
 
 /* GNOME 51's OSD (.osd-window): a #2e2e33 pill, 12px by 18px of
    padding, a 32px icon, bold label, and a 160px level bar. */

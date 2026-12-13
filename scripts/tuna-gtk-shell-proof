@@ -463,6 +463,12 @@
 #                  settings) open closes the menu; the very next typed
 #                  password and Return unlock through PAM, and the menu
 #                  stays closed after unlocking
+#   G-LOCK-OTHER-USER in a hardware session with multiple users and a
+#                  multi-session seat, "Log in as another user" hides on
+#                  the clock curtain, honours disable-user-switching and
+#                  user-switch-enabled live, sits bottom-end on the prompt,
+#                  activates the greeter session through logind on click,
+#                  cancels back to the clock, and keeps the session locked
 #   G-DISPLAY-SETTINGS GNOME Settings' DisplayConfig as Mutter 51 answers
 #                  it: modes and scales listed, verify/stale/bad-mode
 #                  errors, temporary changes unsaved, persistent ones
@@ -1156,6 +1162,7 @@ cleanup() {
     fi
     if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
     if [ -n "$STUBS_PID" ]; then kill "$STUBS_PID" 2>/dev/null || true; fi
+    if [ -n "${ACCOUNTS_PID:-}" ]; then kill "$ACCOUNTS_PID" 2>/dev/null || true; fi
     if [ -n "$CUPS_STUB_PID" ]; then kill "$CUPS_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$WWANLOC_STUB_PID" ]; then kill "$WWANLOC_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$PROVIDER_PID" ]; then kill "$PROVIDER_PID" 2>/dev/null || true; fi

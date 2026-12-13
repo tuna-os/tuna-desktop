@@ -18,19 +18,22 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use gio::prelude::SettingsExt;
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_session_lock as session_lock;
 use tuna_auth_prompt::entry::PromptEntry;
-use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
-use tuna_shell_control::{AuthEvent, AuthService};
+use tuna_auth_prompt::{AuthMachine, AuthMethodIndicator, Effect, Host, MessageKind, View};
+use tuna_shell_control::{AuthEvent, AuthService, MotionPolicy};
 
 use crate::lock_curtain::{self, Curtain, Page, Source};
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
 use crate::lock_wiggle::Wiggle;
 use crate::logic;
+use crate::transient::{ease_out_quad, lerp};
 
 /// GNOME's touchpad settings, whose `natural-scroll` turns a swipe's
 /// deltas round (swipeTracker.js `TouchpadSwipeGesture`); `None` without
@@ -89,6 +92,242 @@ fn trace(line: &str) {
     }
 }
 
+/// `authMenuButton.js` `VISIBILITY_ANIMATION_TIME`.
+const INDICATOR_ANIMATION_MS: f64 = 200.0;
+/// `unlockDialog.js` `_authIndicatorButton` `accessible_name`.
+const INDICATOR_ACCESSIBLE_NAME: &str = "Background Authentication Methods";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct IndicatorTween {
+    from: f64,
+    to: f64,
+    start: Duration,
+    duration_ms: f64,
+}
+
+impl IndicatorTween {
+    fn at(self, now: Duration) -> (f64, bool) {
+        let elapsed_ms = now.saturating_sub(self.start).as_micros() as f64 / 1000.0;
+        let t = if self.duration_ms <= 0.0 {
+            1.0
+        } else {
+            (elapsed_ms / self.duration_ms).clamp(0.0, 1.0)
+        };
+        (lerp(self.from, self.to, ease_out_quad(t)), t >= 1.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct IndicatorFade {
+    opacity: f64,
+    target: bool,
+    tween: Option<IndicatorTween>,
+}
+
+impl IndicatorFade {
+    fn set_shown(&mut self, shown: bool, now: Duration, policy: MotionPolicy) {
+        if self.target == shown {
+            return;
+        }
+        self.target = shown;
+        let to = if shown { 1.0 } else { 0.0 };
+        let duration_ms = policy.adjust_ms(INDICATOR_ANIMATION_MS);
+        if duration_ms <= 0.0 || (self.opacity - to).abs() <= f64::EPSILON {
+            self.opacity = to;
+            self.tween = None;
+        } else {
+            self.tween = Some(IndicatorTween {
+                from: self.opacity,
+                to,
+                start: now,
+                duration_ms,
+            });
+        }
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        let Some(tween) = self.tween else {
+            return false;
+        };
+        let (value, done) = tween.at(now);
+        self.opacity = value;
+        if done {
+            self.tween = None;
+        }
+        !done
+    }
+
+    fn visible(&self) -> bool {
+        self.target || self.tween.is_some() || self.opacity > 0.0
+    }
+
+    fn reset(&mut self) {
+        self.opacity = 0.0;
+        self.target = false;
+        self.tween = None;
+    }
+}
+
+/// GNOME 51's `AuthMenuButtonIndicator` (`unlockDialog.js`
+/// `_authIndicatorButton`, `authMenuButton.js`): bottom-start badge
+/// showing background authentication methods ready alongside the prompt.
+struct AuthIndicator {
+    root: gtk::Box,
+    icons_box: gtk::Box,
+    description: gtk::Label,
+    items: RefCell<Vec<AuthMethodIndicator>>,
+    prompt_opacity: Cell<f64>,
+    fade: Cell<IndicatorFade>,
+    ticking: Cell<bool>,
+}
+
+impl AuthIndicator {
+    fn new() -> Rc<Self> {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        root.add_css_class("login-dialog-auth-menu-button-indicator");
+        root.set_halign(gtk::Align::Start);
+        root.set_valign(gtk::Align::End);
+        root.set_visible(false);
+        root.set_opacity(0.0);
+        root.set_can_target(false);
+        root.set_can_focus(false);
+        root.update_property(&[gtk::accessible::Property::Label(INDICATOR_ACCESSIBLE_NAME)]);
+
+        let icons_box = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        icons_box.add_css_class("login-dialog-auth-menu-button-indicator-icons");
+        icons_box.set_valign(gtk::Align::Center);
+        root.append(&icons_box);
+
+        let description = gtk::Label::new(None);
+        description.add_css_class("login-dialog-auth-menu-button-indicator-description");
+        description.set_valign(gtk::Align::Center);
+        description.set_visible(false);
+        root.append(&description);
+
+        Rc::new(Self {
+            root,
+            icons_box,
+            description,
+            items: RefCell::new(Vec::new()),
+            prompt_opacity: Cell::new(0.0),
+            fade: Cell::new(IndicatorFade::default()),
+            ticking: Cell::new(false),
+        })
+    }
+
+    fn widget(&self) -> &gtk::Box {
+        &self.root
+    }
+
+    fn set_items(self: &Rc<Self>, next: &[AuthMethodIndicator]) {
+        if *self.items.borrow() == next {
+            return;
+        }
+        *self.items.borrow_mut() = next.to_vec();
+        if !next.is_empty() {
+            self.populate(next);
+        }
+        self.set_shown(!next.is_empty());
+    }
+
+    fn populate(&self, items: &[AuthMethodIndicator]) {
+        while let Some(child) = self.icons_box.first_child() {
+            self.icons_box.remove(&child);
+        }
+        for item in items {
+            let icon = gtk::Image::from_icon_name(item.icon_name);
+            icon.add_css_class("login-dialog-auth-menu-button-indicator-icon");
+            self.icons_box.append(&icon);
+        }
+        // authMenuButton.js `updateDescriptionLabel`: only a single item
+        // shows its description inline beside the icon.
+        if let [only] = items {
+            if !only.description.is_empty() {
+                self.description.set_label(only.description);
+                self.description.set_visible(true);
+                return;
+            }
+        }
+        self.description.set_label("");
+        self.description.set_visible(false);
+    }
+
+    fn set_shown(self: &Rc<Self>, shown: bool) {
+        let mapped = self.root.is_mapped() && self.prompt_opacity.get() > 0.0;
+        let mut fade = self.fade.get();
+        if !shown && !mapped {
+            fade.reset();
+            self.fade.set(fade);
+            self.clear_widgets();
+            self.apply();
+            return;
+        }
+        let policy = if mapped {
+            crate::motion::current()
+        } else {
+            MotionPolicy::from_gnome(false, false, 1.0)
+        };
+        let now = if mapped {
+            crate::anim_clock::now()
+        } else {
+            Duration::ZERO
+        };
+        fade.set_shown(shown, now, policy);
+        self.fade.set(fade);
+        if !fade.visible() {
+            self.clear_widgets();
+        }
+        self.apply();
+        if fade.tween.is_some() && !self.ticking.replace(true) {
+            let weak = Rc::downgrade(self);
+            self.root.add_tick_callback(move |_, _| {
+                weak.upgrade()
+                    .map_or(glib::ControlFlow::Break, |indicator| indicator.tick())
+            });
+        }
+    }
+
+    fn clear_widgets(&self) {
+        while let Some(child) = self.icons_box.first_child() {
+            self.icons_box.remove(&child);
+        }
+        self.description.set_label("");
+        self.description.set_visible(false);
+    }
+
+    fn set_prompt_opacity(&self, opacity: f64) {
+        self.prompt_opacity.set(opacity.clamp(0.0, 1.0));
+        self.apply();
+    }
+
+    fn tick(&self) -> glib::ControlFlow {
+        let mut fade = self.fade.get();
+        let before = fade.opacity;
+        let running = fade.tick(crate::anim_clock::now());
+        self.fade.set(fade);
+        if !fade.visible() {
+            self.clear_widgets();
+        }
+        if fade.opacity != before || !fade.visible() {
+            self.apply();
+        }
+        if running {
+            return glib::ControlFlow::Continue;
+        }
+        self.ticking.set(false);
+        glib::ControlFlow::Break
+    }
+
+    fn apply(&self) {
+        let fade = self.fade.get();
+        let prompt_opacity = self.prompt_opacity.get();
+        let visible = fade.visible() && prompt_opacity > 0.0;
+        self.root.set_visible(visible);
+        self.root
+            .set_opacity((fade.opacity * prompt_opacity).clamp(0.0, 1.0));
+    }
+}
+
 /// One monitor's lock window.
 struct Screen {
     /// Destroyed after the screen (see [`LockUi::release_screens`]): the
@@ -114,6 +353,8 @@ struct Screen {
     _hint: Rc<lock_curtain::Hint>,
     /// The unseen notifications (unlockDialog.js `NotificationsBox`).
     notifications: NotificationsBox,
+    /// Background authentication methods indicator (`_authIndicatorButton`).
+    auth_indicator: Rc<AuthIndicator>,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
 }
@@ -156,6 +397,7 @@ impl Screen {
             "login-dialog-message-hint",
             kind == Some(MessageKind::Hint),
         );
+        self.auth_indicator.set_items(&view.indicators);
     }
 }
 
@@ -220,6 +462,8 @@ pub struct LockUi {
     /// AccountsService and seat facts for the other-user button; none in
     /// a nested session, which has no GDM to switch to.
     user_switch: Option<Rc<crate::user_switch::Availability>>,
+    /// Live GSettings watches for the other-user button.
+    _switch_settings: RefCell<Vec<(gio::Settings, glib::SignalHandlerId)>>,
 }
 
 impl LockUi {
@@ -255,6 +499,7 @@ impl LockUi {
             wake: RefCell::new(None),
             media: RefCell::new(None),
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
+            _switch_settings: RefCell::new(Vec::new()),
         });
         if let Some(availability) = &ui.user_switch {
             let weak = Rc::downgrade(&ui);
@@ -264,6 +509,22 @@ impl LockUi {
                 }
             }));
             availability.start();
+            let watches: Vec<_> = [
+                watch_switch_setting(
+                    crate::lockdown::settings(),
+                    crate::lockdown::KEY_DISABLE_USER_SWITCHING,
+                    &ui,
+                ),
+                watch_switch_setting(
+                    crate::user_switch::screensaver_settings(),
+                    crate::user_switch::KEY_USER_SWITCH_ENABLED,
+                    &ui,
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            *ui._switch_settings.borrow_mut() = watches;
         }
         {
             // A refused request (ext_session_lock_v1.finished) leaves the
@@ -704,7 +965,9 @@ impl LockUi {
     fn sync_other_user(&self) {
         let visible = self.other_user_visible();
         for screen in self.screens.borrow().iter() {
-            screen.other_user.set_visible(visible);
+            screen
+                .other_user
+                .set_visible(visible && screen.curtain.prompt_shown());
         }
     }
 
@@ -923,6 +1186,10 @@ impl LockUi {
         overlay.set_child(Some(&curtain));
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
+        // unlockDialog.js `_authIndicatorButton`: bottom start (bottom
+        // right in RTL), faded with the prompt.
+        let auth_indicator = AuthIndicator::new();
+        overlay.add_overlay(auth_indicator.widget());
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
         // RTL), one button's size in from both edges (UnlockDialogLayout),
         // faded with the prompt and reachable only while the prompt is the
@@ -936,7 +1203,7 @@ impl LockUi {
         other_user.set_tooltip_text(Some(crate::user_switch::OTHER_USER_LABEL));
         other_user.set_halign(gtk::Align::End);
         other_user.set_valign(gtk::Align::End);
-        other_user.set_visible(self.other_user_visible());
+        other_user.set_visible(false);
         other_user.set_opacity(0.0);
         other_user.set_can_target(false);
         other_user.set_can_focus(false);
@@ -946,13 +1213,28 @@ impl LockUi {
             other_user.set_margin_bottom(natural.height());
         }
         {
-            let (button, curtain) = (other_user.downgrade(), curtain.clone());
+            let (weak, button) = (Rc::downgrade(self), other_user.downgrade());
+            prompt.connect_visible_notify(move |prompt| {
+                if let (Some(ui), Some(button)) = (weak.upgrade(), button.upgrade()) {
+                    button.set_visible(ui.other_user_visible() && prompt.is_visible());
+                }
+            });
+        }
+        {
+            let (button, curtain, indicator) = (
+                other_user.downgrade(),
+                curtain.clone(),
+                Rc::downgrade(&auth_indicator),
+            );
             prompt.connect_opacity_notify(move |prompt| {
                 if let Some(button) = button.upgrade() {
                     let shown = curtain.active() == Page::Prompt && prompt.opacity() > 0.0;
                     button.set_opacity(prompt.opacity());
                     button.set_can_target(shown);
                     button.set_can_focus(shown);
+                }
+                if let Some(indicator) = indicator.upgrade() {
+                    indicator.set_prompt_opacity(prompt.opacity());
                 }
             });
         }
@@ -1437,6 +1719,7 @@ impl LockUi {
             message_wiggle,
             _hint: hint_fade,
             notifications,
+            auth_indicator,
             other_user,
         };
         screen.apply(&self.auth.borrow().view());
@@ -1463,6 +1746,28 @@ fn lock_retry_delay(attempt: u32) -> std::time::Duration {
 fn generation_changed(current: &Cell<Option<u64>>, next: Option<u64>) -> bool {
     let previous = current.replace(next);
     previous.is_some() && previous != next
+}
+
+fn watch_switch_setting(
+    settings: Option<gio::Settings>,
+    key: &'static str,
+    ui: &Rc<LockUi>,
+) -> Option<(gio::Settings, glib::SignalHandlerId)> {
+    let settings = settings?;
+    if !settings
+        .settings_schema()
+        .is_some_and(|schema| schema.has_key(key))
+    {
+        return None;
+    }
+    let _ = settings.boolean(key);
+    let weak = Rc::downgrade(ui);
+    let id = settings.connect_changed(Some(key), move |_, _| {
+        if let Some(ui) = weak.upgrade() {
+            ui.sync_other_user();
+        }
+    });
+    Some((settings, id))
 }
 
 #[cfg(test)]
@@ -1917,8 +2222,9 @@ mod auth_transport_ui_tests {
 
 #[cfg(test)]
 mod lock_retry_tests {
-    use super::lock_retry_delay;
+    use super::{lock_retry_delay, IndicatorFade};
     use std::time::Duration;
+    use tuna_shell_control::MotionPolicy;
 
     #[test]
     fn refused_locks_are_retried_with_a_bounded_backoff() {
@@ -1928,5 +2234,39 @@ mod lock_retry_tests {
             [100, 200, 400, 800, 1600, 3200, 5000, 5000].map(Duration::from_millis)
         );
         assert_eq!(lock_retry_delay(u32::MAX), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn auth_indicator_fades_over_200_ms_ease_out_quad_and_respects_policy() {
+        let full = MotionPolicy::from_gnome(true, false, 1.0);
+        let reduced = MotionPolicy::from_gnome(true, true, 1.0);
+        let off = MotionPolicy::from_gnome(false, false, 1.0);
+
+        let mut fade = IndicatorFade::default();
+        assert!(!fade.visible());
+        fade.set_shown(true, Duration::ZERO, full);
+        assert!(fade.visible());
+        assert_eq!(fade.opacity, 0.0);
+        assert!(fade.tick(Duration::from_millis(100)));
+        assert!((fade.opacity - 0.75).abs() < 1e-6);
+        assert!(!fade.tick(Duration::from_millis(200)));
+        assert_eq!(fade.opacity, 1.0);
+        assert!(fade.visible());
+
+        // Reduced Motion keeps fades; animations off lands at once.
+        fade.set_shown(false, Duration::from_millis(300), reduced);
+        assert!(fade.tick(Duration::from_millis(400)));
+        assert!((fade.opacity - 0.25).abs() < 1e-6);
+        assert!(fade.visible());
+        assert!(!fade.tick(Duration::from_millis(500)));
+        assert_eq!(fade.opacity, 0.0);
+        assert!(!fade.visible());
+
+        fade.set_shown(true, Duration::ZERO, off);
+        assert_eq!(fade.opacity, 1.0);
+        assert!(fade.tween.is_none());
+        fade.set_shown(false, Duration::ZERO, off);
+        assert_eq!(fade.opacity, 0.0);
+        assert!(!fade.visible());
     }
 }

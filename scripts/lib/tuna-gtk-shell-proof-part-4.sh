@@ -1828,6 +1828,72 @@ if [ -n "$PAM_ON" ]; then
     # GNOME's lock-screen notifications and notification sounds (#348).
     notify_lock_proof
 
+    # Lock screen's "Log in as another user" button (#1454, P-SY-12).
+    TUNA_STUB_SERVICES=accounts,gdm "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" \
+        "$POWER_LOG" >"$ARTIFACTS/stubs-other-user.log" 2>&1 &
+    ACCOUNTS_PID=$!
+    for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs-other-user.log" && break; sleep 0.3; done
+    grep -q ready "$ARTIFACTS/stubs-other-user.log" || fail G-LOCK-OTHER-USER "the accounts/gdm stub did not start"
+    other_user_power_mark="$(wc -l <"$POWER_LOG" | tr -d ' ')"
+    xdotool key --clearmodifiers super+l
+    cstate '.locked == true' "lock for other-user button" 15 ||
+        fail G-LOCK-OTHER-USER "Super+L did not lock the session"
+    sleep 1.2
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-other-user-clock.json" 20 ||
+        fail G-LOCK-OTHER-USER "accessibility dump failed on the clock curtain"
+    hidden "$ARTIFACTS/a11y-lock-other-user-clock.json" "Log in as another user" ||
+        fail G-LOCK-OTHER-USER "the other-user button showed on the clock curtain"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    end_dump_until lock-other-user-prompt 'any(.[]; .showing and .name == "Log in as another user")' 10 ||
+        fail G-LOCK-OTHER-USER "the 'Log in as another user' button did not appear on the prompt"
+    jq -e '
+        (first(.[] | select(.role == "frame" and .name == "Lock Screen" and .showing and .bounds != null)) | .bounds) as $f
+        | first(.[] | select(.name == "Log in as another user" and .showing and .bounds != null) | .bounds) as $b
+        | ($f != null and $b != null
+           and $b[2] > 0 and $b[3] > 0
+           and ($b[0] + $b[2] / 2) > ($f[0] + ($f[2] / 2))
+           and ($b[1] + $b[3] / 2) > ($f[1] + ($f[3] / 2)))
+    ' "$ARTIFACTS/a11y-lock-other-user-prompt.json" >/dev/null ||
+        fail G-LOCK-OTHER-USER "the 'Log in as another user' button was not bottom-end of Lock Screen"
+    gsettings set org.gnome.desktop.lockdown disable-user-switching true
+    end_dump_until lock-other-user-lockdown 'any(.[]; .showing and .name == "Log in as another user") | not' 5 ||
+        fail G-LOCK-OTHER-USER "disable-user-switching=true did not hide the other-user button live"
+    gsettings reset org.gnome.desktop.lockdown disable-user-switching
+    end_dump_until lock-other-user-restored 'any(.[]; .showing and .name == "Log in as another user")' 5 ||
+        fail G-LOCK-OTHER-USER "resetting disable-user-switching did not show the other-user button again"
+    gsettings set org.gnome.desktop.screensaver user-switch-enabled false
+    end_dump_until lock-other-user-disabled 'any(.[]; .showing and .name == "Log in as another user") | not' 5 ||
+        fail G-LOCK-OTHER-USER "user-switch-enabled=false did not hide the other-user button live"
+    gsettings reset org.gnome.desktop.screensaver user-switch-enabled
+    end_dump_until lock-other-user-ready 'any(.[]; .showing and .name == "Log in as another user")' 5 ||
+        fail G-LOCK-OTHER-USER "resetting user-switch-enabled did not show the other-user button again"
+    scrot "$ARTIFACTS/28b-lock-other-user.png" >/dev/null
+    read -r ox oy <<EOF2
+$(jq -r 'first(.[] | select(.name == "Log in as another user" and .showing and .bounds != null)) | .bounds | "\(.[0] + (.[2] / 2 | floor)) \(.[1] + (.[3] / 2 | floor))"' "$ARTIFACTS/a11y-lock-other-user-ready.json")
+EOF2
+    [ -n "${ox:-}" ] && [ -n "${oy:-}" ] || fail G-LOCK-OTHER-USER "missing coordinates for the other-user button"
+    xdotool mousemove --window "$WID" "$ox" "$oy" click 1
+    shell_pid="$(bus_pid "$(bus_owner org.gnome.Shell)")"
+    other_user_call="ActivateSessionOnSeat c5 seat0 pid=$shell_pid"
+    end=$(($(date +%s) + 10))
+    until tail -n "+$((other_user_power_mark + 1))" "$POWER_LOG" | grep -qxF "$other_user_call" || [ "$(date +%s)" -ge "$end" ]; do sleep 0.2; done
+    tail -n "+$((other_user_power_mark + 1))" "$POWER_LOG" | grep -qxF "$other_user_call" ||
+        fail G-LOCK-OTHER-USER "clicking other-user did not call $other_user_call ($(tail -n "+$((other_user_power_mark + 1))" "$POWER_LOG" | tr '\n' ';'))"
+    end_dump_until lock-other-user-cancelled '(any(.[]; .showing and (.name == "Log in as another user" or .name == "Password")) | not)' 5 ||
+        fail G-LOCK-OTHER-USER "clicking other-user did not cancel back to the clock curtain"
+    cstate '.locked == true' "still locked after clicking other-user" 5 ||
+        fail G-LOCK-OTHER-USER "clicking other-user unlocked the session"
+    kill "$ACCOUNTS_PID" 2>/dev/null || true
+    wait "$ACCOUNTS_PID" 2>/dev/null || true
+    ACCOUNTS_PID=""
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    sleep 0.5
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "unlock after other-user proof" 15 ||
+        fail G-LOCK-OTHER-USER "could not unlock through PAM after other-user proof"
+    pass G-LOCK-OTHER-USER "other-user button hides on clock and under disable-user-switching/user-switch-enabled, sits bottom-end on prompt, activates greeter c5 via logind, cancels to clock and stays locked"
+
 else
     echo "tuna-gtk-shell-proof: G-UNLOCK skipped (no pam_wrapper)"
 fi

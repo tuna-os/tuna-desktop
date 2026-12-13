@@ -115,15 +115,23 @@ pub fn other_user_visible(allowed: bool, facts: &SeatFacts, user_switch_enabled:
     allowed && can_switch(facts) && user_switch_enabled
 }
 
+pub const KEY_USER_SWITCH_ENABLED: &str = "user-switch-enabled";
+
+/// `org.gnome.desktop.screensaver` when the schema and `user-switch-enabled`
+/// key are installed.
+pub fn screensaver_settings() -> Option<gio::Settings> {
+    const SCHEMA: &str = "org.gnome.desktop.screensaver";
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY_USER_SWITCH_ENABLED))
+        .map(|_| gio::Settings::new(SCHEMA))
+}
+
 /// `org.gnome.desktop.screensaver user-switch-enabled`, true (its
 /// default) when the schema or key is absent.
 pub fn screensaver_user_switch_enabled() -> bool {
-    const SCHEMA: &str = "org.gnome.desktop.screensaver";
-    const KEY: &str = "user-switch-enabled";
-    gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup(SCHEMA, true))
-        .filter(|schema| schema.has_key(KEY))
-        .map(|_| gio::Settings::new(SCHEMA).boolean(KEY))
+    screensaver_settings()
+        .map(|settings| settings.boolean(KEY_USER_SWITCH_ENABLED))
         .unwrap_or(true)
 }
 
