@@ -167,6 +167,9 @@ before decoding.
 - Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
   width }` tells the compositor where the shell drew Activities, so its
   overview press follows the button when an extension menu sits first.
+- Workspace edge feedback (0.79): `CommandKind::BumpWorkspace { edge }`
+  tells the compositor a directional workspace key hit the first or last
+  workspace (`WorkspaceEdge::Left` / `WorkspaceEdge::Right`).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

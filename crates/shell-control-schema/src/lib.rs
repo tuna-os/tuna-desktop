@@ -341,9 +341,12 @@ impl ProtocolVersion {
     /// Activities, so the compositor's Activities press follows it when an
     /// extension's menu sits ahead of it. Positional postcard peers must
     /// ship together.
+    /// `0.79` appends `BumpWorkspace`: edge feedback when a key tries to
+    /// switch past the first or last workspace (#1726). Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 78,
+        minor: 79,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -717,6 +720,18 @@ pub enum CommandKind {
     /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
     /// Until a shell sends it the compositor uses the strip's left end.
     SetActivitiesBounds { start: u32, width: u32 },
+    /// Since 0.79: a workspace key tried to step past the first or last
+    /// workspace (`org.tuna.shell.workspaces edge-feedback`, #1726).
+    BumpWorkspace { edge: WorkspaceEdge },
+}
+
+/// Since 0.79: which workspace strip edge [`CommandKind::BumpWorkspace`] reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkspaceEdge {
+    /// Past the first workspace.
+    Left,
+    /// Past the last workspace.
+    Right,
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -3498,11 +3513,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_78() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 78));
-        // A 0.77 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_79() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 79));
+        // A 0.78 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5687,6 +5702,26 @@ mod input_panel_wire_tests {
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
         let message = Message::Command { id: 3, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn bump_workspace_follows_set_activities_bounds() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SetActivitiesBounds {
+                start: 40,
+                width: 90,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        for edge in [WorkspaceEdge::Left, WorkspaceEdge::Right] {
+            let kind = CommandKind::BumpWorkspace { edge };
+            let mut buffer = [0u8; 64];
+            assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+            let message = Message::Command { id: 4, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
     }
 }
 

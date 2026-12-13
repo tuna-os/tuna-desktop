@@ -923,6 +923,21 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Ask the compositor to bump the workspace strip past `edge` when a
+    /// workspace key hits the first or last workspace (#1726). Returns the
+    /// request id.
+    pub fn bump_workspace(
+        &mut self,
+        edge: tuna_shell_control::WorkspaceEdge,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::BumpWorkspace { edge },
+        })?;
+        Ok(id)
+    }
+
     /// Answer the compositor's pending shortcut consent request.
     pub fn shortcut_consent(&mut self, request: u64, allow: bool) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();

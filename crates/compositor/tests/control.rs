@@ -1466,3 +1466,60 @@ fn startup_sequences_require_minor53() {
         }
     }
 }
+
+#[test]
+fn bump_workspace_reaches_the_hub_outcome_and_requires_minor79() {
+    use tuna_shell_control::WorkspaceEdge;
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    for (id, edge) in [(1, WorkspaceEdge::Left), (2, WorkspaceEdge::Right)] {
+        client_write(
+            &mut client,
+            &Message::Command {
+                id,
+                kind: CommandKind::BumpWorkspace { edge },
+            },
+        );
+        assert_eq!(hub.poll(&mut model).workspace_bumps, vec![edge]);
+        assert_eq!(
+            client_read(&mut client),
+            Message::CommandResult {
+                id,
+                status: CommandStatus::Applied,
+            }
+        );
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 78),
+        },
+    );
+    let mut session = Session::handshake(conn, &model).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 3,
+            kind: CommandKind::BumpWorkspace {
+                edge: WorkspaceEdge::Left,
+            },
+        },
+    );
+    session.handle_next(&mut model).unwrap();
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}

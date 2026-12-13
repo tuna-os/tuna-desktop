@@ -652,6 +652,8 @@ pub struct WindowManager {
     ctrl_held: bool,
     /// Workspace-switcher popups `(index, count)` for the shell.
     workspace_popups: Vec<(u32, u32)>,
+    /// Workspace edge bumps queued by built-in keys/wheel, drained by runtime.
+    workspace_bumps: Vec<tuna_shell_control::WorkspaceEdge>,
     /// Super held (either side) for workspace keybindings.
     super_held: bool,
     /// Key repeat as last set: rate (keys/s, 0 off) and delay (ms).
@@ -1011,6 +1013,7 @@ impl WindowManager {
             switcher_keys: None,
             ctrl_held: false,
             workspace_popups: Vec::new(),
+            workspace_bumps: Vec::new(),
             swallowed_button: None,
             focus_awaits_surface: None,
             x11_input_focus: None,
@@ -7276,6 +7279,11 @@ impl WindowManager {
         std::mem::take(&mut self.workspace_popups)
     }
 
+    /// Workspace edge bumps queued since the last call.
+    pub fn take_workspace_bumps(&mut self) -> Vec<tuna_shell_control::WorkspaceEdge> {
+        std::mem::take(&mut self.workspace_bumps)
+    }
+
     /// Window-menu requests since the last call: `(window, x, y)`.
     pub fn take_menu_requests(&mut self) -> Vec<(u64, i32, i32)> {
         std::mem::take(&mut self.menu_requests)
@@ -8462,7 +8470,13 @@ impl WindowManager {
                 .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
             if !cooling {
                 self.strip_wheel_workspace_at = Some(time);
-                self.switch_relative(state, down.signum());
+                if !self.switch_relative(state, down.signum()) && !self.overview_open {
+                    self.workspace_bumps.push(if down < 0 {
+                        tuna_shell_control::WorkspaceEdge::Left
+                    } else {
+                        tuna_shell_control::WorkspaceEdge::Right
+                    });
+                }
             }
         }
         if columns != 0 {
@@ -11373,6 +11387,12 @@ impl WindowManager {
                     "tuna-compositor: workspace now {}",
                     self.model.active_workspace()
                 );
+            } else if !self.overview_open && (!self.shift_held || self.model.focused().is_some()) {
+                self.workspace_bumps.push(if delta < 0 {
+                    tuna_shell_control::WorkspaceEdge::Left
+                } else {
+                    tuna_shell_control::WorkspaceEdge::Right
+                });
             }
             // GNOME's switcher popup, outside the overview, even when the
             // key cannot leave the first or last workspace

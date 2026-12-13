@@ -4156,6 +4156,21 @@ fn build(app: &adw::Application) {
                                 );
                             }
                             let _ = control.focus_workspace(workspace);
+                        } else if !model.is_overview_open()
+                            && (matches!(action, Action::Workspace(_)) || focused.is_some())
+                        {
+                            let edge = match target {
+                                keybindings::Target::Left => {
+                                    Some(tuna_shell_control::WorkspaceEdge::Left)
+                                }
+                                keybindings::Target::Right => {
+                                    Some(tuna_shell_control::WorkspaceEdge::Right)
+                                }
+                                _ => None,
+                            };
+                            if let Some(edge) = edge {
+                                let _ = control.bump_workspace(edge);
+                            }
                         }
                         // GNOME's switcher popup, outside the overview.
                         if !control.model().is_overview_open() {

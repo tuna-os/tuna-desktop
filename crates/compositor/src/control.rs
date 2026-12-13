@@ -365,6 +365,7 @@ pub struct Session<'a> {
     blur_style: Option<(u32, u32)>,
     dock_pressure: Option<u32>,
     activities_bounds: Option<(u32, u32)>,
+    workspace_bumps: Vec<tuna_shell_control::WorkspaceEdge>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
     clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
@@ -500,6 +501,7 @@ impl<'a> Session<'a> {
             blur_style: None,
             dock_pressure: None,
             activities_bounds: None,
+            workspace_bumps: Vec::new(),
             clipboard_settings: None,
             clipboard_actions: Vec::new(),
             icon_geometries: None,
@@ -1142,6 +1144,28 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SetActivitiesBounds { start, width },
             } => {
                 self.activities_bounds = Some((start, width));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::BumpWorkspace { edge },
+            } => {
+                if self.peer_minor < 79 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "workspace edge feedback requires negotiated minor 79".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                if !self.locked.get() {
+                    self.workspace_bumps.push(edge);
+                }
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2030,6 +2054,7 @@ fn apply_command(
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
+        | CommandKind::BumpWorkspace { .. }
         | CommandKind::SetClipboardHistory { .. }
         | CommandKind::ClipboardHistory { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
@@ -2097,6 +2122,8 @@ pub struct PollOutcome {
     pub dock_pressure: Option<u32>,
     /// Where the shell drew Activities (`start`, `width`), when sent.
     pub activities_bounds: Option<(u32, u32)>,
+    /// Workspace edge bumps requested by the shell's workspace keys (#1726).
+    pub workspace_bumps: Vec<tuna_shell_control::WorkspaceEdge>,
     /// `org.tuna.shell.clipboard`: enabled, max items, max age and
     /// sensitive max age (s), when the shell sent them.
     pub clipboard_settings: Option<(bool, u32, u32, u32)>,
@@ -3160,6 +3187,9 @@ impl ControlHub {
                     outcome
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
+                    outcome
+                        .workspace_bumps
+                        .extend(std::mem::take(&mut session.workspace_bumps));
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));

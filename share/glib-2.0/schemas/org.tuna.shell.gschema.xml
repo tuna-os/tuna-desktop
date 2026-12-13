@@ -878,4 +878,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.workspaces" path="/org/tuna/shell/workspaces/">
+    <key name="edge-feedback" type="b">
+      <default>false</default>
+      <summary>Edge feedback at the first and last workspace</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!2537, gnome-shell!2539, unmerged).
+        When true, switching past the first or last workspace bumps the
+        workspace strip past the edge and springs back, and a touchpad
+        swipe past the edge stretches with resistance instead of stopping
+        dead. Honours enable-animations and reduced-motion (no motion,
+        popup only). False is GNOME 51.
+      </description>
+    </key>
+  </schema>
 </schemalist>

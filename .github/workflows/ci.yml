@@ -1388,6 +1388,19 @@ jobs:
           name: battery-gauge-proof
           path: ${{ runner.temp }}/battery-gauge/
           retention-days: 14
+      # Ahead of GNOME (#1726, gnome-shell!2537, !2539): workspace edge
+      # feedback at the first and last workspace, off by default.
+      - name: Prove workspace edge feedback
+        run: |
+          /usr/bin/python3 scripts/tuna-edge-feedback-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/edge-feedback" --display :121
+          mkdir -p gtk-shell-artifacts/edge-feedback
+          cp "$RUNNER_TEMP/edge-feedback/assertions.txt" "$RUNNER_TEMP/edge-feedback/manifest.json" gtk-shell-artifacts/edge-feedback/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: edge-feedback-proof
+          path: ${{ runner.temp }}/edge-feedback/
+          retention-days: 14
       # GNOME 51 runStartupAnimation (#1452, overviewControls.js:798-860):
       # search falls and controls fade over 500 ms, then dash rises over
       # 500 ms (ease-out-quad), sampled on the frozen clock by pixels.
@@ -3226,6 +3239,7 @@ jobs:
           --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
           --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt
+          --assertions ledger-in/gtk-shell/edge-feedback/assertions.txt
           --assertions ledger-in/gtk-shell/startup-animation/assertions.txt
           --assertions ledger-in/gtk-shell/lock-auth/assertions.txt
           --assertions ledger-in/gtk-shell/colour/assertions.txt

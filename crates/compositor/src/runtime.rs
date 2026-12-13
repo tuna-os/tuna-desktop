@@ -57,6 +57,7 @@ use crate::wallpaper::Wallpaper;
 use crate::windows::{
     translate_input, ManagerInput, TriggerAction, TriggerState, WindowManager, ESCAPE_KEYCODE,
 };
+use crate::workspace_slide::BumpRequest;
 use crate::xwayland::XWaylandSupervisor;
 
 use crate::{ClientState, State};
@@ -3213,6 +3214,9 @@ impl Runtime {
                 self.control
                     .queue_message(tuna_shell_control::Message::WorkspacePopup { index, count });
             }
+            for edge in self.manager.take_workspace_bumps() {
+                self.bump_workspace(edge);
+            }
             return;
         }
         self.manager.discard_key_input(&mut self.state, &input);
@@ -4165,6 +4169,31 @@ impl Runtime {
         slide.observe(active, &workspaces, width, policy, suspended, now);
         slide.step(now);
         self.publish_workspace_progress();
+    }
+
+    /// Bump the workspace strip past `edge` when `org.tuna.shell.workspaces
+    /// edge-feedback` is on and motion is allowed (#1726).
+    fn bump_workspace(&mut self, edge: tuna_shell_control::WorkspaceEdge) {
+        let now = self.animation_clock.now();
+        let policy = self.input_settings.motion;
+        let suspended = self.overview_motion.progress() > 0.0
+            || self.control.overview_open()
+            || self.is_locked();
+        let width = self.state.primary_size().w;
+        let model = self.manager.model();
+        let active = model.active_workspace();
+        let workspaces = model.workspaces().to_vec();
+        if self.manager.workspace_slide_mut().bump(BumpRequest {
+            edge,
+            active,
+            workspaces: &workspaces,
+            output_width: width,
+            policy,
+            suspended,
+            now,
+        }) {
+            self.active_at = Instant::now();
+        }
     }
 
     /// Tell the shell where a workspace swipe holds the strip, so the
@@ -7108,6 +7137,9 @@ impl Runtime {
         for (window, action) in outcome.window_actions {
             self.manager.window_action(&mut self.state, window, action);
         }
+        for edge in outcome.workspace_bumps {
+            self.bump_workspace(edge);
+        }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
             self.switcher_thumbnails = if self.is_locked() {
@@ -7966,6 +7998,15 @@ impl Runtime {
             let mosaic = raw.mosaic.unwrap_or(false);
             if mosaic != self.manager.mosaic_enabled() {
                 self.manager.set_mosaic(mosaic);
+                self.active_at = now;
+                self.publish_state();
+            }
+            // Ahead of GNOME (#1726): workspace edge feedback, off by default.
+            let edge_feedback = raw.edge_feedback.unwrap_or(false);
+            if edge_feedback != self.manager.workspace_slide().edge_feedback() {
+                self.manager
+                    .workspace_slide_mut()
+                    .set_edge_feedback(edge_feedback);
                 self.active_at = now;
                 self.publish_state();
             }

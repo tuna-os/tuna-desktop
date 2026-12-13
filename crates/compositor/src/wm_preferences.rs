@@ -45,6 +45,9 @@ const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
+/// Tuna Desktop's workspace edge feedback (`share/glib-2.0/schemas`, #1726).
+pub(crate) const WORKSPACES_SCHEMA: &str = "org.tuna.shell.workspaces";
+const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -74,6 +77,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) high_contrast: Option<bool>,
     /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
     pub(crate) mosaic: Option<bool>,
+    /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
+    pub(crate) edge_feedback: Option<bool>,
 }
 
 /// `org.tuna.shell.strip` as read.
@@ -445,6 +450,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_FOCUS_INDICATOR
             || key == KEY_TOUCHPAD_SWIPE
             || key == KEY_HIGH_CONTRAST
+            || key == KEY_EDGE_FEEDBACK
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
             if let Some(shared) = shared.upgrade() {
@@ -472,8 +478,27 @@ struct GioReader {
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
     mosaic: Option<gio::Settings>,
+    /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
+    workspaces: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
+
+fn optional_bool_settings(
+    schema: Option<&gio::SettingsSchema>,
+    key: &str,
+    backend: Option<&gio::SettingsBackend>,
+    shared: Weak<Shared>,
+    handlers: &mut Vec<(gio::Settings, glib::SignalHandlerId)>,
+) -> Option<gio::Settings> {
+    let settings = schema
+        .filter(|schema| schema_matches(schema, &[(key, "b")]))
+        .map(|schema| gio::Settings::new_full(schema, backend, None));
+    if let Some(settings) = &settings {
+        handlers.push((settings.clone(), watch(settings, shared)));
+    }
+    settings
+}
+
 impl GioReader {
     fn new(shared: Weak<Shared>) -> Result<Self, ReadError> {
         let source = gio::SettingsSchemaSource::default()
@@ -491,7 +516,16 @@ impl GioReader {
             None,
             shared.clone(),
         );
-        reader.add_mosaic_schema(source.lookup(MOSAIC_SCHEMA, true).as_ref(), None, shared);
+        reader.add_mosaic_schema(
+            source.lookup(MOSAIC_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
+        reader.add_workspaces_schema(
+            source.lookup(WORKSPACES_SCHEMA, true).as_ref(),
+            None,
+            shared,
+        );
         Ok(reader)
     }
     /// Watch the optional Mosaic key too.
@@ -501,13 +535,28 @@ impl GioReader {
         backend: Option<&gio::SettingsBackend>,
         shared: Weak<Shared>,
     ) {
-        self.mosaic = mosaic
-            .filter(|schema| schema_matches(schema, &[(KEY_STRIP_ENABLED, "b")]))
-            .map(|schema| gio::Settings::new_full(schema, backend, None));
-        if let Some(settings) = &self.mosaic {
-            self.handlers
-                .push((settings.clone(), watch(settings, shared)));
-        }
+        self.mosaic = optional_bool_settings(
+            mosaic,
+            KEY_STRIP_ENABLED,
+            backend,
+            shared,
+            &mut self.handlers,
+        );
+    }
+    /// Watch the optional workspace edge-feedback key too.
+    fn add_workspaces_schema(
+        &mut self,
+        workspaces: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.workspaces = optional_bool_settings(
+            workspaces,
+            KEY_EDGE_FEEDBACK,
+            backend,
+            shared,
+            &mut self.handlers,
+        );
     }
     /// Watch the optional scroll-mode and high-contrast keys too.
     fn add_strip_schemas(
@@ -571,6 +620,7 @@ impl GioReader {
             touchpad_swipe: false,
             a11y: None,
             mosaic: None,
+            workspaces: None,
             handlers,
         })
     }
@@ -583,6 +633,11 @@ impl NativeReader for GioReader {
             wayland
                 .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
                 .expect("set the Xwayland grab rules fixture");
+        }
+        if let Some(workspaces) = &self.workspaces {
+            workspaces
+                .set_boolean(KEY_EDGE_FEEDBACK, true)
+                .expect("set the workspace edge-feedback fixture");
         }
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
@@ -663,12 +718,22 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let edge_feedback = match &self.workspaces {
+            Some(workspaces) => Some(
+                workspaces
+                    .value(KEY_EDGE_FEEDBACK)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
             strip,
             high_contrast,
             mosaic,
+            edge_feedback,
         })
     }
     fn write_strip_enabled(&mut self, enabled: bool) {
@@ -982,5 +1047,63 @@ mod tests {
         assert_eq!(receive.recv_timeout(HARNESS_LIMIT).unwrap(), "retired");
         assert_eq!(reader.status(), CacheStatus::Quarantined);
         assert!(receive.try_recv().is_err(), "no new read after quarantine");
+    }
+
+    #[test]
+    fn workspaces_edge_feedback_defaults_off_and_updates_live() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let schema_dir = dir.path().to_path_buf();
+        let poll_at = Instant::now();
+        let reader = Reader::with_factory(
+            &wake,
+            Box::new(move |shared| {
+                let schemas =
+                    gio::SettingsSchemaSource::from_directory(&schema_dir, None, false).unwrap();
+                let wm = schemas.lookup(WM_SCHEMA, false).unwrap();
+                let backend = gio::memory_settings_backend_new();
+                let mut reader =
+                    GioReader::from_schemas(&wm, None, None, Some(&backend), shared.clone())?;
+                reader.add_workspaces_schema(
+                    schemas.lookup(WORKSPACES_SCHEMA, false).as_ref(),
+                    Some(&backend),
+                    shared,
+                );
+                Ok(Box::new(reader))
+            }),
+            HARNESS_LIMIT,
+        );
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.edge_feedback, Some(false));
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-edge-feedback-proof"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&reader.shared.context));
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(changed.edge_feedback, Some(true));
+        retire(&reader);
     }
 }
