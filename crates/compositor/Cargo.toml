@@ -44,7 +44,7 @@ xcursor = "0.3"
 resvg.workspace = true
 # Screen sharing (#61): org.gnome.Mutter.ScreenCast streams over PipeWire,
 # niri's shape. Needs libpipewire-0.3 (and libclang to build).
-pipewire = { version = "0.10", features = ["v0_3_33"] }
+pipewire = { version = "0.10", features = ["v0_3_41"] }
 serde = { version = "1", features = ["derive"] }
 calloop.workspace = true
 signal-hook.workspace = true

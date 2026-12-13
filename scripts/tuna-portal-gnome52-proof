@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# tuna-portal-gnome52-proof — GNOME 52 ScreenCast PipeWireStreamAddedV2 and
+# pipewire-serial gate (P-SY-05, #1636).
+#
+# Usage: scripts/tuna-portal-gnome52-proof --candidate DIR --artifacts DIR
+#            [--portal-cache DIR]
+#
+# Builds xdg-desktop-portal-gnome from pinned upstream main (including
+# screencast: Implement ScreenCast v6, which connects only to
+# PipeWireStreamAddedV2 and returns pipewire-serial) in a Fedora 45 container,
+# installs it as root at /usr/libexec/xdg-desktop-portal-gnome so the
+# compositor's capture security admits it, and runs a real ScreenCast consent
+# flow verifying pipewire-serial matches PipeWire object.serial.
+#
+# Writes DIR/assertions.txt with G-PORTAL-GNOME52-SERIAL. PODMAN overrides
+# the podman command.
+set -euo pipefail
+ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+PROOF="$ROOT/tests/portal-gnome52"
+CANDIDATE=""
+ARTIFACTS=""
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tuna-portal-gnome52"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --candidate) CANDIDATE="$2"; shift 2 ;;
+        --artifacts) ARTIFACTS="$2"; shift 2 ;;
+        --portal-cache) CACHE="$2"; shift 2 ;;
+        --help|-h) sed -n '2,18p' "$0"; exit 0 ;;
+        *) echo "tuna-portal-gnome52-proof: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$CANDIDATE" ] || { echo 'tuna-portal-gnome52-proof: --candidate is required' >&2; exit 2; }
+[ -n "$ARTIFACTS" ] || { echo 'tuna-portal-gnome52-proof: --artifacts is required' >&2; exit 2; }
+CANDIDATE="$(realpath "$CANDIDATE")"
+[ -x "$CANDIDATE/usr/bin/tuna-compositor" ] && [ -x "$CANDIDATE/usr/bin/tuna-shell-gtk" ] || {
+    echo 'tuna-portal-gnome52-proof: packaged compositor and GTK shell required' >&2
+    exit 2
+}
+mkdir -p "$ARTIFACTS" "$CACHE"
+ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
+CACHE="$(cd "$CACHE" && pwd)"
+rm -f "$ARTIFACTS/assertions.txt" "$ARTIFACTS/serial-proof.json"
+PODMAN="${PODMAN:-podman}"
+read -ra podman <<<"$PODMAN"
+IMAGE=localhost/tuna-portal-gnome52
+PORTAL_PREFIX=/opt/tuna-portal-gnome52
+
+"${podman[@]}" build -q -t "$IMAGE" "$PROOF" >/dev/null
+
+key="$(cat "$PROOF/build-portal.sh" "$PROOF/Containerfile" | sha256sum | cut -d' ' -f1)"
+if [ "$(cat "$CACHE/build-key" 2>/dev/null || true)" != "$key" ] ||
+    [ ! -x "$CACHE/prefix/usr/libexec/xdg-desktop-portal-gnome" ] ||
+    [ ! -f "$CACHE/prefix/tuna-portal-build.json" ] ||
+    ! sha256sum --status -c <<<"$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["binary_sha256"], sys.argv[2] + "/usr/libexec/xdg-desktop-portal-gnome")' \
+        "$CACHE/prefix/tuna-portal-build.json" "$CACHE/prefix" 2>/dev/null)"; then
+    rm -rf "$CACHE/prefix" "$CACHE/build-key"
+    mkdir -p "$CACHE/prefix"
+    "${podman[@]}" run --rm --pull=never --security-opt label=disable \
+        -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$PORTAL_PREFIX" "$IMAGE" \
+        /proof/build-portal.sh "$PORTAL_PREFIX" >"$ARTIFACTS/portal-build.log" 2>&1 || {
+        tail -n 40 "$ARTIFACTS/portal-build.log" >&2
+        echo 'tuna-portal-gnome52-proof: xdg-desktop-portal-gnome build failed' >&2
+        exit 1
+    }
+    printf '%s\n' "$key" >"$CACHE/build-key"
+fi
+
+cleanup_artifacts() {
+    find "$ARTIFACTS" \( -type s -o -type p -o -type b -o -type c \) -delete 2>/dev/null || true
+}
+trap cleanup_artifacts EXIT
+
+"${podman[@]}" run --rm --network=none --pull=never --security-opt label=disable \
+    -v "$ROOT:/repo:ro" -v "$PROOF:/proof:ro" -v "$CACHE/prefix:$PORTAL_PREFIX:ro" \
+    -v "$CANDIDATE:/candidate:ro" -v "$ARTIFACTS:/out" "$IMAGE" \
+    /proof/run.sh >"$ARTIFACTS/run.log" 2>&1 || {
+    tail -n 40 "$ARTIFACTS/run.log" >&2
+    echo "tuna-portal-gnome52-proof: failed; see $ARTIFACTS" >&2
+    exit 1
+}
+cat "$ARTIFACTS/assertions.txt"
+echo "portal GNOME 52 proof passed: $ARTIFACTS"

@@ -163,8 +163,8 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("docs/parity-ledger.md"),
                          ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech",
-                          "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
-                          "marlin-vm", "parity-ledger"])
+                          "remote-security", "blur-parity", "session-restore-gtk", "portal-gnome52",
+                          "arch-package", "marlin-vm", "parity-ledger"])
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js"):
@@ -182,6 +182,14 @@ class Selection(unittest.TestCase):
                      "share/glib-2.0/schemas/org.tuna.shell.gschema.xml"):
             self.assertIn("session-restore-gtk", pr(path), path)
         self.assertNotIn("session-restore-gtk", pr("crates/compositor/src/occlusion.rs", run=0))
+        # The GNOME 52 ScreenCast portal gate (#1636): its harness and
+        # pinned build alone, plus ScreenCast/Mutter sources.
+        for path in ("scripts/tuna-portal-gnome52-proof", "tests/portal-gnome52/build-portal.sh",
+                     "tests/portal-gnome52/run.sh", "tests/portal-gnome52/verify.py"):
+            self.assertEqual(pr(path), ["portal-gnome52", "arch-package"], path)
+        for path in ("crates/compositor/src/screencast.rs", "crates/compositor/src/mutter.rs"):
+            self.assertIn("portal-gnome52", pr(path), path)
+        self.assertNotIn("portal-gnome52", pr("crates/compositor/src/occlusion.rs", run=0))
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.
@@ -363,8 +371,9 @@ class Selection(unittest.TestCase):
             # Hotplug-proven colour sources also run hotplug (CODE_OWNED).
             hotplug = ["hotplug"] if path in ("crates/compositor/src/drm/color.rs",
                                               "crates/compositor/src/screencast.rs") else []
+            portal52 = ["portal-gnome52"] if path == "crates/compositor/src/screencast.rs" else []
             self.assertEqual(pr(path, size=0),
-                             ["drm-smoke", *hotplug, "gtk-shell", "arch-package", "marlin-vm"], path)
+                             ["drm-smoke", *hotplug, "gtk-shell", *portal52, "arch-package", "marlin-vm"], path)
         for path in ("scripts/tuna-color-gnome-reference-ci",
                      "tests/color-hdr-vkms/tuna_hdr_vkms.c",
                      "tests/color-dmabuf/r8-import.c"):
@@ -677,8 +686,8 @@ jobs:
             return m.workflow_lanes(base, base[:steps] + "\n    env:\n      X: '1'" + base[steps:])
         self.assertEqual(lanes("arch-package"),
                          {"arch-package", "portal-security", "remote-security", "niri-parity",
-                          "blur-parity", "session-restore-gtk", "marlin-image", "marlin-vm",
-                          "parity-ledger"})
+                          "blur-parity", "session-restore-gtk", "portal-gnome52", "marlin-image",
+                          "marlin-vm", "parity-ledger"})
         self.assertEqual(lanes("check"), {"parity-ledger"})
         self.assertEqual(lanes("ci-gate"), set())
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.

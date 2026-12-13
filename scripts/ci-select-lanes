@@ -62,6 +62,7 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
+    "portal-gnome52",
     "arch-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
@@ -97,10 +98,11 @@ NEEDS = {
     "niri-parity": ["arch-package"],
     "blur-parity": ["arch-package"],
     "session-restore-gtk": ["arch-package"],
+    "portal-gnome52": ["arch-package"],
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security", "blur-parity", "session-restore-gtk"],
+                      "remote-security", "blur-parity", "session-restore-gtk", "portal-gnome52"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -139,8 +141,8 @@ CODE_OWNED = [
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
     ("crates/compositor/src/session_lock.rs", ["hotplug"]),
-    ("crates/compositor/src/screencast.rs", ["hotplug"]),
-    ("crates/compositor/src/mutter.rs", ["hotplug"]),
+    ("crates/compositor/src/screencast.rs", ["hotplug", "portal-gnome52"]),
+    ("crates/compositor/src/mutter.rs", ["hotplug", "portal-gnome52"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -393,7 +395,7 @@ OWNED = [
     ("crates/compositor/src/color_manager/*", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/color_*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
-    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-gnome52"]),
     ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
@@ -454,6 +456,10 @@ OWNED = [
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
+    # The GNOME 52 ScreenCast portal gate (G-PORTAL-GNOME52-SERIAL, #1636):
+    # its harness and pinned xdg-desktop-portal-gnome main build.
+    ("scripts/tuna-portal-gnome52-proof", ["portal-gnome52"]),
+    ("tests/portal-gnome52/*", ["portal-gnome52"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),

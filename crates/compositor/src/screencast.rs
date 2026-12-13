@@ -38,6 +38,12 @@ use crate::mutter::{CastTarget, OutputSnapshot};
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const BYTES_PER_PIXEL: i32 = 4;
 
+fn parse_object_serial(value: Option<&str>) -> u64 {
+    value
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 // Stable SPA ABI value from spa/param/video/color.h. Older build headers
 // predate this enumerator; mandatory HDR properties prevent an unaware
 // consumer from silently treating it as an SDR/default transfer function.
@@ -221,8 +227,11 @@ impl PipeWire {
                         StreamState::Paused => {
                             if inner.node_id.is_none() {
                                 let id = stream.node_id();
+                                let serial = parse_object_serial(
+                                    stream.properties().get(*pipewire::keys::OBJECT_SERIAL),
+                                );
                                 inner.node_id = Some(id);
-                                signal.stream_added(id);
+                                signal.stream_added(id, serial);
                             }
                             inner.streaming = false;
                         }
@@ -909,5 +918,18 @@ mod tests {
             "past the edge"
         );
         assert!(crop(&frame, (3, 2), (0, 0, 0, 1)).is_none(), "empty");
+    }
+
+    #[test]
+    fn parses_pipewire_object_serial_property() {
+        assert_eq!(parse_object_serial(Some("42")), 42);
+        assert_eq!(
+            parse_object_serial(Some(" 18446744073709551615 ")),
+            u64::MAX
+        );
+        assert_eq!(parse_object_serial(None), 0);
+        assert_eq!(parse_object_serial(Some("")), 0);
+        assert_eq!(parse_object_serial(Some("-1")), 0);
+        assert_eq!(parse_object_serial(Some("not-a-number")), 0);
     }
 }

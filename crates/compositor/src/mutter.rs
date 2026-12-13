@@ -1167,7 +1167,7 @@ impl ScreenCast {
 
     #[zbus(property)]
     fn version(&self) -> i32 {
-        4
+        5
     }
 }
 
@@ -1483,6 +1483,12 @@ impl Stream {
     pub async fn pipe_wire_stream_added(ctxt: &SignalEmitter<'_>, node_id: u32)
         -> zbus::Result<()>;
 
+    #[zbus(signal)]
+    pub async fn pipe_wire_stream_added_v2(
+        ctxt: &SignalEmitter<'_>,
+        properties: HashMap<String, OwnedVariant>,
+    ) -> zbus::Result<()>;
+
     /// Mutter's `Parameters`: position and size, plus `mapping-id` on
     /// streams of a session linked to a RemoteDesktop grant.
     #[zbus(property)]
@@ -1493,8 +1499,9 @@ impl Stream {
 
 impl Stream {
     /// Hand the stream to the event loop once (mutter's
-    /// `meta_screen_cast_stream_start`). Its PipeWireStreamAdded goes to
-    /// the session's peer only, as mutter's `on_stream_ready` sends it.
+    /// `meta_screen_cast_stream_start`). Its PipeWireStreamAddedV2 and
+    /// PipeWireStreamAdded go to the session's peer only, as mutter's
+    /// `on_stream_ready` sends them.
     fn begin(&self, emitter: &SignalEmitter<'_>) -> fdo::Result<()> {
         let owner = zbus::names::BusName::try_from(self.owner.clone())
             .map_err(|_| fdo::Error::Failed("invalid session owner".into()))?;
@@ -1578,12 +1585,24 @@ pub struct CastSignals {
     closed: Arc<AtomicBool>,
 }
 
+fn stream_added_v2_properties(node_id: u32, node_serial: u64) -> HashMap<String, OwnedVariant> {
+    HashMap::from([
+        ("node-id".to_owned(), OwnedVariant::from(node_id)),
+        ("node-serial".to_owned(), OwnedVariant::from(node_serial)),
+    ])
+}
+
 impl CastSignals {
-    /// Announce the stream's PipeWire node.
-    pub fn stream_added(&self, node_id: u32) {
+    /// Announce the stream's PipeWire node with V2 properties (`node-id`
+    /// and `node-serial`) followed by the deprecated V1 signal.
+    pub fn stream_added(&self, node_id: u32, node_serial: u64) {
         let stream = self.stream.clone();
-        self.queue
-            .emit(async move { Stream::pipe_wire_stream_added(&stream, node_id).await });
+        self.queue.emit(async move {
+            let props = stream_added_v2_properties(node_id, node_serial);
+            let v2 = Stream::pipe_wire_stream_added_v2(&stream, props).await;
+            let v1 = Stream::pipe_wire_stream_added(&stream, node_id).await;
+            v2.and(v1)
+        });
     }
 
     /// Tell the session's client it ended; the signal goes out on the
@@ -3353,19 +3372,25 @@ mod tests {
         assert_eq!(under_area.connector, "eDP-1");
         // Closing the session again (Stop, revocation) sends nothing.
         b_session.session_closed(1);
-        signals(9).stream_added(99);
+        signals(9).stream_added(99, 4242);
 
         let mut seen: Vec<(String, String)> = Vec::new();
+        let mut v2_props: Option<HashMap<String, OwnedVariant>> = None;
+        let mut v1_node: Option<u32> = None;
         while seen.last().map(|(member, _)| member.as_str()) != Some("PipeWireStreamAdded") {
             let message = {
                 use futures_lite::StreamExt as _;
                 zbus::block_on(messages.next()).unwrap().unwrap()
             };
             let header = message.header();
-            seen.push((
-                header.member().unwrap().to_string(),
-                header.path().unwrap().to_string(),
-            ));
+            let member = header.member().unwrap().to_string();
+            let path = header.path().unwrap().to_string();
+            if member == "PipeWireStreamAddedV2" {
+                v2_props = Some(message.body().deserialize().unwrap());
+            } else if member == "PipeWireStreamAdded" {
+                v1_node = Some(message.body().deserialize().unwrap());
+            }
+            seen.push((member, path));
         }
         assert_eq!(
             seen,
@@ -3375,10 +3400,103 @@ mod tests {
                     "/org/gnome/Mutter/ScreenCast/Session/u1".to_string()
                 ),
                 (
+                    "PipeWireStreamAddedV2".to_string(),
+                    "/org/gnome/Mutter/ScreenCast/Stream/u9".to_string()
+                ),
+                (
                     "PipeWireStreamAdded".to_string(),
                     "/org/gnome/Mutter/ScreenCast/Stream/u9".to_string()
                 ),
             ]
+        );
+        let props = v2_props.expect("PipeWireStreamAddedV2 properties missing");
+        assert_eq!(u32::try_from(&props["node-id"]).unwrap(), 99);
+        assert_eq!(u64::try_from(&props["node-serial"]).unwrap(), 4242);
+        assert_eq!(v1_node, Some(99));
+    }
+
+    #[test]
+    fn screencast_v5_reports_version_5_and_introspects_stream_added_v2() {
+        let (server_end, client_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (to_loop, _from_loop) = calloop::channel::channel();
+        let queue = crate::dbus_signals::SignalQueue::new("cast-v5-test-signals");
+        let screencast = ScreenCast {
+            remote: Default::default(),
+            sessions: Default::default(),
+            authority: Default::default(),
+            outputs: Default::default(),
+            windows: Default::default(),
+            to_loop: to_loop.clone(),
+            signals: queue.clone(),
+            next_id: Arc::new(AtomicU64::new(1)),
+            scan: Default::default(),
+        };
+        let stream = Stream {
+            id: 1,
+            source: StreamSource::Monitor(snapshot("eDP-1"), None),
+            recording: false,
+            embed_cursor: false,
+            started: Arc::new(AtomicBool::new(false)),
+            owner: ":1.1".to_owned(),
+            authority: Default::default(),
+            session_id: 1,
+            to_loop,
+            signals: queue,
+            stopped: Arc::new(AtomicBool::new(false)),
+            session_active: Arc::new(AtomicBool::new(false)),
+            linked: false,
+            closed: Arc::new(AtomicBool::new(false)),
+            streams: std::sync::Weak::new(),
+        };
+        let server = std::thread::spawn(move || {
+            zbus::block_on(
+                zbus::connection::Builder::unix_stream(server_end)
+                    .server(zbus::Guid::generate())
+                    .p2p()
+                    .serve_at("/org/gnome/Mutter/ScreenCast", screencast)
+                    .serve_at("/org/gnome/Mutter/ScreenCast/Stream/u1", stream)
+                    .build(),
+            )
+            .unwrap()
+        });
+        let client = zbus::block_on(
+            zbus::connection::Builder::unix_stream(client_end)
+                .p2p()
+                .build(),
+        )
+        .unwrap();
+        let _server = server.join().unwrap();
+        let version: OwnedVariant = zbus::block_on(client.call_method(
+            None::<&str>,
+            "/org/gnome/Mutter/ScreenCast",
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &("org.gnome.Mutter.ScreenCast", "Version"),
+        ))
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+        assert_eq!(i32::try_from(&version).unwrap(), 5);
+        let stream_xml: String = zbus::block_on(client.call_method(
+            None::<&str>,
+            "/org/gnome/Mutter/ScreenCast/Stream/u1",
+            Some("org.freedesktop.DBus.Introspectable"),
+            "Introspect",
+            &(),
+        ))
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+        assert!(
+            stream_xml.contains("<signal name=\"PipeWireStreamAddedV2\">"),
+            "{stream_xml}"
+        );
+        assert!(stream_xml.contains("type=\"a{sv}\""), "{stream_xml}");
+        assert!(
+            stream_xml.contains("<signal name=\"PipeWireStreamAdded\">"),
+            "{stream_xml}"
         );
     }
 }
