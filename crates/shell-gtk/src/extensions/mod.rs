@@ -59,13 +59,15 @@ const XML: &str = r#"<node>
   </interface>
 </node>"#;
 
-/// Adds a toggle and its optional menu to the Quick Settings grid.
-pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
+/// Adds a toggle (with its stable ID, title, icon and optional menu) to
+/// the Quick Settings grid.
+pub type AddTile = dyn Fn(&str, &str, &str, &services::Tile, Option<&crate::QsMenu>);
 
-/// Quick Settings hooks: add a tile (with its menu) to the grid, and
-/// take one out again.
+/// Quick Settings hooks: add a tile (with its metadata and menu) to the
+/// grid, update its icon in place, and take one out again.
 pub struct QsHooks {
     pub add: Rc<AddTile>,
+    pub update_icon: Rc<dyn Fn(&gtk::Widget, &str)>,
     pub remove: Rc<dyn Fn(&gtk::Widget)>,
 }
 
@@ -678,6 +680,11 @@ impl Host {
                 }),
             ) if old_title == title && list.is_some() == !items.is_empty() => {
                 tile.icon.set_icon_name(Some(&icon));
+                if let Some(update_icon) =
+                    self.qs.borrow().as_ref().map(|qs| qs.update_icon.clone())
+                {
+                    update_icon(&tile.outer, &icon);
+                }
                 tile.show_state(active, (!subtitle.is_empty()).then_some(subtitle.as_str()));
                 if let (Some(list), Some(menu)) = (list.as_ref(), menu.as_ref()) {
                     menu.header_icon.set_icon_name(Some(&icon));
@@ -804,8 +811,7 @@ impl Host {
                 menu_title,
                 items,
             } => {
-                let hooks = self.qs.borrow();
-                let hooks = hooks.as_ref()?;
+                let add = self.qs.borrow().as_ref().map(|qs| qs.add.clone())?;
                 let sub = (!subtitle.is_empty()).then_some(subtitle.as_str());
                 let (tile, menu, list) = if items.is_empty() {
                     (crate::qs_tile(&icon, &title, sub), None, None)
@@ -828,7 +834,8 @@ impl Host {
                         host.press(&owner, &k, active);
                     }
                 });
-                (hooks.add)(&tile, menu.as_ref());
+                let toggle_id = crate::qs_edit::extension_toggle_id(id, key);
+                add(&toggle_id, &title, &icon, &tile, menu.as_ref());
                 Some(Drawn::Toggle {
                     tile,
                     menu,

@@ -180,6 +180,7 @@ mod privacy;
 mod privacy_portal;
 mod providers;
 mod public_search_diagnostic;
+mod qs_edit;
 mod remote_access;
 mod removable_media;
 mod renderer;
@@ -1337,6 +1338,13 @@ const QS_DIMMABLE: &str = "qs-dimmable";
 /// The panel's class while a toggle menu is open in it.
 const QS_DIMMED: &str = "qs-dimmed";
 
+struct QsItem {
+    meta: qs_edit::ToggleMeta,
+    outer: gtk::Widget,
+    wrapper: gtk::Box,
+    menu: Option<gtk::Box>,
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -1345,14 +1353,19 @@ const QS_DIMMED: &str = "qs-dimmed";
 /// while any of its menus is open the whole grid dims but the menu, so
 /// every toggle added here dims, the built-in ones and extensions'
 /// alike, and every menu added here dims the panel and closes with it.
+///
+/// When `org.tuna.shell.quick-settings editable` is true, it honours the
+/// user's `toggle-order` and `hidden-toggles`; when false (default), it
+/// reproduces GNOME 51's fixed grid.
 struct QsGrid {
     grid: gtk::Grid,
-    /// Each toggle (whose visibility decides placement), the wrapper
-    /// the grid holds, and its menu.
-    items: RefCell<Vec<(gtk::Widget, gtk::Box, Option<gtk::Box>)>>,
+    items: RefCell<Vec<QsItem>>,
     /// The quick-settings panel the grid sits in, dimmed while a menu
     /// is open.
     panel: glib::WeakRef<gtk::Popover>,
+    settings: Option<gio::Settings>,
+    config: RefCell<qs_edit::LayoutConfig>,
+    on_change: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl QsGrid {
@@ -1363,11 +1376,31 @@ impl QsGrid {
             .column_homogeneous(true)
             .build();
         grid.add_css_class("qs-grid");
+        let settings = qs_edit::settings();
+        let config = qs_edit::read_config(settings.as_ref());
         let this = Rc::new(Self {
             grid,
             items: RefCell::new(Vec::new()),
             panel: panel.downgrade(),
+            settings: settings.clone(),
+            config: RefCell::new(config),
+            on_change: RefCell::new(None),
         });
+        if let Some(settings) = settings {
+            let weak = Rc::downgrade(&this);
+            settings.connect_changed(None, move |s, key| {
+                if !matches!(
+                    key,
+                    qs_edit::KEY_EDITABLE | qs_edit::KEY_ORDER | qs_edit::KEY_HIDDEN
+                ) {
+                    return;
+                }
+                let Some(this) = weak.upgrade() else { return };
+                *this.config.borrow_mut() = qs_edit::read_config(Some(s));
+                this.relayout();
+                this.notify_change();
+            });
+        }
         // Closing the panel closes whichever menu was open in it.
         let weak = Rc::downgrade(&this);
         panel.connect_closed(move |_| {
@@ -1378,7 +1411,19 @@ impl QsGrid {
         this
     }
 
+    #[cfg(test)]
     fn add(self: &Rc<Self>, tile: &services::Tile, menu: Option<&QsMenu>) {
+        let id = format!("tile-{}", self.items.borrow().len());
+        let meta = qs_edit::ToggleMeta::new(id, "", "", qs_edit::ToggleGroup::Device);
+        self.add_with_meta(meta, tile, menu);
+    }
+
+    fn add_with_meta(
+        self: &Rc<Self>,
+        meta: qs_edit::ToggleMeta,
+        tile: &services::Tile,
+        menu: Option<&QsMenu>,
+    ) {
         let menu = menu.map(|m| m.revealer.clone());
         tile.outer.add_css_class(QS_DIMMABLE);
         // GtkGrid lines toggles up by baseline, and a toggle with a
@@ -1386,13 +1431,19 @@ impl QsGrid {
         // 48. A vertical box reports no baseline.
         let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
         wrapper.append(&tile.outer);
-        self.items
-            .borrow_mut()
-            .push((tile.outer.clone(), wrapper, menu.clone()));
+        self.items.borrow_mut().push(QsItem {
+            meta,
+            outer: tile.outer.clone(),
+            wrapper,
+            menu: menu.clone(),
+        });
         // A strong reference: the grid lives as long as its tiles do
         // (the quick-settings popover, for the whole session).
         let this = self.clone();
-        tile.outer.connect_visible_notify(move |_| this.relayout());
+        tile.outer.connect_visible_notify(move |_| {
+            this.relayout();
+            this.notify_change();
+        });
         if let Some(menu) = menu {
             let this = self.clone();
             menu.connect_visible_notify(move |_| {
@@ -1401,14 +1452,133 @@ impl QsGrid {
             });
         }
         self.relayout();
+        self.notify_change();
+    }
+
+    fn update_icon(&self, outer: &gtk::Widget, icon: &str) {
+        let changed = {
+            let mut items = self.items.borrow_mut();
+            if let Some(item) = items.iter_mut().find(|item| &item.outer == outer) {
+                if item.meta.icon != icon {
+                    item.meta.icon = icon.to_owned();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify_change();
+        }
     }
 
     /// Take a toggle (by its `outer` widget) and its menu out again
     /// (an extension's toggle that went away).
     fn remove(&self, outer: &gtk::Widget) {
-        self.items.borrow_mut().retain(|(w, _, _)| w != outer);
+        self.items.borrow_mut().retain(|item| &item.outer != outer);
         self.relayout();
         self.sync_dimmed();
+        self.notify_change();
+    }
+
+    fn is_editable(&self) -> bool {
+        self.config.borrow().editable
+    }
+
+    fn set_on_change(&self, f: Rc<dyn Fn()>) {
+        *self.on_change.borrow_mut() = Some(f);
+    }
+
+    fn notify_change(&self) {
+        let cb = self.on_change.borrow().clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    fn editor_snapshot(&self) -> qs_edit::EditorSnapshot {
+        let items = self.items.borrow();
+        let config = self.config.borrow();
+        let entries: Vec<qs_edit::ToggleEntry> = items
+            .iter()
+            .map(|item| qs_edit::ToggleEntry {
+                id: item.meta.id.clone(),
+                available: item.outer.is_visible(),
+            })
+            .collect();
+        let active_indices = qs_edit::resolve_active_indices(&entries, &config);
+        let active = active_indices
+            .into_iter()
+            .map(|i| qs_edit::EditorItem {
+                meta: items[i].meta.clone(),
+                visible: true,
+            })
+            .collect();
+        let all = items
+            .iter()
+            .filter(|item| item.outer.is_visible())
+            .map(|item| qs_edit::EditorItem {
+                meta: item.meta.clone(),
+                visible: !config.hidden.contains(&item.meta.id),
+            })
+            .collect();
+        let has_custom_layout = !config.order.is_empty() || !config.hidden.is_empty();
+        qs_edit::EditorSnapshot {
+            active,
+            all,
+            has_custom_layout,
+        }
+    }
+
+    fn move_item(&self, id: &str, delta: isize) -> Option<(usize, usize)> {
+        let entries: Vec<qs_edit::ToggleEntry> = self
+            .items
+            .borrow()
+            .iter()
+            .map(|item| qs_edit::ToggleEntry {
+                id: item.meta.id.clone(),
+                available: item.outer.is_visible(),
+            })
+            .collect();
+        let (new_pos, total, order) = {
+            let mut config = self.config.borrow_mut();
+            let new_pos = qs_edit::move_active_item(&entries, &mut config, id, delta)?;
+            let total = qs_edit::resolve_active_indices(&entries, &config).len();
+            (new_pos, total, config.order.clone())
+        };
+        qs_edit::write_order(self.settings.as_ref(), &order);
+        self.relayout();
+        self.notify_change();
+        Some((new_pos, total))
+    }
+
+    fn set_item_visible(&self, id: &str, visible: bool) {
+        let hidden = {
+            let mut config = self.config.borrow_mut();
+            if !qs_edit::set_item_visible(&mut config, id, visible) {
+                return;
+            }
+            config.hidden.clone()
+        };
+        qs_edit::write_hidden(self.settings.as_ref(), &hidden);
+        self.relayout();
+        self.notify_change();
+    }
+
+    fn reset_layout(&self) {
+        let (order, hidden) = {
+            let mut config = self.config.borrow_mut();
+            if !qs_edit::reset_layout(&mut config) {
+                return;
+            }
+            (config.order.clone(), config.hidden.clone())
+        };
+        qs_edit::write_order(self.settings.as_ref(), &order);
+        qs_edit::write_hidden(self.settings.as_ref(), &hidden);
+        self.relayout();
+        self.notify_change();
     }
 
     /// Whether one of the grid's menus is open.
@@ -1416,7 +1586,7 @@ impl QsGrid {
         self.items
             .borrow()
             .iter()
-            .any(|(_, _, menu)| menu.as_ref().is_some_and(|menu| menu.is_visible()))
+            .any(|item| item.menu.as_ref().is_some_and(|menu| menu.is_visible()))
     }
 
     /// Dim the panel while one of the grid's menus is open.
@@ -1437,7 +1607,7 @@ impl QsGrid {
             .items
             .borrow()
             .iter()
-            .filter_map(|(_, _, menu)| menu.clone())
+            .filter_map(|item| item.menu.clone())
             .collect();
         for menu in menus {
             menu.set_visible(false);
@@ -1448,15 +1618,49 @@ impl QsGrid {
         while let Some(child) = self.grid.first_child() {
             self.grid.remove(&child);
         }
-        let items = self.items.borrow();
-        let visible: Vec<_> = items.iter().filter(|(w, _, _)| w.is_visible()).collect();
+        let (to_close, pairs) = {
+            let items = self.items.borrow();
+            let config = self.config.borrow();
+            let entries: Vec<qs_edit::ToggleEntry> = items
+                .iter()
+                .map(|item| qs_edit::ToggleEntry {
+                    id: item.meta.id.clone(),
+                    available: item.outer.is_visible(),
+                })
+                .collect();
+            let active_indices = qs_edit::resolve_active_indices(&entries, &config);
+            let active_set: std::collections::HashSet<usize> =
+                active_indices.iter().copied().collect();
+            let to_close: Vec<gtk::Box> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    if !active_set.contains(&i) {
+                        item.menu.as_ref().filter(|m| m.is_visible()).cloned()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let pairs: Vec<(gtk::Box, Option<gtk::Box>)> = active_indices
+                .into_iter()
+                .map(|i| (items[i].wrapper.clone(), items[i].menu.clone()))
+                .collect();
+            (to_close, pairs)
+        };
+        if !to_close.is_empty() {
+            for menu in to_close {
+                menu.set_visible(false);
+            }
+            self.sync_dimmed();
+        }
         let mut row = 0;
-        for pair in visible.chunks(2) {
-            for (col, (_, wrapper, _)) in pair.iter().enumerate() {
+        for pair in pairs.chunks(2) {
+            for (col, (wrapper, _)) in pair.iter().enumerate() {
                 self.grid.attach(wrapper, col as i32, row, 1, 1);
             }
             row += 1;
-            for (_, _, menu) in pair {
+            for (_, menu) in pair {
                 if let Some(menu) = menu {
                     self.grid.attach(menu, 0, row, 2, 1);
                     row += 1;
@@ -1493,6 +1697,12 @@ struct PanelIcons {
     shutdown: gtk::Image,
 }
 
+struct QuickSettingsPopover {
+    popover: gtk::Popover,
+    is_editing: Rc<dyn Fn() -> bool>,
+    exit_editing: Rc<dyn Fn() -> bool>,
+}
+
 fn quick_settings_popover(
     app: &adw::Application,
     shell: &Rc<RefCell<Shell>>,
@@ -1501,12 +1711,17 @@ fn quick_settings_popover(
     brightness_controller: &Rc<brightness_service::Controller>,
     icons: PanelIcons,
     extension_host: &Rc<extensions::Host>,
-) -> gtk::Popover {
+) -> QuickSettingsPopover {
     let popover = transient::MenuPopover::new_popover();
     popover.add_css_class("tuna-shell-popover");
     popover.add_css_class("tuna-qs");
     popover.set_has_arrow(false);
     let col = gtk::Box::new(gtk::Orientation::Vertical, 12);
+
+    // Toggle grid, two columns, GNOME 51 order (panel.js
+    // `_setupIndicators`), or the user's custom layout when
+    // `org.tuna.shell.quick-settings editable` is true.
+    let grid = QsGrid::new(&popover);
 
     // Top row (GNOME 51 `SystemItem`): with a battery, its pill leads and
     // the rest sit at the end; without one, screenshot and settings left,
@@ -1540,6 +1755,14 @@ fn quick_settings_popover(
     settings_btn.set_child(Some(&gtk::Image::from_gicon(&gio::ThemedIcon::from_names(
         &["org.gnome.Settings-symbolic", "emblem-system-symbolic"],
     ))));
+    // Ahead of GNOME (#1645, gnome-shell!4522 draft), off by default:
+    // swaps the toggle grid for the Quick Settings editor.
+    let edit_btn = gtk::ToggleButton::new();
+    edit_btn.set_icon_name("document-edit-symbolic");
+    edit_btn.add_css_class("qs-round");
+    edit_btn.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+    edit_btn.set_tooltip_text(Some("Edit Quick Settings"));
+    edit_btn.set_visible(grid.is_editable());
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     power_item
@@ -1553,6 +1776,7 @@ fn quick_settings_popover(
     top.append(&laptop_spacer);
     top.append(&screenshot);
     top.append(&settings_btn);
+    top.append(&edit_btn);
     top.append(&spacer);
     top.append(&lock);
     top.append(&power);
@@ -1839,10 +2063,6 @@ fn quick_settings_popover(
     let brightness_menu_ui = QsMenu::new("display-brightness-symbolic", "Brightness");
     auto_brightness::install(&brightness_row, &brightness_menu_ui);
 
-    // Toggle grid, two columns, GNOME 51 order (panel.js
-    // `_setupIndicators`). Tiles whose service is absent hide, and the
-    // grid closes the gap.
-    let grid = QsGrid::new(&popover);
     // GNOME's Wi-Fi menu: the networks, then All Networks (Settings).
     let wifi_menu_ui = QsMenu::new("network-wireless-symbolic", "Wi\u{2013}Fi");
     let wifi_menu = wifi::WifiMenu::new(wifi_menu_ui.list());
@@ -2022,29 +2242,164 @@ fn quick_settings_popover(
             prompt.show(app_id, req, respond);
         });
     }
-    grid.add(&wifi, Some(&wifi_menu_ui));
-    grid.add(&wired, Some(&wired_menu_ui));
-    grid.add(&bluetooth, Some(&bt_menu_ui));
-    grid.add(&printers_tile, Some(&printers_menu_ui));
-    grid.add(&wwan, Some(&wwan_menu_ui));
-    grid.add(&power_mode, Some(&power_menu_ui));
-    for tile in [&night, &dark, &dnd_tile] {
-        grid.add(tile, None);
-    }
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "wifi",
+            "Wi-Fi",
+            "network-wireless-symbolic",
+            qs_edit::ToggleGroup::Connectivity,
+        ),
+        &wifi,
+        Some(&wifi_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "wired",
+            "Wired",
+            "network-wired-symbolic",
+            qs_edit::ToggleGroup::Connectivity,
+        ),
+        &wired,
+        Some(&wired_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "bluetooth",
+            "Bluetooth",
+            "bluetooth-active-symbolic",
+            qs_edit::ToggleGroup::Connectivity,
+        ),
+        &bluetooth,
+        Some(&bt_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "printers",
+            "Printers",
+            "printer-symbolic",
+            qs_edit::ToggleGroup::Device,
+        ),
+        &printers_tile,
+        Some(&printers_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "mobile-network",
+            "Mobile Network",
+            "network-cellular-signal-excellent-symbolic",
+            qs_edit::ToggleGroup::Connectivity,
+        ),
+        &wwan,
+        Some(&wwan_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "power-mode",
+            "Power Mode",
+            "power-profile-balanced-symbolic",
+            qs_edit::ToggleGroup::Device,
+        ),
+        &power_mode,
+        Some(&power_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "night-light",
+            "Night Light",
+            "night-light-symbolic",
+            qs_edit::ToggleGroup::Personalization,
+        ),
+        &night,
+        None,
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "dark-style",
+            "Dark Style",
+            "dark-mode-symbolic",
+            qs_edit::ToggleGroup::Personalization,
+        ),
+        &dark,
+        None,
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "do-not-disturb",
+            "Do Not Disturb",
+            "notifications-disabled-symbolic",
+            qs_edit::ToggleGroup::Privacy,
+        ),
+        &dnd_tile,
+        None,
+    );
     // Keyboard, then Airplane Mode, as panel.js adds `_backlight` and
     // `_rfkill` after Do Not Disturb.
-    grid.add(&kbd_tile, Some(&kbd_menu_ui));
-    grid.add(&airplane_tile, None);
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "keyboard-backlight",
+            kbd_backlight::TITLE,
+            kbd_backlight::ICON,
+            qs_edit::ToggleGroup::Device,
+        ),
+        &kbd_tile,
+        Some(&kbd_menu_ui),
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "airplane-mode",
+            rfkill::TITLE,
+            rfkill::ICON,
+            qs_edit::ToggleGroup::Connectivity,
+        ),
+        &airplane_tile,
+        None,
+    );
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
-    grid.add(&auto_rotate, None);
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "auto-rotate",
+            "Auto Rotate",
+            "rotation-allowed-symbolic",
+            qs_edit::ToggleGroup::Device,
+        ),
+        &auto_rotate,
+        None,
+    );
     // Tuna's own toggle after GNOME's.
-    grid.add(&scrolling, None);
-    grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "scrolling",
+            "Scrolling",
+            "view-dual-symbolic",
+            qs_edit::ToggleGroup::Personalization,
+        ),
+        &scrolling,
+        None,
+    );
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "caffeine",
+            caffeine::TITLE,
+            caffeine::ICON_OFF,
+            qs_edit::ToggleGroup::Device,
+        ),
+        &caffeine_tile,
+        Some(&caffeine_menu_ui),
+    );
     // The update indicator's tile: present only while updates wait, and
     // pressing it opens the store (updates.rs).
     let updates_tile = qs_tile(updates::ICON, updates::TITLE, None);
     updates_tile.present(false);
-    grid.add(&updates_tile, None);
+    grid.add_with_meta(
+        qs_edit::ToggleMeta::new(
+            "updates",
+            updates::TITLE,
+            updates::ICON,
+            qs_edit::ToggleGroup::Device,
+        ),
+        &updates_tile,
+        None,
+    );
     let updates = {
         let popover = popover.clone();
         updates::Updates::start(
@@ -2056,9 +2411,16 @@ fn quick_settings_popover(
     // Extension toggles follow the built-in ones, as GNOME's
     // `addExternalIndicator` items do.
     {
-        let (add, remove) = (grid.clone(), grid.clone());
+        let (add, update_icon, remove) = (grid.clone(), grid.clone(), grid.clone());
         extension_host.attach_quick_settings(extensions::QsHooks {
-            add: Rc::new(move |tile, menu| add.add(tile, menu)),
+            add: Rc::new(move |id, title, icon, tile, menu| {
+                add.add_with_meta(
+                    qs_edit::ToggleMeta::new(id, title, icon, qs_edit::ToggleGroup::Extensions),
+                    tile,
+                    menu,
+                );
+            }),
+            update_icon: Rc::new(move |outer, icon| update_icon.update_icon(outer, icon)),
             remove: Rc::new(move |outer| remove.remove(outer)),
         });
     }
@@ -2314,6 +2676,123 @@ fn quick_settings_popover(
         });
     }
 
+    // Swap the toggle grid for the Quick Settings editor (#1645).
+    let editing_sync = Rc::new(Cell::new(false));
+    let editor_ref: Rc<RefCell<Option<Rc<qs_edit::Editor>>>> = Rc::new(RefCell::new(None));
+    let set_editing: Rc<dyn Fn(bool)> = {
+        let (
+            grid,
+            edit_btn,
+            editing_sync,
+            editor_ref,
+            power_motion,
+            sound_motion,
+            brightness_motion,
+        ) = (
+            grid.clone(),
+            edit_btn.clone(),
+            editing_sync.clone(),
+            editor_ref.clone(),
+            power_menu_box.motion.clone(),
+            sound_menu_ui.motion.clone(),
+            brightness_menu_ui.motion.clone(),
+        );
+        Rc::new(move |want: bool| {
+            let on = want && grid.is_editable();
+            if edit_btn.is_active() != on {
+                editing_sync.set(true);
+                edit_btn.set_active(on);
+                editing_sync.set(false);
+            }
+            let Some(editor) = editor_ref.borrow().clone() else {
+                return;
+            };
+            if on {
+                grid.close_menus();
+                power_motion.set_open(false);
+                sound_motion.set_open(false);
+                brightness_motion.set_open(false);
+                grid.grid.set_visible(false);
+                editor.refresh();
+                editor.root.set_visible(true);
+                editor.focus_initial();
+                editor.announce_enter();
+            } else {
+                editor.root.set_visible(false);
+                grid.grid.set_visible(true);
+            }
+        })
+    };
+    let editor = qs_edit::Editor::new(qs_edit::EditorHooks {
+        snapshot: {
+            let grid = grid.clone();
+            Rc::new(move || grid.editor_snapshot())
+        },
+        move_item: {
+            let grid = grid.clone();
+            Rc::new(move |id, delta| grid.move_item(id, delta))
+        },
+        set_visible: {
+            let grid = grid.clone();
+            Rc::new(move |id, visible| grid.set_item_visible(id, visible))
+        },
+        reset: {
+            let grid = grid.clone();
+            Rc::new(move || grid.reset_layout())
+        },
+        on_done: {
+            let (set_editing, edit_btn, grid) =
+                (set_editing.clone(), edit_btn.clone(), grid.clone());
+            Rc::new(move || {
+                set_editing(false);
+                edit_btn.grab_focus();
+                accessibility::announce(&grid.grid, "Finished editing Quick Settings");
+            })
+        },
+    });
+    *editor_ref.borrow_mut() = Some(editor.clone());
+    {
+        let (set_editing, editing_sync) = (set_editing.clone(), editing_sync.clone());
+        edit_btn.connect_toggled(move |btn| {
+            if !editing_sync.get() {
+                set_editing(btn.is_active());
+            }
+        });
+    }
+    {
+        let (grid_c, edit_btn_c, set_editing_c, editor_c) = (
+            grid.clone(),
+            edit_btn.clone(),
+            set_editing.clone(),
+            Rc::downgrade(&editor),
+        );
+        grid.set_on_change(Rc::new(move || {
+            let editable = grid_c.is_editable();
+            edit_btn_c.set_visible(editable);
+            if !editable {
+                set_editing_c(false);
+            } else if let Some(editor) = editor_c.upgrade() {
+                editor.refresh_if_visible();
+            }
+        }));
+    }
+    {
+        let set_editing = set_editing.clone();
+        popover.connect_closed(move |_| set_editing(false));
+    }
+    for revealer in [
+        &power_menu,
+        &sound_menu_ui.revealer,
+        &brightness_menu_ui.revealer,
+    ] {
+        let set_editing = set_editing.clone();
+        revealer.connect_visible_notify(move |r| {
+            if r.is_visible() {
+                set_editing(false);
+            }
+        });
+    }
+
     col.append(&top);
     col.append(&power_menu);
     col.append(&volume_row);
@@ -2322,6 +2801,7 @@ fn quick_settings_popover(
     col.append(&brightness_row);
     col.append(&brightness_menu_ui.revealer);
     col.append(&grid.grid);
+    col.append(&editor.root);
     // Everything but an open toggle menu dims with the panel.
     // The toggles dim with the grid that holds them (`QsGrid::add`).
     for widget in [
@@ -2329,6 +2809,7 @@ fn quick_settings_popover(
         volume_row.upcast_ref(),
         mic_row.upcast_ref(),
         brightness_row.upcast_ref(),
+        editor.root.upcast_ref(),
     ] {
         widget.add_css_class(QS_DIMMABLE);
     }
@@ -2367,7 +2848,27 @@ fn quick_settings_popover(
         });
     }
     popover.set_child(Some(&scroll));
-    popover
+    let is_editing: Rc<dyn Fn() -> bool> = {
+        let editor = editor.clone();
+        Rc::new(move || editor.root.is_visible())
+    };
+    let exit_editing: Rc<dyn Fn() -> bool> = {
+        let (editor, set_editing, edit_btn, grid) = (editor, set_editing, edit_btn, grid.clone());
+        Rc::new(move || {
+            if !editor.root.is_visible() {
+                return false;
+            }
+            set_editing(false);
+            edit_btn.grab_focus();
+            accessibility::announce(&grid.grid, "Finished editing Quick Settings");
+            true
+        })
+    };
+    QuickSettingsPopover {
+        popover,
+        is_editing,
+        exit_editing,
+    }
 }
 
 /// Open a GNOME Settings panel, as the quick-settings menus' "… Settings"
@@ -3003,7 +3504,7 @@ fn build(app: &adw::Application) {
         },
         &extension_host,
     );
-    let system = panel_menu_button(&indicators, "System", &qs);
+    let system = panel_menu_button(&indicators, "System", &qs.popover);
 
     // GNOME's screen recorder (org.gnome.Shell.Screencast) and its
     // indicator, first in the panel's right box as in panel.js.
@@ -3181,8 +3682,11 @@ fn build(app: &adw::Application) {
                 tray_box.clone(),
             );
             // The date menu's message list takes Escape first while a
-            // group is expanded (calendar.js `_keyController`).
+            // group is expanded (calendar.js `_keyController`). The Quick
+            // Settings editor exits back to the grid on Escape too.
             let collapse_e = (*button == clock).then(|| notify.clone());
+            let qs_exit_e = (*button == system).then(|| qs.exit_editing.clone());
+            let qs_editing_m = (*button == system).then(|| qs.is_editing.clone());
             let (bar_m, window_m, held_m, guard_m) = (
                 bar.clone(),
                 window.clone(),
@@ -3230,6 +3734,7 @@ fn build(app: &adw::Application) {
                 if collapse_e
                     .as_ref()
                     .is_some_and(|notify| notify.collapse_expanded())
+                    || qs_exit_e.as_ref().is_some_and(|exit| exit())
                 {
                     return glib::Propagation::Stop;
                 }
@@ -3268,7 +3773,10 @@ fn build(app: &adw::Application) {
                     _ => return None,
                 };
                 let now = popover.root().and_then(|root| root.focus());
-                if !popover.is_visible() || *focus_before.borrow() != now {
+                if !popover.is_visible()
+                    || *focus_before.borrow() != now
+                    || qs_editing_m.as_ref().is_some_and(|editing| editing())
+                {
                     return None;
                 }
                 close_panel_menus(

@@ -848,6 +848,36 @@
         menu on the brightness slider.
       </description>
     </key>
+    <key name="editable" type="b">
+      <default>false</default>
+      <summary>Allow editing Quick Settings toggles</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!4522 draft, unmerged). When true,
+        Quick Settings shows an edit button that swaps the toggle grid
+        for an editor to add, remove and reorder toggles, and honours
+        toggle-order and hidden-toggles. False is GNOME 51's fixed grid.
+      </description>
+    </key>
+    <key name="toggle-order" type="as">
+      <default>[]</default>
+      <summary>Ordered list of Quick Settings toggle IDs</summary>
+      <description>
+        Preferred order of Quick Settings toggles while editable is
+        true. Toggles missing from this list are appended in their
+        registration order; IDs not currently registered are preserved so
+        extension toggles keep their position across restarts and
+        temporary removals.
+      </description>
+    </key>
+    <key name="hidden-toggles" type="as">
+      <default>[]</default>
+      <summary>Hidden Quick Settings toggle IDs</summary>
+      <description>
+        Quick Settings toggle IDs removed from the grid by the user
+        while editable is true. They remain available to re-add in the
+        Quick Settings editor.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.magnifier" path="/org/tuna/shell/magnifier/">
     <key name="scroll-zoom" type="b">

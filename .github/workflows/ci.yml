@@ -1758,6 +1758,22 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --search-keynav-only --artifacts gtk-shell-artifacts/search-keynav
+      # Ahead of GNOME (#1645, gnome-shell!4522 draft): editable Quick Settings,
+      # off by default; add, remove, reorder, persistence across a shell
+      # restart, and an extension toggle appearing and disappearing.
+      - name: Prove editable Quick Settings
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          /usr/bin/python3 scripts/tuna-quick-settings-edit-proof --bin-dir target/debug --artifacts "$RUNNER_TEMP/quick-settings-edit" --display :122
+          mkdir -p gtk-shell-artifacts/quick-settings-edit
+          cp "$RUNNER_TEMP/quick-settings-edit/assertions.txt" "$RUNNER_TEMP/quick-settings-edit/manifest.json" gtk-shell-artifacts/quick-settings-edit/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: quick-settings-edit-proof
+          path: ${{ runner.temp }}/quick-settings-edit/
+          retention-days: 14
       # GNOME 51's top bar and dash (#1198, #1199): Activities at the
       # leading edge, the clock centred and the system menu at the trailing
       # edge, and the dash's favourites, running app and running dots, at
@@ -3224,6 +3240,7 @@ jobs:
           --assertions ledger-in/gtk-shell/mosaic/assertions.txt
           --assertions ledger-in/gtk-shell/osk/assertions.txt
           --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt
+          --assertions ledger-in/gtk-shell/quick-settings-edit/assertions.txt
           --assertions ledger-in/gtk-shell/subsurface/assertions.txt
           --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt
           --assertions ledger-in/gtk-shell/startup-animation/assertions.txt

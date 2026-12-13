@@ -287,6 +287,8 @@ OWNED = [
     ("scripts/tuna-mosaic-proof", ["gtk-shell"]),
     # G-AUTOBRIGHT-* (#1723): Quick Settings' Automatic Screen Brightness.
     ("scripts/tuna-auto-brightness-proof", ["gtk-shell"]),
+    # G-QSEDIT-* (#1645): editable Quick Settings.
+    ("scripts/tuna-quick-settings-edit-proof", ["gtk-shell"]),
     # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
     # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.

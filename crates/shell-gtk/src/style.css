@@ -196,7 +196,9 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 /* GNOME 51 `.keyboard-brightness-level .button:checked` extends
-   %default_button: the checked level is drawn in the accent colour. */
+   %default_button: the checked level (and the Quick Settings edit
+   toggle) is drawn in the accent colour. */
+.tuna-qs .qs-round:checked,
 .tuna-qs .keyboard-brightness-level .qs-round:checked {
   background-color: @accent_bg_color;
   color: @accent_fg_color;
@@ -350,6 +352,86 @@ popover.tuna-qs.qs-dimmed > contents {
   margin: 9px 12px;
   min-height: 1px;
   background-color: rgba(255, 255, 255, 0.1);
+}
+
+/* Editable Quick Settings (#1645): swaps the 2-column 12em grid for
+   a reorder/add/remove editor while keeping the popover width. */
+.tuna-qs .qs-editor {
+  min-width: 24.8em;
+}
+
+.tuna-qs .qs-editor-heading {
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.tuna-qs .qs-editor-group {
+  font-size: 0.909em;
+  font-weight: bold;
+  color: rgba(255, 255, 255, 0.7);
+  margin-top: 2px;
+}
+
+.tuna-qs .qs-editor-card {
+  background-color: #404044;
+  border-radius: 16px;
+  padding: 6px;
+}
+
+.tuna-qs .qs-editor-row {
+  min-height: 36px;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.tuna-qs .qs-editor-row:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.tuna-qs .qs-editor-action {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.tuna-qs .qs-editor-action:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.tuna-qs .qs-editor-action:disabled {
+  opacity: 0.35;
+}
+
+.tuna-qs .qs-editor-pill {
+  min-height: 28px;
+  padding: 2px 12px;
+  border-radius: 999px;
+  background-color: #48484b;
+  color: #ffffff;
+  box-shadow: none;
+  font-weight: bold;
+  font-size: 0.909em;
+}
+
+.tuna-qs .qs-editor-pill:hover {
+  background-color: #525256;
+}
+
+.tuna-qs .qs-editor-pill:disabled {
+  opacity: 0.45;
+}
+
+.tuna-qs .qs-editor-done {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.tuna-qs .qs-editor-done:hover {
+  background-color: shade(@accent_bg_color, 1.08);
 }
 
 /* Date menu, measured against GNOME Shell 51 (.datemenu-popover): 30px
