@@ -170,6 +170,8 @@ class Selection(unittest.TestCase):
                      "tests/blur-reference/blur.js"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
+        self.assertIn("marlin-vm", pr("crates/compositor/src/background_blur.rs", size=0))
+        self.assertIn("marlin-vm", pr("crates/compositor/src/background_effect.rs", size=0))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -194,6 +196,10 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
+        for path in ("scripts/lib/vm_background_effect.py", "scripts/lib/background_effect_oracle.py",
+                     "scripts/tuna-background-effect-client-build", "scripts/lib/tuna-background-effect-client.c",
+                     "scripts/tuna-background-effect-proof"):
+            self.assertEqual(pr(path, size=0), ["arch-package", "marlin-vm"], path)
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's

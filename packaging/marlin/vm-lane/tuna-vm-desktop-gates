@@ -38,7 +38,9 @@ import os
 import pathlib
 import pwd
 import re
+import select
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -48,6 +50,13 @@ RUNTIME = pathlib.Path(f"/run/user/{OWNER.pw_uid}")
 SCENE = RUNTIME / "tuna-vm-state.json"
 SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
+BACKGROUND_EFFECT_CLIENT = "/usr/libexec/tuna-background-effect-client"
+BACKGROUND_EFFECT_APP_ID = "org.tuna.BackgroundEffectProof"
+BLUR_STEP_COMMANDS = (
+    "on-pending", "child-commit", "parent-commit", "unmap", "remap",
+    "null-pending", "commit", "destroy-pending",
+)
+BLUR_COMMANDS = BLUR_STEP_COMMANDS + ("quit",)
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
 ROLES = ("main", "bystander", "placed", "launched")
@@ -869,6 +878,186 @@ def scale(action, value=None):
     raise ValueError("unknown scale action")
 
 
+def blur_state_path(key):
+    return RUNTIME / f"tuna-vm-gates-blur-{key}.json"
+
+
+def blur_sock_path(key):
+    return RUNTIME / f"tuna-vm-gates-blur-{key}.sock"
+
+
+def blur_root_path(key):
+    return RUNTIME / f"tuna-vm-gates-blur-root-{key}.json"
+
+
+def blur_log_path(key):
+    return RUNTIME / f"tuna-vm-gates-blur-{key}.log"
+
+
+def blur_worker(key):
+    signal.alarm(300)
+    sock_path = blur_sock_path(key)
+    state_file = blur_state_path(key)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    os.chmod(sock_path, 0o600)
+    server.listen(4)
+    proc = subprocess.Popen(
+        [BACKGROUND_EFFECT_CLIENT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        ready, _, _ = select.select([proc.stdout], [], [], 20)
+        if not ready:
+            raise RuntimeError("timed out waiting for background-effect client")
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"background-effect client exited early ({proc.poll()})")
+        initial = json.loads(line)
+        state = {"pid": proc.pid, "worker_pid": os.getpid(), "initial": initial}
+        publisher(state_file, state)()
+        if initial.get("result") != "ready":
+            return
+        while True:
+            conn, _ = server.accept()
+            with conn, conn.makefile("r", encoding="utf-8") as reader:
+                cmd = reader.readline().rstrip("\r\n")
+                if cmd not in BLUR_COMMANDS:
+                    reply = {"result": "error", "reason": f"invalid command: {cmd}"}
+                    conn.sendall((json.dumps(reply) + "\n").encode())
+                    continue
+                proc.stdin.write(cmd + "\n")
+                proc.stdin.flush()
+                if cmd == "quit":
+                    code = proc.wait(timeout=5)
+                    conn.sendall((json.dumps({"result": "quit", "exit_code": code}) + "\n").encode())
+                    break
+                ready, _, _ = select.select([proc.stdout], [], [], 20)
+                if not ready:
+                    raise RuntimeError(f"timed out waiting for receipt after {cmd}")
+                receipt_line = proc.stdout.readline()
+                if not receipt_line:
+                    raise RuntimeError(f"background-effect client exited on {cmd} ({proc.poll()})")
+                conn.sendall((receipt_line.rstrip("\r\n") + "\n").encode())
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        server.close()
+        sock_path.unlink(missing_ok=True)
+
+
+def blur_send(sock_path, cmd, timeout=25):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(str(sock_path))
+        client.sendall((cmd + "\n").encode())
+        with client.makefile("r", encoding="utf-8") as reader:
+            line = reader.readline()
+    if not line:
+        raise RuntimeError(f"blur worker closed without reply on {cmd}")
+    return json.loads(line)
+
+
+def blur_stop(key):
+    sock_path = blur_sock_path(key)
+    state_file = blur_state_path(key)
+    root_file = blur_root_path(key)
+    log_file = blur_log_path(key)
+    stopped = []
+    if sock_path.exists():
+        try:
+            blur_send(sock_path, "quit", timeout=10)
+        except Exception:
+            pass
+    if state_file.exists():
+        try:
+            info = owned_json(state_file)
+            pid = info.get("pid")
+            if isinstance(pid, int) and pid > 0 and pathlib.Path(f"/proc/{pid}").exists():
+                if pathlib.Path(f"/proc/{pid}").stat().st_uid == OWNER.pw_uid:
+                    stopped += terminate([pid], "background-effect client")
+        except Exception:
+            pass
+    worker_pids = [pid for pid in user_pids(key)
+                   if b"--blur-worker" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")]
+    if worker_pids:
+        stopped += terminate(worker_pids, "background-effect worker")
+    wait_for(lambda: not [w["id"] for w in scene()["windows"] or []
+                          if w.get("app_id") == BACKGROUND_EFFECT_APP_ID],
+             10, "background-effect window remained after client exit")
+    if root_file.exists():
+        saved = json.loads(root_file.read_text())
+        original = saved.get("original_animations")
+        if original in ("true", "false"):
+            call_user("gsettings", "set", "org.gnome.desktop.interface", "enable-animations", original)
+            wait_for(lambda: scene().get("animations_enabled") is (original == "true"), 20,
+                     "compositor did not restore enable-animations")
+    for path in (sock_path, state_file, root_file, log_file):
+        path.unlink(missing_ok=True)
+    return {"stopped": stopped, "confirmed": True, "scene": scene()}
+
+
+def blur(action, key, *rest):
+    if action == "start":
+        if rest:
+            raise ValueError("gates-blur start takes only a nonce")
+        for path in (blur_state_path(key), blur_sock_path(key), blur_root_path(key)):
+            if path.exists():
+                raise RuntimeError("background-effect blur state already exists")
+        schema, name = "org.gnome.desktop.interface", "enable-animations"
+        original = call_user("gsettings", "get", schema, name)
+        if original not in ("true", "false"):
+            raise RuntimeError("enable-animations is not a boolean")
+        root_file = blur_root_path(key)
+        fd = os.open(root_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump({"original_animations": original}, stream)
+        try:
+            if original != "false":
+                call_user("gsettings", "set", schema, name, "false")
+                wait_for(lambda: scene().get("animations_enabled") is False, 20,
+                         "compositor did not disable animations")
+            spawn_user(sys.executable, SELF, "--blur-worker", key, log=str(blur_log_path(key)))
+            state_file = blur_state_path(key)
+            info = wait_for(lambda: owned_json(state_file) if state_file.exists() else None, 25,
+                            "background-effect blur worker did not report ready")
+            initial = info.get("initial") or {}
+            if initial.get("result") != "ready":
+                raise RuntimeError(f"background-effect client {initial.get('result')}: {initial.get('reason')}")
+            def mapped():
+                rows = [w for w in scene()["windows"] or [] if w.get("app_id") == BACKGROUND_EFFECT_APP_ID]
+                return rows[0] if len(rows) == 1 else None
+            window = wait_for(mapped, 20, "background-effect window did not map")
+            return {"initial": initial, "window": window, "animations_original": original, "scene": scene()}
+        except Exception:
+            try:
+                blur_stop(key)
+            except Exception:
+                pass
+            raise
+    if action == "step":
+        if len(rest) != 1 or rest[0] not in BLUR_STEP_COMMANDS:
+            raise ValueError("gates-blur step requires one valid blur command")
+        cmd = rest[0]
+        receipt = blur_send(blur_sock_path(key), cmd, timeout=25)
+        if receipt.get("result") != "command-applied" or receipt.get("command") != cmd:
+            raise RuntimeError(f"unexpected blur command receipt: {receipt}")
+        return {"receipt": receipt, "scene": scene()}
+    if action == "stop":
+        if rest:
+            raise ValueError("gates-blur stop takes only a nonce")
+        return blur_stop(key)
+    raise ValueError("unknown blur action")
+
+
 def user_pids(argument):
     """The session user's processes whose argv names this nonce's file."""
     rows = []
@@ -904,12 +1093,15 @@ def stop(key):
     tray_stopped = tray("stop", key)["stopped"]
     notify_stopped = notify("stop", key)["stopped"]
     apps_removed = apps("stop", key)["removed"]
+    blur_stopped = (blur_stop(key)["stopped"]
+                    if any(p.exists() for p in (blur_state_path(key), blur_sock_path(key), blur_root_path(key)))
+                    else [])
 
     def remaining():
         return [w["id"] for w in scene()["windows"] or [] if f".n{key}." in (w.get("app_id") or "")]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
-            "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
+            "apps_removed": apps_removed, "blur_stopped": blur_stopped, "confirmed": True, "scene": scene()}
 
 
 def main():
@@ -927,6 +1119,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--blur-worker":
+        blur_worker(nonce(sys.argv[2]))
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
@@ -958,6 +1153,8 @@ def main():
         result = banners(*args)
     elif action == "gates-scale":
         result = scale(*args)
+    elif action == "gates-blur":
+        result = blur(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-stop":
         result = stop(nonce(args[0]))
     else:

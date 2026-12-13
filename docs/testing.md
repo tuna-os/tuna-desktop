@@ -1565,7 +1565,8 @@ Additional gates are `V-GDM` (explicit registration, no session pause),
 `V-CALENDAR` (CalendarServer responds), `V-PORTAL` (portal Settings responds),
 `V-PORTAL-SCREENSHOT` and `V-PORTAL-SCREENCAST` (the portal frontend exports
 both interfaces, so `tuna-portals.conf` routes them to a working backend),
-`V-LOCK` (the final tour observes unlocked → locked → unlocked), and
+| `V-LOCK` (the final tour observes unlocked → locked → unlocked),
+`V-BACKGROUND-EFFECT` (`scripts/lib/vm_background_effect.py` drives `/usr/libexec/tuna-background-effect-client` inside the DRM/KMS session and runs `scripts/lib/background_effect_oracle.py` over QMP `screendump` captures across pending, synchronized subsurface, unmap/remap, NULL-region, and destroy boundaries), and
 `V-REPEAT` (all five boots pass). Earlier boots keep their own artifacts
 under `repeat-NN/`; `repeat-manifest.json` records every boot, while the
 root `assertions.txt` aggregates results for the parity ledger.

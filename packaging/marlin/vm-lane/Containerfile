@@ -55,13 +55,17 @@ COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
+COPY scripts/tuna-background-effect-client-build /build/bg/tuna-background-effect-client-build
+COPY scripts/lib/tuna-background-effect-client.c /build/bg/lib/tuna-background-effect-client.c
 RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
-    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
+    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build \
+    && bash /build/bg/tuna-background-effect-client-build /build/bg/out
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
+COPY --from=constraint-builder /build/bg/out/tuna-background-effect-client /usr/libexec/tuna-background-effect-client
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
 # ScreenSize subscriber, the root probe, and the sandbox client with its
 # local Flatpak repository (installed in the booted guest, not here).
@@ -154,7 +158,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-fresh-accounts /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
          /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
-         /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
+         /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates /usr/libexec/tuna-background-effect-client \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \

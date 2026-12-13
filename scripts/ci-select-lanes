@@ -157,9 +157,10 @@ CODE_OWNED = [
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
-    # GTK 4.14 sends no ext-background-effect region).
-    ("crates/compositor/src/background_blur.rs", ["blur-parity"]),
-    ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
+    # GTK 4.14 sends no ext-background-effect region), and the installed
+    # pixel-lifetime oracle V-BACKGROUND-EFFECT runs in marlin-vm (#1743).
+    ("crates/compositor/src/background_blur.rs", ["blur-parity", "marlin-vm"]),
+    ("crates/compositor/src/background_effect.rs", ["blur-parity", "marlin-vm"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
@@ -470,6 +471,12 @@ OWNED = [
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
+    # V-BACKGROUND-EFFECT (#1743): QMP pixel-lifetime oracle, VM gate and C client.
+    ("scripts/lib/vm_background_effect.py", ["marlin-vm"]),
+    ("scripts/lib/background_effect_oracle.py", ["marlin-vm"]),
+    ("scripts/tuna-background-effect-client-build", ["marlin-vm"]),
+    ("scripts/lib/tuna-background-effect-client.c", ["marlin-vm"]),
+    ("scripts/tuna-background-effect-proof", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.

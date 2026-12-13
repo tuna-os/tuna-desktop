@@ -2734,6 +2734,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # AT-SPI tree on the real session, by the same QMP keyboard and tablet.
     from vm_shell_gates import run as run_shell_gates
     on_tablet("shell-gates", lambda: run_shell_gates(qmp, agent, out, record, read_ppm))
+    # Installed ext_background_effect_v1 pixel-lifetime oracle (P-SY-09, #1743).
+    from vm_background_effect import run as run_background_effect
+    on_tablet("background-effect", lambda: run_background_effect(qmp, agent, out, record))
 
     # Capture the stable desktop after the final key OSD has disappeared.
     time.sleep(2)
@@ -5305,6 +5308,7 @@ def main():
         from vm_desktop_gates import GATES as DESKTOP_GATES
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
         from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE
+        from vm_background_effect import GATE as BACKGROUND_EFFECT_GATE
         for gate in DESKTOP_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed desktop gates"))
         for gate in WM_GATES:
@@ -5313,6 +5317,7 @@ def main():
         for gate in SHELL_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
         results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
+        results.setdefault(BACKGROUND_EFFECT_GATE, (False, "the lifecycle never reached the background-effect gate"))
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
     if a.soak:

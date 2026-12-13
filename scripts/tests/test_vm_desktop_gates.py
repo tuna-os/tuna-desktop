@@ -524,5 +524,53 @@ class GuestWatch(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
+class GatesBlur(unittest.TestCase):
+    def test_step_rejects_unknown_command_or_wrong_arity(self):
+        scope = guest_scope("blur")
+        scope["BLUR_STEP_COMMANDS"] = ("on-pending", "parent-commit")
+        with self.assertRaises(ValueError):
+            scope["blur"]("step", "deadbeef" * 2, "quit")
+        with self.assertRaises(ValueError):
+            scope["blur"]("step", "deadbeef" * 2, "unknown")
+        with self.assertRaises(ValueError):
+            scope["blur"]("step", "deadbeef" * 2)
+        with self.assertRaises(ValueError):
+            scope["blur"]("start", "deadbeef" * 2, "extra")
+        with self.assertRaises(ValueError):
+            scope["blur"]("stop", "deadbeef" * 2, "extra")
+        with self.assertRaises(ValueError):
+            scope["blur"]("other", "deadbeef" * 2)
+
+    def test_blur_stop_terminates_worker_client_and_restores_animations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            key = "0123456789abcdef"
+            (runtime / f"tuna-vm-gates-blur-{key}.json").write_text(json.dumps({"pid": 999999}))
+            root_file = runtime / f"tuna-vm-gates-blur-root-{key}.json"
+            root_file.write_text(json.dumps({"original_animations": "true"}))
+            log_file = runtime / f"tuna-vm-gates-blur-{key}.log"
+            log_file.write_text("log\n")
+            gsettings_calls = []
+            terminated = []
+            scope = guest_scope("blur_state_path", "blur_sock_path", "blur_root_path",
+                                "blur_log_path", "blur_stop")
+            scope["RUNTIME"] = runtime
+            scope["OWNER"] = type("Owner", (), {"pw_uid": 1000})()
+            scope["BACKGROUND_EFFECT_APP_ID"] = "org.tuna.BackgroundEffectProof"
+            scope["owned_json"] = lambda path: json.loads(path.read_text())
+            scope["user_pids"] = lambda arg: []
+            scope["terminate"] = lambda pids, what: terminated.append((pids, what)) or pids
+            scope["wait_for"] = lambda pred, timeout, msg: pred()
+            scope["scene"] = lambda: {"windows": [], "animations_enabled": True}
+            scope["call_user"] = lambda *args: gsettings_calls.append(args) or ""
+            result = scope["blur_stop"](key)
+            self.assertTrue(result["confirmed"])
+            self.assertEqual(gsettings_calls, [("gsettings", "set", "org.gnome.desktop.interface",
+                                                "enable-animations", "true")])
+            self.assertFalse(root_file.exists())
+            self.assertFalse(log_file.exists())
+            self.assertEqual(terminated, [])
+
+
 if __name__ == "__main__":
     unittest.main()
