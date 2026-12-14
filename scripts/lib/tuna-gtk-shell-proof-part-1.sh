@@ -3304,6 +3304,7 @@ xdotool key alt+Tab
 cstate ".focused == $window_b and .keyboard.layout == \"English (US)\"" "window B restored" ||
     fail G-INPUT-PER-WINDOW "refocusing window B did not restore English (US)"
 gsettings set org.gnome.desktop.input-sources per-window false
+sleep 1
 xdotool key alt+Tab
 cstate ".focused == $window_a" "window A again" ||
     fail G-INPUT-PER-WINDOW "Alt+Tab did not return to window A"
