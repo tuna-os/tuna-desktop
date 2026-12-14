@@ -1017,3 +1017,101 @@ fn synchronized_children_validate_representation_when_parent_applies_the_buffer(
         );
     }
 }
+
+#[test]
+fn icc_descriptions_are_bounded_per_client_and_reclaimed_on_destroy() {
+    let (mut comp, mut manager, mut peer) = peer();
+    let qh = peer.qh();
+    let cm: WpColorManagerV1 = peer.bind(2);
+    let profile = tuna_compositor::icc::DisplayProfile::srgb()
+        .encode()
+        .unwrap();
+    let create = |peer: &Peer, cm: &WpColorManagerV1, fd: &std::fs::File, len: u32, tag: u32| {
+        let creator = cm.create_icc_creator(&peer.qh(), ());
+        creator.set_icc_file(fd.as_fd(), 0, len);
+        creator.create(&peer.qh(), tag)
+    };
+
+    // Count cap: 16 live ICC descriptions fit; the 17th fails until one is destroyed.
+    let small = file_with(&profile);
+    let mut held = Vec::new();
+    for tag in 1..=16u32 {
+        held.push(create(&peer, &cm, &small, profile.len() as u32, tag));
+    }
+    let over_count = create(&peer, &cm, &small, profile.len() as u32, 17);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(peer.error(), None);
+    for tag in 1..=16u32 {
+        assert!(
+            matches!(peer.client.fates.get(&tag), Some(Fate::Ready(_))),
+            "tag {tag}: {:?}",
+            peer.client.fates.get(&tag)
+        );
+    }
+    assert!(
+        matches!(
+            peer.client.fates.get(&17),
+            Some(Fate::Failed(
+                WEnum::Value(image_desc::Cause::OperatingSystem),
+                _
+            ))
+        ),
+        "{:?}",
+        peer.client.fates.get(&17)
+    );
+    over_count.destroy();
+    held.pop().unwrap().destroy();
+    let reclaimed = create(&peer, &cm, &small, profile.len() as u32, 18);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert!(matches!(peer.client.fates.get(&18), Some(Fate::Ready(_))));
+    reclaimed.destroy();
+    for desc in held {
+        desc.destroy();
+    }
+    pump(&mut comp, &mut manager, &mut peer);
+
+    // Byte cap: two 32 MiB profiles fit (64 MiB); the third fails until destroyed.
+    const MAX_ICC: u32 = 32 * 1024 * 1024;
+    let mut padded = profile;
+    padded[0..4].copy_from_slice(&MAX_ICC.to_be_bytes());
+    padded[84..100].fill(1);
+    let huge = file_with(&padded);
+    huge.set_len(u64::from(MAX_ICC)).unwrap();
+    let d1 = create(&peer, &cm, &huge, MAX_ICC, 101);
+    let d2 = create(&peer, &cm, &huge, MAX_ICC, 102);
+    let d3 = create(&peer, &cm, &huge, MAX_ICC, 103);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(peer.error(), None);
+    assert!(matches!(peer.client.fates.get(&101), Some(Fate::Ready(_))));
+    assert!(matches!(peer.client.fates.get(&102), Some(Fate::Ready(_))));
+    assert!(matches!(
+        peer.client.fates.get(&103),
+        Some(Fate::Failed(
+            WEnum::Value(image_desc::Cause::OperatingSystem),
+            _
+        ))
+    ));
+    d3.destroy();
+    d2.destroy();
+    d1.destroy();
+    let _d4 = create(&peer, &cm, &huge, MAX_ICC, 104);
+    pump(&mut comp, &mut manager, &mut peer);
+    assert!(matches!(peer.client.fates.get(&104), Some(Fate::Ready(_))));
+    let _ = qh;
+}
+
+#[test]
+fn bulk_surface_creation_and_destruction_keeps_tracking_accurate() {
+    let (mut comp, mut manager, mut peer) = peer();
+    let compositor: WlCompositor = peer.bind(6);
+    let surfaces: Vec<_> = (0..200)
+        .map(|_| compositor.create_surface(&peer.qh(), ()))
+        .collect();
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(peer.error(), None);
+    for surface in surfaces {
+        surface.destroy();
+    }
+    pump(&mut comp, &mut manager, &mut peer);
+    assert_eq!(peer.error(), None);
+}

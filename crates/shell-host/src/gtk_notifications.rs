@@ -156,7 +156,7 @@ pub fn sound(dict: &HashMap<String, OwnedVariant>) -> Sound {
 }
 
 /// Where `bytes` icons are written: `$XDG_RUNTIME_DIR/tuna-shell/notification-icons`.
-fn icon_dir() -> Option<PathBuf> {
+pub(crate) fn icon_dir() -> Option<PathBuf> {
     Some(
         crate::xdg::runtime_dir()?
             .join("tuna-shell")
@@ -209,6 +209,9 @@ fn icon_in(serialized: &Variant<'_>, dir: Option<PathBuf>) -> String {
                 ("themed", Variant::Str(name)) => name.as_str().to_owned(),
                 ("file", Variant::Str(uri)) => uri.as_str().to_owned(),
                 ("bytes", Variant::Array(bytes)) => {
+                    if bytes.len() > MAX_ICON_BYTES {
+                        return String::new();
+                    }
                     let bytes: Option<Vec<u8>> = bytes
                         .iter()
                         .map(|b| match b {
@@ -229,12 +232,14 @@ fn icon_in(serialized: &Variant<'_>, dir: Option<PathBuf>) -> String {
 }
 
 /// An action target, D-Bus encoded as a variant for the queue file.
+/// Targets larger than [`crate::notifications::MAX_NAME_BYTES`] are dropped.
 pub fn encode_target(target: &Variant<'_>) -> Option<Vec<u8>> {
     let ctxt = zbus::wire::serialized::Context::new(zbus::wire::LE, 0);
     let wrapped = Variant::Variant(Box::new(unwrap(target)));
-    zbus::wire::to_bytes(ctxt, &wrapped)
+    let bytes = zbus::wire::to_bytes(ctxt, &wrapped)
         .ok()
-        .map(|data| data.bytes().to_vec())
+        .map(|data| data.bytes().to_vec())?;
+    (bytes.len() <= crate::notifications::MAX_NAME_BYTES).then_some(bytes)
 }
 
 /// [`encode_target`] undone.
@@ -255,6 +260,7 @@ pub fn incoming(
     let target = |dict: &HashMap<String, OwnedVariant>, key: &str| {
         value(dict, key).and_then(|v| encode_target(&v))
     };
+    let max_buttons = crate::notifications::MAX_ACTIONS.saturating_sub(1);
     // GNOME adds one action per button, labelled, in order.
     let mut actions = vec![NotificationAction {
         id: "default".to_owned(),
@@ -263,6 +269,9 @@ pub fn incoming(
     let mut buttons = Vec::new();
     if let Some(Variant::Array(list)) = value(notification, "buttons") {
         for button in list.iter() {
+            if buttons.len() >= max_buttons {
+                break;
+            }
             let Ok(button) = HashMap::<String, OwnedVariant>::try_from(unwrap(button)) else {
                 continue;
             };
@@ -270,6 +279,9 @@ pub fn incoming(
             else {
                 continue;
             };
+            if action.len() > crate::notifications::MAX_NAME_BYTES {
+                continue;
+            }
             actions.push(NotificationAction {
                 id: gtk_button_key(buttons.len()),
                 label,
@@ -280,6 +292,11 @@ pub fn incoming(
             });
         }
     }
+    let default_action = string(notification, "default-action")
+        .filter(|action| action.len() <= crate::notifications::MAX_NAME_BYTES);
+    let default_target = default_action
+        .as_ref()
+        .and_then(|_| target(notification, "default-action-target"));
     Incoming {
         app: app.name.clone(),
         icon: app.icon.clone().unwrap_or_default(),
@@ -297,8 +314,8 @@ pub fn incoming(
         gtk: Some(GtkOrigin {
             app_id: app_id.to_owned(),
             id: id.to_owned(),
-            default_action: string(notification, "default-action"),
-            default_target: target(notification, "default-action-target"),
+            default_action,
+            default_target,
             buttons,
         }),
     }
@@ -697,6 +714,48 @@ mod tests {
             ..GtkOrigin::default()
         };
         assert_eq!(activation(&bare, "default"), Some(GtkActivation::OpenApp));
+    }
+
+    #[test]
+    fn incoming_bounds_buttons_actions_and_targets() {
+        let button = |label: &str, action: &str, target: Option<Variant<'static>>| {
+            let mut b: HashMap<String, OwnedVariant> = HashMap::new();
+            b.insert("label".into(), owned_str(label));
+            b.insert("action".into(), owned_str(action));
+            if let Some(t) = target {
+                b.insert(
+                    "target".into(),
+                    Variant::Variant(Box::new(t)).try_to_owned().unwrap(),
+                );
+            }
+            Variant::from(b)
+        };
+        let huge = "t".repeat(crate::notifications::MAX_NAME_BYTES + 1);
+        let mut rows = vec![button("Drop", &huge, Some(Variant::U32(1)))];
+        for i in 0..crate::notifications::MAX_ACTIONS + 3 {
+            rows.push(button(
+                &format!("B{i}"),
+                &format!("app.b{i}"),
+                Some(Variant::from(huge.clone())),
+            ));
+        }
+        let n = dict(vec![
+            ("title", Variant::from("T".to_owned())),
+            ("buttons", Variant::Array(zbus::wire::Array::from(rows))),
+            ("default-action", Variant::from(huge.clone())),
+            ("default-action-target", Variant::from(huge)),
+        ]);
+        let app = SourceApp {
+            name: "Notes".into(),
+            icon: None,
+        };
+        let inc = incoming("org.example.Notes", "n1", &app, &n);
+        let origin = inc.gtk.expect("gtk origin");
+        assert_eq!(origin.default_action, None);
+        assert_eq!(origin.default_target, None);
+        assert_eq!(origin.buttons.len(), crate::notifications::MAX_ACTIONS - 1);
+        assert_eq!(origin.buttons[0].action, "app.b0");
+        assert_eq!(origin.buttons[0].target, None);
     }
 
     #[test]

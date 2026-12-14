@@ -40,16 +40,18 @@
 //! `src/wayland/meta-wayland-color-representation.c`,
 //! `src/wayland/meta-wayland-versions.h`.
 
-use std::collections::BTreeSet;
+use std::collections::{hash_map::Entry, BTreeSet, HashMap};
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak as ArcWeak};
 
 use smithay::{
     backend::allocator::Fourcc,
     output::Output,
     reexports::wayland_server::{
-        backend::GlobalId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
-        DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
+        backend::{ClientId, GlobalId, ObjectId},
+        protocol::wl_surface::WlSurface,
+        Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
     },
     wayland::compositor::{self, with_states, Cacheable},
 };
@@ -91,6 +93,10 @@ pub const COLOR_REPRESENTATION_VERSION: u32 = 1;
 
 /// Largest ICC file a client may hand over (Mutter's 32 MB).
 const MAX_ICC_SIZE: u32 = 32 * 1024 * 1024;
+/// Maximum ready ICC image descriptions a single client may keep alive at once.
+const MAX_CLIENT_ICC_DESCRIPTIONS: usize = 16;
+/// Maximum cumulative ICC profile bytes kept accounted to a single client.
+const MAX_CLIENT_ICC_BYTES: usize = 64 * 1024 * 1024;
 
 /// How a surface's buffer stores alpha (`MetaMultiTextureAlphaMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -328,7 +334,9 @@ pub(crate) struct ColorManagement {
     output_objects: Vec<WpColorManagementOutputV1>,
     /// All live surfaces, including clients without colour objects:
     /// unmanaged content still needs a transform on a non-default output.
-    surfaces: Vec<Weak<WlSurface>>,
+    surfaces: HashMap<ObjectId, Weak<WlSurface>>,
+    /// Per-client live ICC image description count and profile bytes.
+    icc_usage: HashMap<ClientId, (usize, usize)>,
     /// Version 1 `ready`/`preferred_changed` identities
     /// (`get_image_description_id`): per state, freed ids reused lowest
     /// first.
@@ -350,7 +358,8 @@ impl ColorManagement {
             default: ColorState::params(color_state::default_params()),
             outputs: Vec::new(),
             output_objects: Vec::new(),
-            surfaces: Vec::new(),
+            surfaces: HashMap::new(),
+            icc_usage: HashMap::new(),
             v1_ids: Vec::new(),
             v1_free: BTreeSet::new(),
             v1_next: 0,
@@ -379,25 +388,55 @@ impl ColorManagement {
     }
 
     pub(crate) fn track(&mut self, surface: &WlSurface) {
-        self.surfaces.retain(|weak| weak.upgrade().is_ok());
-        if !self
-            .surfaces
-            .iter()
-            .any(|weak| weak.upgrade().is_ok_and(|s| s == *surface))
-        {
-            self.surfaces.push(surface.downgrade());
+        match self.surfaces.entry(surface.id()) {
+            Entry::Occupied(mut entry) => {
+                if entry.get().upgrade().is_err() {
+                    entry.insert(surface.downgrade());
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(surface.downgrade());
+            }
         }
     }
 
     /// A destroyed surface leaves the renderer's list.
     pub(crate) fn surface_destroyed(&mut self, surface: &WlSurface) {
-        self.surfaces
-            .retain(|weak| weak.upgrade().is_ok_and(|s| s != *surface));
+        self.surfaces.remove(&surface.id());
+        if self.surfaces.is_empty()
+            || (self.surfaces.capacity() > 64 && self.surfaces.len() * 4 < self.surfaces.capacity())
+        {
+            self.surfaces.shrink_to_fit();
+        }
     }
 
     /// Live surfaces, including surfaces without an explicit image description.
     pub(crate) fn tracked_surfaces(&self) -> impl Iterator<Item = WlSurface> + '_ {
-        self.surfaces.iter().filter_map(|weak| weak.upgrade().ok())
+        self.surfaces
+            .values()
+            .filter_map(|weak| weak.upgrade().ok())
+    }
+
+    fn can_admit_icc(&self, client: &ClientId, bytes: usize) -> bool {
+        let (count, used) = self.icc_usage.get(client).copied().unwrap_or((0, 0));
+        count < MAX_CLIENT_ICC_DESCRIPTIONS && used.saturating_add(bytes) <= MAX_CLIENT_ICC_BYTES
+    }
+
+    fn admit_icc(&mut self, client: ClientId, bytes: usize) {
+        let entry = self.icc_usage.entry(client).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(bytes);
+    }
+
+    fn release_icc(&mut self, client: &ClientId, bytes: usize) {
+        if let Entry::Occupied(mut entry) = self.icc_usage.entry(client.clone()) {
+            let (count, used) = entry.get_mut();
+            *count = count.saturating_sub(1);
+            *used = used.saturating_sub(bytes);
+            if *count == 0 {
+                entry.remove();
+            }
+        }
     }
 
     fn v1_id(&mut self, state: &Arc<ColorState>) -> u32 {
@@ -431,7 +470,10 @@ impl ColorManagement {
 
 /// An image description's state (`MetaWaylandImageDescription`).
 #[derive(Debug, Default)]
-pub struct ImageDescription(Mutex<Description>);
+pub struct ImageDescription {
+    state: Mutex<Description>,
+    icc_bytes: AtomicUsize,
+}
 
 #[derive(Debug, Default)]
 enum Description {
@@ -446,10 +488,18 @@ enum Description {
 
 impl ImageDescription {
     fn ready_state(&self) -> Option<Arc<ColorState>> {
-        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+        match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
             Description::Ready { state, .. } => Some(state.clone()),
             _ => None,
         }
+    }
+
+    fn set_icc_bytes(&self, bytes: usize) {
+        self.icc_bytes.store(bytes, Ordering::Release);
+    }
+
+    fn take_icc_bytes(&self) -> usize {
+        self.icc_bytes.swap(0, Ordering::AcqRel)
     }
 }
 
@@ -468,7 +518,7 @@ fn set_ready(
         resource.ready(id);
     }
     if let Some(data) = resource.data::<ImageDescription>() {
-        *data.0.lock().unwrap_or_else(PoisonError::into_inner) = Description::Ready {
+        *data.state.lock().unwrap_or_else(PoisonError::into_inner) = Description::Ready {
             state: color,
             has_info,
         };
@@ -478,7 +528,7 @@ fn set_ready(
 /// `meta_wayland_image_description_set_failed`.
 fn set_failed(resource: &WpImageDescriptionV1, cause: image_desc::Cause, message: &str) {
     if let Some(data) = resource.data::<ImageDescription>() {
-        *data.0.lock().unwrap_or_else(PoisonError::into_inner) = Description::Failed;
+        *data.state.lock().unwrap_or_else(PoisonError::into_inner) = Description::Failed;
     }
     resource.failed(cause, message.to_owned());
 }
@@ -1240,7 +1290,7 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, SurfaceData> for State {
 impl Dispatch<WpImageDescriptionCreatorIccV1, IccCreator> for State {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         resource: &WpImageDescriptionCreatorIccV1,
         request: creator_icc::Request,
         data: &IccCreator,
@@ -1277,8 +1327,29 @@ impl Dispatch<WpImageDescriptionCreatorIccV1, IccCreator> for State {
                     );
                     return;
                 };
+                if !state
+                    .protocols
+                    .color
+                    .can_admit_icc(&client.id(), length as usize)
+                {
+                    set_failed(
+                        &object,
+                        image_desc::Cause::OperatingSystem,
+                        "Client ICC image description limit exceeded",
+                    );
+                    return;
+                }
                 match read_icc(&fd, offset, length).and_then(|bytes| Icc::parse(&bytes)) {
-                    Ok(icc) => set_ready(state, &object, ColorState::new(Kind::Icc(icc)), false),
+                    Ok(icc) => {
+                        state
+                            .protocols
+                            .color
+                            .admit_icc(client.id(), length as usize);
+                        if let Some(desc) = object.data::<ImageDescription>() {
+                            desc.set_icc_bytes(length as usize);
+                        }
+                        set_ready(state, &object, ColorState::new(Kind::Icc(icc)), false);
+                    }
                     Err(message) => {
                         set_failed(&object, image_desc::Cause::OperatingSystem, &message)
                     }
@@ -1524,7 +1595,7 @@ impl Dispatch<WpImageDescriptionV1, ImageDescription> for State {
         init: &mut DataInit<'_, Self>,
     ) {
         if let image_desc::Request::GetInformation { information } = request {
-            let described = match &*data.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            let described = match &*data.state.lock().unwrap_or_else(PoisonError::into_inner) {
                 Description::Ready { state, has_info } => Some((state.clone(), *has_info)),
                 _ => None,
             };
@@ -1543,6 +1614,18 @@ impl Dispatch<WpImageDescriptionV1, ImageDescription> for State {
                 // dispatch ([`State::send_color_information`]).
                 Some((color, true)) => state.protocols.color.information.push((info, color)),
             }
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        client_id: ClientId,
+        _: &WpImageDescriptionV1,
+        data: &ImageDescription,
+    ) {
+        let bytes = data.take_icc_bytes();
+        if bytes > 0 {
+            state.protocols.color.release_icc(&client_id, bytes);
         }
     }
 }

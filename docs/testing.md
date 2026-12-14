@@ -2419,7 +2419,10 @@ Phases, in order (`--phases` runs a subset):
   beside a healthy popup client: malformed opcodes, zero and huge buffers,
   out-of-order destruction, invalid and never-acknowledged configures,
   death mid-transaction, 5,000 unthrottled commits each, 300 freshly
-  written 2 MiB SHM buffers each, 1,000 connections held open at once, and
+  written 2 MiB SHM buffers each, 1,000 connections held open at once,
+  32 MiB ICC image descriptions held until the per-client bound rejects
+  more (and reclaimed on destroy), 8,000 bulk surface creations and
+  destructions under a 5 s response deadline, and
   a seeded fuzzer: per attacker 100 sessions of up to 256 random requests
   to every bound global and the objects they create, shaped by each
   request's signature and kept valid in type and lifetime except one
@@ -2429,8 +2432,14 @@ Phases, in order (`--phases` runs a subset):
 - `dbus`: 1,000 notifications, 2,000 `ShowOSD` calls, accelerator grab and
   ungrab floods (then a live grab fires and a departed caller's grab is
   released), 300 tray items registered from their own connections and
-  pruned after leaving, and a search-provider query flood with every other
-  reply 2.5 s late.
+  pruned after leaving, a search-provider query flood with every other
+  reply 2.5 s late, `RegisterClient` floods with oversized strings from
+  departing connections and `EndSessionResponse` plus `UnregisterClient`
+  loops, 100 `org.gtk.Notifications` calls with oversized activation
+  data and distinct 1 MiB `bytes` icons pruned and removed on close,
+  `org.gtk.MountOperationHandler` prompt floods proving per-sender and
+  total caps plus `Close` and departure cleanup, and 40 MPRIS players
+  with oversized metadata while locked.
 - `scale`: 40 `ApplyMonitorsConfig` scale changes while clients map.
 - `services`: NetworkManager, BlueZ and power-profiles stubs vanish (half
   killed) and return ten times; the shell must read each returned daemon

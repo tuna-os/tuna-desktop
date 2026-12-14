@@ -25,6 +25,26 @@ const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+/// Most MPRIS names tracked simultaneously and most playable players shown.
+const MAX_TRACKED_PLAYERS: usize = 32;
+const MAX_SHOWN_PLAYERS: usize = 8;
+/// Longest display string kept per track field or player identity, in bytes.
+const MAX_TEXT_BYTES: usize = 1024;
+/// Longest cover URI or icon name kept; a longer one is dropped whole.
+const MAX_NAME_BYTES: usize = 4096;
+/// Most artist entries kept per track before joining.
+const MAX_ARTISTS: usize = 16;
+
+fn clip(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
 
 /// What a player's `Metadata` says about its track, validated as
 /// `MprisPlayer._updateState` does: anything of the wrong type is GNOME's
@@ -44,12 +64,20 @@ pub fn track(metadata: Option<&glib::Variant>) -> Track {
     };
     let artists = lookup("xesam:artist")
         .and_then(|v| v.get::<Vec<String>>())
+        .map(|list| {
+            list.into_iter()
+                .take(MAX_ARTISTS)
+                .map(|artist| clip(&artist, MAX_TEXT_BYTES).to_owned())
+                .collect()
+        })
         .unwrap_or_else(|| vec!["Unknown artist".to_owned()]);
     let title = lookup("xesam:title")
         .and_then(|v| v.get::<String>())
+        .map(|title| clip(&title, MAX_TEXT_BYTES).to_owned())
         .unwrap_or_else(|| "Unknown title".to_owned());
     let cover_url = lookup("mpris:artUrl")
         .and_then(|v| v.get::<String>())
+        .filter(|url| url.len() <= MAX_NAME_BYTES)
         .unwrap_or_default();
     Track {
         title,
@@ -60,7 +88,8 @@ pub fn track(metadata: Option<&glib::Variant>) -> Track {
 
 /// `MprisSource.players` in the order the message lists stack them:
 /// only players that can play (`CanPlay`; the others never become a
-/// `MediaMessage`), newest first (`_addPlayer` inserts each at index 0).
+/// `MediaMessage`), newest first (`_addPlayer` inserts each at index 0),
+/// capped at [`MAX_SHOWN_PLAYERS`].
 /// `players` are `(serial, can_play, player)`, serials growing as players
 /// join the bus.
 pub fn listed<T>(players: impl IntoIterator<Item = (u64, bool, T)>) -> Vec<T> {
@@ -70,7 +99,11 @@ pub fn listed<T>(players: impl IntoIterator<Item = (u64, bool, T)>) -> Vec<T> {
         .map(|(serial, _, player)| (serial, player))
         .collect();
     shown.sort_by_key(|(serial, _)| std::cmp::Reverse(*serial));
-    shown.into_iter().map(|(_, player)| player).collect()
+    shown
+        .into_iter()
+        .take(MAX_SHOWN_PLAYERS)
+        .map(|(_, player)| player)
+        .collect()
 }
 
 /// `MediaMessage._applyPolicy`: a player's message shows while its app's
@@ -259,8 +292,11 @@ impl Mpris {
 
     /// `_addPlayer`: both proxies load asynchronously, as GNOME's do.
     fn add(self: &Rc<Self>, conn: &gio::DBusConnection, name: &str) {
-        if self.players.borrow().contains_key(name) {
-            return;
+        {
+            let players = self.players.borrow();
+            if players.contains_key(name) || players.len() >= MAX_TRACKED_PLAYERS {
+                return;
+            }
         }
         let serial = self.serial.get() + 1;
         self.serial.set(serial);
@@ -355,12 +391,15 @@ impl Mpris {
                 .as_ref()
                 .map(|(_, app)| app.name.clone())
                 .or_else(|| player.root_string("Identity"))
+                .map(|source| clip(&source, MAX_TEXT_BYTES).to_owned())
                 .unwrap_or_default();
             let source_icon = app
                 .as_ref()
                 .and_then(|(_, app)| app.icon.as_deref())
                 .and_then(crate::notify::source_icon)
-                .and_then(|icon| IconExt::to_string(&icon).map(Into::into));
+                .and_then(|icon| IconExt::to_string(&icon).map(Into::into))
+                .filter(|icon: &String| icon.len() <= MAX_NAME_BYTES);
+            let body = clip(&track.artists.join(", "), MAX_TEXT_BYTES).to_owned();
             let status = proxy
                 .cached_property("PlaybackStatus")
                 .and_then(|v| v.get::<String>())
@@ -371,7 +410,7 @@ impl Mpris {
                     source,
                     source_icon,
                     title: track.title,
-                    body: track.artists.join(", "),
+                    body,
                     cover_url: Some(track.cover_url).filter(|u| !u.is_empty()),
                     playing: status == "Playing",
                     can_go_previous: flag(proxy, "CanGoPrevious"),
@@ -589,5 +628,29 @@ mod tests {
         assert_eq!(raise_target(Some("app"), false), Raise::App("app"));
         assert_eq!(raise_target(None::<&str>, true), Raise::Remote);
         assert_eq!(raise_target(None::<&str>, false), Raise::Nothing);
+    }
+
+    #[test]
+    fn track_and_listed_bound_metadata_and_player_count() {
+        let long_title = "é".repeat(MAX_TEXT_BYTES);
+        let long_artist = "a".repeat(MAX_TEXT_BYTES * 2);
+        let long_url = format!("file:///{}", "p".repeat(MAX_NAME_BYTES));
+        let artists: Vec<String> = (0..MAX_ARTISTS + 5).map(|_| long_artist.clone()).collect();
+        let meta = metadata(&[
+            ("xesam:title", long_title.to_variant()),
+            ("xesam:artist", artists.to_variant()),
+            ("mpris:artUrl", long_url.to_variant()),
+        ]);
+        let parsed = track(Some(&meta));
+        assert!(parsed.title.len() <= MAX_TEXT_BYTES);
+        assert!(parsed.title.is_char_boundary(parsed.title.len()));
+        assert_eq!(parsed.artists.len(), MAX_ARTISTS);
+        assert!(parsed.artists.iter().all(|a| a.len() == MAX_TEXT_BYTES));
+        assert!(parsed.cover_url.is_empty());
+
+        let players = (1..=MAX_SHOWN_PLAYERS as u64 + 10).map(|s| (s, true, s));
+        let shown = listed(players);
+        assert_eq!(shown.len(), MAX_SHOWN_PLAYERS);
+        assert_eq!(shown[0], MAX_SHOWN_PLAYERS as u64 + 10);
     }
 }
