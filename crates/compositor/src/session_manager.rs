@@ -2311,6 +2311,10 @@ mod tests {
         let priv2 = proxy(&caller, c2.as_str(), CLIENT_PRIVATE_IFACE);
         zbus::block_on(priv2.call::<_, _, ()>("EndSessionResponse", &(false, "busy"))).unwrap();
         assert_eq!(answers.lock().unwrap().len(), 1);
+        // A proxy holds its connection alive, so the departure is only
+        // seen once every proxy on it is dropped; priv1 is still live
+        // from the first half of the test.
+        drop(priv1);
         drop(priv2);
         drop(client_node);
         drop(manager);
