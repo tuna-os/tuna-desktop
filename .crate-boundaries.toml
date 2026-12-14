@@ -133,6 +133,14 @@ bridge and the GTK shell's panel (#751); it links GIO for the wire types and no 
 toolkit, shell or control protocol, so neither consumer reaches IBus through the legacy shell
 host."""
 
+[[rule]]
+name = "ipp-client"
+crates = ["tuna-ipp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """CUPS IPP/1.1 wire codec, bounded HTTP/1.1 transport and print queue model (#1435);
+pure std + libc shared by the GTK shell's printers panel and the fuzz harness, with no toolkit,
+GLib or D-Bus dependencies."""
+
 # --- Decoders ----------------------------------------------------------------
 
 [[rule]]
@@ -226,10 +234,10 @@ change never reaches the process that holds the keys."""
 [[rule]]
 name = "processes-are-leaves"
 crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
-          "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
-          "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
-          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd"]
+          "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-ipp",
+          "tuna-wallpaper", "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host",
+          "tuna-shell-gtk", "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension",
+          "tuna-extension-ports", "tuna-identityd"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

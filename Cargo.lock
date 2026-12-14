@@ -6045,6 +6045,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-ipp"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "tuna-magnifier"
 version = "0.1.0"
 dependencies = [
@@ -6115,6 +6123,7 @@ dependencies = [
  "tuna-backlight",
  "tuna-extension",
  "tuna-ibus",
+ "tuna-ipp",
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",

@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+tuna-ipp = { path = "../crates/ipp" }
 tuna-shell-control = { path = "../crates/shell-control-schema" }
 
 [workspace]
@@ -24,6 +25,13 @@ bench = false
 [[bin]]
 name = "control_body"
 path = "fuzz_targets/control_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipp_response"
+path = "fuzz_targets/ipp_response.rs"
 test = false
 doc = false
 bench = false

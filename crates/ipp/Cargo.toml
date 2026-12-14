@@ -1,0 +1,12 @@
+[package]
+name = "tuna-ipp"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "CUPS IPP/1.1 wire codec, bounded HTTP/1.1 transport and print queue model for Tuna Desktop"
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

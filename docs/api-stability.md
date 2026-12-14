@@ -37,6 +37,7 @@ release.
 | `tuna-backlight` | library | shell-gtk | internal |
 | `tuna-magnifier` | library | compositor, shell-gtk | internal; its session JSON file is a cross-process contract |
 | `tuna-ibus` (`crates/ibus`) | library | shell-host (`tuna-ibus-bridge`), shell-gtk | internal; it reads IBus's wire format, which ibus-daemon defines |
+| `tuna-ipp` (`crates/ipp`) | library | shell-gtk, fuzz | internal; CUPS IPP/1.1 wire codec, bounded HTTP/1.1 client and queue model |
 | `tuna-shell-host` | library + `tuna-ibus-bridge` binary | shell-gtk | internal |
 | `tuna-compositor` | library + `tuna-compositor`, `tuna-session` binaries | shell-host (tests only) | internal |
 | `tuna-shell-gtk` | binary | none | internal |
