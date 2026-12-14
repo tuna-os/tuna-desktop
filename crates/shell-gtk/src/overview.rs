@@ -989,6 +989,8 @@ pub struct OverviewUi {
     /// The next Show Apps toggle is a swipe's release: the grid eases
     /// over this many milliseconds instead of fading.
     swipe_settle: Cell<Option<f64>>,
+    /// Where a swipe holds or settles the grid (0 hidden, 1 shown).
+    grid_swipe: Rc<Cell<f64>>,
     /// Which overview surface the keyboard navigates (GNOME's focus chain
     /// from the search entry into the grid or the window picker).
     keynav: Cell<Keynav>,
@@ -1298,6 +1300,7 @@ impl OverviewUi {
             apps_shown: Cell::new(false),
             grid_fade: Rc::new(crate::grid_animation::Slot::default()),
             swipe_settle: Cell::new(None),
+            grid_swipe: Rc::new(Cell::new(0.0)),
             keynav: Cell::new(Keynav::Search),
             previews: RefCell::new(None),
         }));
@@ -2482,13 +2485,17 @@ impl OverviewUi {
                 // The grid's tiles are built when it shows, here, and
                 // dropped when the overview closes: fresh from the app
                 // list and from GSettings, which tools outside this
-                // process edit too. Before the fade, which eases the
-                // grid's content.
-                if active {
+                // process edit too. Before the transition, which eases the
+                // grid's content. When a swipe already built the grid while
+                // holding, keep that tree instead of rebuilding on release.
+                let swipe_settle = ui.borrow().swipe_settle.take();
+                let need_rebuild =
+                    active && (swipe_settle.is_none() || ui.borrow().grid.child().is_none());
+                if need_rebuild {
                     Self::rebuild_grid(&ui);
                 }
                 let me = ui.borrow();
-                match me.swipe_settle.take() {
+                match swipe_settle {
                     Some(settle_ms) => me.settle_grid(active, settle_ms),
                     None => me.fade_grid(active),
                 }
@@ -3211,12 +3218,17 @@ impl OverviewUi {
             me.grid_dragging.clone(),
             me.grid_external_dragging.clone(),
         );
-        // A rebuild during the grid's fade keeps the fade's opacity.
+        let slide = crate::grid_animation::Zoom::new(&content);
+        slide.set_overflow(gtk::Overflow::Hidden);
+        // A rebuild during the grid's fade or swipe keeps its look.
         if let Some(old) = me.grid.child() {
-            content.set_opacity(old.opacity());
-            content.set_can_target(old.can_target());
+            let shift = old
+                .downcast_ref::<crate::grid_animation::Zoom>()
+                .map_or((0.0, 0.0), |zoom| zoom.shift());
+            slide.set(shift, (1.0, 1.0), grid_look_alpha(&old));
+            slide.set_can_target(old.can_target());
         }
-        me.grid.set_child(Some(&content));
+        me.grid.set_child(Some(&slide));
         crate::grid_animation::trace(
             "grid-build",
             format_args!("tiles={}", layout.iter().map(Vec::len).sum::<usize>()),
@@ -3347,11 +3359,12 @@ impl OverviewUi {
 
     /// GNOME's overview swipe across the app grid at controls `state` (0
     /// desktop, 1 window picker, 2 app grid; overviewControls.js:757-797):
-    /// while the fingers hold it above the window picker the grid shows
-    /// that far along (`_updateAppDisplayVisibility`, :576-586; drawn
-    /// with the grid's own fade). The release (`settle_ms`) sets Show Apps
-    /// for the app grid (`gestureEnd`, :781-786) and eases the grid there
-    /// out-cubic over the compositor's settle time.
+    /// while the fingers hold it above the window picker the grid slides
+    /// up from below the work area (`overviewControls.js:113-134, 221-239`,
+    /// `_updateAppDisplayVisibility` :576-586; fading instead under Reduced
+    /// Motion). The release (`settle_ms`) sets Show Apps for the app grid
+    /// (`gestureEnd`, :781-786) and eases the grid there out-cubic over
+    /// the compositor's settle time.
     pub fn follow_swipe(ui: &Rc<RefCell<Self>>, state: f64, settle_ms: Option<f64>) {
         let mut me = ui.borrow();
         if !me.open {
@@ -3387,17 +3400,27 @@ impl OverviewUi {
 
     /// Fingers hold the grid `shown` of the way in (0 hidden, 1 shown).
     fn hold_grid(&self, shown: f64) {
+        let shown = shown.clamp(0.0, 1.0);
         let Some(content) = self.grid.child() else {
             return;
         };
+        let policy = crate::grid_animation::motion();
+        let distance = app_grid_slide_distance(primary_monitor_size().1);
         if shown > 0.0 && !self.grid.is_visible() {
-            content.set_opacity(0.0);
+            let (offset_y, alpha) = app_grid_swipe_look(0.0, distance, policy);
+            apply_grid_look(&content, (0.0, offset_y), alpha);
             content.set_can_target(false);
             self.grid.set_visible(true);
         }
         if self.grid.is_visible() {
             self.grid_fade.stop();
-            content.set_opacity(shown);
+            self.grid_swipe.set(shown);
+            let (offset_y, alpha) = app_grid_swipe_look(shown, distance, policy);
+            apply_grid_look(&content, (0.0, offset_y), alpha);
+            crate::grid_animation::trace(
+                "grid-swipe-hold",
+                format_args!("shown={shown:.3} y={offset_y:.1} opacity={alpha:.3}"),
+            );
         }
     }
 
@@ -3540,6 +3563,7 @@ impl OverviewUi {
                 me.dash.set_visible(false);
             }
             me.grid_fade.stop();
+            me.grid_swipe.set(0.0);
             me.apps_shown.set(false);
             me.grid.set_visible(false);
             // A tile per installed app (button, icon, label, drag and
@@ -3551,6 +3575,9 @@ impl OverviewUi {
             {
                 me.grid.set_child(gtk::Widget::NONE);
                 crate::grid_animation::trace("grid-drop", format_args!("on close"));
+            } else if let Some(content) = me.grid.child() {
+                apply_grid_look(&content, (0.0, 0.0), 1.0);
+                content.set_can_target(true);
             }
             // Likewise the search results, and provider answers still on
             // their way: they would fill sections nobody sees.
@@ -3712,17 +3739,24 @@ impl OverviewUi {
         } else {
             "grid-fade-out"
         };
-        self.ease_grid(shown, name, total, move |elapsed| {
+        self.ease_grid(shown, GridEase::Fade, name, total, move |elapsed| {
             timing.at(elapsed, policy)
         });
     }
 
     /// A swipe's release: the grid eases out-cubic from where the fingers
     /// left it over the compositor's `settle_ms` (already scaled by the
-    /// motion policy, 0 with animations off).
+    /// motion policy, 0 with animations off), sliding vertically in place
+    /// under motion-allowing policies or fading under Reduced Motion.
     fn settle_grid(&self, shown: bool, settle_ms: f64) {
         use crate::grid_animation as anim;
-        let total = if shown || self.grid.is_mapped() {
+        let from = if self.grid.is_visible() {
+            self.grid_swipe.get()
+        } else {
+            0.0
+        };
+        let to = if shown { 1.0 } else { 0.0 };
+        let total = if (shown || self.grid.is_mapped()) && (from - to).abs() > f64::EPSILON {
             settle_ms
         } else {
             0.0
@@ -3732,7 +3766,7 @@ impl OverviewUi {
         } else {
             "grid-swipe-out"
         };
-        self.ease_grid(shown, name, total, move |elapsed| {
+        self.ease_grid(shown, GridEase::Swipe, name, total, move |elapsed| {
             if settle_ms > 0.0 {
                 anim::Curve::OutCubic.at(elapsed / settle_ms)
             } else {
@@ -3741,11 +3775,12 @@ impl OverviewUi {
         });
     }
 
-    /// Show or hide the grid over `total_ms`, its opacity eased by `at`
-    /// (elapsed ms to 0..1 of the way).
+    /// Show or hide the grid over `total` ms, eased by `at` (elapsed ms to
+    /// 0..1 of the way).
     fn ease_grid(
         &self,
         shown: bool,
+        mode: GridEase,
         name: &'static str,
         total: f64,
         at: impl Fn(f64) -> f64 + 'static,
@@ -3755,35 +3790,52 @@ impl OverviewUi {
         // from the search entry.
         self.reset_keynav();
         let Some(content) = self.grid.child() else {
+            self.grid_swipe.set(if shown { 1.0 } else { 0.0 });
             self.grid.set_visible(shown);
             return;
         };
         let from = if self.grid.is_visible() {
-            content.opacity()
+            match mode {
+                GridEase::Fade => grid_look_alpha(&content),
+                GridEase::Swipe => self.grid_swipe.get(),
+            }
         } else {
             0.0
         };
         let to = if shown { 1.0 } else { 0.0 };
+        let policy = crate::grid_animation::motion();
+        let distance = app_grid_slide_distance(primary_monitor_size().1);
         if shown {
             self.grid.set_visible(true);
         }
         content.set_can_target(shown);
-        // The grid's content, not this one: a rebuild mid-fade swaps it.
+        // The grid's content, not this one: a rebuild mid-transition swaps it.
         let step = {
             let grid = self.grid.downgrade();
+            let grid_swipe = self.grid_swipe.clone();
             move |elapsed: f64| {
+                let p = crate::grid_animation::lerp(from, to, at(elapsed));
+                grid_swipe.set(p);
                 if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
-                    content.set_opacity(crate::grid_animation::lerp(from, to, at(elapsed)));
+                    match mode {
+                        GridEase::Fade => apply_grid_look(&content, (0.0, 0.0), p),
+                        GridEase::Swipe => {
+                            let (offset_y, alpha) = app_grid_swipe_look(p, distance, policy);
+                            apply_grid_look(&content, (0.0, offset_y), alpha);
+                        }
+                    }
                 }
             }
         };
         let grid = self.grid.downgrade();
+        let grid_swipe = self.grid_swipe.clone();
         self.grid_fade
             .start(&self.grid, name, total, step, move || {
+                grid_swipe.set(to);
                 if let (false, Some(grid)) = (shown, grid.upgrade()) {
                     grid.set_visible(false);
                     if let Some(content) = grid.child() {
-                        content.set_opacity(1.0);
+                        apply_grid_look(&content, (0.0, 0.0), 1.0);
                         content.set_can_target(true);
                     }
                 }
@@ -5000,6 +5052,55 @@ fn app_grid_margin(monitor_height: i32) -> i32 {
     tuna_shell_control::app_grid::grid_top(work_height)
 }
 
+/// Vertical distance the app grid slides from `ControlsState.WINDOW_PICKER`
+/// (below the work area, `overviewControls.js` `_getAppDisplayBoxForState`)
+/// to its resting position at `ControlsState.APP_GRID`.
+fn app_grid_slide_distance(monitor_height: i32) -> f64 {
+    let work_height = (monitor_height - tuna_shell_control::PANEL_HEIGHT as i32).max(0);
+    f64::from((work_height - tuna_shell_control::app_grid::grid_top(work_height)).max(0))
+}
+
+/// The app grid's `(offset_y, opacity)` at swipe progress `shown` (`0..=1`):
+/// under motion-allowing policies it slides up from below the work area at
+/// full opacity; under Reduced Motion it fades in place.
+fn app_grid_swipe_look(
+    shown: f64,
+    slide_distance: f64,
+    motion: crate::grid_animation::Motion,
+) -> (f64, f64) {
+    let shown = shown.clamp(0.0, 1.0);
+    if motion.allows_motion() {
+        ((1.0 - shown) * slide_distance, 1.0)
+    } else {
+        (0.0, shown)
+    }
+}
+
+fn apply_grid_look(content: &gtk::Widget, shift: (f64, f64), alpha: f64) {
+    if let Some(zoom) = content.downcast_ref::<crate::grid_animation::Zoom>() {
+        zoom.set(shift, (1.0, 1.0), alpha);
+    } else {
+        content.set_opacity(alpha);
+    }
+}
+
+fn grid_look_alpha(content: &gtk::Widget) -> f64 {
+    if let Some(zoom) = content.downcast_ref::<crate::grid_animation::Zoom>() {
+        zoom.alpha()
+    } else {
+        content.opacity()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GridEase {
+    /// Show Apps / Super+A (`animateSwitch`): opacity fade in place.
+    Fade,
+    /// Swipe release (`overviewControls.js`): slide up from below the
+    /// work area (or fade under Reduced Motion) from the held progress.
+    Swipe,
+}
+
 /// The content-wide dash (#503): its surface is as wide as its tiles, up
 /// to the monitor's width, rather than spanning the monitor.
 fn dash_fit_width(natural: i32, monitor_width: i32) -> i32 {
@@ -5035,7 +5136,11 @@ fn fuzzy_app_search() -> bool {
 
 #[cfg(test)]
 mod dash_fit_tests {
-    use super::{app_grid_margin, dash_fit_width, dash_icon_origin};
+    use super::{
+        app_grid_margin, app_grid_slide_distance, app_grid_swipe_look, dash_fit_width,
+        dash_icon_origin,
+    };
+    use tuna_shell_control::{MotionLevel, MotionPolicy};
 
     #[test]
     fn the_app_grid_starts_below_the_workspace_strip() {
@@ -5047,6 +5152,29 @@ mod dash_fit_tests {
         // Short screens: the strip shrinks and the grid moves up.
         assert_eq!(app_grid_margin(720), 188);
         assert_eq!(app_grid_margin(768), 195);
+    }
+
+    #[test]
+    fn app_grid_swipe_slides_up_from_below_the_work_area_without_fading() {
+        let distance = app_grid_slide_distance(800);
+        assert_eq!(distance, 568.0);
+        assert_eq!(app_grid_slide_distance(1200), 908.0);
+        let full = MotionPolicy {
+            level: MotionLevel::Full,
+            slowdown_milli: 1000,
+        };
+        assert_eq!(app_grid_swipe_look(0.0, distance, full), (568.0, 1.0));
+        assert_eq!(app_grid_swipe_look(0.5, distance, full), (284.0, 1.0));
+        assert_eq!(app_grid_swipe_look(1.0, distance, full), (0.0, 1.0));
+        assert_eq!(app_grid_swipe_look(-0.2, distance, full), (568.0, 1.0));
+        assert_eq!(app_grid_swipe_look(1.2, distance, full), (0.0, 1.0));
+        let reduced = MotionPolicy {
+            level: MotionLevel::FadeOnly,
+            slowdown_milli: 1000,
+        };
+        assert_eq!(app_grid_swipe_look(0.0, distance, reduced), (0.0, 0.0));
+        assert_eq!(app_grid_swipe_look(0.5, distance, reduced), (0.0, 0.5));
+        assert_eq!(app_grid_swipe_look(1.0, distance, reduced), (0.0, 1.0));
     }
 
     #[test]
