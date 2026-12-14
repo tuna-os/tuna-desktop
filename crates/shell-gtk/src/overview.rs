@@ -3492,6 +3492,13 @@ impl OverviewUi {
             me.entry.set_text("");
             me.results.set_visible(false);
             me.search.set_keyboard_mode(KeyboardMode::Exclusive);
+            // Ask for the content's size on every open: a layer surface
+            // keeps the 200x200 size gtk4-layer-shell first asks for
+            // until it is asked for its natural one, so without this the
+            // search bar's surface stays 200x200 and the startup
+            // animation's fall starts from the wrong place (the proof's
+            // `search not above monitor`).
+            me.search.set_default_size(1, 1);
             me.search.present();
             me.dash.present();
             me.entry.grab_focus();
@@ -5069,6 +5076,50 @@ mod dash_fit_tests {
             dash_icon_origin((0, 0, 1280, 800), (1280, 76), (640.0, 8.0)),
             (640, 720)
         );
+    }
+}
+
+#[cfg(test)]
+mod search_surface_tests {
+    use super::*;
+
+    /// The startup animation sizes the search fall from the search
+    /// column's natural height (`play_startup`), while the layer
+    /// surface takes its minimum height (`set_default_size(1, 1)` on
+    /// open). The two agree only if the column's minimum height is
+    /// its natural height: a single-line entry's height is fixed, so
+    /// it is, but a theme or widget change that made them differ would
+    /// put the 0 ms frame back below the monitor (the proof's
+    /// `search not above monitor`).
+    #[test]
+    fn the_search_columns_minimum_height_is_its_natural_height() {
+        if !crate::grid_animation::gtk_zoom_tests::grid_zoom_admitted() {
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let entry = gtk::SearchEntry::new();
+        entry.set_placeholder_text(Some("Type to search"));
+        entry.set_width_request(370);
+        entry.set_halign(gtk::Align::Center);
+        let results = gtk::Box::new(gtk::Orientation::Horizontal, 30);
+        results.set_halign(gtk::Align::Center);
+        results.set_visible(false);
+        let provider_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        provider_box.set_halign(gtk::Align::Center);
+        provider_box.set_visible(false);
+        column.append(&entry);
+        column.append(&results);
+        column.append(&provider_box);
+        let (min_h, nat_h, _, _) = column.measure(gtk::Orientation::Vertical, -1);
+        assert_eq!(
+            min_h, nat_h,
+            "search column height: minimum must be natural"
+        );
+        assert!(nat_h > 0, "search column has a height");
+        let (min_w, _, _, _) = column.measure(gtk::Orientation::Horizontal, -1);
+        assert_eq!(min_w, 370, "search column width follows the entry request");
     }
 }
 
