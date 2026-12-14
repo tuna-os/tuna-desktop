@@ -868,7 +868,7 @@ impl PrintersMenu {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::time::Instant;
 
     use tuna_ipp::{
