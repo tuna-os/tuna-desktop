@@ -2241,6 +2241,8 @@ snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-held.json"
 swipe_timed update -60 40020
 cstate '.touchpad_swipe.active and .overview_state > 1.499 and .overview_state < 1.501' "app grid follows" ||
     fail G-SWIPE-APPGRID "the app grid stopped following the fingers"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-hold shown=0.500 y=284.0 opacity=1.000" ||
+    fail G-SWIPE-APPGRID "the app grid did not slide up at full opacity while held"
 scrot "$ARTIFACTS/24-appgrid-swipe-held.png" >/dev/null
 swipe_timed end 0 40030
 cstate '.overview_motion.release.from > 1.499 and .overview_motion.release.from < 1.501 and .overview_motion.release.target == 2 and .overview_motion.release.duration_ms > 0' "app grid release" ||
