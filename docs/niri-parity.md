@@ -32,6 +32,7 @@ In the strip:
 | Super+wheel down / up | Focus the next or previous workspace, at most once per 150 ms (niri's `cooldown-ms=150`) |
 | Super+F | Give the focused column the full work-area width, or its width back (niri `maximize-column`) |
 | Super+C | Center the focused column, as far as the strip's ends allow (niri `center-column`) |
+| Super+W | Toggle tabbed column display on the focused column (niri `toggle-column-tabbed-display`) |
 
 Plain wheel and two-finger touchpad scrolling reach the window under the
 pointer in scroll mode, as in niri and GNOME
@@ -228,15 +229,21 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   keeps GNOME's modifier and buttons rather than niri's fixed Mod+RMB, so
   the two modes agree.
 
+- Tabbed columns (`Super+W`, `toggle-column-tabbed-display`,
+  [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)): the active
+  window fills the column's full height while inactive tabs are hidden and
+  receive no frame callbacks; a clickable compositor-drawn tab indicator sits
+  in the gap beside the column (`crates/compositor/src/tab_indicator.rs`),
+  `Super+Up`/`Down` switch tabs, consume/expel work as in a stacked column,
+  and tabbed display survives a `Super+Shift+T` round trip.
+
 Remaining differences: a lone window stays full height (niri lets a vertical
 resize shorten it, and has no reset bind here); the dragged window keeps its
 slot until the drop instead of leaving the layout, so both sides of that slot
 name it; drop bars are 8px rather than niri's 300px hint areas; dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
-dragged); interactive sizes floor at 120×80px; and there is no tabbed column
-display
-([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
+dragged); interactive sizes floor at 120×80px; and there are no window height
 presets or `Mod+Ctrl+R` height reset
 ([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
 
@@ -255,7 +262,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | fixed at niri's defaults; GNOME's focus mode scrolls without a limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End | Super+arrows, Shift moves; Super+Home/End stay GNOME's workspace keys | by design |
-| Tabbed columns | Mod+W | none | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
+| Tabbed columns | Mod+W | Super+W, clickable tab indicator, hidden inactive tabs without frame callbacks | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | requests keep the column's width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |

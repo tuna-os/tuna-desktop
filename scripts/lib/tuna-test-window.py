@@ -218,6 +218,14 @@ def build(loop):
 
         scrolls.connect("scroll", scrolled)
         win.add_controller(scrolls)
+    if frame_log := os.environ.get("TUNA_TEST_FRAME_LOG"):
+        # Append one line per frame callback GTK runs while the window ticks.
+        def on_tick(_widget, _clock):
+            with open(frame_log, "a") as log:
+                log.write("frame\n")
+            return GLib.SOURCE_CONTINUE
+
+        win.add_tick_callback(on_tick)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]
