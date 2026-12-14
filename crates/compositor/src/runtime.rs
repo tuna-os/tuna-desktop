@@ -940,6 +940,8 @@ pub enum RuntimeError {
     Loop(String),
     /// Client dispatch or frame production failed.
     Dispatch(String),
+    /// The underlying EGL/GLES context was lost due to a GPU reset.
+    GpuContextLost(String),
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -949,6 +951,7 @@ impl std::fmt::Display for RuntimeError {
             Self::Socket(e) => write!(f, "nested socket failed: {e}"),
             Self::Loop(e) => write!(f, "event loop failed: {e}"),
             Self::Dispatch(e) => write!(f, "client dispatch failed: {e}"),
+            Self::GpuContextLost(e) => write!(f, "GPU context lost: {e}"),
         }
     }
 }
@@ -1346,6 +1349,11 @@ pub struct Runtime {
     /// The `sequence` of the last phase consumed, published in the state
     /// file so the harness never replaces a phase the loop has not read.
     proof_swipe_sequence: Option<u64>,
+    /// GPU reset detection, recovery state, and backoff (#1639).
+    gpu_reset: crate::gpu_reset::GpuResetState,
+    /// Opt-in proof control file path for injecting a GPU reset sequence.
+    proof_gpu_reset_path: Option<std::path::PathBuf>,
+    proof_gpu_reset_last: String,
     #[cfg(feature = "drm")]
     performance_trace: crate::performance_trace::Trace,
 }
@@ -1758,6 +1766,22 @@ impl Runtime {
         // Explicit sync follows when that renderer's device has timeline
         // syncobjs, on whichever backend, as Mutter decides it (#364).
         let mut backend = backend;
+        let (robust_context, reset_status_supported) = match &mut backend {
+            Backend::Winit(winit) => {
+                let renderer = winit.renderer();
+                (
+                    renderer.egl_context().lose_context_on_reset(),
+                    renderer.reset_status_supported(),
+                )
+            }
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.renderer_ref().map_or((false, false), |renderer| {
+                (
+                    renderer.egl_context().lose_context_on_reset(),
+                    renderer.reset_status_supported(),
+                )
+            }),
+        };
         let mut state = state;
         {
             use smithay::backend::renderer::ImportDma;
@@ -1770,16 +1794,21 @@ impl Runtime {
                     )
                 }
                 #[cfg(feature = "drm")]
-                Backend::Drm(drm) => (
-                    drm.renderer.dmabuf_formats().into_iter().collect(),
-                    crate::protocols::renderer_main_device(&drm.renderer),
+                Backend::Drm(drm) => drm.renderer().map_or_else(
+                    || (Vec::new(), None),
+                    |renderer| {
+                        (
+                            renderer.dmabuf_formats().into_iter().collect(),
+                            crate::protocols::renderer_main_device(renderer),
+                        )
+                    },
                 ),
             };
             state.enable_dmabuf(formats, main_device);
             #[cfg(feature = "drm")]
             state.enable_explicit_sync(match &mut backend {
                 Backend::Winit(winit) => crate::explicit_sync::probe(winit.renderer()),
-                Backend::Drm(drm) => crate::explicit_sync::probe(&drm.renderer),
+                Backend::Drm(drm) => drm.renderer_ref().is_some_and(crate::explicit_sync::probe),
             });
         }
         // On software GL the shell draws with cairo. Telling it here saves
@@ -1791,7 +1820,7 @@ impl Runtime {
             let gl_renderer = match &mut backend {
                 Backend::Winit(winit) => gl_renderer_name(winit.renderer()),
                 #[cfg(feature = "drm")]
-                Backend::Drm(drm) => gl_renderer_name(&mut drm.renderer),
+                Backend::Drm(drm) => drm.renderer().and_then(gl_renderer_name),
             };
             let chosen = std::env::var_os(gl::GSK_RENDERER_ENV).is_some();
             if let Some(gsk) = gl::shell_gsk_renderer(chosen, gl_renderer.as_deref()) {
@@ -1983,6 +2012,11 @@ impl Runtime {
             .map(crate::state_snapshot::Publisher::start)
             .transpose()
             .map_err(|error| RuntimeError::Loop(format!("state snapshot publisher: {error}")))?;
+        let proof_gpu_reset_path = state_publisher.as_ref().and_then(|_| {
+            std::env::var_os(crate::gpu_reset::PROOF_RESET_FILE_ENV)
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+        });
         let mut runtime = Runtime {
             layer_reserved: (0, 0, 0, 0),
             dock_rects: Default::default(),
@@ -2158,6 +2192,9 @@ impl Runtime {
             state_publisher,
             proof_swipe_last: String::new(),
             proof_swipe_sequence: None,
+            gpu_reset: crate::gpu_reset::GpuResetState::new(robust_context, reset_status_supported),
+            proof_gpu_reset_path,
+            proof_gpu_reset_last: String::new(),
             #[cfg(feature = "drm")]
             performance_trace: crate::performance_trace::Trace::from_env(),
         };
@@ -2190,9 +2227,10 @@ impl Runtime {
         runtime.overview_progress_at = started;
         runtime.strip_view_at = started;
         runtime.proof_polling = runtime.state_publisher.is_some()
-            && [crate::animation_clock::CLOCK_ENV, "TUNA_PROOF_SWIPE_INPUT"]
+            && ([crate::animation_clock::CLOCK_ENV, "TUNA_PROOF_SWIPE_INPUT"]
                 .iter()
-                .any(|key| std::env::var_os(key).is_some());
+                .any(|key| std::env::var_os(key).is_some())
+                || runtime.proof_gpu_reset_path.is_some());
         // The shell's idle-blank settings and wallpaper drop live in the
         // runtime dir: any change there wakes the loop, and either file
         // is read again only when one of them changed. A state document
@@ -3512,6 +3550,7 @@ impl Runtime {
         let x11_ready = false;
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
+            "gpu_reset": self.gpu_reset.to_json(),
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
             "capture_streams": self.casts.len(),
             "remote_input_sessions": self.remote_held.len(),
@@ -4153,10 +4192,8 @@ impl Runtime {
         let policy = crate::size_change::Policy::from_motion(self.input_settings.motion);
         let allowed = !self.control.overview_open() && !self.shell_swipe.active();
         let now = self.animation_clock.now();
-        let renderer = match &mut self.backend {
-            Backend::Winit(backend) => backend.renderer(),
-            #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+        let Some(renderer) = self.backend_renderer() else {
+            return;
         };
         crate::size_change::step_frame(
             &mut self.manager,
@@ -4447,6 +4484,26 @@ impl Runtime {
             _ => return,
         };
         self.on_manager_input(input);
+    }
+
+    /// Consumes an opt-in proof-only GPU reset trigger file when
+    /// `TUNA_COMPOSITOR_STATE` and `TUNA_PROOF_GPU_RESET_FILE` are configured.
+    fn proof_gpu_reset(&mut self) -> Result<(), RuntimeError> {
+        if self.state_publisher.is_none() {
+            return Ok(());
+        }
+        let Some(path) = self.proof_gpu_reset_path.as_ref() else {
+            return Ok(());
+        };
+        let Ok(body) = crate::runtime_signal::read(path) else {
+            return Ok(());
+        };
+        let trimmed = body.trim();
+        if trimmed.is_empty() || trimmed == self.proof_gpu_reset_last {
+            return Ok(());
+        }
+        self.proof_gpu_reset_last = trimmed.to_owned();
+        self.note_and_recover_gpu_reset(crate::gpu_reset::ResetTrigger::Proof)
     }
 
     /// Track a touchpad swipe as GNOME's swipe trackers do; returns
@@ -4975,11 +5032,7 @@ impl Runtime {
             scale,
         };
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
-        let renderer = match &mut self.backend {
-            Backend::Winit(backend) => backend.renderer(),
-            #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
-        };
+        let renderer = self.backend_renderer()?;
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
         let colors = crate::color_render::ColorFrame::for_capture(renderer, &mut self.state);
         // Surface-local origin such that the window geometry (inside any
@@ -5187,9 +5240,7 @@ impl Runtime {
             }
             #[cfg(feature = "drm")]
             Backend::Drm(drm) => {
-                let crate::drm::DrmBackend {
-                    renderer, outputs, ..
-                } = &mut **drm;
+                let (renderer, outputs) = drm.renderer_and_outputs()?;
                 let out = match connector {
                     Some(name) => outputs.iter().find(|o| o.name == name)?,
                     None => outputs.first()?,
@@ -5546,7 +5597,10 @@ impl Runtime {
                     return buffer.is_some();
                 }
             }
-            let buffer = match crate::screencast::HdrCapture::new(&mut drm.renderer, size) {
+            let Some(renderer) = drm.renderer() else {
+                return false;
+            };
+            let buffer = match crate::screencast::HdrCapture::new(renderer, size) {
                 Ok(buffer) => Some(buffer),
                 Err(error) => {
                     eprintln!("tuna-compositor: HDR capture unavailable on {name}: {error}");
@@ -6671,6 +6725,8 @@ impl Runtime {
             self.control.token_deadline(self.manager.model()),
             // An owed frame held to the display rate (#1542).
             paced,
+            // Pending GPU reset recovery retry backoff (#1639).
+            self.gpu_reset.retry_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -7487,6 +7543,7 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "xwayland");
         self.stats.shell_restarts = self.shell.restarts_used();
         self.proof_swipe_input();
+        self.proof_gpu_reset()?;
         self.animation_clock.poll();
         crate::grid_trace::stage(&self.state, "animation_clock");
         // GNOME completes a flashing screenshot reply when its feedback ends.
@@ -7534,10 +7591,15 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
-        if !idle
-            || arrived
-            || self.overlay.visible != overlay_shown
-            || self.in_motion(Instant::now(), self.animation_clock.now())
+        if self.gpu_reset.retry_due(Instant::now()) {
+            self.try_recover_gpu_reset()?;
+        }
+        if !self.gpu_reset.is_pending()
+            && (!idle
+                || arrived
+                || self.overlay.visible != overlay_shown
+                || self.in_motion(Instant::now(), self.animation_clock.now())
+                || self.gpu_reset.force_full_repaint())
         {
             let strip_was_animating = self.manager.strip_animating();
             self.render()?;
@@ -8036,6 +8098,115 @@ impl Runtime {
             .tick_at_system_time(SystemTime::now(), Instant::now())
     }
 
+    fn gles_runtime_error(error: smithay::backend::renderer::gles::GlesError) -> RuntimeError {
+        if crate::gpu_reset::ResetTrigger::from_gles_error(&error).is_some() {
+            RuntimeError::GpuContextLost(error.to_string())
+        } else {
+            RuntimeError::Dispatch(error.to_string())
+        }
+    }
+
+    fn swap_runtime_error(error: smithay::backend::SwapBuffersError) -> RuntimeError {
+        if crate::gpu_reset::ResetTrigger::from_swap_error(&error).is_some() {
+            RuntimeError::GpuContextLost(error.to_string())
+        } else {
+            RuntimeError::Dispatch(error.to_string())
+        }
+    }
+
+    fn backend_has_renderer(&self) -> bool {
+        match &self.backend {
+            Backend::Winit(backend) => backend.has_context(),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.renderer_ref().is_some(),
+        }
+    }
+
+    fn backend_renderer(&mut self) -> Option<&mut GlesRenderer> {
+        match &mut self.backend {
+            Backend::Winit(backend) => backend.has_context().then(|| backend.renderer()),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.renderer(),
+        }
+    }
+
+    fn poll_graphics_reset_status(&mut self) -> Option<crate::gpu_reset::ResetTrigger> {
+        let renderer = self.backend_renderer()?;
+        crate::gpu_reset::ResetTrigger::from_gles_status(renderer.graphics_reset_status())
+    }
+
+    fn backend_capabilities(&mut self) -> (bool, bool) {
+        self.backend_renderer().map_or((false, false), |renderer| {
+            (
+                renderer.egl_context().lose_context_on_reset(),
+                renderer.reset_status_supported(),
+            )
+        })
+    }
+
+    fn note_and_recover_gpu_reset(
+        &mut self,
+        trigger: crate::gpu_reset::ResetTrigger,
+    ) -> Result<(), RuntimeError> {
+        self.gpu_reset.note_trigger(trigger);
+        self.try_recover_gpu_reset()
+    }
+
+    fn try_recover_gpu_reset(&mut self) -> Result<(), RuntimeError> {
+        let Some(trigger) = self.gpu_reset.pending_trigger() else {
+            return Ok(());
+        };
+        let locked = self.is_locked();
+        eprintln!(
+            "tuna-compositor: GPU reset detected ({}); recovering renderer (locked={locked})",
+            trigger.as_str()
+        );
+        let backend_result = match &mut self.backend {
+            Backend::Winit(backend) => backend.recreate_context().map_err(|e| e.to_string()),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.recover_gpu_reset(),
+        };
+        if let Err(error) = backend_result {
+            eprintln!("tuna-compositor: GPU reset recovery failed: {error}");
+            self.backend_drop_gpu_caches(locked);
+            match self.gpu_reset.record_failure(Instant::now()) {
+                Ok(_delay) => return Ok(()),
+                Err(fatal) => return Err(RuntimeError::Dispatch(format!("{fatal}: {error}"))),
+            }
+        }
+        self.backend_drop_gpu_caches(locked);
+        let (robust_context, reset_status_supported) = self.backend_capabilities();
+        self.gpu_reset
+            .record_success(trigger, locked, robust_context, reset_status_supported);
+        crate::gpu_reset::force_mapped_frame_callbacks(&mut self.state, &self.manager);
+        self.wake.signal();
+        let _ = self.display.flush_clients();
+        eprintln!(
+            "tuna-compositor: GPU reset recovery complete (count={}, locked={locked})",
+            self.gpu_reset.reset_count()
+        );
+        Ok(())
+    }
+
+    fn backend_drop_gpu_caches(&mut self, _locked: bool) {
+        self.mipmaps.clear();
+        self.zoom_targets.clear();
+        #[cfg(feature = "drm")]
+        self.capture_hdr.clear();
+        let now = self.animation_clock.now();
+        self.manager.size_changes_mut().clear_gpu_resources(now);
+        self.manager.window_lifecycle_mut().clear_gpu_resources();
+        self.menu_close.clear_gpu_resources();
+        self.winit_tracker = None;
+        self.winit_signature = None;
+        self.winit_age = 0;
+        self.state
+            .protocols
+            .background_effects
+            .set_blur_supported(false);
+        crate::gpu_reset::invalidate_surface_trees(&self.state, &self.manager);
+    }
+
     /// Render all mapped toplevels stacked at the origin, then send frame
     /// callbacks. While the recovery overlay is visible the background
     /// shifts to a deep red (provisional overlay visual; full overlay
@@ -8045,6 +8216,33 @@ impl Runtime {
     /// no wallpaper — over a dark lock background.
     fn render(&mut self) -> Result<(), RuntimeError> {
         let result = self.render_frame();
+        let mut reset_trigger = match &result {
+            Ok(true) => self.poll_graphics_reset_status(),
+            Ok(false) => {
+                #[cfg(feature = "drm")]
+                if let Backend::Drm(drm) = &mut self.backend {
+                    if drm.take_drm_error() {
+                        self.poll_graphics_reset_status()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+                #[cfg(not(feature = "drm"))]
+                None
+            }
+            Err(RuntimeError::GpuContextLost(_)) => {
+                Some(crate::gpu_reset::ResetTrigger::ContextLost)
+            }
+            Err(_) => self.poll_graphics_reset_status(),
+        };
+        if reset_trigger.is_some() {
+            if let Some(trigger) = reset_trigger.take() {
+                self.note_and_recover_gpu_reset(trigger)?;
+                return Ok(());
+            }
+        }
         if result.is_err() {
             // A failed render cannot keep promising a working effect. In
             // particular shader/FBO/copy failures are never a silent no-op.
@@ -8054,13 +8252,19 @@ impl Runtime {
                 .set_blur_supported(false);
             let _ = self.display.flush_clients();
         }
-        result
+        result.map(|_| ())
     }
 
-    fn render_frame(&mut self) -> Result<(), RuntimeError> {
+    fn render_frame(&mut self) -> Result<bool, RuntimeError> {
         crate::grid_trace::event(&self.state, "render_begin", format_args!(""));
         // Free the mipmaps of windows no longer drawn shrunk.
         self.mipmaps.trim();
+        let force_full_repaint = self.gpu_reset.take_force_full_repaint();
+        if force_full_repaint {
+            self.winit_tracker = None;
+            self.winit_signature = None;
+            self.winit_age = 0;
+        }
         let locked = self.is_locked();
         #[cfg(feature = "drm")]
         if locked {
@@ -8142,10 +8346,10 @@ impl Runtime {
         // calibration as the CRTC white point (P-DS-03); the renderer
         // tints only outputs without one.
         let tint_needed = self.update_white_points(self.night_light.applied_kelvin());
-        let renderer = match &mut self.backend {
-            Backend::Winit(backend) => backend.renderer(),
+        let Some(renderer) = self.backend_renderer() else {
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            self.performance_trace.cancel();
+            return Ok(false);
         };
         // Before anything is drawn or skipped: this tick's commits reach
         // their textures, and their shm buffers go back to the clients.
@@ -8287,7 +8491,7 @@ impl Runtime {
             self.performance_trace.cancel();
             self.power_save_frame_beat(&throttled);
             crate::grid_trace::event(&self.state, "render_end", format_args!("reason=power_save"));
-            return Ok(());
+            return Ok(false);
         }
         // Screen magnifier (#349): this frame's tracking points; the
         // offscreen textures go away while it is off.
@@ -8295,7 +8499,7 @@ impl Runtime {
         if !self.magnifier.config().active() {
             self.zoom_targets.clear();
         }
-        let queued = match &mut self.backend {
+        let (queued, gpu_error) = match &mut self.backend {
             Backend::Winit(backend) => {
                 crate::grid_trace::event(&self.state, "nested_repaint_begin", format_args!(""));
                 let colors =
@@ -8312,8 +8516,7 @@ impl Runtime {
                         "nested_bind_end",
                         format_args!("ok={}", bound.is_ok()),
                     );
-                    let (renderer, mut framebuffer) =
-                        bound.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let (renderer, mut framebuffer) = bound.map_err(Self::swap_runtime_error)?;
                     let view = View {
                         offset: (0, 0),
                         scale: self.scale,
@@ -8591,7 +8794,7 @@ impl Runtime {
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
                                 )
-                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                .map_err(Self::gles_runtime_error)?;
                                 drew
                             }
                             _ => {
@@ -8613,7 +8816,7 @@ impl Runtime {
                                     &previews,
                                 )?;
                                 crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                    .map_err(Self::gles_runtime_error)?;
                                 drew
                             }
                         };
@@ -8628,7 +8831,7 @@ impl Runtime {
                             "nested_finish_end",
                             format_args!("ok={}", finished.is_ok()),
                         );
-                        let _ = finished.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let _ = finished.map_err(Self::gles_runtime_error)?;
                         let content_roots = roots.len()
                             - usize::from(lock_surface.is_some())
                             - usize::from(presented_cursor.is_some());
@@ -8650,7 +8853,7 @@ impl Runtime {
                         "nested_submit_end",
                         format_args!("ok={}", submitted.is_ok()),
                     );
-                    submitted.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    submitted.map_err(Self::swap_runtime_error)?;
                     self.winit_age = backend.buffer_age().unwrap_or(0);
                     if let Some(surface) = &presented_cursor {
                         crate::cursor::Cursor::frame_done(
@@ -8668,26 +8871,27 @@ impl Runtime {
                         presented_cursor,
                     );
                     self.stats.frames += 1;
-                    true
+                    (true, false)
                 } else {
                     crate::grid_trace::event(
                         &self.state,
                         "nested_repaint_skipped",
                         format_args!("reason=no_repaint_required"),
                     );
-                    false
+                    (false, false)
                 }
             }
             #[cfg(feature = "drm")]
             Backend::Drm(drm) => {
                 if !drm.scanout_ready() {
                     self.performance_trace.cancel();
-                    return Ok(());
+                    return Ok(false);
                 }
                 let pointer = drm.pointer();
-                let crate::drm::DrmBackend {
-                    renderer, outputs, ..
-                } = &mut **drm;
+                let Some((renderer, outputs)) = drm.renderer_and_outputs() else {
+                    self.performance_trace.cancel();
+                    return Ok(false);
+                };
                 // What each output's frame draws, for presentation
                 // feedback at its page flip (#89): a surface belongs to
                 // the output under its center, else the primary.
@@ -8720,6 +8924,7 @@ impl Runtime {
                     throttled: &throttled,
                 };
                 let mut queued = false;
+                let mut gpu_error = false;
                 let mut timing_skipped = false;
                 let skip_timing = self.skip_timing_flips && !self.animation_clock.is_manual();
                 let mut owed = false;
@@ -8967,10 +9172,14 @@ impl Runtime {
                     }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
-                    let (mut dmabuf, age) = match out.surface.next_buffer() {
+                    let Some(surface) = out.surface.as_mut() else {
+                        continue;
+                    };
+                    let (mut dmabuf, age) = match surface.next_buffer() {
                         Ok(buffer) => buffer,
                         Err(e) => {
                             eprintln!("tuna-compositor: drm: next_buffer {}: {e}", out.name);
+                            gpu_error = true;
                             continue;
                         }
                     };
@@ -9047,14 +9256,14 @@ impl Runtime {
                         } else {
                             renderer.bind(&mut dmabuf)
                         }
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        .map_err(Self::gles_runtime_error)?;
                         let mut frame = renderer
                             .render(
                                 &mut target,
                                 size,
                                 crate::orientation::render_transform(out.transform),
                             )
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(Self::gles_runtime_error)?;
                         if !admit_background_blur(
                             &mut frame,
                             &mut self.state.protocols.background_effects,
@@ -9072,7 +9281,7 @@ impl Runtime {
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
                                 )
-                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                .map_err(Self::gles_runtime_error)?;
                                 drew
                             }
                             _ => {
@@ -9098,14 +9307,12 @@ impl Runtime {
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
                                 crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                    .map_err(Self::gles_runtime_error)?;
                                 drew
                             }
                         };
                         cost = FrameCost::new(&drew, &elements.owners, &damage, size);
-                        frame
-                            .finish()
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?
+                        frame.finish().map_err(Self::gles_runtime_error)?
                     };
                     let sync = if hdr {
                         // The whole scene, shell and cursor have blended in
@@ -9113,32 +9320,36 @@ impl Runtime {
                         // the negotiated ten-bit BT.2020/PQ scanout framebuffer.
                         let mut target = renderer
                             .bind(&mut dmabuf)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(Self::gles_runtime_error)?;
                         let mut frame = renderer
                             .render(&mut target, size, Transform::Normal)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(Self::gles_runtime_error)?;
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
                             .present(&mut frame)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
-                        frame
-                            .finish()
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?
+                            .map_err(Self::gles_runtime_error)?;
+                        frame.finish().map_err(Self::gles_runtime_error)?
                     } else {
                         sync
                     };
                     let feedback = crate::frame_timing::take_feedback(&mine, &out.output);
-                    if let Err(e) = out.surface.queue_buffer(
-                        Some(sync),
-                        Some(crate::native_repaint::scanout_damage_rotated(
-                            &damage,
-                            output_transform,
-                            (logical.w, logical.h),
-                        )),
-                        feedback,
-                    ) {
+                    let Some(queue_res) = out.surface.as_mut().map(|surface| {
+                        surface.queue_buffer(
+                            Some(sync),
+                            Some(crate::native_repaint::scanout_damage_rotated(
+                                &damage,
+                                output_transform,
+                                (logical.w, logical.h),
+                            )),
+                            feedback,
+                        )
+                    }) else {
+                        continue;
+                    };
+                    if let Err(e) = queue_res {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
+                        gpu_error = true;
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
@@ -9188,7 +9399,7 @@ impl Runtime {
                 }
                 self.frame_owed = owed;
                 self.timing_waiting = timing_skipped && !queued;
-                queued
+                (queued, gpu_error)
             }
         };
         let shown = shown_ids(&self.manager, &self.frame_costs, clones_shown, locked);
@@ -9208,7 +9419,7 @@ impl Runtime {
         // Hidden windows get theirs on a slow beat of their own, whether
         // or not anything was drawn.
         self.hidden_frame_beat(&throttled);
-        Ok(())
+        Ok(queued || gpu_error)
     }
 
     /// The refresh interval timing-only frames are paced at (#1180).
@@ -10632,8 +10843,7 @@ fn draw_scene(
             frame.override_default_tex_program(tint.program.clone(), tint.uniforms(brightness));
         }
     };
-    let error =
-        |e: smithay::backend::renderer::gles::GlesError| RuntimeError::Dispatch(e.to_string());
+    let error = Runtime::gles_runtime_error;
     // Plan top to bottom (#503): each element repaints only damage that
     // no opaque element above it covers, so stacked windows and the
     // wallpaper under an opaque window are skipped.
@@ -10795,8 +11005,7 @@ fn zoom_passes(
     ),
     RuntimeError,
 > {
-    let error =
-        |e: smithay::backend::renderer::gles::GlesError| RuntimeError::Dispatch(e.to_string());
+    let error = Runtime::gles_runtime_error;
     let (mut scene, mut zoom) = targets.textures(renderer, output, plan).map_err(error)?;
     let full: Rectangle<i32, smithay::utils::Physical> =
         Rectangle::from_size((plan.output.0, plan.output.1).into());
@@ -11931,6 +12140,121 @@ mod power_save_frame_tests {
         assert!(power_save_flip(&mut comp.state, &manager, &unlocked));
         sync(&mut comp, &conn, &mut queue, &mut app);
         assert_eq!(app.frames_done, 2);
+    }
+
+    #[test]
+    fn gpu_reset_invalidates_surfaces_forces_frames_and_retains_shm_contents() {
+        use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+        use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+        use smithay::utils::Rectangle;
+        use smithay::wayland::compositor::with_states;
+
+        let mut comp = crate::TestCompositor::new();
+        let output = Output::new(
+            "tuna-0".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Tuna Desktop".to_owned(),
+                model: "Test".to_owned(),
+            },
+        );
+        let mode = Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+        comp.state.add_output("tuna-0", Some(output), 800, 600);
+        let mut manager = comp.window_manager();
+
+        let (server, client) = UnixStream::pair().unwrap();
+        comp.add_client(server);
+        let conn = Connection::from_socket(client).unwrap();
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut app = App::default();
+        conn.display().get_registry(&qh, ());
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        let surface = app.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = app
+            .wm_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surface, &qh, ());
+        let _toplevel = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        manager.reconcile(&mut comp.state);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        xdg.ack_configure(app.configure.expect("the initial configure"));
+
+        let (width, height) = (64, 64);
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((width * height * 4) as u64).unwrap();
+        let pool = app
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(file.as_fd(), width * height * 4, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            width,
+            height,
+            width * 4,
+            wayland_client::protocol::wl_shm::Format::Xrgb8888,
+            &qh,
+            (),
+        );
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
+        surface.frame(&qh, false);
+        surface.commit();
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        manager.reconcile(&mut comp.state);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+
+        let wl_surface = comp.state.toplevels()[0].wl_surface().clone();
+        let commit_before = with_states(&wl_surface, |states| {
+            states
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .current_commit()
+        });
+
+        crate::gpu_reset::invalidate_surface_trees(&comp.state, &manager);
+        let damage: Vec<Rectangle<i32, smithay::utils::Buffer>> =
+            with_states(&wl_surface, |states| {
+                let state = states
+                    .data_map
+                    .get::<RendererSurfaceStateUserData>()
+                    .unwrap()
+                    .lock()
+                    .unwrap();
+                assert!(
+                    state.buffer().is_some(),
+                    "attached wl_shm buffer stays intact for re-import"
+                );
+                state
+                    .damage_since(Some(commit_before))
+                    .into_iter()
+                    .collect()
+            });
+        assert_eq!(
+            damage,
+            vec![Rectangle::from_size((width, height).into())],
+            "context-loss invalidation marks full buffer damage"
+        );
+
+        assert_eq!(app.frames_done, 0);
+        crate::gpu_reset::force_mapped_frame_callbacks(&mut comp.state, &manager);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done, 1,
+            "GPU reset recovery forces immediate wl_surface.frame callbacks"
+        );
     }
 }
 

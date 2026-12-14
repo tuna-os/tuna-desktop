@@ -83,9 +83,11 @@ pub struct DrmOutput {
     /// CRTC driving the connector.
     pub crtc: crtc::Handle,
     pub connector: connector::Handle,
+    plane: control::plane::Handle,
+    configured_mode: control::Mode,
     native_owner: Option<tuna_output::NativeOutputInfo>,
-    /// GBM swapchain bound to the CRTC.
-    pub surface: ScanoutSurface,
+    /// GBM swapchain bound to the CRTC (`None` only while recovering from a GPU reset).
+    pub surface: Option<ScanoutSurface>,
     /// Protocol output advertised to clients.
     pub output: Output,
     /// The connector's modes in Mutter's order (#340), each with the
@@ -173,7 +175,10 @@ impl DrmOutput {
     pub fn supported_color_modes(&self) -> &'static [crate::display_config::ColorMode] {
         use crate::display_config::ColorMode;
         if self.connector_color.caps.supports_bt2100()
-            && is_ten_bit(self.surface.format())
+            && self
+                .surface
+                .as_ref()
+                .is_some_and(|s| is_ten_bit(s.format()))
             && self.hdr_buffer.is_some()
         {
             &[ColorMode::Default, ColorMode::Bt2100]
@@ -182,7 +187,10 @@ impl DrmOutput {
         }
     }
     fn stage_color_mode(&mut self, mode: crate::display_config::ColorMode) -> Result<(), String> {
-        if self.surface.surface().is_legacy() {
+        let Some(surface) = self.surface.as_mut() else {
+            return Err("scanout surface unavailable during GPU reset".into());
+        };
+        if surface.surface().is_legacy() {
             return if mode == crate::display_config::ColorMode::Default {
                 Ok(())
             } else {
@@ -190,7 +198,7 @@ impl DrmOutput {
             };
         }
         let color = self.connector_color.state(mode)?;
-        self.surface
+        surface
             .surface()
             .set_connector_color(vec![color])
             .map_err(|error| error.to_string())
@@ -200,12 +208,21 @@ impl DrmOutput {
         if !std::mem::take(&mut self.wake_trace) {
             return;
         }
-        let state = self.surface.surface().get_crtc(self.crtc);
-        eprintln!(
-            "tuna-compositor: drm: wake frame queued {} commit_pending={} crtc={state:?}",
-            self.name,
-            self.surface.surface().commit_pending(),
-        );
+        if let Some(surface) = self.surface.as_ref() {
+            let state = surface.surface().get_crtc(self.crtc);
+            eprintln!(
+                "tuna-compositor: drm: wake frame queued {} commit_pending={} crtc={state:?}",
+                self.name,
+                surface.surface().commit_pending(),
+            );
+        }
+    }
+
+    /// Pending kernel mode on the scanout surface, or the retained configured mode during reset recovery.
+    pub fn pending_mode(&self) -> control::Mode {
+        self.surface
+            .as_ref()
+            .map_or(self.configured_mode, |surface| surface.pending_mode())
     }
 
     /// Size in logical pixels (mode size over scale, swapped under
@@ -228,7 +245,7 @@ impl DrmOutput {
     /// Position of the mode the CRTC is set to (or about to be) in
     /// [`modes`](Self::modes).
     fn current_mode_index(&self) -> Option<usize> {
-        let mode = self.surface.pending_mode();
+        let mode = self.pending_mode();
         self.modes.iter().position(|(_, m)| *m == mode).or_else(|| {
             let spec = mode_spec(&mode);
             self.modes.iter().position(|(s, _)| s.equals(&spec))
@@ -261,13 +278,15 @@ impl DrmOutput {
         if !self.enabled {
             return;
         }
-        for mut feedback in self.surface.discard_pending_frames() {
-            feedback.discarded();
+        if let Some(surface) = self.surface.as_mut() {
+            for mut feedback in surface.discard_pending_frames() {
+                feedback.discarded();
+            }
+            if let Err(error) = surface.surface().clear() {
+                eprintln!("tuna-compositor: drm: {} off: {error}", self.name);
+            }
+            surface.reset_buffers();
         }
-        if let Err(error) = self.surface.surface().clear() {
-            eprintln!("tuna-compositor: drm: {} off: {error}", self.name);
-        }
-        self.surface.reset_buffers();
         self.enabled = false;
         self.mirror_of = None;
         self.rollback_mode = None;
@@ -296,7 +315,7 @@ impl DrmOutput {
             return false;
         }
         self.mode_reverted = true;
-        let old = old_mode.unwrap_or_else(|| self.surface.pending_mode());
+        let old = old_mode.unwrap_or_else(|| self.pending_mode());
         if let Some(mode) = old_color {
             if let Err(error) = self.stage_color_mode(mode) {
                 eprintln!(
@@ -308,14 +327,18 @@ impl DrmOutput {
             self.color_mode = mode;
         }
         self.awaiting_configuration_commit = false;
-        let failed = mode_spec(&self.surface.pending_mode()).id();
-        if let Err(error) = self.surface.use_mode(old) {
+        let failed = mode_spec(&self.pending_mode()).id();
+        let Some(surface) = self.surface.as_mut() else {
+            return false;
+        };
+        if let Err(error) = surface.use_mode(old) {
             eprintln!(
                 "tuna-compositor: drm: {}: restoring the previous mode failed: {error}",
                 self.name
             );
             return false;
         }
+        self.configured_mode = old;
         let (w, h) = old.size();
         self.size = (i32::from(w), i32::from(h)).into();
         self.output
@@ -404,6 +427,98 @@ fn discover_output(
     };
     let edid = color::connector_edid(drm, handle);
     let mut connector_color = color::ConnectorColor::discover(drm, handle, edid.as_deref());
+    let (surface, hdr_buffer) = create_output_scanout(
+        drm,
+        gbm,
+        renderer,
+        handle,
+        crtc,
+        mode,
+        &mut connector_color,
+        keep_mapped,
+    )?;
+    let plane = surface.plane();
+    let mut color = color::CrtcColor::new(drm, crtc);
+    color.reset(drm);
+    let privacy = privacy::discover(drm, handle);
+    let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
+    let output = Output::new(
+        name.clone(),
+        PhysicalProperties {
+            size: (mm_w as i32, mm_h as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".to_owned(),
+            model: name.clone(),
+        },
+    );
+    let out_mode = Mode::from(mode);
+    output.change_current_state(Some(out_mode), None, None, None);
+    output.set_preferred(out_mode);
+    let native_owner = crate::native_output::device(drm.device_fd().as_fd())
+        .ok()
+        .filter(|device| *device == drm.device_id())
+        .and_then(|device| {
+            crate::native_output::resolve(
+                std::path::Path::new("/sys"),
+                device,
+                &name,
+                u32::from(handle),
+            )
+            .ok()
+        });
+    Ok(Some(DrmOutput {
+        name,
+        crtc,
+        connector: handle,
+        plane,
+        configured_mode: mode,
+        native_owner,
+        surface: Some(surface),
+        output,
+        modes,
+        preferred_mode: listed.preferred,
+        size_mm: (mm_w as i32, mm_h as i32),
+        size,
+        loc: (0, 0),
+        scale: 1.0,
+        transform: 0,
+        enabled: true,
+        mirror_of: None,
+        rollback_mode: None,
+        rollback_color_mode: None,
+        awaiting_configuration_commit: false,
+        mode_reverted: false,
+        pending: false,
+        render_started: None,
+        flipped_at: None,
+        flips_at_once: false,
+        pacing_logged: false,
+        paced_until: None,
+        scanout_lock: Default::default(),
+        last_frame: None,
+        damage_tracker: None,
+        wake_trace: false,
+        color,
+        edid,
+        connector_color,
+        color_mode: crate::display_config::ColorMode::Default,
+        hdr_buffer,
+        white_point: Default::default(),
+        privacy,
+        tint_fallback: false,
+    }))
+}
+
+fn create_output_scanout(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    renderer: &mut GlesRenderer,
+    handle: connector::Handle,
+    crtc: crtc::Handle,
+    mode: control::Mode,
+    connector_color: &mut color::ConnectorColor,
+    keep_mapped: bool,
+) -> Result<(ScanoutSurface, Option<crate::color_output::HdrBuffer>), String> {
     let mut surface =
         negotiate_renderable_scanout(connector_color.caps.supports_bt2100(), |ten_bit| {
             use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
@@ -487,73 +602,22 @@ fn discover_output(
     } else {
         None
     };
-    let mut color = color::CrtcColor::new(drm, crtc);
-    color.reset(drm);
-    let privacy = privacy::discover(drm, handle);
-    let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
-    let output = Output::new(
-        name.clone(),
-        PhysicalProperties {
-            size: (mm_w as i32, mm_h as i32).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Tuna Desktop".to_owned(),
-            model: name.clone(),
-        },
-    );
-    let out_mode = Mode::from(mode);
-    output.change_current_state(Some(out_mode), None, None, None);
-    output.set_preferred(out_mode);
-    let native_owner = crate::native_output::device(drm.device_fd().as_fd())
-        .ok()
-        .filter(|device| *device == drm.device_id())
-        .and_then(|device| {
-            crate::native_output::resolve(
-                std::path::Path::new("/sys"),
-                device,
-                &name,
-                u32::from(handle),
-            )
-            .ok()
-        });
-    Ok(Some(DrmOutput {
-        name,
-        crtc,
-        connector: handle,
-        native_owner,
-        surface,
-        output,
-        modes,
-        preferred_mode: listed.preferred,
-        size_mm: (mm_w as i32, mm_h as i32),
-        size,
-        loc: (0, 0),
-        scale: 1.0,
-        transform: 0,
-        enabled: true,
-        mirror_of: None,
-        rollback_mode: None,
-        rollback_color_mode: None,
-        awaiting_configuration_commit: false,
-        mode_reverted: false,
-        pending: false,
-        render_started: None,
-        flipped_at: None,
-        flips_at_once: false,
-        pacing_logged: false,
-        paced_until: None,
-        scanout_lock: Default::default(),
-        last_frame: None,
-        damage_tracker: None,
-        wake_trace: false,
-        color,
-        edid,
-        connector_color,
-        color_mode: crate::display_config::ColorMode::Default,
-        hdr_buffer,
-        white_point: Default::default(),
-        privacy,
-        tint_fallback: false,
-    }))
+    Ok((surface, hdr_buffer))
+}
+
+fn init_gl_backend(
+    fd: &DrmDeviceFd,
+) -> Result<(GbmDevice<DrmDeviceFd>, GlesRenderer, bool), String> {
+    let gbm = GbmDevice::new(fd.clone()).map_err(|e| format!("gbm device: {e}"))?;
+    // SAFETY: the GBM device outlives the display; both are dropped in
+    // reverse order on DrmBackend teardown and GPU reset recovery.
+    let egl = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("egl display: {e}"))?;
+    let context = EGLContext::new(&egl).map_err(|e| format!("egl context: {e}"))?;
+    // SAFETY: the context is current on this thread only.
+    let mut renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("gles: {e}"))?;
+    let keep_scanout_mapped =
+        scanout_keep_mapped(crate::runtime::gl_renderer_name(&mut renderer).as_deref());
+    Ok((gbm, renderer, keep_scanout_mapped))
 }
 
 /// Hardware session state.
@@ -562,9 +626,10 @@ pub struct DrmBackend {
     pub session: LibSeatSession,
     /// Opened KMS device.
     pub drm: DrmDevice,
-    /// GLES renderer on the device's EGL display.
-    pub renderer: GlesRenderer,
-    gbm: GbmDevice<DrmDeviceFd>,
+    /// GLES renderer on the device's EGL display (`None` only while recovering from a GPU reset).
+    renderer: Option<GlesRenderer>,
+    gbm: Option<GbmDevice<DrmDeviceFd>>,
+    drm_error_reset_pending: bool,
     /// Lit outputs, primary first.
     pub outputs: Vec<DrmOutput>,
     /// libinput context, suspended while the session is paused.
@@ -849,8 +914,37 @@ impl DrmBackend {
     pub fn desktop_resources(&self) -> (Vec<crtc::Handle>, Vec<control::plane::Handle>) {
         (
             self.outputs.iter().map(|o| o.crtc).collect(),
-            self.outputs.iter().map(|o| o.surface.plane()).collect(),
+            self.outputs.iter().map(|o| o.plane).collect(),
         )
+    }
+
+    /// Mutable access to the active GLES renderer (`None` while GPU reset recovery is pending).
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        self.renderer.as_mut()
+    }
+
+    /// Shared access to the active GLES renderer (`None` while GPU reset recovery is pending).
+    pub fn renderer_ref(&self) -> Option<&GlesRenderer> {
+        self.renderer.as_ref()
+    }
+
+    /// Disjoint mutable access to both the active renderer and output slice.
+    pub fn renderer_and_outputs(&mut self) -> Option<(&mut GlesRenderer, &mut [DrmOutput])> {
+        self.renderer
+            .as_mut()
+            .map(|renderer| (renderer, self.outputs.as_mut_slice()))
+    }
+
+    /// Whether the backend is waiting to recreate its GL/EGL renderer and scanout surfaces.
+    pub fn gpu_reset_pending(&self) -> bool {
+        self.renderer.is_none()
+            || self.gbm.is_none()
+            || self.outputs.iter().any(|o| o.surface.is_none())
+    }
+
+    /// Takes the pending `DrmEvent::Error` notification flag so the runtime can probe GL reset status.
+    pub fn take_drm_error(&mut self) -> bool {
+        std::mem::take(&mut self.drm_error_reset_pending)
     }
 
     /// The `wp_drm_lease_device_v1` global for this device (Mutter's
@@ -898,17 +992,8 @@ impl DrmBackend {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (mut drm, drm_notifier) =
             DrmDevice::new(fd.clone(), true).map_err(|e| err("drm device")(e.to_string()))?;
-        let gbm = GbmDevice::new(fd.clone()).map_err(|e| err("gbm device")(e.to_string()))?;
-        // SAFETY: the GBM device outlives the display; both are held for
-        // the backend's lifetime through the renderer's context.
-        let egl = unsafe { EGLDisplay::new(gbm.clone()) }
-            .map_err(|e| err("egl display")(e.to_string()))?;
-        let context = EGLContext::new(&egl).map_err(|e| err("egl context")(e.to_string()))?;
-        // SAFETY: the context is current on this thread only.
-        let mut renderer =
-            unsafe { GlesRenderer::new(context) }.map_err(|e| err("gles")(e.to_string()))?;
-        let keep_scanout_mapped =
-            scanout_keep_mapped(crate::runtime::gl_renderer_name(&mut renderer).as_deref());
+        let (gbm, mut renderer, keep_scanout_mapped) =
+            init_gl_backend(&fd).map_err(|e| DrmInitError(format!("drm backend: {e}")))?;
         if keep_scanout_mapped {
             eprintln!("tuna-compositor: drm: software rendering; scanout buffers stay mapped");
         }
@@ -989,8 +1074,9 @@ impl DrmBackend {
         let mut backend = Self {
             session,
             drm,
-            renderer,
-            gbm,
+            renderer: Some(renderer),
+            gbm: Some(gbm),
+            drm_error_reset_pending: false,
             outputs,
             libinput,
             input_drain,
@@ -1147,8 +1233,10 @@ impl DrmBackend {
                 if connected {
                     protocol_outputs.push((out.connector, out.output.clone()));
                 }
-                for mut feedback in out.surface.discard_pending_frames() {
-                    feedback.discarded();
+                if let Some(surface) = out.surface.as_mut() {
+                    for mut feedback in surface.discard_pending_frames() {
+                        feedback.discarded();
+                    }
                 }
                 out.switch_off();
                 changes.removed.push(out.name.clone());
@@ -1185,10 +1273,13 @@ impl DrmBackend {
             ) {
                 continue;
             }
+            let (Some(gbm), Some(renderer)) = (self.gbm.as_ref(), self.renderer.as_mut()) else {
+                continue;
+            };
             match discover_output(
                 &mut self.drm,
-                &self.gbm,
-                &mut self.renderer,
+                gbm,
+                renderer,
                 &resources,
                 &info,
                 &used,
@@ -1249,7 +1340,7 @@ impl DrmBackend {
                         ));
                     }
                     let mode = match enabled.mode {
-                        None => out.surface.pending_mode(),
+                        None => out.pending_mode(),
                         Some(spec) => out
                             .modes
                             .iter()
@@ -1267,10 +1358,12 @@ impl DrmBackend {
                             .as_ref()
                             .is_some_and(|buffer| buffer.fits(size))
                     {
-                        prepared_hdr.push((
-                            index,
-                            crate::color_output::HdrBuffer::new(&mut self.renderer, size)?,
-                        ));
+                        let renderer = self
+                            .renderer
+                            .as_mut()
+                            .ok_or_else(|| "GPU reset recovery in progress".to_owned())?;
+                        prepared_hdr
+                            .push((index, crate::color_output::HdrBuffer::new(renderer, size)?));
                     }
                     Some((enabled, mode))
                 }
@@ -1290,18 +1383,22 @@ impl DrmBackend {
                 continue;
             };
             let out = &mut self.outputs[*index];
-            let old = out.surface.pending_mode();
+            let old = out.pending_mode();
             let old_color = out.color_mode;
             tested.push((*index, old, old_color));
             let result = out
                 .stage_color_mode(enabled.color_mode)
                 .and_then(|()| {
                     out.surface
+                        .as_mut()
+                        .ok_or_else(|| "GPU reset recovery in progress".to_owned())?
                         .use_mode(*mode)
                         .map_err(|error| error.to_string())
                 })
                 .and_then(|()| {
                     out.surface
+                        .as_mut()
+                        .ok_or_else(|| "GPU reset recovery in progress".to_owned())?
                         .test_next_buffer()
                         .map_err(|error| error.to_string())
                 });
@@ -1311,6 +1408,8 @@ impl DrmBackend {
                     if let Err(rollback_error) = output.stage_color_mode(old_color).and_then(|()| {
                         output
                             .surface
+                            .as_mut()
+                            .ok_or_else(|| "GPU reset recovery in progress".to_owned())?
                             .use_mode(old)
                             .map_err(|error| error.to_string())
                     }) {
@@ -1341,10 +1440,13 @@ impl DrmBackend {
             out.rollback_color_mode = replaced.map(|(_, _, color)| *color);
             out.awaiting_configuration_commit = true;
             if !out.enabled {
-                out.surface.reset_buffers();
+                if let Some(surface) = out.surface.as_mut() {
+                    surface.reset_buffers();
+                }
                 out.pending = false;
                 out.scanout_lock.reset();
             }
+            out.configured_mode = mode;
             out.color_mode = layout.color_mode;
             out.enabled = true;
             out.mirror_of = layout.mirror_of.clone();
@@ -1728,7 +1830,11 @@ impl DrmBackend {
                     "tint_fallback": out.tint_fallback,
                     "color_mode": out.color_mode as u32,
                     "supported_color_modes": out.supported_color_modes().iter().map(|mode| *mode as u32).collect::<Vec<_>>(),
-                    "scanout_format": format!("{:?}", out.surface.format()),
+                    "scanout_format": out
+                        .surface
+                        .as_ref()
+                        .map(|s| format!("{:?}", s.format()))
+                        .unwrap_or_else(|| "recovering".to_owned()),
                     "fp16_composition": out.color_mode == crate::display_config::ColorMode::Bt2100 && out.hdr_buffer.is_some(),
                     "connector_encoding": out.connector_color.readback(&self.drm),
                     "sink_bt2020_rgb": out.connector_color.caps.edid.bt2020_rgb,
@@ -1823,14 +1929,16 @@ impl DrmBackend {
                     // without changing EDID/capabilities. Re-read current KMS
                     // state so the retained pending HDR properties are dirty
                     // and are committed again with the next framebuffer.
-                    if let Err(error) = out.surface.surface().reset_state() {
-                        eprintln!(
-                            "tuna-compositor: drm: {}: restoring scanout state failed: {error}",
-                            out.name
-                        );
-                        self.wake_scanout_blocked = true;
+                    if let Some(surface) = out.surface.as_mut() {
+                        if let Err(error) = surface.surface().reset_state() {
+                            eprintln!(
+                                "tuna-compositor: drm: {}: restoring scanout state failed: {error}",
+                                out.name
+                            );
+                            self.wake_scanout_blocked = true;
+                        }
+                        surface.reset_buffers();
                     }
-                    out.surface.reset_buffers();
                     out.pending = false;
                     out.scanout_lock.reset();
                     out.last_frame = None;
@@ -1872,14 +1980,117 @@ impl DrmBackend {
         if trace {
             for out in &self.outputs {
                 eprintln!(
-                    "tuna-compositor: drm: wake reset {} atomic={} commit_pending={} crtc={:?}",
+                    "tuna-compositor: drm: wake reset {} atomic={} commit_pending={:?} crtc={:?}",
                     out.name,
                     self.drm.is_atomic(),
-                    out.surface.surface().commit_pending(),
+                    out.surface.as_ref().map(|s| s.surface().commit_pending()),
                     self.drm.get_crtc(out.crtc),
                 );
             }
         }
+    }
+
+    /// Drops every GPU-bound object owned by the DRM backend (scanout surfaces,
+    /// HDR offscreen buffers, GLES renderer + EGL context/display, and GBM device)
+    /// while preserving output topology, enabled flags, and configured modes.
+    pub fn drop_gpu_objects(&mut self) {
+        for out in &mut self.outputs {
+            if let Some(mut surface) = out.surface.take() {
+                out.configured_mode = surface.pending_mode();
+                for mut feedback in surface.discard_pending_frames() {
+                    feedback.discarded();
+                }
+            }
+            out.hdr_buffer = None;
+            out.pending = false;
+            out.render_started = None;
+            out.paced_until = None;
+            out.scanout_lock.reset();
+            out.last_frame = None;
+            out.damage_tracker = None;
+            out.white_point.invalidate();
+        }
+        // Drop order is load-bearing: GLES/EGL objects and EGLDisplay must drop
+        // before the underlying GBM device so eglTerminate finishes cleanly.
+        self.renderer = None;
+        self.gbm = None;
+        self.drm_error_reset_pending = false;
+    }
+
+    /// Recovers from a lost GPU/EGL context by tearing down all GL/EGL/GBM
+    /// resources and scanout surfaces, resetting KMS state, and recreating a
+    /// fresh GLES renderer and per-output GBM swapchains without terminating the
+    /// compositor or clearing the session lock.
+    pub fn recover_gpu_reset(&mut self) -> Result<(), String> {
+        self.drop_gpu_objects();
+        if self.active {
+            self.drm
+                .reset_state()
+                .map_err(|error| format!("KMS reset failed: {error}"))?;
+            drain_reset_events(|| self.drm.receive_events().map(|events| events.count()))
+                .map_err(|error| format!("event drain failed: {error}"))?;
+        }
+        let (gbm, mut renderer, keep_scanout_mapped) = init_gl_backend(self.drm.device_fd())?;
+        self.keep_scanout_mapped = keep_scanout_mapped;
+        for out in &mut self.outputs {
+            let (mut surface, mut hdr_buffer) = match create_output_scanout(
+                &mut self.drm,
+                &gbm,
+                &mut renderer,
+                out.connector,
+                out.crtc,
+                out.configured_mode,
+                &mut out.connector_color,
+                keep_scanout_mapped,
+            ) {
+                Ok(created) => created,
+                Err(error) => {
+                    for o in &mut self.outputs {
+                        o.surface = None;
+                        o.hdr_buffer = None;
+                    }
+                    return Err(format!("{}: recreate scanout failed: {error}", out.name));
+                }
+            };
+            out.plane = surface.plane();
+            if !out.enabled || self.outputs_disabled {
+                if self.active {
+                    if let Err(error) = surface.surface().clear() {
+                        eprintln!(
+                            "tuna-compositor: drm: {} off after GPU reset: {error}",
+                            out.name
+                        );
+                    }
+                }
+                surface.reset_buffers();
+                out.surface = Some(surface);
+                out.hdr_buffer = hdr_buffer;
+                continue;
+            }
+            out.surface = Some(surface);
+            out.hdr_buffer = hdr_buffer.take();
+            if out.color_mode == crate::display_config::ColorMode::Bt2100 {
+                let can_bt2100 = out.surface.as_ref().is_some_and(|s| is_ten_bit(s.format()))
+                    && out.hdr_buffer.is_some();
+                if !can_bt2100
+                    || out
+                        .stage_color_mode(crate::display_config::ColorMode::Bt2100)
+                        .is_err()
+                {
+                    eprintln!(
+                        "tuna-compositor: drm: {}: BT.2100 unavailable after GPU reset; falling back to SDR",
+                        out.name
+                    );
+                    out.color_mode = crate::display_config::ColorMode::Default;
+                    let _ = out.stage_color_mode(crate::display_config::ColorMode::Default);
+                }
+            } else {
+                let _ = out.stage_color_mode(out.color_mode);
+            }
+        }
+        self.gbm = Some(gbm);
+        self.renderer = Some(renderer);
+        Ok(())
     }
 
     /// Drop pending and queued flips, turn every CRTC off and drain the
@@ -1890,10 +2101,12 @@ impl DrmBackend {
         // submitting an old queued scene or claiming presentation. Ordinary
         // frame_submitted() would submit queued_fb as a side effect.
         for out in &mut self.outputs {
-            for mut feedback in out.surface.discard_pending_frames() {
-                feedback.discarded();
+            if let Some(surface) = out.surface.as_mut() {
+                for mut feedback in surface.discard_pending_frames() {
+                    feedback.discarded();
+                }
+                surface.reset_buffers();
             }
-            out.surface.reset_buffers();
             out.pending = false;
             out.scanout_lock.reset();
             out.last_frame = None;
@@ -1951,9 +2164,18 @@ impl DrmBackend {
     }
 
     /// A failed wake reset/drain must not submit until recovery succeeds;
-    /// display power saving submits nothing (#355).
+    /// display power saving submits nothing (#355); pending GPU reset
+    /// recovery blocks scanout until the renderer and surfaces rebuild.
     pub fn scanout_ready(&self) -> bool {
-        self.active && !self.wake_scanout_blocked && !self.powered_off
+        scanout_gates_ready(
+            self.active,
+            self.wake_scanout_blocked,
+            self.powered_off,
+            self.renderer.is_some(),
+            self.outputs
+                .iter()
+                .all(|out| !out.enabled || out.surface.is_some()),
+        )
     }
 
     /// Whether what every lit output scans out was drawn locked, so the
@@ -1961,14 +2183,16 @@ impl DrmBackend {
     /// display power saving turned off show nothing. Another VT's or a
     /// failed reset's scanout is not ours to vouch for.
     pub fn shows_locked(&self) -> bool {
-        self.active
-            && !self.wake_scanout_blocked
-            && (self.outputs_disabled
-                || self
-                    .outputs
-                    .iter()
-                    .filter(|out| out.enabled)
-                    .all(|out| out.scanout_lock.shows_locked()))
+        scanout_gates_locked(
+            self.active,
+            self.wake_scanout_blocked,
+            self.outputs_disabled,
+            self.renderer.is_some(),
+            self.outputs
+                .iter()
+                .filter(|out| out.enabled)
+                .all(|out| out.surface.is_some() && out.scanout_lock.shows_locked()),
+        )
     }
 
     /// Page flip completion: the output may render again, and what its
@@ -1988,13 +2212,16 @@ impl DrmBackend {
                 }
                 let index = self.outputs.iter().position(|o| o.crtc == crtc)?;
                 let out = &mut self.outputs[index];
-                let feedback = match out.surface.frame_submitted() {
-                    Ok(feedback) => feedback,
-                    Err(e) => {
-                        eprintln!("tuna-compositor: drm: frame_submitted: {e}");
-                        None
-                    }
-                };
+                let feedback =
+                    out.surface
+                        .as_mut()
+                        .and_then(|surface| match surface.frame_submitted() {
+                            Ok(feedback) => feedback,
+                            Err(e) => {
+                                eprintln!("tuna-compositor: drm: frame_submitted: {e}");
+                                None
+                            }
+                        });
                 out.pending = false;
                 let flipped = std::time::Instant::now();
                 (out.flips_at_once, out.paced_until) = crate::frame_timing::pace_early_flip(
@@ -2032,6 +2259,7 @@ impl DrmBackend {
             }
             DrmEvent::Error(e) => {
                 eprintln!("tuna-compositor: drm: device error: {e}");
+                self.drm_error_reset_pending = true;
                 None
             }
         }
@@ -2616,6 +2844,26 @@ mod wake_event_tests {
     }
 }
 
+fn scanout_gates_ready(
+    active: bool,
+    wake_scanout_blocked: bool,
+    powered_off: bool,
+    has_renderer: bool,
+    all_enabled_have_surfaces: bool,
+) -> bool {
+    active && !wake_scanout_blocked && !powered_off && has_renderer && all_enabled_have_surfaces
+}
+
+fn scanout_gates_locked(
+    active: bool,
+    wake_scanout_blocked: bool,
+    outputs_disabled: bool,
+    has_renderer: bool,
+    all_enabled_locked: bool,
+) -> bool {
+    active && !wake_scanout_blocked && has_renderer && (outputs_disabled || all_enabled_locked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2808,5 +3056,16 @@ mod tests {
             "Mesa Intel(R) Graphics (ADL GT2)"
         )));
         assert!(!scanout_keep_mapped(None));
+    }
+
+    #[test]
+    fn gpu_reset_pending_blocks_scanout_and_locked_vouching() {
+        assert!(scanout_gates_ready(true, false, false, true, true));
+        assert!(!scanout_gates_ready(true, false, false, false, true));
+        assert!(!scanout_gates_ready(true, false, false, true, false));
+        assert!(scanout_gates_locked(true, false, false, true, true));
+        assert!(!scanout_gates_locked(true, false, false, false, true));
+        assert!(!scanout_gates_locked(true, false, true, false, false));
+        assert!(!scanout_gates_locked(true, false, false, true, false));
     }
 }

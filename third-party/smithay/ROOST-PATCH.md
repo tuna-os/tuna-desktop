@@ -941,3 +941,29 @@ issues `XKillClient` for Force Quit when the client's pid is unknown
 (`meta_window_x11_kill`). Existing APIs are unchanged. The isolated diff is
 retained in X11-PING-API-PATCH.diff; the pinned version stays 0.7.0.
 
+Issue #1639 additionally changes build.rs, src/backend/egl/context.rs,
+src/backend/egl/mod.rs, src/backend/renderer/gles/mod.rs,
+src/backend/renderer/gles/version.rs,
+src/backend/renderer/utils/wayland.rs and src/backend/winit/mod.rs for
+compositor GPU reset recovery (Mutter !5247). When
+`EGL_EXT_create_context_robustness` is available (and compatible with any
+shared context), `EGLContext::new_internal` requests
+`EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT = EGL_LOSE_CONTEXT_ON_RESET_EXT`
+and retries without the attribute on `BadAttribute`/`BadMatch`;
+`EGLContext::lose_context_on_reset` reports whether it held, and
+`MakeCurrentError::egl_error` exposes `EGLError` so callers can recognize
+`EGLError::ContextLost`. `build.rs` generates `GL_EXT_robustness` and
+`GL_KHR_robustness` alongside GLES 3.2 `GetGraphicsResetStatus`, and
+`GlesRenderer::graphics_reset_status` (`reset_status_supported`) polls the
+active query without re-binding an already-current context and without
+making GL/EGL calls when unsupported.
+`RendererSurfaceState::invalidate_on_context_loss` drops every cached
+surface texture and seen-commit entry unconditionally (even for released
+`wl_shm` buffers whose GL textures were invalidated by context loss) and
+damages the full buffer so the next draw re-imports it.
+`WinitGraphicsBackend::recreate_context` drops the old renderer,
+`EGLSurface`, and `EGLDisplay` before recreating the display, context,
+surface, and renderer for the existing window. Existing APIs are
+unchanged. The isolated diff is retained in
+GPU-RESET-RECOVERY-PATCH.diff; the pinned version stays 0.7.0.
+

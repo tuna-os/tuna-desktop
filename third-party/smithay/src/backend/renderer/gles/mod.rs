@@ -276,6 +276,46 @@ pub enum Capability {
     Debug,
 }
 
+/// Result of polling `glGetGraphicsResetStatus` on a [`GlesRenderer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsResetStatus {
+    /// The context has not experienced a GPU reset (or reset queries are unsupported).
+    NoError,
+    /// This context caused the GPU reset (`GL_GUILTY_CONTEXT_RESET`).
+    Guilty,
+    /// Another context caused the GPU reset (`GL_INNOCENT_CONTEXT_RESET`).
+    Innocent,
+    /// A GPU reset occurred with unknown blame (`GL_UNKNOWN_CONTEXT_RESET` or `EGL_CONTEXT_LOST`).
+    Unknown,
+}
+
+impl GraphicsResetStatus {
+    fn from_gl_enum(status: ffi::types::GLenum) -> Self {
+        const _: () = {
+            assert!(ffi::GUILTY_CONTEXT_RESET == ffi::GUILTY_CONTEXT_RESET_KHR);
+            assert!(ffi::GUILTY_CONTEXT_RESET == ffi::GUILTY_CONTEXT_RESET_EXT);
+            assert!(ffi::INNOCENT_CONTEXT_RESET == ffi::INNOCENT_CONTEXT_RESET_KHR);
+            assert!(ffi::INNOCENT_CONTEXT_RESET == ffi::INNOCENT_CONTEXT_RESET_EXT);
+            assert!(ffi::UNKNOWN_CONTEXT_RESET == ffi::UNKNOWN_CONTEXT_RESET_KHR);
+            assert!(ffi::UNKNOWN_CONTEXT_RESET == ffi::UNKNOWN_CONTEXT_RESET_EXT);
+        };
+        match status {
+            ffi::NO_ERROR => Self::NoError,
+            ffi::GUILTY_CONTEXT_RESET => Self::Guilty,
+            ffi::INNOCENT_CONTEXT_RESET => Self::Innocent,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResetStatusQuery {
+    None,
+    Core,
+    Khr,
+    Ext,
+}
+
 /// A renderer utilizing OpenGL ES
 pub struct GlesRenderer {
     // state
@@ -293,6 +333,7 @@ pub struct GlesRenderer {
     gl_version: GlVersion,
     pub(crate) extensions: Vec<String>,
     capabilities: Vec<Capability>,
+    reset_status_query: ResetStatusQuery,
 
     // shaders
     tex_program: GlesTexProgram,
@@ -526,7 +567,7 @@ impl GlesRenderer {
             return Err(err);
         };
 
-        let (gl, gl_version, exts, capabilities, gl_debug_span) = {
+        let (gl, gl_version, exts, capabilities, gl_debug_span, reset_status_query) = {
             let gl = ffi::Gles2::load_with(|s| crate::backend::egl::get_proc_address(s) as *const _);
             let ext_ptr = gl.GetString(ffi::EXTENSIONS) as *const c_char;
             if ext_ptr.is_null() {
@@ -581,7 +622,29 @@ impl GlesRenderer {
                 None
             };
 
-            (gl, gl_version, exts, requested_capabilities, gl_debug_span)
+            let reset_status_query =
+                if gl_version >= version::GLES_3_2 && gl.GetGraphicsResetStatus.is_loaded() {
+                    ResetStatusQuery::Core
+                } else if exts.iter().any(|ext| ext == "GL_KHR_robustness")
+                    && gl.GetGraphicsResetStatusKHR.is_loaded()
+                {
+                    ResetStatusQuery::Khr
+                } else if exts.iter().any(|ext| ext == "GL_EXT_robustness")
+                    && gl.GetGraphicsResetStatusEXT.is_loaded()
+                {
+                    ResetStatusQuery::Ext
+                } else {
+                    ResetStatusQuery::None
+                };
+
+            (
+                gl,
+                gl_version,
+                exts,
+                requested_capabilities,
+                gl_debug_span,
+                reset_status_query,
+            )
         };
 
         let (tx, rx) = channel();
@@ -628,6 +691,7 @@ impl GlesRenderer {
             extensions: exts,
             gl_version,
             capabilities,
+            reset_status_query,
 
             tex_program,
             solid_program,
@@ -783,6 +847,41 @@ impl GlesRenderer {
     /// Returns the supported [`Capabilities`](Capability) of this renderer.
     pub fn capabilities(&self) -> &[Capability] {
         &self.capabilities
+    }
+
+    /// Returns whether `glGetGraphicsResetStatus` (or KHR/EXT) can be queried on this context.
+    pub fn reset_status_supported(&self) -> bool {
+        self.reset_status_query != ResetStatusQuery::None
+    }
+
+    /// Polls `glGetGraphicsResetStatus` (or KHR/EXT equivalent) on the underlying GL context.
+    ///
+    /// Returns [`GraphicsResetStatus::NoError`] without making any GL/EGL call when the driver
+    /// does not support reset status queries. Skips `eglMakeCurrent` when this context is
+    /// already current on the thread.
+    pub fn graphics_reset_status(&mut self) -> GraphicsResetStatus {
+        if self.reset_status_query == ResetStatusQuery::None {
+            return GraphicsResetStatus::NoError;
+        }
+        if !self.egl.is_current() {
+            if let Err(err) = unsafe { self.egl.make_current() } {
+                if matches!(err.egl_error(), crate::backend::egl::EGLError::ContextLost) {
+                    return GraphicsResetStatus::Unknown;
+                }
+                self.span
+                    .in_scope(|| warn!(?err, "failed to make EGL context current for reset status query"));
+                return GraphicsResetStatus::NoError;
+            }
+        }
+        let status = unsafe {
+            match self.reset_status_query {
+                ResetStatusQuery::None => unreachable!(),
+                ResetStatusQuery::Core => self.gl.GetGraphicsResetStatus(),
+                ResetStatusQuery::Khr => self.gl.GetGraphicsResetStatusKHR(),
+                ResetStatusQuery::Ext => self.gl.GetGraphicsResetStatusEXT(),
+            }
+        };
+        GraphicsResetStatus::from_gl_enum(status)
     }
 }
 
@@ -4048,6 +4147,46 @@ mod mipmap_tests {
                 assert_eq!(*v, if x % 16 == 3 { 0 } else { 255 });
             }
         }
+    }
+
+    #[test]
+    fn graphics_reset_status_is_no_error_on_fresh_context() {
+        let mut renderer = renderer();
+        assert_eq!(renderer.graphics_reset_status(), GraphicsResetStatus::NoError);
+        if renderer
+            .egl_context()
+            .display()
+            .extensions()
+            .iter()
+            .any(|ext| ext == "EGL_EXT_create_context_robustness")
+        {
+            assert!(renderer.egl_context().lose_context_on_reset());
+            assert!(renderer.reset_status_supported());
+        }
+    }
+
+    #[test]
+    fn graphics_reset_status_from_gl_enum_maps_all_reset_states() {
+        assert_eq!(
+            GraphicsResetStatus::from_gl_enum(ffi::NO_ERROR),
+            GraphicsResetStatus::NoError
+        );
+        assert_eq!(
+            GraphicsResetStatus::from_gl_enum(ffi::GUILTY_CONTEXT_RESET),
+            GraphicsResetStatus::Guilty
+        );
+        assert_eq!(
+            GraphicsResetStatus::from_gl_enum(ffi::GUILTY_CONTEXT_RESET_KHR),
+            GraphicsResetStatus::Guilty
+        );
+        assert_eq!(
+            GraphicsResetStatus::from_gl_enum(ffi::INNOCENT_CONTEXT_RESET_EXT),
+            GraphicsResetStatus::Innocent
+        );
+        assert_eq!(
+            GraphicsResetStatus::from_gl_enum(ffi::UNKNOWN_CONTEXT_RESET),
+            GraphicsResetStatus::Unknown
+        );
     }
 }
 

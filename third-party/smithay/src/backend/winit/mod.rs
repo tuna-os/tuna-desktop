@@ -123,64 +123,9 @@ where
     span.record("window", Into::<u64>::into(window.id()));
     debug!("Window created");
 
-    let (display, context, surface, is_x11) = {
-        let display = unsafe { EGLDisplay::new(window.clone())? };
-
-        let context =
-            EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_10_bit())
-                .or_else(|_| {
-                    EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_8_bit())
-                })?;
-
-        let (surface, is_x11) = match window.window_handle().map(|handle| handle.as_raw()) {
-            Ok(RawWindowHandle::Wayland(handle)) => {
-                debug!("Winit backend: Wayland");
-                let size = window.inner_size();
-                let surface = unsafe {
-                    wegl::WlEglSurface::new_from_raw(
-                        handle.surface.as_ptr() as *mut _,
-                        size.width as i32,
-                        size.height as i32,
-                    )
-                }
-                .map_err(|err| Error::Surface(err.into()))?;
-                unsafe {
-                    (
-                        EGLSurface::new(
-                            &display,
-                            context.pixel_format().unwrap(),
-                            context.config_id(),
-                            surface,
-                        )
-                        .map_err(EGLError::CreationFailed)?,
-                        false,
-                    )
-                }
-            }
-            Ok(RawWindowHandle::Xlib(handle)) => {
-                debug!("Winit backend: X11");
-                unsafe {
-                    (
-                        EGLSurface::new(
-                            &display,
-                            context.pixel_format().unwrap(),
-                            context.config_id(),
-                            native::XlibWindow(handle.window),
-                        )
-                        .map_err(EGLError::CreationFailed)?,
-                        true,
-                    )
-                }
-            }
-            _ => panic!("only running on Wayland or with Xlib is supported"),
-        };
-
-        let _ = context.unbind();
-        (display, context, surface, is_x11)
-    };
-
-    let renderer = unsafe { GlesRenderer::new(context)?.into() };
-    let damage_tracking = display.supports_damage();
+    let gl_attributes = gl_attributes;
+    let (state, is_x11) = create_graphics_state::<R>(&window, gl_attributes)?;
+    let damage_tracking = state.display.supports_damage();
 
     drop(_guard);
 
@@ -191,11 +136,10 @@ where
         WinitGraphicsBackend {
             window: window.clone(),
             span: span.clone(),
-            _display: display,
-            egl_surface: surface,
+            gl_attributes,
             damage_tracking,
             bind_size: None,
-            renderer,
+            state: Some(state),
         },
         WinitEventLoop {
             inner: WinitEventLoopInner {
@@ -210,6 +154,75 @@ where
             pending_events: Vec::new(),
             span,
         },
+    ))
+}
+
+fn create_graphics_state<R>(
+    window: &Arc<WinitWindow>,
+    gl_attributes: GlAttributes,
+) -> Result<(WinitGraphicsState<R>, bool), Error>
+where
+    R: From<GlesRenderer>,
+{
+    let display = unsafe { EGLDisplay::new(window.clone())? };
+
+    let context = EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_10_bit())
+        .or_else(|_| {
+            EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_8_bit())
+        })?;
+
+    let (surface, is_x11) = match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Wayland(handle)) => {
+            debug!("Winit backend: Wayland");
+            let size = window.inner_size();
+            let surface = unsafe {
+                wegl::WlEglSurface::new_from_raw(
+                    handle.surface.as_ptr() as *mut _,
+                    size.width as i32,
+                    size.height as i32,
+                )
+            }
+            .map_err(|err| Error::Surface(err.into()))?;
+            unsafe {
+                (
+                    EGLSurface::new(
+                        &display,
+                        context.pixel_format().unwrap(),
+                        context.config_id(),
+                        surface,
+                    )
+                    .map_err(EGLError::CreationFailed)?,
+                    false,
+                )
+            }
+        }
+        Ok(RawWindowHandle::Xlib(handle)) => {
+            debug!("Winit backend: X11");
+            unsafe {
+                (
+                    EGLSurface::new(
+                        &display,
+                        context.pixel_format().unwrap(),
+                        context.config_id(),
+                        native::XlibWindow(handle.window),
+                    )
+                    .map_err(EGLError::CreationFailed)?,
+                    true,
+                )
+            }
+        }
+        _ => panic!("only running on Wayland or with Xlib is supported"),
+    };
+
+    let _ = context.unbind();
+    let renderer = unsafe { GlesRenderer::new(context)?.into() };
+    Ok((
+        WinitGraphicsState {
+            renderer,
+            egl_surface: surface,
+            display,
+        },
+        is_x11,
     ))
 }
 
@@ -236,14 +249,21 @@ pub enum Error {
     RendererCreationError(#[from] GlesError),
 }
 
+#[derive(Debug)]
+struct WinitGraphicsState<R> {
+    // Field drop order is load-bearing: drop renderer and EGLSurface before EGLDisplay
+    // so `eglTerminate` never runs while GL/surface objects remain alive.
+    renderer: R,
+    egl_surface: EGLSurface,
+    display: EGLDisplay,
+}
+
 /// Window with an active EGL Context created by `winit`.
 #[derive(Debug)]
 pub struct WinitGraphicsBackend<R> {
-    renderer: R,
-    // The display isn't used past this point but must be kept alive.
-    _display: EGLDisplay,
-    egl_surface: EGLSurface,
+    state: Option<WinitGraphicsState<R>>,
     window: Arc<WinitWindow>,
+    gl_attributes: GlAttributes,
     damage_tracking: bool,
     bind_size: Option<Size<i32, Physical>>,
     span: tracing::Span,
@@ -270,9 +290,18 @@ where
         &self.window
     }
 
+    /// Returns whether a live graphics context and renderer are currently held.
+    pub fn has_context(&self) -> bool {
+        self.state.is_some()
+    }
+
     /// Access the underlying renderer
     pub fn renderer(&mut self) -> &mut R {
-        &mut self.renderer
+        &mut self
+            .state
+            .as_mut()
+            .expect("winit graphics context is missing")
+            .renderer
     }
 
     /// Bind the underlying window to the underlying renderer.
@@ -284,14 +313,17 @@ where
         // software does the order that way due to mesa latching back buffer on each
         // `make_current`.
         let window_size = self.window_size();
+        let state = self.state.as_mut().ok_or_else(|| {
+            crate::backend::SwapBuffersError::ContextLost(Box::new(EGLError::NoEGLDisplayBound))
+        })?;
         if Some(window_size) != self.bind_size {
-            self.egl_surface.resize(window_size.w, window_size.h, 0, 0);
+            state.egl_surface.resize(window_size.w, window_size.h, 0, 0);
         }
         self.bind_size = Some(window_size);
 
-        let fb = self.renderer.bind(&mut self.egl_surface)?;
+        let fb = state.renderer.bind(&mut state.egl_surface)?;
 
-        Ok((&mut self.renderer, fb))
+        Ok((&mut state.renderer, fb))
     }
 
     /// Retrieve the underlying `EGLSurface` for advanced operations
@@ -299,7 +331,11 @@ where
     /// **Note:** Don't carelessly use this to manually bind the renderer to the surface,
     /// `WinitGraphicsBackend::bind` transparently handles window resizes for you.
     pub fn egl_surface(&self) -> &EGLSurface {
-        &self.egl_surface
+        &self
+            .state
+            .as_ref()
+            .expect("winit graphics context is missing")
+            .egl_surface
     }
 
     /// Retrieve the buffer age of the current backbuffer of the window.
@@ -312,8 +348,9 @@ where
     /// likely interpret an error just as if "0" was returned.
     #[instrument(level = "trace", parent = &self.span, skip(self))]
     pub fn buffer_age(&self) -> Option<usize> {
+        let state = self.state.as_ref()?;
         if self.damage_tracking {
-            self.egl_surface.buffer_age().map(|x| x as usize)
+            state.egl_surface.buffer_age().map(|x| x as usize)
         } else {
             Some(0)
         }
@@ -346,9 +383,29 @@ where
             _ => None,
         };
 
+        let state = self.state.as_mut().ok_or_else(|| {
+            crate::backend::SwapBuffersError::ContextLost(Box::new(EGLError::NoEGLDisplayBound))
+        })?;
         // Request frame callback.
         self.window.pre_present_notify();
-        self.egl_surface.swap_buffers(damage.as_deref_mut())?;
+        state.egl_surface.swap_buffers(damage.as_deref_mut())?;
+        Ok(())
+    }
+}
+
+impl<R> WinitGraphicsBackend<R>
+where
+    R: From<GlesRenderer>,
+{
+    /// Drops the lost EGL context, surface, and display, and creates a fresh
+    /// context and renderer for the existing winit window.
+    pub fn recreate_context(&mut self) -> Result<(), Error> {
+        let _guard = self.span.enter();
+        self.state = None;
+        self.bind_size = None;
+        let (state, _) = create_graphics_state::<R>(&self.window, self.gl_attributes)?;
+        self.damage_tracking = state.display.supports_damage();
+        self.state = Some(state);
         Ok(())
     }
 }

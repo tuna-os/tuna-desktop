@@ -125,6 +125,12 @@
 #              back with EVIOCGLED) follows Caps Lock, a hotplugged second
 #              keyboard takes it lit (the first stays lit), and its own
 #              Caps Lock darkens both
+#   D-GPU-RESET EGL robustness active; a GPU reset rebuilds the GL/EGL renderer
+#              and GBM scanout without ending the session, keeps mapped windows
+#              and panel, continues page flips, and re-uploads live pixels
+#   D-GPU-RESET-LOCKED a GPU reset while locked keeps the session locked
+#              (never flashes an unlocked window frame on scanout) and keeps
+#              windows intact behind the lock screen
 # All-format DMA-BUF YUV sampling and live capture run after this script in
 # scripts/tuna-color-yuv-proof (surfaceless/Xvfb llvmpipe maps the DMA-heap
 # dma-bufs itself), not through this incompatible imported-GEM fixture.
@@ -175,8 +181,12 @@ TOUCHPAD_EMU_PID=""
 TOUCHPAD_CLIENT_PID=""
 KEYBOARD_EMU_PID=""
 STARTUP_DEVICE_PID=""
+GPU_RESET_APP_PID=""
+GPU_RESET_PACER_PID=""
 
 cleanup() {
+    if [ -n "$GPU_RESET_PACER_PID" ]; then kill "$GPU_RESET_PACER_PID" 2>/dev/null || true; fi
+    if [ -n "$GPU_RESET_APP_PID" ]; then kill "$GPU_RESET_APP_PID" 2>/dev/null || true; fi
     if [ -n "$CLIENT_PID" ]; then kill "$CLIENT_PID" 2>/dev/null || true; fi
     if [ -n "$TOUCHPAD_CLIENT_PID" ]; then kill "$TOUCHPAD_CLIENT_PID" 2>/dev/null || true; fi
     # The emulators (root) exit when their command pipes close.
@@ -2734,6 +2744,7 @@ LOG="$EXIT_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_PROOF_GPU_RESET_FILE="$ARTIFACTS/gpu-reset-trigger" \
     GNOME_SHELL_SLOWDOWN_FACTOR=4 \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-overview-exit \
     --startup-overview --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$EXIT_LOG" 2>&1 &
@@ -2966,6 +2977,124 @@ wait_leds "capsl capsl" || fail D-KEYBOARD-LEDS "the hotplugged keyboard did not
 [ "$(kb_command tap2 capslock)" = ok ] || fail D-KEYBOARD-LEDS "the second keyboard did not press Caps Lock: $(cat "$KB_OUT")"
 wait_leds "- -" || fail D-KEYBOARD-LEDS "Caps Lock on the second keyboard did not darken both LEDs: $leds_reply"
 pass D-KEYBOARD-LEDS "Caps Lock lights the uinput keyboard's LED (EV_LED), a hotplugged keyboard takes it with the first kept lit, and either keyboard's Caps Lock darkens both ($(sed -n 1p "$KB_OUT"))"
+
+# D-GPU-RESET and D-GPU-RESET-LOCKED (#1639, Mutter !5247): robust EGL
+# contexts, GL/EGL/GBM teardown and recreation on GPU reset without
+# ending the compositor, forced full repaint + frame callbacks, and lock
+# preservation across resets (ADR 0011).
+state '.gpu_reset.robust_context and .gpu_reset.reset_status_supported' 10 ||
+    fail D-GPU-RESET "compositor lacked EGL robustness or GL reset status support: $(jq -c '.gpu_reset' "$CSTATE")"
+
+cat >"$ARTIFACTS/gpu-reset-window.py" <<'PY'
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+
+class ResetWindowApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.tuna.GpuResetWindow")
+    def do_activate(self):
+        win = Gtk.ApplicationWindow(application=self, default_width=400, default_height=300)
+        area = Gtk.DrawingArea()
+        area.set_content_width(400)
+        area.set_content_height(300)
+        def draw(_area, cr, _w, _h):
+            cr.set_source_rgb(1.0, 0.0, 1.0)
+            cr.paint()
+        area.set_draw_func(draw)
+        win.set_child(area)
+        win.present()
+
+ResetWindowApp().run([])
+PY
+
+env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-overview-exit \
+    GSK_RENDERER=cairo python3 "$ARTIFACTS/gpu-reset-window.py" >"$ARTIFACTS/gpu-reset-window.log" 2>&1 &
+GPU_RESET_APP_PID=$!
+state '.windows | any(.app_id == "org.tuna.GpuResetWindow")' 15 ||
+    fail D-GPU-RESET "GTK4 test window did not map before GPU reset: $(cat "$ARTIFACTS/gpu-reset-window.log")"
+
+env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-overview-exit \
+    timeout 25s "$ARTIFACTS/frame-pacer/tuna-frame-pacer" >"$ARTIFACTS/gpu-reset-presentation.json" \
+    2>"$ARTIFACTS/gpu-reset-presentation.stderr" &
+GPU_RESET_PACER_PID=$!
+sleep 0.4
+
+GPU_TRIGGER_TMP="$ARTIFACTS/gpu-reset-trigger.tmp"
+printf 'reset-1\n' >"$GPU_TRIGGER_TMP"
+mv "$GPU_TRIGGER_TMP" "$ARTIFACTS/gpu-reset-trigger"
+state '.gpu_reset.reset_count == 1 and .gpu_reset.last_status == "proof"
+       and (.gpu_reset.locked_during_last_reset | not) and (.gpu_reset.pending | not)' 15 ||
+    fail D-GPU-RESET "GPU reset recovery did not finish cleanly: $(jq -c '.gpu_reset' "$CSTATE")"
+
+wait "$GPU_RESET_PACER_PID" ||
+    fail D-GPU-RESET "frame-pacer failed across GPU reset: $(cat "$ARTIFACTS/gpu-reset-presentation.stderr")"
+GPU_RESET_PACER_PID=""
+validate_presentation "$ARTIFACTS/gpu-reset-presentation.json" ||
+    fail D-GPU-RESET "frame-pacer returned invalid presentation trace after GPU reset"
+kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited on GPU reset"
+grep -q 'GPU reset recovery complete' "$EXIT_LOG" ||
+    fail D-GPU-RESET "compositor log did not record GPU reset recovery"
+state '(.windows | any(.app_id == "org.tuna.GpuResetWindow"))
+       and (.layers | any(.namespace == "tuna-panel"))' 10 ||
+    fail D-GPU-RESET "window or shell panel missing after GPU reset"
+
+gpu_reset_scanout="$ARTIFACTS/gpu-reset-scanout.rgb"
+rm -f "$gpu_reset_scanout"
+for format in bgra bgr0; do
+    sudo ffmpeg -loglevel error -y -device "$CARD" -f kmsgrab -i - -frames:v 1 \
+        -vf "hwdownload,format=$format,format=rgb24" -f rawvideo "$gpu_reset_scanout" \
+        2>>"$ARTIFACTS/gpu-reset-kmsgrab.log" && break
+done
+python3 - "$gpu_reset_scanout" "$EXIT_OUTPUT" "unlocked" <<'PY' || fail D-GPU-RESET "post-reset scanout did not show recovered magenta window"
+import sys
+data = open(sys.argv[1], "rb").read()
+w, h = map(int, sys.argv[2].split("x"))
+mode = sys.argv[3]
+assert len(data) == w * h * 3, f"kmsgrab read {len(data)} bytes for {w}x{h}"
+magenta = sum(1 for i in range(0, len(data), 3 * 19) if data[i] > 200 and data[i + 1] < 60 and data[i + 2] > 200)
+if mode == "unlocked":
+    assert magenta >= 50, f"expected recovered magenta window pixels, got {magenta}"
+else:
+    assert magenta == 0, f"locked scanout leaked {magenta} magenta window pixels"
+PY
+pass D-GPU-RESET "robust EGL context; GPU reset recovered without ending session, kept window/shell, completed 240 ordered flips, and scanned out re-imported window"
+
+gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1 ||
+    fail D-GPU-RESET-LOCKED "could not lock session before locked GPU reset"
+state '.locked' 15 || fail D-GPU-RESET-LOCKED "session did not lock"
+frames_before_locked_reset=$(jq -er '.rendered_frames' "$CSTATE")
+
+printf 'reset-2\n' >"$GPU_TRIGGER_TMP"
+mv "$GPU_TRIGGER_TMP" "$ARTIFACTS/gpu-reset-trigger"
+state '.gpu_reset.reset_count == 2 and .gpu_reset.locked_during_last_reset
+       and .locked and (.gpu_reset.pending | not)' 15 ||
+    fail D-GPU-RESET-LOCKED "locked GPU reset did not complete intact: $(jq -c '{locked, gpu_reset}' "$CSTATE")"
+state ".rendered_frames > $frames_before_locked_reset" 10 ||
+    fail D-GPU-RESET-LOCKED "locked compositor did not repaint after GPU reset"
+state '.windows | any(.app_id == "org.tuna.GpuResetWindow")' 10 ||
+    fail D-GPU-RESET-LOCKED "window disappeared during locked GPU reset"
+
+gpu_locked_scanout="$ARTIFACTS/gpu-reset-locked-scanout.rgb"
+rm -f "$gpu_locked_scanout"
+for format in bgra bgr0; do
+    sudo ffmpeg -loglevel error -y -device "$CARD" -f kmsgrab -i - -frames:v 1 \
+        -vf "hwdownload,format=$format,format=rgb24" -f rawvideo "$gpu_locked_scanout" \
+        2>>"$ARTIFACTS/gpu-reset-kmsgrab.log" && break
+done
+python3 - "$gpu_locked_scanout" "$EXIT_OUTPUT" "locked" <<'PY' || fail D-GPU-RESET-LOCKED "locked scanout leaked unlocked pixels after GPU reset"
+import sys
+data = open(sys.argv[1], "rb").read()
+w, h = map(int, sys.argv[2].split("x"))
+assert len(data) == w * h * 3, f"kmsgrab read {len(data)} bytes for {w}x{h}"
+magenta = sum(1 for i in range(0, len(data), 3 * 19) if data[i] > 200 and data[i + 1] < 60 and data[i + 2] > 200)
+assert magenta == 0, f"locked scanout leaked {magenta} magenta window pixels after reset"
+PY
+kill "$GPU_RESET_APP_PID" 2>/dev/null || true
+wait "$GPU_RESET_APP_PID" 2>/dev/null || true
+GPU_RESET_APP_PID=""
+pass D-GPU-RESET-LOCKED "GPU reset while locked kept lock engaged, kept client windows intact behind shield, repainted lock frame, and leaked zero unlocked pixels on KMS"
 
 exec 7>&-
 wait "$KEYBOARD_EMU_PID" 2>/dev/null || true

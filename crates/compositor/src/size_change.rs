@@ -415,6 +415,15 @@ impl<T> SizeChanges<T> {
         }
     }
 
+    /// Cancels every active transition holding a GL snapshot texture so stale
+    /// offscreen textures from a lost GL context are dropped immediately.
+    pub fn clear_gpu_resources(&mut self, now: Duration) {
+        let ids: Vec<u64> = self.entries.keys().copied().collect();
+        for id in ids {
+            self.end(id, Outcome::Cancelled, now);
+        }
+    }
+
     /// Advance every transition to `now` under `policy`. `live` gives
     /// each window's target and committed size, `None` when it is gone
     /// or off screen. Returns whether any transition is still running.

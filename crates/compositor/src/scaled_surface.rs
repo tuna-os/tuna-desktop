@@ -408,6 +408,12 @@ impl Mipmaps {
         self.entries
             .retain(|_, entry| now.duration_since(entry.used) < MIPMAP_IDLE);
     }
+
+    /// Drops every cached mipmap texture (used after GL context loss so stale
+    /// texture handles from the lost context are never reused).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// Draw `base` at half size into `target` with linear filtering (each

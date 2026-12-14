@@ -138,6 +138,12 @@ impl MenuClose {
         !self.ghosts.is_empty()
     }
 
+    /// Drops retained popup elements and snapshot ghosts after GL context loss.
+    pub fn clear_gpu_resources(&mut self) {
+        self.retained.clear();
+        self.ghosts.clear();
+    }
+
     fn progress(&self, ghost: &Ghost) -> f64 {
         let d = duration(self.policy).as_secs_f64();
         if d > 0.0 {

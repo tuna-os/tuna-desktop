@@ -1,0 +1,662 @@
+diff --git a/third-party/smithay/build.rs b/third-party/smithay/build.rs
+index bc832da83..62d0eec7e 100644
+--- a/third-party/smithay/build.rs
++++ b/third-party/smithay/build.rs
+@@ -66,6 +66,8 @@ fn gl_generate() {
+                 "GL_EXT_texture_format_BGRA8888",
+                 "GL_EXT_unpack_subimage",
+                 "GL_OES_EGL_sync",
++                "GL_EXT_robustness",
++                "GL_KHR_robustness",
+             ],
+         )
+         .write_bindings(gl_generator::StructGenerator, &mut file)
+diff --git a/third-party/smithay/src/backend/egl/context.rs b/third-party/smithay/src/backend/egl/context.rs
+index 8d5ec6c6f..f694e894b 100644
+--- a/third-party/smithay/src/backend/egl/context.rs
++++ b/third-party/smithay/src/backend/egl/context.rs
+@@ -29,6 +29,7 @@ pub struct EGLContext {
+     pixel_format: Option<PixelFormat>,
+     user_data: Arc<UserDataMap>,
+     externally_managed: bool,
++    lose_context_on_reset: bool,
+     pub(crate) span: tracing::Span,
+ }
+ 
+@@ -111,6 +112,7 @@ impl EGLContext {
+             pixel_format: Some(pixel_format),
+             user_data: Arc::new(UserDataMap::default()),
+             externally_managed: true,
++            lose_context_on_reset: false,
+             span,
+         })
+     }
+@@ -237,7 +239,7 @@ impl EGLContext {
+             }
+         };
+ 
+-        let mut context_attributes = Vec::with_capacity(12);
++        let mut context_attributes = Vec::with_capacity(14);
+ 
+         if let Some((attributes, _)) = config {
+             let version = attributes.version;
+@@ -287,20 +289,57 @@ impl EGLContext {
+             }
+         }
+ 
++        let has_robustness = display
++            .extensions()
++            .iter()
++            .any(|x| x == "EGL_EXT_create_context_robustness");
++        let want_robustness = has_robustness && shared.is_none_or(|context| context.lose_context_on_reset);
++        let robustness_attr_index = if want_robustness {
++            trace!("Setting CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT to LOSE_CONTEXT_ON_RESET_EXT");
++            let idx = context_attributes.len();
++            context_attributes.push(ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32);
++            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
++            Some(idx)
++        } else {
++            None
++        };
++
+         context_attributes.push(ffi::egl::NONE as i32);
+ 
+         trace!("Creating EGL context...");
+-        let context = wrap_egl_call_ptr(|| unsafe {
++        let shared_handle = shared
++            .map(|context| context.context)
++            .unwrap_or(ffi::egl::NO_CONTEXT);
++        let (context, lose_context_on_reset) = match wrap_egl_call_ptr(|| unsafe {
+             ffi::egl::CreateContext(
+                 **display.get_display_handle(),
+                 config_id,
+-                shared
+-                    .map(|context| context.context)
+-                    .unwrap_or(ffi::egl::NO_CONTEXT),
++                shared_handle,
+                 context_attributes.as_ptr(),
+             )
+-        })
+-        .map_err(Error::CreationFailed)?;
++        }) {
++            Ok(context) => (context, want_robustness),
++            Err(err @ (EGLError::BadAttribute | EGLError::BadMatch)) if want_robustness => {
++                warn!(
++                    ?err,
++                    "EGL context creation rejected robustness attribute; retrying without LOSE_CONTEXT_ON_RESET"
++                );
++                if let Some(idx) = robustness_attr_index {
++                    context_attributes.drain(idx..idx + 2);
++                }
++                let context = wrap_egl_call_ptr(|| unsafe {
++                    ffi::egl::CreateContext(
++                        **display.get_display_handle(),
++                        config_id,
++                        shared_handle,
++                        context_attributes.as_ptr(),
++                    )
++                })
++                .map_err(Error::CreationFailed)?;
++                (context, false)
++            }
++            Err(err) => return Err(Error::CreationFailed(err)),
++        };
+         span.record("ptr", context as usize);
+ 
+         let context_priority = if has_context_priority {
+@@ -348,6 +387,7 @@ impl EGLContext {
+                 Arc::new(UserDataMap::default())
+             },
+             externally_managed: false,
++            lose_context_on_reset,
+             span,
+         })
+     }
+@@ -484,6 +524,12 @@ impl EGLContext {
+     pub fn get_context_handle(&self) -> ffi::egl::types::EGLContext {
+         self.context
+     }
++
++    /// Returns whether this context was created with
++    /// `EGL_LOSE_CONTEXT_ON_RESET_EXT` via `EGL_EXT_create_context_robustness`.
++    pub fn lose_context_on_reset(&self) -> bool {
++        self.lose_context_on_reset
++    }
+ }
+ 
+ impl Drop for EGLContext {
+diff --git a/third-party/smithay/src/backend/egl/mod.rs b/third-party/smithay/src/backend/egl/mod.rs
+index 1c18d535b..2d26bfc4b 100644
+--- a/third-party/smithay/src/backend/egl/mod.rs
++++ b/third-party/smithay/src/backend/egl/mod.rs
+@@ -200,6 +200,13 @@ impl std::convert::From<SwapBuffersError> for GraphicsSwapBuffersError {
+ #[error("`eglMakeCurrent` failed: {0}")]
+ pub struct MakeCurrentError(#[from] EGLError);
+ 
++impl MakeCurrentError {
++    /// Returns the underlying [`EGLError`] reported by `eglMakeCurrent`.
++    pub fn egl_error(&self) -> &EGLError {
++        &self.0
++    }
++}
++
+ impl From<MakeCurrentError> for GraphicsSwapBuffersError {
+     #[inline]
+     fn from(err: MakeCurrentError) -> GraphicsSwapBuffersError {
+diff --git a/third-party/smithay/src/backend/renderer/gles/mod.rs b/third-party/smithay/src/backend/renderer/gles/mod.rs
+index 94e62a881..b92a2ea4c 100644
+--- a/third-party/smithay/src/backend/renderer/gles/mod.rs
++++ b/third-party/smithay/src/backend/renderer/gles/mod.rs
+@@ -276,6 +276,46 @@ pub enum Capability {
+     Debug,
+ }
+ 
++/// Result of polling `glGetGraphicsResetStatus` on a [`GlesRenderer`].
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum GraphicsResetStatus {
++    /// The context has not experienced a GPU reset (or reset queries are unsupported).
++    NoError,
++    /// This context caused the GPU reset (`GL_GUILTY_CONTEXT_RESET`).
++    Guilty,
++    /// Another context caused the GPU reset (`GL_INNOCENT_CONTEXT_RESET`).
++    Innocent,
++    /// A GPU reset occurred with unknown blame (`GL_UNKNOWN_CONTEXT_RESET` or `EGL_CONTEXT_LOST`).
++    Unknown,
++}
++
++impl GraphicsResetStatus {
++    fn from_gl_enum(status: ffi::types::GLenum) -> Self {
++        const _: () = {
++            assert!(ffi::GUILTY_CONTEXT_RESET == ffi::GUILTY_CONTEXT_RESET_KHR);
++            assert!(ffi::GUILTY_CONTEXT_RESET == ffi::GUILTY_CONTEXT_RESET_EXT);
++            assert!(ffi::INNOCENT_CONTEXT_RESET == ffi::INNOCENT_CONTEXT_RESET_KHR);
++            assert!(ffi::INNOCENT_CONTEXT_RESET == ffi::INNOCENT_CONTEXT_RESET_EXT);
++            assert!(ffi::UNKNOWN_CONTEXT_RESET == ffi::UNKNOWN_CONTEXT_RESET_KHR);
++            assert!(ffi::UNKNOWN_CONTEXT_RESET == ffi::UNKNOWN_CONTEXT_RESET_EXT);
++        };
++        match status {
++            ffi::NO_ERROR => Self::NoError,
++            ffi::GUILTY_CONTEXT_RESET => Self::Guilty,
++            ffi::INNOCENT_CONTEXT_RESET => Self::Innocent,
++            _ => Self::Unknown,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum ResetStatusQuery {
++    None,
++    Core,
++    Khr,
++    Ext,
++}
++
+ /// A renderer utilizing OpenGL ES
+ pub struct GlesRenderer {
+     // state
+@@ -293,6 +333,7 @@ pub struct GlesRenderer {
+     gl_version: GlVersion,
+     pub(crate) extensions: Vec<String>,
+     capabilities: Vec<Capability>,
++    reset_status_query: ResetStatusQuery,
+ 
+     // shaders
+     tex_program: GlesTexProgram,
+@@ -526,7 +567,7 @@ impl GlesRenderer {
+             return Err(err);
+         };
+ 
+-        let (gl, gl_version, exts, capabilities, gl_debug_span) = {
++        let (gl, gl_version, exts, capabilities, gl_debug_span, reset_status_query) = {
+             let gl = ffi::Gles2::load_with(|s| crate::backend::egl::get_proc_address(s) as *const _);
+             let ext_ptr = gl.GetString(ffi::EXTENSIONS) as *const c_char;
+             if ext_ptr.is_null() {
+@@ -581,7 +622,29 @@ impl GlesRenderer {
+                 None
+             };
+ 
+-            (gl, gl_version, exts, requested_capabilities, gl_debug_span)
++            let reset_status_query =
++                if gl_version >= version::GLES_3_2 && gl.GetGraphicsResetStatus.is_loaded() {
++                    ResetStatusQuery::Core
++                } else if exts.iter().any(|ext| ext == "GL_KHR_robustness")
++                    && gl.GetGraphicsResetStatusKHR.is_loaded()
++                {
++                    ResetStatusQuery::Khr
++                } else if exts.iter().any(|ext| ext == "GL_EXT_robustness")
++                    && gl.GetGraphicsResetStatusEXT.is_loaded()
++                {
++                    ResetStatusQuery::Ext
++                } else {
++                    ResetStatusQuery::None
++                };
++
++            (
++                gl,
++                gl_version,
++                exts,
++                requested_capabilities,
++                gl_debug_span,
++                reset_status_query,
++            )
+         };
+ 
+         let (tx, rx) = channel();
+@@ -628,6 +691,7 @@ impl GlesRenderer {
+             extensions: exts,
+             gl_version,
+             capabilities,
++            reset_status_query,
+ 
+             tex_program,
+             solid_program,
+@@ -784,6 +848,41 @@ impl GlesRenderer {
+     pub fn capabilities(&self) -> &[Capability] {
+         &self.capabilities
+     }
++
++    /// Returns whether `glGetGraphicsResetStatus` (or KHR/EXT) can be queried on this context.
++    pub fn reset_status_supported(&self) -> bool {
++        self.reset_status_query != ResetStatusQuery::None
++    }
++
++    /// Polls `glGetGraphicsResetStatus` (or KHR/EXT equivalent) on the underlying GL context.
++    ///
++    /// Returns [`GraphicsResetStatus::NoError`] without making any GL/EGL call when the driver
++    /// does not support reset status queries. Skips `eglMakeCurrent` when this context is
++    /// already current on the thread.
++    pub fn graphics_reset_status(&mut self) -> GraphicsResetStatus {
++        if self.reset_status_query == ResetStatusQuery::None {
++            return GraphicsResetStatus::NoError;
++        }
++        if !self.egl.is_current() {
++            if let Err(err) = unsafe { self.egl.make_current() } {
++                if matches!(err.egl_error(), crate::backend::egl::EGLError::ContextLost) {
++                    return GraphicsResetStatus::Unknown;
++                }
++                self.span
++                    .in_scope(|| warn!(?err, "failed to make EGL context current for reset status query"));
++                return GraphicsResetStatus::NoError;
++            }
++        }
++        let status = unsafe {
++            match self.reset_status_query {
++                ResetStatusQuery::None => unreachable!(),
++                ResetStatusQuery::Core => self.gl.GetGraphicsResetStatus(),
++                ResetStatusQuery::Khr => self.gl.GetGraphicsResetStatusKHR(),
++                ResetStatusQuery::Ext => self.gl.GetGraphicsResetStatusEXT(),
++            }
++        };
++        GraphicsResetStatus::from_gl_enum(status)
++    }
+ }
+ 
+ #[cfg(feature = "wayland_frontend")]
+@@ -4049,6 +4148,46 @@ mod mipmap_tests {
+             }
+         }
+     }
++
++    #[test]
++    fn graphics_reset_status_is_no_error_on_fresh_context() {
++        let mut renderer = renderer();
++        assert_eq!(renderer.graphics_reset_status(), GraphicsResetStatus::NoError);
++        if renderer
++            .egl_context()
++            .display()
++            .extensions()
++            .iter()
++            .any(|ext| ext == "EGL_EXT_create_context_robustness")
++        {
++            assert!(renderer.egl_context().lose_context_on_reset());
++            assert!(renderer.reset_status_supported());
++        }
++    }
++
++    #[test]
++    fn graphics_reset_status_from_gl_enum_maps_all_reset_states() {
++        assert_eq!(
++            GraphicsResetStatus::from_gl_enum(ffi::NO_ERROR),
++            GraphicsResetStatus::NoError
++        );
++        assert_eq!(
++            GraphicsResetStatus::from_gl_enum(ffi::GUILTY_CONTEXT_RESET),
++            GraphicsResetStatus::Guilty
++        );
++        assert_eq!(
++            GraphicsResetStatus::from_gl_enum(ffi::GUILTY_CONTEXT_RESET_KHR),
++            GraphicsResetStatus::Guilty
++        );
++        assert_eq!(
++            GraphicsResetStatus::from_gl_enum(ffi::INNOCENT_CONTEXT_RESET_EXT),
++            GraphicsResetStatus::Innocent
++        );
++        assert_eq!(
++            GraphicsResetStatus::from_gl_enum(ffi::UNKNOWN_CONTEXT_RESET),
++            GraphicsResetStatus::Unknown
++        );
++    }
+ }
+ 
+ /// The mip level `GL_LINEAR_MIPMAP_NEAREST` samples, under Cogl's −0.5 LOD bias, for a draw
+diff --git a/third-party/smithay/src/backend/renderer/gles/version.rs b/third-party/smithay/src/backend/renderer/gles/version.rs
+index 735a6e71b..229fcc40c 100644
+--- a/third-party/smithay/src/backend/renderer/gles/version.rs
++++ b/third-party/smithay/src/backend/renderer/gles/version.rs
+@@ -5,6 +5,7 @@ use std::{
+ 
+ use super::ffi::{self, Gles2};
+ 
++pub const GLES_3_2: GlVersion = GlVersion::new(3, 2);
+ pub const GLES_3_0: GlVersion = GlVersion::new(3, 0);
+ pub const GLES_2_0: GlVersion = GlVersion::new(2, 0);
+ 
+diff --git a/third-party/smithay/src/backend/renderer/utils/wayland.rs b/third-party/smithay/src/backend/renderer/utils/wayland.rs
+index 25724f0dd..6603abfb6 100644
+--- a/third-party/smithay/src/backend/renderer/utils/wayland.rs
++++ b/third-party/smithay/src/backend/renderer/utils/wayland.rs
+@@ -355,6 +355,20 @@ impl RendererSurfaceState {
+         }
+     }
+ 
++    /// Drops every cached texture and seen-commit entry after the renderer's GL/EGL
++    /// context is lost, and damages the full buffer so the next frame re-imports it.
++    ///
++    /// Unlike [`Self::invalidate_buffer`], this clears cached textures even for an
++    /// already-released `wl_shm` buffer because every GL object from the old context
++    /// is invalid; `wl_shm` pools stay mapped for re-upload via [`RendererSurfaceState::buffer`].
++    pub fn invalidate_on_context_loss(&mut self) {
++        self.textures.clear();
++        self.renderer_seen.clear();
++        if let Some(size) = self.buffer_dimensions {
++            self.damage.add([Rectangle::from_size(size)]);
++        }
++    }
++
+     /// Sends `wl_buffer.release` for the attached buffer now instead of when another
+     /// buffer replaces it, if it is a `wl_shm` buffer the renderer context `id` has
+     /// imported. Returns whether the release was sent.
+diff --git a/third-party/smithay/src/backend/winit/mod.rs b/third-party/smithay/src/backend/winit/mod.rs
+index 8a53c29bc..42e8105a7 100644
+--- a/third-party/smithay/src/backend/winit/mod.rs
++++ b/third-party/smithay/src/backend/winit/mod.rs
+@@ -123,64 +123,9 @@ where
+     span.record("window", Into::<u64>::into(window.id()));
+     debug!("Window created");
+ 
+-    let (display, context, surface, is_x11) = {
+-        let display = unsafe { EGLDisplay::new(window.clone())? };
+-
+-        let context =
+-            EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_10_bit())
+-                .or_else(|_| {
+-                    EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_8_bit())
+-                })?;
+-
+-        let (surface, is_x11) = match window.window_handle().map(|handle| handle.as_raw()) {
+-            Ok(RawWindowHandle::Wayland(handle)) => {
+-                debug!("Winit backend: Wayland");
+-                let size = window.inner_size();
+-                let surface = unsafe {
+-                    wegl::WlEglSurface::new_from_raw(
+-                        handle.surface.as_ptr() as *mut _,
+-                        size.width as i32,
+-                        size.height as i32,
+-                    )
+-                }
+-                .map_err(|err| Error::Surface(err.into()))?;
+-                unsafe {
+-                    (
+-                        EGLSurface::new(
+-                            &display,
+-                            context.pixel_format().unwrap(),
+-                            context.config_id(),
+-                            surface,
+-                        )
+-                        .map_err(EGLError::CreationFailed)?,
+-                        false,
+-                    )
+-                }
+-            }
+-            Ok(RawWindowHandle::Xlib(handle)) => {
+-                debug!("Winit backend: X11");
+-                unsafe {
+-                    (
+-                        EGLSurface::new(
+-                            &display,
+-                            context.pixel_format().unwrap(),
+-                            context.config_id(),
+-                            native::XlibWindow(handle.window),
+-                        )
+-                        .map_err(EGLError::CreationFailed)?,
+-                        true,
+-                    )
+-                }
+-            }
+-            _ => panic!("only running on Wayland or with Xlib is supported"),
+-        };
+-
+-        let _ = context.unbind();
+-        (display, context, surface, is_x11)
+-    };
+-
+-    let renderer = unsafe { GlesRenderer::new(context)?.into() };
+-    let damage_tracking = display.supports_damage();
++    let gl_attributes = gl_attributes;
++    let (state, is_x11) = create_graphics_state::<R>(&window, gl_attributes)?;
++    let damage_tracking = state.display.supports_damage();
+ 
+     drop(_guard);
+ 
+@@ -191,11 +136,10 @@ where
+         WinitGraphicsBackend {
+             window: window.clone(),
+             span: span.clone(),
+-            _display: display,
+-            egl_surface: surface,
++            gl_attributes,
+             damage_tracking,
+             bind_size: None,
+-            renderer,
++            state: Some(state),
+         },
+         WinitEventLoop {
+             inner: WinitEventLoopInner {
+@@ -213,6 +157,75 @@ where
+     ))
+ }
+ 
++fn create_graphics_state<R>(
++    window: &Arc<WinitWindow>,
++    gl_attributes: GlAttributes,
++) -> Result<(WinitGraphicsState<R>, bool), Error>
++where
++    R: From<GlesRenderer>,
++{
++    let display = unsafe { EGLDisplay::new(window.clone())? };
++
++    let context = EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_10_bit())
++        .or_else(|_| {
++            EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_8_bit())
++        })?;
++
++    let (surface, is_x11) = match window.window_handle().map(|handle| handle.as_raw()) {
++        Ok(RawWindowHandle::Wayland(handle)) => {
++            debug!("Winit backend: Wayland");
++            let size = window.inner_size();
++            let surface = unsafe {
++                wegl::WlEglSurface::new_from_raw(
++                    handle.surface.as_ptr() as *mut _,
++                    size.width as i32,
++                    size.height as i32,
++                )
++            }
++            .map_err(|err| Error::Surface(err.into()))?;
++            unsafe {
++                (
++                    EGLSurface::new(
++                        &display,
++                        context.pixel_format().unwrap(),
++                        context.config_id(),
++                        surface,
++                    )
++                    .map_err(EGLError::CreationFailed)?,
++                    false,
++                )
++            }
++        }
++        Ok(RawWindowHandle::Xlib(handle)) => {
++            debug!("Winit backend: X11");
++            unsafe {
++                (
++                    EGLSurface::new(
++                        &display,
++                        context.pixel_format().unwrap(),
++                        context.config_id(),
++                        native::XlibWindow(handle.window),
++                    )
++                    .map_err(EGLError::CreationFailed)?,
++                    true,
++                )
++            }
++        }
++        _ => panic!("only running on Wayland or with Xlib is supported"),
++    };
++
++    let _ = context.unbind();
++    let renderer = unsafe { GlesRenderer::new(context)?.into() };
++    Ok((
++        WinitGraphicsState {
++            renderer,
++            egl_surface: surface,
++            display,
++        },
++        is_x11,
++    ))
++}
++
+ /// Errors thrown by the `winit` backends
+ #[derive(thiserror::Error, Debug)]
+ pub enum Error {
+@@ -236,14 +249,21 @@ pub enum Error {
+     RendererCreationError(#[from] GlesError),
+ }
+ 
+-/// Window with an active EGL Context created by `winit`.
+ #[derive(Debug)]
+-pub struct WinitGraphicsBackend<R> {
++struct WinitGraphicsState<R> {
++    // Field drop order is load-bearing: drop renderer and EGLSurface before EGLDisplay
++    // so `eglTerminate` never runs while GL/surface objects remain alive.
+     renderer: R,
+-    // The display isn't used past this point but must be kept alive.
+-    _display: EGLDisplay,
+     egl_surface: EGLSurface,
++    display: EGLDisplay,
++}
++
++/// Window with an active EGL Context created by `winit`.
++#[derive(Debug)]
++pub struct WinitGraphicsBackend<R> {
++    state: Option<WinitGraphicsState<R>>,
+     window: Arc<WinitWindow>,
++    gl_attributes: GlAttributes,
+     damage_tracking: bool,
+     bind_size: Option<Size<i32, Physical>>,
+     span: tracing::Span,
+@@ -270,9 +290,18 @@ where
+         &self.window
+     }
+ 
++    /// Returns whether a live graphics context and renderer are currently held.
++    pub fn has_context(&self) -> bool {
++        self.state.is_some()
++    }
++
+     /// Access the underlying renderer
+     pub fn renderer(&mut self) -> &mut R {
+-        &mut self.renderer
++        &mut self
++            .state
++            .as_mut()
++            .expect("winit graphics context is missing")
++            .renderer
+     }
+ 
+     /// Bind the underlying window to the underlying renderer.
+@@ -284,14 +313,17 @@ where
+         // software does the order that way due to mesa latching back buffer on each
+         // `make_current`.
+         let window_size = self.window_size();
++        let state = self.state.as_mut().ok_or_else(|| {
++            crate::backend::SwapBuffersError::ContextLost(Box::new(EGLError::NoEGLDisplayBound))
++        })?;
+         if Some(window_size) != self.bind_size {
+-            self.egl_surface.resize(window_size.w, window_size.h, 0, 0);
++            state.egl_surface.resize(window_size.w, window_size.h, 0, 0);
+         }
+         self.bind_size = Some(window_size);
+ 
+-        let fb = self.renderer.bind(&mut self.egl_surface)?;
++        let fb = state.renderer.bind(&mut state.egl_surface)?;
+ 
+-        Ok((&mut self.renderer, fb))
++        Ok((&mut state.renderer, fb))
+     }
+ 
+     /// Retrieve the underlying `EGLSurface` for advanced operations
+@@ -299,7 +331,11 @@ where
+     /// **Note:** Don't carelessly use this to manually bind the renderer to the surface,
+     /// `WinitGraphicsBackend::bind` transparently handles window resizes for you.
+     pub fn egl_surface(&self) -> &EGLSurface {
+-        &self.egl_surface
++        &self
++            .state
++            .as_ref()
++            .expect("winit graphics context is missing")
++            .egl_surface
+     }
+ 
+     /// Retrieve the buffer age of the current backbuffer of the window.
+@@ -312,8 +348,9 @@ where
+     /// likely interpret an error just as if "0" was returned.
+     #[instrument(level = "trace", parent = &self.span, skip(self))]
+     pub fn buffer_age(&self) -> Option<usize> {
++        let state = self.state.as_ref()?;
+         if self.damage_tracking {
+-            self.egl_surface.buffer_age().map(|x| x as usize)
++            state.egl_surface.buffer_age().map(|x| x as usize)
+         } else {
+             Some(0)
+         }
+@@ -346,9 +383,29 @@ where
+             _ => None,
+         };
+ 
++        let state = self.state.as_mut().ok_or_else(|| {
++            crate::backend::SwapBuffersError::ContextLost(Box::new(EGLError::NoEGLDisplayBound))
++        })?;
+         // Request frame callback.
+         self.window.pre_present_notify();
+-        self.egl_surface.swap_buffers(damage.as_deref_mut())?;
++        state.egl_surface.swap_buffers(damage.as_deref_mut())?;
++        Ok(())
++    }
++}
++
++impl<R> WinitGraphicsBackend<R>
++where
++    R: From<GlesRenderer>,
++{
++    /// Drops the lost EGL context, surface, and display, and creates a fresh
++    /// context and renderer for the existing winit window.
++    pub fn recreate_context(&mut self) -> Result<(), Error> {
++        let _guard = self.span.enter();
++        self.state = None;
++        self.bind_size = None;
++        let (state, _) = create_graphics_state::<R>(&self.window, self.gl_attributes)?;
++        self.damage_tracking = state.display.supports_damage();
++        self.state = Some(state);
+         Ok(())
+     }
+ }

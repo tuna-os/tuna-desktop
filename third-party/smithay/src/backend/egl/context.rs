@@ -29,6 +29,7 @@ pub struct EGLContext {
     pixel_format: Option<PixelFormat>,
     user_data: Arc<UserDataMap>,
     externally_managed: bool,
+    lose_context_on_reset: bool,
     pub(crate) span: tracing::Span,
 }
 
@@ -111,6 +112,7 @@ impl EGLContext {
             pixel_format: Some(pixel_format),
             user_data: Arc::new(UserDataMap::default()),
             externally_managed: true,
+            lose_context_on_reset: false,
             span,
         })
     }
@@ -237,7 +239,7 @@ impl EGLContext {
             }
         };
 
-        let mut context_attributes = Vec::with_capacity(12);
+        let mut context_attributes = Vec::with_capacity(14);
 
         if let Some((attributes, _)) = config {
             let version = attributes.version;
@@ -287,20 +289,57 @@ impl EGLContext {
             }
         }
 
+        let has_robustness = display
+            .extensions()
+            .iter()
+            .any(|x| x == "EGL_EXT_create_context_robustness");
+        let want_robustness = has_robustness && shared.is_none_or(|context| context.lose_context_on_reset);
+        let robustness_attr_index = if want_robustness {
+            trace!("Setting CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT to LOSE_CONTEXT_ON_RESET_EXT");
+            let idx = context_attributes.len();
+            context_attributes.push(ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32);
+            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
+            Some(idx)
+        } else {
+            None
+        };
+
         context_attributes.push(ffi::egl::NONE as i32);
 
         trace!("Creating EGL context...");
-        let context = wrap_egl_call_ptr(|| unsafe {
+        let shared_handle = shared
+            .map(|context| context.context)
+            .unwrap_or(ffi::egl::NO_CONTEXT);
+        let (context, lose_context_on_reset) = match wrap_egl_call_ptr(|| unsafe {
             ffi::egl::CreateContext(
                 **display.get_display_handle(),
                 config_id,
-                shared
-                    .map(|context| context.context)
-                    .unwrap_or(ffi::egl::NO_CONTEXT),
+                shared_handle,
                 context_attributes.as_ptr(),
             )
-        })
-        .map_err(Error::CreationFailed)?;
+        }) {
+            Ok(context) => (context, want_robustness),
+            Err(err @ (EGLError::BadAttribute | EGLError::BadMatch)) if want_robustness => {
+                warn!(
+                    ?err,
+                    "EGL context creation rejected robustness attribute; retrying without LOSE_CONTEXT_ON_RESET"
+                );
+                if let Some(idx) = robustness_attr_index {
+                    context_attributes.drain(idx..idx + 2);
+                }
+                let context = wrap_egl_call_ptr(|| unsafe {
+                    ffi::egl::CreateContext(
+                        **display.get_display_handle(),
+                        config_id,
+                        shared_handle,
+                        context_attributes.as_ptr(),
+                    )
+                })
+                .map_err(Error::CreationFailed)?;
+                (context, false)
+            }
+            Err(err) => return Err(Error::CreationFailed(err)),
+        };
         span.record("ptr", context as usize);
 
         let context_priority = if has_context_priority {
@@ -348,6 +387,7 @@ impl EGLContext {
                 Arc::new(UserDataMap::default())
             },
             externally_managed: false,
+            lose_context_on_reset,
             span,
         })
     }
@@ -483,6 +523,12 @@ impl EGLContext {
     /// The pointer will become invalid, when this struct is destroyed.
     pub fn get_context_handle(&self) -> ffi::egl::types::EGLContext {
         self.context
+    }
+
+    /// Returns whether this context was created with
+    /// `EGL_LOSE_CONTEXT_ON_RESET_EXT` via `EGL_EXT_create_context_robustness`.
+    pub fn lose_context_on_reset(&self) -> bool {
+        self.lose_context_on_reset
     }
 }
 

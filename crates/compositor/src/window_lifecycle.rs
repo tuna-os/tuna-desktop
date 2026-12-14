@@ -251,6 +251,16 @@ impl Lifecycle {
             || !self.restoring.is_empty()
             || !self.minimizing.is_empty()
     }
+
+    /// Drops retained surface elements and offscreen snapshot textures after a GPU
+    /// reset without disturbing window identities or non-GPU lifecycle tracking.
+    pub fn clear_gpu_resources(&mut self) {
+        self.ghosts.clear();
+        for cached in self.cache.values_mut() {
+            cached.elements.clear();
+            cached.resize_snapshot = None;
+        }
+    }
     /// Whether per-window effect state still names window `id`. A running
     /// destroy effect (a ghost) is not counted: it owns only its own
     /// copy, and retires when the effect ends.

@@ -200,6 +200,13 @@ impl std::convert::From<SwapBuffersError> for GraphicsSwapBuffersError {
 #[error("`eglMakeCurrent` failed: {0}")]
 pub struct MakeCurrentError(#[from] EGLError);
 
+impl MakeCurrentError {
+    /// Returns the underlying [`EGLError`] reported by `eglMakeCurrent`.
+    pub fn egl_error(&self) -> &EGLError {
+        &self.0
+    }
+}
+
 impl From<MakeCurrentError> for GraphicsSwapBuffersError {
     #[inline]
     fn from(err: MakeCurrentError) -> GraphicsSwapBuffersError {

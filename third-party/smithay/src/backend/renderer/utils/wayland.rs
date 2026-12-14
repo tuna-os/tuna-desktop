@@ -355,6 +355,20 @@ impl RendererSurfaceState {
         }
     }
 
+    /// Drops every cached texture and seen-commit entry after the renderer's GL/EGL
+    /// context is lost, and damages the full buffer so the next frame re-imports it.
+    ///
+    /// Unlike [`Self::invalidate_buffer`], this clears cached textures even for an
+    /// already-released `wl_shm` buffer because every GL object from the old context
+    /// is invalid; `wl_shm` pools stay mapped for re-upload via [`RendererSurfaceState::buffer`].
+    pub fn invalidate_on_context_loss(&mut self) {
+        self.textures.clear();
+        self.renderer_seen.clear();
+        if let Some(size) = self.buffer_dimensions {
+            self.damage.add([Rectangle::from_size(size)]);
+        }
+    }
+
     /// Sends `wl_buffer.release` for the attached buffer now instead of when another
     /// buffer replaces it, if it is a `wl_shm` buffer the renderer context `id` has
     /// imported. Returns whether the release was sent.

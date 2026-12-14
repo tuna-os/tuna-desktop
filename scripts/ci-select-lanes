@@ -156,6 +156,8 @@ CODE_OWNED = [
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
+    # GPU reset recovery on KMS (#1639): D-GPU-RESET and D-GPU-RESET-LOCKED in drm-smoke.
+    ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
     # The closed-lid configuration (a laptop panel switched off beside
     # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
