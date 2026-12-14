@@ -3595,6 +3595,7 @@ fn build(app: &adw::Application) {
                 // Administrative lockdown (#357): a disabled lock
                 // screen refuses screensaver and D-Bus lock requests.
                 if !lockdown::read().entry_visibility().lock_screen {
+                    eprintln!("tuna-shell-gtk: lock refused by administrator policy");
                     return Err("lock screen disabled by administrator");
                 }
                 let mut shell = shell.borrow_mut();

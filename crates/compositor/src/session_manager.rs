@@ -71,10 +71,10 @@
 //! inhibitor ([`crate::session_system_inhibitor`]). Not provided:
 //! presence, `Setenv`/`GetLocale`/
 //! `InitializationError` (only gnome-session's own leader and
-//! initialization helpers call them), `CanShutdown`/`CanReboot`/
-//! `CanSuspend`/`*RebootToFirmwareSetup` (the shell asks logind
-//! directly), the `SessionName`/`Renderer`/`SessionIsLocked`/
-//! `SessionClass` properties.
+//! initialization helpers call them), `CanSuspend`/
+//! `*RebootToFirmwareSetup` (gnome-session 51 has no `CanSuspend`; the
+//! shell asks logind directly), the `SessionName`/`Renderer`/
+//! `SessionIsLocked`/`SessionClass` properties.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -533,6 +533,8 @@ struct Manager {
     active: AtomicBool,
     /// `(disable-log-out, logout-prompt)`, read per request.
     policy: Policy,
+    /// Whether logind can power off or reboot (tests pin it).
+    can: Can,
     /// Carries out a confirmed or unconfirmed end of the session and
     /// `Suspend` (tests record instead).
     perform: Performer,
@@ -572,6 +574,42 @@ type Answers = Arc<Mutex<HashMap<String, (bool, String)>>>;
 
 /// Reads the end-session policy: `(locked_down, logout_prompt)`.
 type Policy = Arc<dyn Fn() -> (bool, bool) + Send + Sync>;
+
+/// Which power action a `Can*` query asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanPower {
+    Shutdown,
+    Reboot,
+}
+
+/// Whether logind can carry a power action out (tests pin it).
+type Can = Arc<dyn Fn(CanPower) -> bool + Send + Sync>;
+
+/// gnome-session 51's `gsm_system_can_shutdown` / `gsm_system_can_reboot`:
+/// logind's `CanPowerOff` / `CanReboot` answers `yes` (or `challenge`,
+/// which still offers the action behind authorization) means the action
+/// is available; `no`, `na`, an error or no logind at all means it is
+/// not. The greeter reads the same answers the same way
+/// (`crates/greeter/src/power.rs`).
+fn can_power(power: CanPower) -> bool {
+    let method = match power {
+        CanPower::Shutdown => "CanPowerOff",
+        CanPower::Reboot => "CanReboot",
+    };
+    zbus::block_on(async {
+        let system = zbus::Connection::system().await?;
+        let logind = zbus::Proxy::new(
+            &system,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+        )
+        .await?;
+        let answer: String = logind.call(method, &()).await?;
+        zbus::Result::Ok(matches!(answer.as_str(), "yes" | "challenge"))
+    })
+    .unwrap_or(false)
+}
 
 /// What the manager carries out once nothing (or the dialog) stands in
 /// the way.
@@ -688,6 +726,17 @@ impl Manager {
             objections.push(objection);
         }
         objections
+    }
+
+    /// A `Can*` answer: the lockdown policy and logind's answer, read
+    /// together off the bus runtime so a slow `gsettings` or logind
+    /// call never stalls the inhibitors; a failed read answers false.
+    async fn can_power(&self, power: CanPower) -> bool {
+        let policy = self.policy.clone();
+        let can = self.can.clone();
+        off_executor(move || !policy().0 && can(power))
+            .await
+            .unwrap_or(false)
     }
 
     /// `Shutdown`, `Reboot` and `Logout`: gnome-session 51
@@ -1005,6 +1054,20 @@ impl Manager {
     async fn suspend(&self) {
         let perform = self.perform.clone();
         off_executor(move || perform(Act::Suspend)).await;
+    }
+
+    /// gnome-session 51 `CanShutdown`: `!_log_out_is_locked_down(manager)
+    /// && gsm_system_can_shutdown(system)`. A locked-down session answers
+    /// false even when logind could power off; logind's `CanPowerOff`
+    /// answer decides the rest.
+    async fn can_shutdown(&self) -> bool {
+        self.can_power(CanPower::Shutdown).await
+    }
+
+    /// gnome-session 51 `CanReboot`, as [`Manager::can_shutdown`] with
+    /// logind's `CanReboot`.
+    async fn can_reboot(&self) -> bool {
+        self.can_power(CanPower::Reboot).await
     }
 
     #[zbus(property)]
@@ -1748,6 +1811,7 @@ fn serve_on(
         active,
         Hooks {
             policy: Arc::new(read_policy),
+            can: Arc::new(can_power),
             perform: Arc::new(perform),
             ends: Arc::new(really_ends),
             end_timeout: END_SESSION_TIMEOUT,
@@ -1761,6 +1825,7 @@ fn serve_on(
 /// (tests pin, record and shorten them).
 struct Hooks {
     policy: Policy,
+    can: Can,
     perform: Performer,
     ends: Ends,
     end_timeout: Duration,
@@ -1776,6 +1841,7 @@ fn serve_with(
     share: Share,
     active: bool,
     policy: Policy,
+    can: Can,
     perform: Performer,
 ) -> zbus::Result<std::thread::JoinHandle<()>> {
     serve_timed(
@@ -1785,6 +1851,7 @@ fn serve_with(
         active,
         Hooks {
             policy,
+            can,
             perform,
             ends: Arc::new(really_ends),
             end_timeout: END_SESSION_TIMEOUT,
@@ -1803,6 +1870,7 @@ fn serve_timed(
 ) -> zbus::Result<std::thread::JoinHandle<()>> {
     let Hooks {
         policy,
+        can,
         perform,
         ends,
         end_timeout,
@@ -1827,6 +1895,7 @@ fn serve_timed(
                     share: share.clone(),
                     active: AtomicBool::new(active),
                     policy,
+                    can,
                     perform,
                     dialogs: Arc::default(),
                     answers: Arc::default(),
@@ -2404,6 +2473,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn can_shutdown_and_can_reboot_follow_lockdown_and_logind() {
+        let bus = TestBus::spawn();
+        let service = bus.connect();
+        let locked_down = Arc::new(AtomicBool::new(false));
+        let can_shutdown = Arc::new(AtomicBool::new(true));
+        let can_reboot = Arc::new(AtomicBool::new(false));
+        let policy: Policy = {
+            let locked_down = locked_down.clone();
+            Arc::new(move || (locked_down.load(Ordering::Acquire), true))
+        };
+        let can: Can = {
+            let (can_shutdown, can_reboot) = (can_shutdown.clone(), can_reboot.clone());
+            Arc::new(move |power| match power {
+                CanPower::Shutdown => can_shutdown.load(Ordering::Acquire),
+                CanPower::Reboot => can_reboot.load(Ordering::Acquire),
+            })
+        };
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let (perform, _performed) = recorder();
+        let _watcher = serve_with(
+            &service,
+            registry,
+            Share::default(),
+            true,
+            policy,
+            can,
+            perform,
+        )
+        .unwrap();
+        zbus::block_on(service.request_name(NAME)).unwrap();
+
+        let observer = bus.connect();
+        let manager = proxy(&observer, PATH, "org.gnome.SessionManager");
+        // logind can power off but not reboot: the answers differ.
+        let shutdown: bool = zbus::block_on(manager.call("CanShutdown", &())).unwrap();
+        assert!(shutdown);
+        let reboot: bool = zbus::block_on(manager.call("CanReboot", &())).unwrap();
+        assert!(!reboot);
+        // A locked-down session answers false for both, whatever logind says.
+        locked_down.store(true, Ordering::Release);
+        let shutdown: bool = zbus::block_on(manager.call("CanShutdown", &())).unwrap();
+        assert!(!shutdown);
+        let reboot: bool = zbus::block_on(manager.call("CanReboot", &())).unwrap();
+        assert!(!reboot);
+        // Unlocked again, logind now refusing power off too.
+        locked_down.store(false, Ordering::Release);
+        can_shutdown.store(false, Ordering::Release);
+        let shutdown: bool = zbus::block_on(manager.call("CanShutdown", &())).unwrap();
+        assert!(!shutdown);
+    }
+
     type Opened = Arc<Mutex<Vec<(u32, u32, u32, Vec<String>)>>>;
 
     /// GNOME Shell's end-session dialog, recording each `Open`.
@@ -2497,8 +2618,16 @@ mod tests {
         let (perform, performed) = recorder();
         let policy: Policy = Arc::new(|| (false, true));
         let registry = Arc::new(Mutex::new(Registry::default()));
-        let _watcher =
-            serve_with(&service, registry, Share::default(), true, policy, perform).unwrap();
+        let _watcher = serve_with(
+            &service,
+            registry,
+            Share::default(),
+            true,
+            policy,
+            Arc::new(|_| true),
+            perform,
+        )
+        .unwrap();
         zbus::block_on(service.request_name(NAME)).unwrap();
         let (shell, opened) = fake_shell(&bus);
 
@@ -2575,8 +2704,16 @@ mod tests {
         let (perform, performed) = recorder();
         let policy: Policy = Arc::new(|| (false, true));
         let registry = Arc::new(Mutex::new(Registry::default()));
-        let _watcher =
-            serve_with(&service, registry, Share::default(), true, policy, perform).unwrap();
+        let _watcher = serve_with(
+            &service,
+            registry,
+            Share::default(),
+            true,
+            policy,
+            Arc::new(|_| true),
+            perform,
+        )
+        .unwrap();
         zbus::block_on(service.request_name(NAME)).unwrap();
         let (shell, opened) = fake_shell(&bus);
 
@@ -2779,6 +2916,7 @@ mod tests {
             true,
             Hooks {
                 policy: Arc::new(|| (false, true)),
+                can: Arc::new(|_| true),
                 perform,
                 ends: Arc::new(really_ends),
                 end_timeout: timeout,
@@ -2958,8 +3096,16 @@ mod tests {
         };
         let registry = Arc::new(Mutex::new(Registry::default()));
         let (perform, performed) = recorder();
-        let _watcher =
-            serve_with(&service, registry, Share::default(), true, policy, perform).unwrap();
+        let _watcher = serve_with(
+            &service,
+            registry,
+            Share::default(),
+            true,
+            policy,
+            Arc::new(|_| true),
+            perform,
+        )
+        .unwrap();
         zbus::block_on(service.request_name(NAME)).unwrap();
 
         let (shell, opened) = fake_shell(&bus);
@@ -3073,6 +3219,7 @@ mod tests {
             true,
             Hooks {
                 policy: Arc::new(|| (false, true)),
+                can: Arc::new(|_| true),
                 perform,
                 // Only the store is under test: no END_SESSION phase.
                 ends: Arc::new(|_| false),
