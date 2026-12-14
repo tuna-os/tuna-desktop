@@ -1520,6 +1520,99 @@ strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left th
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# niri layout options as live org.tuna.shell.strip keys (#1671).
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+strip_whole "first column for options" || fail G-SCROLL-OPTIONS "Super+Left did not reach the first column"
+opts_count="$(jq '.windows | length' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Options Probe" '#3584e4' >"$ARTIFACTS/scroll-options-probe.log" 2>&1 &
+OPTIONS_PROBE_PID=$!
+cstate ".windows | length == $((opts_count + 1))" "options probe mapped" ||
+    fail G-SCROLL-OPTIONS "options probe window did not map"
+opts_probe="$(jq -r .focused "$CSTATE")"
+
+gsettings set org.tuna.shell.strip gaps 8
+cstate '.strip_gaps == 8 and .focused_rect[1] == 40 and .focused_rect[3] == 752' "gaps 8 live" ||
+    fail G-SCROLL-OPTIONS "setting org.tuna.shell.strip gaps 8 did not relayout the strip: $(jq -c '{strip_gaps, focused_rect}' "$CSTATE")"
+gsettings reset org.tuna.shell.strip gaps
+cstate '.strip_gaps == 16 and .focused_rect[1] == 48 and .focused_rect[3] == 736' "gaps 16 restored" ||
+    fail G-SCROLL-OPTIONS "resetting gaps did not restore 16px"
+
+gsettings set org.tuna.shell.strip default-column-width 'fixed 500'
+cstate '.default_column_width == "fixed 500" and .focused_rect[2] == 500' "default-column-width fixed 500" ||
+    fail G-SCROLL-OPTIONS "setting default-column-width did not resize default columns: $(jq -c '{default_column_width, focused_rect}' "$CSTATE")"
+gsettings set org.tuna.shell.strip default-column-width ''
+cstate '.default_column_width == "auto"' "default-column-width auto" ||
+    fail G-SCROLL-OPTIONS "default-column-width '' did not enable auto width"
+gsettings reset org.tuna.shell.strip default-column-width
+cstate '.default_column_width == "proportion 0.5" and .focused_rect[2] == 616' "default-column-width reset" ||
+    fail G-SCROLL-OPTIONS "resetting default-column-width did not restore 616px"
+
+gsettings set org.tuna.shell.strip preset-column-widths "['proportion 0.25', 'fixed 700']"
+cstate '(.preset_column_widths | length) == 2' "custom preset-column-widths" ||
+    fail G-SCROLL-OPTIONS "preset-column-widths did not reach the compositor"
+xdotool key super+r
+cstate '.focused_rect[2] == 700' "Super+R custom fixed preset" ||
+    fail G-SCROLL-OPTIONS "Super+R did not step to custom fixed 700 preset"
+xdotool key super+r
+cstate '.focused_rect[2] == 300' "Super+R custom proportion preset" ||
+    fail G-SCROLL-OPTIONS "Super+R did not wrap to custom 0.25 preset (300px)"
+gsettings reset org.tuna.shell.strip preset-column-widths
+cstate '(.preset_column_widths | length) == 3' "preset-column-widths reset" ||
+    fail G-SCROLL-OPTIONS "preset-column-widths did not reset"
+
+gsettings set org.tuna.shell.strip center-focused-column always
+cstate '.center_focused_column == "always"' "center-focused-column always" ||
+    fail G-SCROLL-OPTIONS "center-focused-column always did not reach the compositor"
+xdotool key super+Left
+cstate "((.strip_view - .strip_offset) | fabs) < 0.1 and ((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1" "always centers first column" ||
+    fail G-SCROLL-OPTIONS "center-focused-column always did not center the first column: $(jq -c '{strip_offset, focused_rect}' "$CSTATE")"
+gsettings set org.tuna.shell.strip center-focused-column on-overflow
+gsettings set org.tuna.shell.strip always-center-single-column true
+cstate '.center_focused_column == "on-overflow" and .always_center_single_column' "on-overflow and always-center-single-column" ||
+    fail G-SCROLL-OPTIONS "on-overflow or always-center-single-column did not reach the compositor"
+gsettings reset org.tuna.shell.strip center-focused-column
+gsettings reset org.tuna.shell.strip always-center-single-column
+cstate '.center_focused_column == "never" and (.always_center_single_column | not)' "centering reset" ||
+    fail G-SCROLL-OPTIONS "centering settings did not reset"
+
+# focus-follows-mouse-max-scroll-amount with GNOME's sloppy focus: widen
+# the second column (options probe) to 2/3 (826px) so it overflows from
+# offset 0, then test hovering it with 0% vs unlimited.
+xdotool key super+Right
+cstate ".focused == $opts_probe" "focus options probe" ||
+    fail G-SCROLL-OPTIONS "Super+Right did not reach options probe"
+xdotool key super+r
+xdotool key super+r
+cstate '.focused_rect[2] == 826' "options probe widened to 826" ||
+    fail G-SCROLL-OPTIONS "could not widen options probe for focus-follows-mouse check: $(jq -c .focused_rect "$CSTATE")"
+xdotool key super+Left
+cstate '.strip_offset == 0' "first column at offset 0" ||
+    fail G-SCROLL-OPTIONS "Super+Left did not return to offset 0"
+ffm_first="$(jq .focused "$CSTATE")"
+gsettings set org.gnome.desktop.wm.preferences focus-mode sloppy
+gsettings set org.tuna.shell.strip focus-follows-mouse-max-scroll-amount '0%'
+cstate '.focus_mode == "sloppy" and .focus_follows_mouse_max_scroll_percent == 0' "ffm 0% active" ||
+    fail G-SCROLL-OPTIONS "sloppy focus or 0% max-scroll-amount never reached the compositor"
+xdotool mousemove --window "$WID" 1200 400
+sleep 0.4
+cstate ".focused == $ffm_first and .strip_offset == 0" "ffm 0% blocks partly hidden column" ||
+    fail G-SCROLL-OPTIONS "hovering a partly hidden column moved focus or scrolled under max-scroll-amount 0%"
+gsettings reset org.tuna.shell.strip focus-follows-mouse-max-scroll-amount
+cstate '.focus_follows_mouse_max_scroll_percent == null' "ffm unlimited restored" ||
+    fail G-SCROLL-OPTIONS "resetting max-scroll-amount did not clear the limit"
+xdotool mousemove --window "$WID" 300 400
+sleep 0.2
+xdotool mousemove --window "$WID" 1200 400
+cstate ".focused == $opts_probe and .strip_offset > 0" "ffm unlimited focuses and scrolls" ||
+    fail G-SCROLL-OPTIONS "hovering a partly hidden column did not focus and scroll when unlimited"
+strip_whole "ffm hovered column whole" || fail G-SCROLL-OPTIONS "hover-focused column is not whole"
+gsettings set org.gnome.desktop.wm.preferences focus-mode click
+cstate '.focus_mode == "click"' "focus-mode click restored" ||
+    fail G-SCROLL-OPTIONS "focus-mode click was not restored"
+kill "$OPTIONS_PROBE_PID" 2>/dev/null || true
+cstate ".windows | length == $opts_count" "options probe closed" ||
+    fail G-SCROLL-OPTIONS "options probe did not close"
+pass G-SCROLL-OPTIONS "org.tuna.shell.strip layout options (gaps, default/preset widths, centering modes, and focus-follows-mouse-max-scroll-amount) apply live"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
