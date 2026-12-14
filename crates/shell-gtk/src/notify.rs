@@ -111,6 +111,17 @@ impl BannerTimer {
     }
 }
 
+/// Hold the banner on screen when an explicit interaction (such as clicking
+/// Expand) occurs while the pointer is already inside the card.
+fn hold_banner_if_hovered(contains_pointer: bool, pointer_in: &Cell<bool>) -> bool {
+    if contains_pointer {
+        pointer_in.set(true);
+        true
+    } else {
+        false
+    }
+}
+
 /// What the banner timers ask for at one moment.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Due {
@@ -1785,20 +1796,37 @@ impl NotifyUi {
             })
         };
         set_expanded(expanded, false);
+        // `_onNotificationHoverChanged` and `_updateState`: the
+        // pointer on a shown banner holds it and expands it. One
+        // already under the pointer as it drops in waits for the
+        // pointer to come back onto it. The pointer gone for
+        // `HIDE_TIMEOUT`, the banner goes at once.
+        let motion = gtk::EventControllerMotion::new();
         {
-            let (set_expanded, c) = (set_expanded.clone(), c.downgrade());
+            let (me, set_expanded, c, motion_weak) = (
+                Rc::downgrade(self),
+                set_expanded.clone(),
+                c.downgrade(),
+                motion.downgrade(),
+            );
             expand.connect_clicked(move |_| {
                 let on = c.upgrade().is_some_and(|c| c.has_css_class("expanded"));
                 set_expanded(!on, true);
+                // If the banner dropped in under the pointer, clicking
+                // Expand moves within the card without firing `enter`
+                // again: hold it while the pointer stays inside.
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                if hold_banner_if_hovered(
+                    motion_weak.upgrade().is_some_and(|m| m.contains_pointer()),
+                    &me.pointer_in,
+                ) {
+                    me.update();
+                }
             });
         }
         {
-            // `_onNotificationHoverChanged` and `_updateState`: the
-            // pointer on a shown banner holds it and expands it. One
-            // already under the pointer as it drops in waits for the
-            // pointer to come back onto it. The pointer gone for
-            // `HIDE_TIMEOUT`, the banner goes at once.
-            let motion = gtk::EventControllerMotion::new();
             let (me, set_expanded, c_weak) =
                 (Rc::downgrade(self), set_expanded.clone(), c.downgrade());
             motion.connect_enter(move |_, _, _| {
@@ -2796,6 +2824,15 @@ mod timer_tests {
         t.expire_at(t0 + Duration::from_millis(1500));
         assert!(!t.expired(t0 + s(1), None));
         assert!(t.expired(t0 + Duration::from_millis(1500), None));
+    }
+
+    #[test]
+    fn expand_click_holds_banner_only_when_pointer_is_inside() {
+        let pointer_in = Cell::new(false);
+        assert!(!hold_banner_if_hovered(false, &pointer_in));
+        assert!(!pointer_in.get());
+        assert!(hold_banner_if_hovered(true, &pointer_in));
+        assert!(pointer_in.get());
     }
 
     #[test]

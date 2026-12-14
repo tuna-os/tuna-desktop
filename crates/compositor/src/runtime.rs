@@ -67,6 +67,7 @@ mod color;
 mod display;
 mod input_capture;
 mod motion;
+mod native_keyboard_observer;
 mod orientation;
 mod osk;
 mod touch;
@@ -350,7 +351,7 @@ pub struct NestedSession {
     pub scale: f64,
     /// Shell binary to supervise. `None` selects
     /// [`resolve_shell_bin`]: `TUNA_SHELL_BIN`, then the
-    /// `tuna-shell-host` sibling of this binary, then `PATH`.
+    /// `tuna-shell-gtk` sibling of this binary, then `PATH`.
     pub shell_bin: Option<std::path::PathBuf>,
     /// Opt in to X11 compatibility: records the first X11 need at
     /// launch so the supervisor may spawn the server on demand.
@@ -588,13 +589,12 @@ impl View {
 /// session (`hardware`).
 pub const SESSION_KIND_ENV: &str = "TUNA_SESSION_KIND";
 
-/// Shell binaries in preference order: the GTK4/libadwaita shell
-/// (ADR 0006, the default), then the legacy software-drawn shell.
-pub const SHELL_BINARIES: [&str; 2] = ["tuna-shell-gtk", "tuna-shell-host"];
+/// The supervised shell binary (ADR 0006: `tuna-shell-gtk` is the only shell).
+pub const SHELL_BINARIES: [&str; 1] = ["tuna-shell-gtk"];
 
 /// Shell binary for a session: explicit config, then `TUNA_SHELL_BIN`,
-/// then the first of [`SHELL_BINARIES`] beside this binary, then on
-/// `PATH`, else the legacy name for a spawn-time lookup.
+/// then the [`SHELL_BINARIES`] sibling of this binary, then on `PATH`,
+/// else `"tuna-shell-gtk"` for a spawn-time lookup.
 pub fn resolve_shell_bin(configured: Option<&std::path::Path>) -> std::path::PathBuf {
     resolve_shell_bin_in(
         configured,
@@ -786,24 +786,19 @@ mod shell_bin_tests {
     }
 
     #[test]
-    fn gtk_shell_is_preferred_and_legacy_is_the_fallback() {
+    fn shell_resolves_sibling_then_path_then_default_name() {
         let exe = tempfile::tempdir().unwrap();
         let path = tempfile::tempdir().unwrap();
         let exe_dir = Some(exe.path().to_owned());
         let path_var = Some(path.path().as_os_str().to_owned());
         let resolve = || resolve_shell_bin_in(None, None, exe_dir.clone(), path_var.clone());
 
-        // Nothing installed: the legacy name, looked up at spawn.
-        assert_eq!(resolve(), std::path::PathBuf::from("tuna-shell-host"));
-        // Only the legacy shell on PATH.
-        touch(path.path(), "tuna-shell-host");
-        assert_eq!(resolve(), path.path().join("tuna-shell-host"));
-        // The GTK shell on PATH wins over the legacy one there.
+        // Nothing installed: the default shell name, looked up at spawn.
+        assert_eq!(resolve(), std::path::PathBuf::from("tuna-shell-gtk"));
+        // Only on PATH.
         touch(path.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), path.path().join("tuna-shell-gtk"));
-        // Siblings of the compositor win over PATH, GTK first.
-        touch(exe.path(), "tuna-shell-host");
-        assert_eq!(resolve(), exe.path().join("tuna-shell-host"));
+        // Sibling of the compositor wins over PATH.
         touch(exe.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), exe.path().join("tuna-shell-gtk"));
     }
@@ -814,8 +809,8 @@ mod shell_bin_tests {
         touch(exe.path(), "tuna-shell-gtk");
         let exe_dir = Some(exe.path().to_owned());
         assert_eq!(
-            resolve_shell_bin_in(None, Some("tuna-shell-host".into()), exe_dir.clone(), None),
-            std::path::PathBuf::from("tuna-shell-host")
+            resolve_shell_bin_in(None, Some("/custom/shell".into()), exe_dir.clone(), None),
+            std::path::PathBuf::from("/custom/shell")
         );
         assert_eq!(
             resolve_shell_bin_in(
@@ -1657,6 +1652,7 @@ impl Runtime {
             state.note_output_global("tuna-0", global);
         }
         let manager = WindowManager::new(&mut state);
+        native_keyboard_observer::enable(&state);
         let tokens = std::rc::Rc::new(TokenStore::new());
         let control_path = control_socket_path(&session.socket_name)
             .ok_or_else(|| RuntimeError::Socket("XDG_RUNTIME_DIR is unset".to_owned()))?;
@@ -3642,6 +3638,28 @@ impl Runtime {
                         let origin = crate::popup::surface_origin(&s, w.geometry.loc);
                         Some([origin.x, origin.y, size.w, size.h])
                     }),
+                    // Its mapped xdg popups (GTK 4 popovers, menus), bottom to
+                    // top: each window geometry and committed buffer, in the
+                    // global space. A popover's widgets report extents in the
+                    // popover's own surface, not the window's.
+                    "popups": self.manager.surface_of(w.id).map(|s| {
+                        let origin = crate::popup::surface_origin(&s, w.geometry.loc);
+                        crate::popup::placed_popups(&s, origin, true).iter().map(|p| {
+                            let size = crate::windows::buffer_size(&p.surface);
+                            serde_json::json!({
+                                "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                                "buffer_rect": size.map(|size| [p.origin.x, p.origin.y, size.w, size.h]),
+                            })
+                        }).collect::<Vec<_>>()
+                    }).unwrap_or_default(),
+                    // Its mapped subsurfaces, global: GTK 4 draws some popovers
+                    // (Connections' address popover) in one, not an xdg popup.
+                    "subsurfaces": self.manager.surface_of(w.id).map(|s| {
+                        let origin = crate::popup::surface_origin(&s, w.geometry.loc);
+                        crate::popup::placed_subsurfaces(&s, origin).iter()
+                            .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                            .collect::<Vec<_>>()
+                    }).unwrap_or_default(),
                     // The committed ext-background-effect blur region,
                     // surface-local, as the client sent it (null: none).
                     // Blurred behind as a whole at the shell's request
@@ -3836,6 +3854,7 @@ impl Runtime {
             .workspace_slide()
             .snapshot(self.animation_clock.now());
         doc["transitions"] = self.transitions_diagnostics();
+        native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
         // GNOME Settings' display configuration (#340): modes, the
         // kernel's CRTC modes on hardware, pending confirmation.
         doc["display_config"] = self.display_config_diagnostics();
@@ -6954,6 +6973,12 @@ impl Runtime {
         for config in outcome.switch_monitor {
             if !self.is_locked() {
                 self.switch_monitor(config);
+            }
+        }
+        // `rotate-monitor` (XF86RotateWindows, #1536).
+        for _ in 0..outcome.rotate_monitor {
+            if !self.is_locked() {
+                self.rotate_monitor();
             }
         }
         // The shell's pad OSD (P-IN-05): shown on request, closed by it.

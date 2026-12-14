@@ -398,4 +398,20 @@ mod wallpaper_settings_tests {
             })
             .unwrap();
     }
+
+    #[test]
+    fn wallpaper_survives_session_restart() {
+        let fixture = SettingsFixture::new(&schemas());
+        let bg = fixture.settings("org.gnome.desktop.background");
+        bg.set_string("picture-uri", "file:///wall.png").unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let drop = runtime.path().join("tuna-wallpaper");
+        // Fresh session: new Settings instance over the persisted store and a
+        // fresh runtime dir with no drop file yet.
+        let restarted_bg = fixture.settings("org.gnome.desktop.background");
+        let text = drop_text(&restarted_bg, None, None).unwrap();
+        publish_drop(runtime.path(), &text).unwrap();
+        let written = std::fs::read_to_string(&drop).unwrap();
+        assert_eq!(lines(&written)[0], "file:///wall.png");
+    }
 }

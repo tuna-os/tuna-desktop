@@ -96,6 +96,30 @@ pub struct AcceleratorRequest {
     pub id: u64,
 }
 
+/// Whether a D-Bus caller may grab this combination. A caller's grab takes
+/// the key from the focused client, or from the lock screen, and reports
+/// every press to the caller, so it must not cover the keys people type
+/// with. Without Ctrl, Alt or Super only keys that produce no text and edit
+/// nothing may be grabbed: media and other XF86 keys, function keys, Print
+/// and the like.
+fn caller_may_grab(keysym: u32, mods: u32) -> bool {
+    use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO};
+    if mods & (MOD_CTRL | MOD_ALT | MOD_LOGO) != 0 {
+        return true;
+    }
+    matches!(
+        keysym,
+        // XF86 keys: media, brightness, launchers.
+        0x1008_1000..=0x1008_1fff | 0x1008_fe00..=0x1008_ffff
+        // F1 to F35.
+        | 0xffbe..=0xffe0
+        // Pause, Scroll_Lock, Sys_Req, Print.
+        | 0xff13..=0xff15 | 0xff61
+        // Menu, Cancel, Help, Break.
+        | 0xff67 | 0xff69..=0xff6b
+    )
+}
+
 /// Parse a GNOME accelerator string (`<Super>p`, `XF86AudioRaiseVolume`)
 /// into the compositor's keysym and modifier bits; `None` when it does
 /// not parse or names no key.
@@ -171,6 +195,9 @@ impl Grabs {
         let Some((keysym, mods)) = parse_accelerator(accelerator) else {
             return 0;
         };
+        if !caller_may_grab(keysym, mods) {
+            return 0;
+        }
         if self.reserved.contains(&(keysym, mods))
             || self
                 .by_action
@@ -1700,7 +1727,13 @@ mod grab_flag_tests {
     #[test]
     fn unsupported_flags_return_zero_without_installing_and_reply_indexes_remain_stable() {
         let mut grabs = Grabs::default();
-        let requests = [("r", 128), ("s", 8), ("t", 16), ("r", 128), ("u", 0)];
+        let requests = [
+            ("<Super>r", 128),
+            ("<Super>s", 8),
+            ("<Super>t", 16),
+            ("<Super>r", 128),
+            ("<Super>u", 0),
+        ];
         let actions: Vec<_> = requests
             .iter()
             .map(|(key, flags)| grabs.grab_with_flags(":1.70", key, 1, *flags))
@@ -1713,7 +1746,7 @@ mod grab_flag_tests {
             .any(|grab| grab.keysym == u32::from(b's')));
         assert_eq!(grabs.by_action[&1].flags, 128);
         for flags in [1, 2, 4, 8, 32, 64, 256, u32::MAX] {
-            assert_eq!(grabs.grab_with_flags(":1.71", "v", 1, flags), 0);
+            assert_eq!(grabs.grab_with_flags(":1.71", "<Super>v", 1, flags), 0);
         }
     }
 
@@ -1723,7 +1756,101 @@ mod grab_flag_tests {
             next: INTERNAL_BASE - 1,
             ..Default::default()
         };
-        assert_eq!(grabs.grab_with_flags(":1.72", "r", 1, 128), 0);
+        assert_eq!(grabs.grab_with_flags(":1.72", "<Super>r", 1, 128), 0);
         assert!(grabs.by_action.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod caller_grab_rule_tests {
+    use super::*;
+
+    #[test]
+    fn typing_keys_need_a_chord() {
+        for typed in [
+            0x61,
+            0x41,
+            0x31,
+            0x20,
+            0x21,
+            0xff0d,
+            0xff08,
+            0xff09,
+            0xff1b,
+            0xffff,
+            0xff51,
+            0xffb1,
+            0xe9,
+            0x0100_20ac,
+            0xfe51,
+        ] {
+            assert!(!caller_may_grab(typed, 0), "{typed:#x}");
+            assert!(
+                !caller_may_grab(typed, tuna_shell_control::MOD_SHIFT),
+                "{typed:#x} with Shift"
+            );
+            assert!(
+                caller_may_grab(typed, tuna_shell_control::MOD_LOGO),
+                "{typed:#x} with Super"
+            );
+        }
+    }
+
+    #[test]
+    fn keys_that_type_nothing_stay_grabbable_alone() {
+        for key in [
+            0x1008_ff13,
+            0x1008_ff14,
+            0x1008_ff02,
+            0xffbe,
+            0xffc9,
+            0xffe0,
+            0xff61,
+            0xff13,
+            0xff67,
+            0x1008_11b8,
+        ] {
+            assert!(caller_may_grab(key, 0), "{key:#x}");
+            assert!(
+                caller_may_grab(key, tuna_shell_control::MOD_SHIFT),
+                "{key:#x} with Shift"
+            );
+        }
+        assert!(!caller_may_grab(0xffe1, 0));
+    }
+
+    #[test]
+    fn callers_cannot_grab_the_keys_people_type_with() {
+        let all = tuna_shell_control::MODE_NORMAL
+            | tuna_shell_control::MODE_OVERVIEW
+            | tuna_shell_control::MODE_LOCK_SCREEN
+            | tuna_shell_control::MODE_UNLOCK_SCREEN;
+        let mut grabs = Grabs::default();
+        for typed in [
+            "a",
+            "<Shift>a",
+            "1",
+            "<Shift>exclam",
+            "space",
+            "Return",
+            "BackSpace",
+            "Tab",
+            "Left",
+            "KP_1",
+        ] {
+            assert_eq!(grabs.grab(":1.5", typed, all), 0, "{typed} in every mode");
+            assert_eq!(grabs.grab(":1.5", typed, 0), 0, "{typed} in the session");
+        }
+        assert!(grabs.by_action.is_empty());
+        for shortcut in [
+            "XF86AudioRaiseVolume",
+            "<Shift>XF86AudioRaiseVolume",
+            "F12",
+            "Print",
+            "<Super>p",
+            "<Control><Alt>a",
+        ] {
+            assert_ne!(grabs.grab(":1.5", shortcut, all), 0, "{shortcut}");
+        }
     }
 }

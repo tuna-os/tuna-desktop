@@ -47,6 +47,10 @@ gn_wait_banner() {
         [ "$(date +%s)" -le "$gn_end" ] || fail "$1" "no banner titled \"$3\""
         sleep 0.5
     done
+    # Let the 200 ms drop-in finish so coordinates and hover state settle.
+    sleep 0.3
+    gn_dump "$2" "$1"
+    showing "$ARTIFACTS/a11y-gtk-notify-$2.json" "$3" || fail "$1" "no banner titled \"$3\""
 }
 
 # gn_point TAG NAME [ROLE]: screen coordinates of the showing node NAME in

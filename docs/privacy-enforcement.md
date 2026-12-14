@@ -88,7 +88,7 @@ The GTK publisher runs on a worker with its own GLib context, reads persisted
 policy before acquiring the backend name, and refreshes every 100 ms. Arch,
 DEB, and Marlin install the same `tuna.portal` metadata and desktop mapping:
 Lockdown resolves to Tuna; prompting Access remains GTK. This publication
-runs in the actual GTK shell, independently of the legacy shell-host panel.
+runs directly in `tuna-shell-gtk`.
 
 `G-PRIVACY-PORTAL` in the GTK CI proof verifies the bus owner is the actual
 GTK executable, a camera-disabled setting persisted before startup is

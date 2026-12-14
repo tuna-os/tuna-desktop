@@ -1,15 +1,19 @@
-//! Supervised shell host: Activities trigger and window list as a
-//! separate Wayland client (001 spec R3/R5, ADR 0003).
+//! Toolkit-free shell cores and `tuna-ibus-bridge` (ADR 0004, ADR 0006).
 //!
-//! The binary entry point is `src/main.rs`. This library exposes the two
-//! halves a later control-protocol adapter will join up:
+//! `tuna-shell-gtk` is the only shell; this crate provides the shared
+//! toolkit-free modules it reuses alongside the `tuna-ibus-bridge`
+//! binary:
 //!
 //! - [`model`] — plain shell-side view state (no dependency on any other
 //!   workspace crate).
-//! - [`panel`] — Wayland client setup for the top-anchored Activities
-//!   panel surface.
 //! - [`control`] — shell-side control-protocol client (Hello, snapshot,
 //!   ordered changes with gap resnapshot, token activation commands).
+//! - [`apps`], [`favorites`], [`fuzzy`], [`search`] — desktop entries,
+//!   pinned favorites, and fuzzy app matching.
+//! - [`intake`], [`gtk_notifications`], [`notification_policy`],
+//!   [`notifications`] — notification daemons, store, and policy.
+//! - [`lockdown`], [`settings`], [`watcher`], [`xdg`] — portal/D-Bus
+//!   bridges, GNOME settings helpers, StatusNotifier watcher, and XDG paths.
 //!
 //! Stability: internal. This crate is not published and makes no SemVer
 //! promise; see `docs/api-stability.md` in the repository.
@@ -36,28 +40,18 @@ macro_rules! eprintln {
 
 pub mod apps;
 pub mod control;
-pub mod dock;
 pub mod error;
-pub mod extensions;
 
 pub use error::ShellHostError;
 pub mod favorites;
 pub mod fuzzy;
 pub mod gtk_notifications;
-pub mod icons;
 pub mod intake;
-pub mod introspect;
-pub mod keyboard;
 pub mod lockdown;
 pub mod model;
 pub mod notification_policy;
 pub mod notifications;
-pub mod overview;
-pub mod panel;
-pub mod popup;
-pub mod prefs;
 pub mod search;
 pub mod settings;
-pub mod tiles;
 pub mod watcher;
 pub mod xdg;

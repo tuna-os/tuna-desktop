@@ -41,10 +41,10 @@ fn every_package_recipe_installs_the_early_watcher_service() {
 #[test]
 fn an_item_started_before_the_shell_activates_the_watcher() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let installed = "Exec=/usr/bin/tuna-shell-host ";
+    let installed = "Exec=/usr/bin/tuna-shell-gtk ";
     let service = read(SERVICE);
     assert!(service.contains(installed), "unexpected Exec line");
-    let built = format!("Exec={} ", env!("CARGO_BIN_EXE_tuna-shell-host"));
+    let built = format!("Exec={} ", env!("CARGO_BIN_EXE_tuna-shell-gtk"));
     std::fs::write(
         dir.path().join(format!("{NAME}.service")),
         service.replace(installed, &built),

@@ -35,6 +35,11 @@
 #     masked in this test layer so it cannot overwrite journal evidence.
 #     The login screen traces its pages and user list (TUNA_GREETER_TRACE,
 #     tuna-greeter-trace.conf) to the same journal;
+#   - uupd (the base image's Universal Blue updater) masked: it cannot update
+#     a CI-installed image, fails, restarts about every minute and posts a
+#     notify-send banner each time, which spoils the strip lane's
+#     controlled-notification framebuffer proofs (round-1004: V-STRIP-INSTALLED
+#     capture timed out on stacked uupd banners once marlin:gnome rotated).
 #   - tuna-vm-fresh-accounts (tunaOS#4092): only when the lane passes the
 #     tuna.vm.fresh-accounts credential, record-free standard and admin
 #     accounts made with useradd at boot, plus a pre-seeded control;
@@ -55,12 +60,14 @@ COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
+COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
 RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
     && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
+COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
 # ScreenSize subscriber, the root probe, and the sandbox client with its
@@ -136,7 +143,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && bash /tmp/tunaos/tuna-hide-other-sessions.sh \
     && rm -rf /tmp/tunaos \
     && sha256sum /usr/bin/tuna-session /usr/bin/tuna-compositor \
-         /usr/bin/tuna-shell-host /usr/bin/tuna-shell-gtk \
+         /usr/bin/tuna-shell-gtk \
          /usr/bin/tuna-ibus-bridge /usr/bin/tuna-greeter \
          /usr/share/wayland-sessions/*.desktop /etc/pam.d/tuna-lock /etc/pam.d/tuna-lock-fingerprint \
          /usr/lib/pam.d/gdm-password /usr/lib/pam.d/gdm-launch-environment \
@@ -166,7 +173,7 @@ RUN mkdir -p /usr/share/tuna-vm \
          'TUNA_PERF_TRACE=1' \
          '# Fixed public-query/catalog diagnostics only in this controlled CI session.' \
          'TUNA_VM_PUBLIC_SEARCH_DIAGNOSTICS=1' >> /usr/share/tuna-vm/environment.conf \
-    && systemctl mask serial-getty@ttyS0.service \
+    && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service \
     && systemctl enable tuna-vm-health.service tuna-vm-fresh-accounts.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
     && systemctl mask uupd.timer uupd.service bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service podman-auto-update.timer podman-auto-update.service \

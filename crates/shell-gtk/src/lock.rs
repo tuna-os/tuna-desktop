@@ -257,6 +257,7 @@ impl LockUi {
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
         });
         if let Some(availability) = &ui.user_switch {
+            use gio::prelude::SettingsExt;
             let weak = Rc::downgrade(&ui);
             availability.connect_changed(Rc::new(move || {
                 if let Some(ui) = weak.upgrade() {
@@ -264,6 +265,32 @@ impl LockUi {
                 }
             }));
             availability.start();
+            // Follow `disable-user-switching` and `user-switch-enabled` live
+            // while locked (unlockDialog.js `_updateUserSwitchVisibility`).
+            if let Some(lockdown) = crate::lockdown::settings() {
+                let weak = Rc::downgrade(&ui);
+                lockdown.connect_changed(
+                    Some(crate::lockdown::KEY_DISABLE_USER_SWITCHING),
+                    move |_, _| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.sync_other_user();
+                        }
+                    },
+                );
+                std::mem::forget(lockdown);
+            }
+            if let Some(screensaver) = crate::user_switch::screensaver_settings() {
+                let weak = Rc::downgrade(&ui);
+                screensaver.connect_changed(
+                    Some(crate::user_switch::KEY_USER_SWITCH_ENABLED),
+                    move |_, _| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.sync_other_user();
+                        }
+                    },
+                );
+                std::mem::forget(screensaver);
+            }
         }
         {
             // A refused request (ext_session_lock_v1.finished) leaves the
@@ -1350,6 +1377,18 @@ impl LockUi {
             let lock_keyboard = keyboard.as_ref().map(Rc::downgrade);
             curtain.connect_settled(move |page| {
                 if page != Page::Clock {
+                    // The prompt arrived without a user lift
+                    // (auth-driven show): a sensitive entry takes the
+                    // focus, as on every lift path, so keyboard users
+                    // can type immediately. Already-focused entries
+                    // are unaffected.
+                    if page == Page::Prompt {
+                        if let Some(entry) = entry.upgrade() {
+                            if entry.current().is_sensitive() {
+                                entry.focus();
+                            }
+                        }
+                    }
                     return;
                 }
                 // The prompt is gone: so is its keyboard.

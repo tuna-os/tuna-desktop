@@ -28,9 +28,8 @@ Today there are two things to build on:
   `crates/shell-gtk/src/tray.rs`). It is at nested-proof parity with the
   AppIndicator extension (ledger row P-TR-01; proofs `G-TRAY`,
   `G-TRAY-AYATANA`, `G-TRAY-X11`, `V-TRAY`).
-- **Rhai scripts.** The legacy `tuna-shell-host` runs them in its own
-  process and thread. The default GTK shell loads none. They give no
-  crash, memory or revocation containment.
+- **Rhai scripts (retired in #1261).** The legacy `tuna-shell-host` binary
+  previously ran them in-process; `tuna-shell-gtk` loads no scripts.
 
 The constraints are fixed elsewhere: no native plugin ABI, no extension
 call on the compositor's input or frame path, and no extension receives
@@ -169,17 +168,13 @@ the same bounded data and a real process boundary.
 
 ### Replacing the Rhai host
 
-- The default GTK shell keeps loading no scripts. Rhai stays only in the
-  legacy `tuna-shell-host` and gets no new features.
+- `tuna-shell-gtk` loads no in-process scripts; the legacy `tuna-shell-host`
+  Rhai host was removed in #1261.
 - A declarative applet reproduces every Rhai capability: `bar_cell`
   maps to the declarative cell, `on_press` to the press action,
   `dock_badge` and `notice` to the corresponding messages. A small
   `rhai-applet` helper process can run an existing `.rhai` file and speak
   the protocol, so a script gains a process boundary without a rewrite.
-- When the first slice ships and the helper passes the crash and budget
-  tests, `tuna-shell-host` and its Rhai host are deprecated, then removed
-  with its extension directory support, following the deprecation policy
-  above.
 
 ### Out of scope
 

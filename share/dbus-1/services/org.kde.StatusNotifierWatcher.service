@@ -5,4 +5,4 @@
 # registrations it kept. Outside a Tuna Desktop session it exits unclaimed.
 [D-BUS Service]
 Name=org.kde.StatusNotifierWatcher
-Exec=/usr/bin/tuna-shell-host --status-notifier-watcher
+Exec=/usr/bin/tuna-shell-gtk --status-notifier-watcher
