@@ -30,8 +30,10 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MOCK = ROOT / "scripts/lib/tuna-fprintd-mock.py"
+SC_MOCK = ROOT / "scripts/lib/tuna-smartcard-mock.py"
 OTP_SOURCE = ROOT / "scripts/lib/tuna-pam-otp.c"
 FPRINT_SOURCE = ROOT / "scripts/lib/tuna-pam-fprint.c"
+SMARTCARD_SOURCE = ROOT / "scripts/lib/tuna-pam-smartcard.c"
 PAM_WRAPPER = pathlib.Path("/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
 PAM_MATRIX = pathlib.Path("/usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so")
 DEVICE = "/net/reactivated/Fprint/Device/0"
@@ -462,6 +464,120 @@ class FprintPamModule(MockBus):
         outcome = self.authenticate()
         self.assertEqual((outcome["auth"], outcome["messages"]), (9, []))  # PAM_AUTHINFO_UNAVAIL
         self.assertNotIn("Claim", self.calls())
+
+
+class SmartcardMockTest(unittest.TestCase):
+    """tuna-smartcard-mock.py exposes ObjectManager and PropertiesChanged."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="tuna-sc-mock-"))
+        (self.tmp / "bus.conf").write_text(BUS_CONFIG.format(socket=self.tmp / "bus"))
+        self.bus = subprocess.Popen(
+            ["dbus-daemon", "--config-file", str(self.tmp / "bus.conf"), "--nofork",
+             "--print-address=1"], stdout=subprocess.PIPE, text=True)
+        self.address = self.bus.stdout.readline().strip()
+        self.log = self.tmp / "sc.jsonl"
+        self.mock = subprocess.Popen(
+            [sys.executable, str(SC_MOCK), "--address", self.address, "--log", str(self.log)],
+            stdout=subprocess.PIPE, text=True)
+        line = self.mock.stdout.readline()
+        self.assertTrue(line.startswith("tuna-smartcard-mock: ready :"), line)
+        self.conn = Gio.DBusConnection.new_for_address_sync(
+            self.address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+
+    def tearDown(self):
+        if not self.conn.is_closed():
+            self.conn.close_sync(None)
+        for process in (self.mock, self.bus):
+            process.terminate()
+            process.wait(timeout=5)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_object_manager_and_insertion_toggle(self):
+        managed = self.conn.call_sync(
+            "org.gnome.SettingsDaemon.Smartcard",
+            "/org/gnome/SettingsDaemon/Smartcard",
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            None, GLib.VariantType("(a{oa{sa{sv}}})"),
+            Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        token = "/org/gnome/SettingsDaemon/Smartcard/Tokens/slot0"
+        self.assertIn(token, managed)
+        self.assertEqual(managed[token]["org.gnome.SettingsDaemon.Smartcard.Token"]["IsInserted"], False)
+
+        events = []
+        sub = self.conn.signal_subscribe(
+            None, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+            token, None, Gio.DBusSignalFlags.NONE,
+            lambda _c, _s, _p, _i, _m, params: events.append(params.unpack()),
+        )
+        try:
+            self.conn.call_sync(
+                "org.gnome.SettingsDaemon.Smartcard",
+                "/org/gnome/SettingsDaemon/Smartcard",
+                "org.gnome.SettingsDaemon.Smartcard.Test",
+                "SetInserted",
+                GLib.Variant("(b)", (True,)), None,
+                Gio.DBusCallFlags.NONE, 5000, None)
+            ctx = GLib.MainContext.default()
+            self.assertTrue(wait_until(lambda: (ctx.iteration(False), len(events) >= 1)[1]))
+            self.assertEqual(events[0][0], "org.gnome.SettingsDaemon.Smartcard.Token")
+            self.assertEqual(events[0][1]["IsInserted"], True)
+        finally:
+            self.conn.signal_unsubscribe(sub)
+
+
+@unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
+                     "pam_wrapper/pam_matrix not installed")
+class SmartcardPamModule(unittest.TestCase):
+    """tuna-pam-smartcard.c: absent card, wrong PIN, expired account, right PIN."""
+
+    def setUp(self):
+        if not PAM_PRESENT:
+            raise AssertionError(f"TUNA_REQUIRE_PAM_WRAPPER: {PAM_WRAPPER} and {PAM_MATRIX} are required")
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="tuna-sc-pam-"))
+        module = self.tmp / "tuna-pam-smartcard.so"
+        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", str(module),
+                        str(SMARTCARD_SOURCE), "-lpam"], check=True, timeout=120)
+        self.present = self.tmp / "present"
+        self.expired = self.tmp / "expired"
+        self.services = self.tmp / "services"
+        self.services.mkdir()
+        self.pin = f"sc{secrets.token_hex(4)}"
+        (self.services / "tuna-lock-smartcard").write_text(
+            f"auth required {module} pin={self.pin} present={self.present}\n"
+            f"account required {module} expired={self.expired}\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def authenticate(self, service, *answers):
+        env = dict(os.environ, LD_PRELOAD=str(PAM_WRAPPER), PAM_WRAPPER="1",
+                   PAM_WRAPPER_SERVICE_DIR=str(self.services))
+        run = subprocess.run([OtpPamModule.PYTHON, "-c", PAM_HARNESS, service, "tuna-proof-user",
+                              *answers],
+                             capture_output=True, text=True, check=True, env=env, timeout=20)
+        return json.loads(run.stdout)
+
+    def test_absent_wrong_expired_and_valid_pin(self):
+        absent = self.authenticate("tuna-lock-smartcard")
+        self.assertEqual((absent["auth"], absent["messages"]), (9, [[4, "Please insert smart card"]]))
+
+        self.present.touch()
+        wrong = self.authenticate("tuna-lock-smartcard", self.pin + "0")
+        self.assertEqual((wrong["auth"], wrong["messages"]), (7, [[1, "PIN for PIV_II: "]]))
+
+        self.expired.touch()
+        expired = self.authenticate("tuna-lock-smartcard", self.pin)
+        self.assertEqual((expired["auth"], expired["account"]), (0, 13))
+
+        self.expired.unlink()
+        ok = self.authenticate("tuna-lock-smartcard", self.pin)
+        self.assertEqual((ok["auth"], ok["account"], ok["messages"]),
+                         (0, 0, [[1, "PIN for PIV_II: "]]))
 
 
 if __name__ == "__main__":

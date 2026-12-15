@@ -34,7 +34,6 @@ mod power;
 mod presence;
 mod quick;
 mod sessions;
-mod smartcard;
 mod timed_login;
 
 use std::cell::{Cell, RefCell};
@@ -47,6 +46,7 @@ use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use tuna_auth_prompt::entry::PromptEntry;
+use tuna_auth_prompt::smartcard;
 use tuna_auth_prompt::{Ask, AuthMachine, Effect, MessageKind, View};
 
 use conversation::{AuthPolicy, Conversations, Input, Mechanism};

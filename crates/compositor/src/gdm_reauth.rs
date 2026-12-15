@@ -45,6 +45,8 @@ use crate::pam_helper::{Message, Refusal, Style};
 
 /// GDM's password service, which the lock's password conversation runs.
 pub const PASSWORD_SERVICE: &str = "gdm-password";
+/// GDM's smart-card service, which the lock's smart-card conversation runs.
+pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
 /// GDM's fingerprint service, which the lock's fingerprint conversation runs.
 pub const FINGERPRINT_SERVICE: &str = "gdm-fingerprint";
 /// Bound on each D-Bus step: opening the channel, beginning, answering,
@@ -133,8 +135,16 @@ impl Mapper {
     }
 
     fn generic(text: &str) -> bool {
-        use crate::runtime::auth::{ACCOUNT_EXPIRED, FINGERPRINT_FAILED, PASSWORD_FAILED};
-        [PASSWORD_FAILED, FINGERPRINT_FAILED, ACCOUNT_EXPIRED].contains(&text)
+        use crate::runtime::auth::{
+            ACCOUNT_EXPIRED, FINGERPRINT_FAILED, PASSWORD_FAILED, SMARTCARD_FAILED,
+        };
+        [
+            PASSWORD_FAILED,
+            FINGERPRINT_FAILED,
+            SMARTCARD_FAILED,
+            ACCOUNT_EXPIRED,
+        ]
+        .contains(&text)
     }
 
     fn message(style: Style, text: String) -> Step {
@@ -625,14 +635,22 @@ fn logind_service() -> Option<String> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum ReauthService {
+    Fixed(&'static str),
+    /// Route `tuna-lock-smartcard` to `gdm-smartcard` and everything else to
+    /// `gdm-password`, since they share the common unlock Slot.
+    Primary,
+}
+
 /// One backend's reauthentication: its GDM service on a shared [`Source`].
 #[derive(Clone)]
 pub struct Reauth {
-    service: &'static str,
+    service: ReauthService,
     source: Arc<Source>,
 }
 
-/// What [`Reauth::start`] decided.
+/// What [`Reauth::start_for`] decided.
 pub(crate) enum Start {
     Gdm(Conversation),
     Helper,
@@ -643,7 +661,24 @@ impl Reauth {
     /// The password conversation's reauthentication (`gdm-password`).
     pub fn password(source: Arc<Source>) -> Self {
         Self {
-            service: PASSWORD_SERVICE,
+            service: ReauthService::Fixed(PASSWORD_SERVICE),
+            source,
+        }
+    }
+
+    /// The smart-card conversation's reauthentication (`gdm-smartcard`).
+    pub fn smartcard(source: Arc<Source>) -> Self {
+        Self {
+            service: ReauthService::Fixed(SMARTCARD_SERVICE),
+            source,
+        }
+    }
+
+    /// The primary conversation's reauthentication: `gdm-smartcard` for
+    /// `tuna-lock-smartcard` and `gdm-password` otherwise.
+    pub fn primary(source: Arc<Source>) -> Self {
+        Self {
+            service: ReauthService::Primary,
             source,
         }
     }
@@ -651,15 +686,29 @@ impl Reauth {
     /// The fingerprint conversation's reauthentication (`gdm-fingerprint`).
     pub fn fingerprint(source: Arc<Source>) -> Self {
         Self {
-            service: FINGERPRINT_SERVICE,
+            service: ReauthService::Fixed(FINGERPRINT_SERVICE),
             source,
+        }
+    }
+
+    fn gdm_service(&self, pam_service: &str) -> &'static str {
+        match self.service {
+            ReauthService::Fixed(service) => service,
+            ReauthService::Primary => {
+                if pam_service == crate::pam::smartcard_service() {
+                    SMARTCARD_SERVICE
+                } else {
+                    PASSWORD_SERVICE
+                }
+            }
         }
     }
 
     /// Open (or share) the channel and begin this service's verification of
     /// `user`, or choose the private helper or a refusal ([`select`]).
-    pub(crate) fn start(&self, user: &str) -> Start {
-        let start = self.choose(user);
+    pub(crate) fn start_for(&self, pam_service: &str, user: &str) -> Start {
+        let service = self.gdm_service(pam_service);
+        let start = self.choose(service, user);
         if std::env::var_os("TUNA_LOCK_TRACE").is_some() {
             let backend = match &start {
                 Start::Gdm(_) => "gdm",
@@ -668,13 +717,13 @@ impl Reauth {
             };
             eprintln!(
                 "tuna-compositor: lock verification backend {}",
-                serde_json::json!({ "service": self.service, "backend": backend })
+                serde_json::json!({ "service": service, "backend": backend })
             );
         }
         start
     }
 
-    fn choose(&self, user: &str) -> Start {
+    fn choose(&self, service: &'static str, user: &str) -> Start {
         let Some(dispatcher) = Dispatcher::get() else {
             return Start::Refuse;
         };
@@ -688,7 +737,7 @@ impl Reauth {
                 };
             };
             let gate = channel.gate.clone();
-            if let Some(conversation) = Conversation::begin(channel, self.service, user) {
+            if let Some(conversation) = Conversation::begin(channel, service, user) {
                 return Start::Gdm(conversation);
             }
             if !gate.is_closed() {
@@ -834,6 +883,7 @@ mod tests {
     use super::*;
     use crate::runtime::auth::{
         ACCOUNT_EXPIRED, FINGERPRINT_FAILED, FINGERPRINT_MAX_TRIES, PASSWORD_FAILED,
+        SMARTCARD_FAILED,
     };
 
     fn signal(signal: Signal) -> Event {
@@ -931,6 +981,19 @@ mod tests {
         assert_eq!(
             mapper.map(signal(Signal::VerificationFailed {
                 service: PASSWORD_SERVICE.into()
+            })),
+            vec![Step::Finish(Finish::Refused(Refusal::Failed))]
+        );
+        let mut mapper = Mapper::new(SMARTCARD_SERVICE);
+        assert!(mapper
+            .map(signal(Signal::Problem {
+                service: SMARTCARD_SERVICE.into(),
+                text: SMARTCARD_FAILED.into()
+            }))
+            .is_empty());
+        assert_eq!(
+            mapper.map(signal(Signal::VerificationFailed {
+                service: SMARTCARD_SERVICE.into()
             })),
             vec![Step::Finish(Finish::Refused(Refusal::Failed))]
         );

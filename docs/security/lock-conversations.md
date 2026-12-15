@@ -165,10 +165,20 @@ compositor enforces `org.gnome.login-screen enable-smartcard-authentication`
 itself. A failed conversation shows GDM's smart-card message. `require_cert_auth` keeps the service from falling
 back to a password (which would skip `login`'s lockout); sssd must allow the
 service with `pam_p11_allowed_services = +tuna-lock-smartcard` as well as
-`pam_cert_auth = True`, or the service is refused. Test status:
-no `pam_sss` or card runs in CI, and no emulated pam_wrapper test exists yet
-(ADR 0008 item 5 would require its notes to say "emulated"); the lock prompt
-does not begin the service yet.
+`pam_cert_auth = True`, or the service is refused. The lock prompt offers `Login Options` (`AuthMenuButton` in
+`crates/shell-gtk/src/lock.rs`, `crates/auth-prompt/src/lib.rs`) whenever more
+than one foreground method is enabled (`enable-password-authentication` and
+`enable-smartcard-authentication`), and follows `org.gnome.SettingsDaemon.Smartcard`
+(`crates/auth-prompt/src/smartcard.rs`) so token insertion or removal soft-restarts
+smart-card verification when `Smartcard` is selected (without cancelling an in-flight
+PIN check). `Smartcard` `Unavailable` never falls back to legacy `Unlock`. Under
+GDM reauthentication (`crates/compositor/src/gdm_reauth.rs`), the primary backend
+routes `tuna-lock-smartcard` to `gdm-smartcard` (and `gdm-password` otherwise).
+Test status (emulated per ADR 0008 item 5): no `pam_sss` or physical card runs in
+CI; `crates/compositor/tests/gdm_reauth.rs`, `crates/compositor/tests/auth_owner_runtime.rs`,
+and `scripts/tuna-lock-auth-proof` (`G-LOCK-AUTH-SMARTCARD`) qualify the flow
+with controlled `pam_wrapper` (`scripts/lib/tuna-pam-smartcard.c`) and mock
+`gsd-smartcard` (`scripts/lib/tuna-smartcard-mock.py`) fixtures.
 
 ## Fingerprint conversation
 
@@ -264,14 +274,26 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   pam_wrapper `tuna-lock` stack (pam_matrix password, then a one-time code),
   a `tuna-lock-fingerprint` stack (`scripts/lib/tuna-pam-fprint.c`,
   pam_fprintd's loop, then an account stack the proof expires for
-  G-LOCK-AUTH-FPRINT-EXPIRED) and an emulated fprintd on a private system
-  bus. `scripts/tests/test_tuna_lock_auth_fixtures.py` proves the fixtures.
+  G-LOCK-AUTH-FPRINT-EXPIRED), an emulated fprintd on a private system bus,
+  and a `tuna-lock-smartcard` stack (`scripts/lib/tuna-pam-smartcard.c`,
+  emulated `pam_sss` PIN + expirable account) with an emulated `gsd-smartcard`
+  on the private session bus (`scripts/lib/tuna-smartcard-mock.py`,
+  `G-LOCK-AUTH-SMARTCARD`). `scripts/tests/test_tuna_lock_auth_fixtures.py`
+  proves the fixtures.
+- `crates/compositor/tests/auth_owner_runtime.rs`
+  `actual_main_runtime_smartcard_through_pam` and
+  `actual_main_runtime_smartcard_setting_enforced`: emulated `tuna-lock-smartcard`
+  through the private PAM helper and `enable-smartcard-authentication` policy
+  enforcement in `crates/compositor/src/runtime/auth.rs`.
+- `crates/compositor/tests/gdm_reauth.rs`
+  `smartcard_reauthentication_relays_pin_and_unlocks`: `gdm-smartcard` routing and
+  PIN relay over the GDM reauthentication channel fixture.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open
   conversation is cancelled and physically retired by real S3 without
   unlocking, and a real `pam_unix` then `pam_deny` stack refuses the
   correct password that answered its question.
 
-Not covered: real readers and the installed `pam_fprintd`, smartcards and
-PIN pads (`pam_pkcs11` or `pam_sss` smartcard), web login (GDM's `eidp`
-extension) and installed PAM stacks on the published image.
+Not covered: real readers and the installed `pam_fprintd` / `pam_sss`,
+physical smartcards and PIN pads, web login (GDM's `eidp` extension) and
+installed PAM stacks on the published image.

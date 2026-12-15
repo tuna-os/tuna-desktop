@@ -53,6 +53,8 @@ pub(crate) const ACCOUNT_EXPIRED: &str = "Your account was given a time limit th
 
 /// GNOME's login-screen settings (shipped with GDM).
 const LOGIN_SCREEN_SCHEMA: &str = "org.gnome.login-screen";
+/// Whether the password service may run at all.
+const PASSWORD_KEY: &str = "enable-password-authentication";
 /// Whether the fingerprint service may run at all.
 const FINGERPRINT_KEY: &str = "enable-fingerprint-authentication";
 /// Whether the smart-card service may run at all.
@@ -282,6 +284,12 @@ fn probe_fingerprint(user: &str) -> Probe {
     }
 }
 
+/// `org.gnome.login-screen enable-password-authentication`, read afresh
+/// for each conversation, with the same defaults as the fingerprint key.
+fn password_enabled() -> bool {
+    login_screen_enabled(PASSWORD_KEY)
+}
+
 /// `org.gnome.login-screen enable-fingerprint-authentication`, read
 /// afresh for each conversation. Without GDM's schema (or the key)
 /// fingerprint stays on, the key's default, as in the shell; a read that
@@ -377,7 +385,13 @@ impl Runtime {
             return;
         }
         match service {
-            AuthService::Password => self.begin_password(origin, AuthService::Password),
+            AuthService::Password => {
+                if !password_enabled() {
+                    self.refuse_verification(origin, AuthService::Password);
+                } else {
+                    self.begin_password(origin, AuthService::Password);
+                }
+            }
             AuthService::Smartcard => {
                 // GNOME offers gdm-smartcard only when the setting is on;
                 // the compositor enforces it, the shell's choice is not
@@ -791,6 +805,7 @@ impl Runtime {
         let Some(result) = conversation.ticket.try_outcome() else {
             return;
         };
+        let refusal = conversation.ticket.refusal();
         let conversation = self.auth.password.take().expect("checked");
         if let Some(source) = conversation.source {
             self.loop_handle.remove(source);
@@ -856,20 +871,28 @@ impl Runtime {
                 })
             );
         }
-        // GDM reports a failed (not cancelled) conversation as a problem.
+        // GDM reports a failed (not cancelled) conversation as a problem;
+        // an expired account reports GDM's account message and an
+        // unavailable smart-card service reports unavailable so the prompt
+        // stops retrying it.
         if !conversation.canceled && live && matches!(result, Verification::Retired { .. }) {
+            let text = if refusal == Some(Refusal::Expired) {
+                ACCOUNT_EXPIRED
+            } else if service == AuthService::Smartcard {
+                SMARTCARD_FAILED
+            } else {
+                PASSWORD_FAILED
+            };
             self.send_auth(
                 origin,
                 service,
                 AuthEvent::Problem {
-                    text: if service == AuthService::Smartcard {
-                        SMARTCARD_FAILED
-                    } else {
-                        PASSWORD_FAILED
-                    }
-                    .to_owned(),
+                    text: text.to_owned(),
                 },
             );
+            if service == AuthService::Smartcard && refusal == Some(Refusal::Unavailable) {
+                self.send_auth(origin, service, AuthEvent::Unavailable);
+            }
         }
         self.control.finish_unlock(origin, false);
     }

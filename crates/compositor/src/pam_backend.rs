@@ -325,11 +325,12 @@ impl Backend {
             }
         }
     }
-    /// The password owner: the password conversation and the legacy
-    /// single-password `Unlock` share it, one attempt at a time, on GDM's
-    /// `gdm-password` or the private helper's `tuna-lock`.
+    /// The primary owner: the password and smart-card conversations and the
+    /// legacy single-password `Unlock` share it, one attempt at a time, on
+    /// GDM's `gdm-password` / `gdm-smartcard` or the private helper's
+    /// `tuna-lock` / `tuna-lock-smartcard`.
     pub fn live() -> Option<Self> {
-        Self::live_in(&LIVE, crate::gdm_reauth::Reauth::password)
+        Self::live_in(&LIVE, crate::gdm_reauth::Reauth::primary)
     }
     /// The fingerprint owner: the fingerprint conversation runs beside the
     /// password one, as GDM runs `gdm-fingerprint` beside `gdm-password`, so
@@ -406,7 +407,7 @@ impl Backend {
                                     if crate::unlock::session_user().as_deref()
                                         == Some(job.user.as_str()) =>
                                 {
-                                    reauth.start(&job.user)
+                                    reauth.start_for(&job.service, &job.user)
                                 }
                                 _ => Start::Helper,
                             };

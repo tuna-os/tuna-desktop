@@ -33,6 +33,8 @@ const FAILLOCK: &str = "/usr/lib/x86_64-linux-gnu/security/pam_faillock.so";
 const CHILD: &str = "TUNA_GDM_REAUTH_TEST_CHILD";
 /// GDM 51's generic `gdm-password` failure (`get_generic_error_message`).
 const PASSWORD_FAILED: &str = "Sorry, password authentication didn’t work. Please try again.";
+/// GDM 51's generic `gdm-smartcard` failure (`get_generic_error_message`).
+const SMARTCARD_FAILED: &str = "Sorry, smart card authentication didn’t work. Please try again.";
 
 const XML: &str = r#"<node>
   <interface name="org.gnome.DisplayManager.Manager">
@@ -242,6 +244,15 @@ fn verify(
                     )
                         .to_variant(),
                 );
+            } else if service == "gdm-smartcard" {
+                emit(
+                    "Info",
+                    (service.as_str(), "Please insert smart card").to_variant(),
+                );
+                emit(
+                    "SecretInfoQuery",
+                    (service.as_str(), "PIN for PIV_II: ").to_variant(),
+                );
             } else {
                 emit("Info", (service.as_str(), "Welcome").to_variant());
                 emit(
@@ -260,7 +271,12 @@ fn verify(
             if check(&service, &user, &answer) {
                 emit("VerificationComplete", (service.as_str(),).to_variant());
             } else {
-                emit("Problem", (service.as_str(), PASSWORD_FAILED).to_variant());
+                let problem = if service == "gdm-smartcard" {
+                    SMARTCARD_FAILED
+                } else {
+                    PASSWORD_FAILED
+                };
+                emit("Problem", (service.as_str(), problem).to_variant());
                 emit("VerificationFailed", (service.as_str(),).to_variant());
                 emit("ConversationStopped", (service.as_str(),).to_variant());
             }
@@ -879,5 +895,120 @@ fn faillock_child() {
         .unwrap();
     assert!(reset.success());
     assert!(attempt(5, "right"));
+    backend.shutdown();
+}
+
+#[test]
+fn smartcard_reauthentication_relays_pin_and_unlocks() {
+    let gdm = FakeGdm::start(
+        false,
+        Arc::new(|service, account, answer| {
+            service == "gdm-smartcard" && account == user() && answer == "2468"
+        }),
+    );
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let source = Source::with_manager(&gdm.manager, true);
+    let backend = backend(Reauth::primary(source), &helpers);
+    let mut wrong = backend
+        .begin_conversation(
+            tuna_compositor::pam::smartcard_service(),
+            user(),
+            binding(1),
+            Policy {
+                backend_phase: Duration::from_secs(10),
+                total: Duration::from_secs(30),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    let info = challenge(&wrong);
+    assert_eq!(info.messages[0].style, Style::Info);
+    assert_eq!(info.messages[0].text, "Please insert smart card");
+    let sequence = info.sequence;
+    info.response
+        .submit(
+            binding(1),
+            sequence,
+            vec![Answer {
+                index: 0,
+                text: None,
+            }],
+        )
+        .unwrap();
+    let query = challenge(&wrong);
+    assert_eq!(query.messages[0].style, Style::Secret);
+    assert_eq!(query.messages[0].text, "PIN for PIV_II: ");
+    let sequence = query.sequence;
+    query
+        .response
+        .submit(
+            binding(1),
+            sequence,
+            vec![Answer {
+                index: 0,
+                text: Some(AnswerText::new("0000".into())),
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        outcome(&mut wrong),
+        Verification::Retired {
+            authenticated: false
+        }
+    );
+    assert_eq!(wrong.refusal(), Some(Refusal::Failed));
+    drop(wrong);
+
+    let mut right = backend
+        .begin_conversation(
+            tuna_compositor::pam::smartcard_service(),
+            user(),
+            binding(2),
+            Policy {
+                backend_phase: Duration::from_secs(10),
+                total: Duration::from_secs(30),
+            },
+            Cancellation::default(),
+        )
+        .unwrap();
+    let info = challenge(&right);
+    let sequence = info.sequence;
+    info.response
+        .submit(
+            binding(2),
+            sequence,
+            vec![Answer {
+                index: 0,
+                text: None,
+            }],
+        )
+        .unwrap();
+    let query = challenge(&right);
+    assert_eq!(query.messages[0].style, Style::Secret);
+    assert_eq!(query.messages[0].text, "PIN for PIV_II: ");
+    let sequence = query.sequence;
+    query
+        .response
+        .submit(
+            binding(2),
+            sequence,
+            vec![Answer {
+                index: 0,
+                text: Some(AnswerText::new("2468".into())),
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        outcome(&mut right),
+        Verification::Retired {
+            authenticated: true
+        }
+    );
+    assert!(gdm.logged(&format!(
+        "BeginVerificationForUser(gdm-smartcard, {})",
+        user()
+    )));
+    assert!(gdm.logged("AnswerQuery(gdm-smartcard)"));
+    assert_eq!(helpers.load(Ordering::SeqCst), 0);
     backend.shutdown();
 }

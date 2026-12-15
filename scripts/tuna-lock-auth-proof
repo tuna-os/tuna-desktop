@@ -50,6 +50,12 @@
 #   G-LOCK-AUTH-NO-PRINTS
 #     F-NO-PRINTS   without enrolled prints there is no hint and no claim;
 #                   the password unlocks
+#   G-LOCK-AUTH-SMARTCARD
+#     S-SMARTCARD   emulated pam_sss + gsd-smartcard: Login Options switches
+#                   from Password to Smartcard cleanly; missing card stays
+#                   unavailable without falling back to Unlock; inserting a
+#                   card restarts and asks hidden PIN; wrong PIN and expired
+#                   account stay locked; right PIN unlocks
 #   G-LOCK-AUTH-HYGIENE
 #     Z-HYGIENE     no secret in any log; no panic; the compositor's
 #                   `lock conversation` trace is one JSON object per line
@@ -84,10 +90,12 @@ LOG="$ARTIFACTS/nested.log"
 ASSERTIONS="$ARTIFACTS/assertions.txt"
 CSTATE="$ARTIFACTS/compositor-state.json"
 FP_LOG="$ARTIFACTS/fprintd-calls.jsonl"
+SC_LOG="$ARTIFACTS/smartcard-calls.jsonl"
 : >"$ASSERTIONS"
 : >"$LOG"
 : >"$FP_LOG"
-rm -f "$ARTIFACTS/receipt.json" "$CSTATE" "$ARTIFACTS/pam-otp-sha256.txt" "$ARTIFACTS/pam-fprint-sha256.txt" "$ARTIFACTS"/*.png "$ARTIFACTS"/a11y-*.json
+: >"$SC_LOG"
+rm -f "$ARTIFACTS/receipt.json" "$CSTATE" "$ARTIFACTS/pam-otp-sha256.txt" "$ARTIFACTS/pam-fprint-sha256.txt" "$ARTIFACTS/pam-smartcard-sha256.txt" "$ARTIFACTS"/*.png "$ARTIFACTS"/a11y-*.json
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 PAM_WRAPPER_LIB=/usr/lib/x86_64-linux-gnu/libpam_wrapper.so
@@ -120,11 +128,14 @@ PASSWORD="tuna-lap-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 CODE="otp$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 WRONG_CODE="${CODE}0"
 WRONG_PASSWORD="nope-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+CARD_PIN="scpin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
+WRONG_PIN="${CARD_PIN}0"
 
 XVFB_PID=""
 ATSPI_PID=""
 SYSBUS_PID=""
 MOCK_PID=""
+SC_MOCK_PID=""
 COMPOSITOR_PID=""
 CURRENT_CASE="SETUP"
 FAILED_CASE=""
@@ -138,6 +149,7 @@ ledger_id() {
         X-*) echo G-LOCK-AUTH-FPRINT-EXPIRED ;;
         E-*) echo G-LOCK-AUTH-FPRINT-MAXTRIES ;;
         F-*) echo G-LOCK-AUTH-NO-PRINTS ;;
+        S-*) echo G-LOCK-AUTH-SMARTCARD ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
         *) echo "G-LOCK-AUTH-$1" ;;
     esac
@@ -188,6 +200,7 @@ finish() {
     # their buses are still there; then the buses and services.
     stop_pid "$COMPOSITOR_PID"
     stop_pid "$MOCK_PID"
+    stop_pid "$SC_MOCK_PID"
     stop_pid "$SYSBUS_PID"
     stop_pid "$ATSPI_PID"
     stop_pid "$XVFB_PID"
@@ -241,21 +254,26 @@ receipt = {
                           if (out / 'pam-otp-sha256.txt').exists() else None),
     'pam_fprint_so_sha256': ((out / 'pam-fprint-sha256.txt').read_text().strip()
                              if (out / 'pam-fprint-sha256.txt').exists() else None),
+    'pam_smartcard_so_sha256': ((out / 'pam-smartcard-sha256.txt').read_text().strip()
+                                if (out / 'pam-smartcard-sha256.txt').exists() else None),
     'fixtures': {name: sha(root / name) for name in (
         'scripts/tuna-lock-auth-proof', 'scripts/lib/tuna-fprintd-mock.py',
-        'scripts/lib/tuna-pam-otp.c', 'scripts/lib/tuna-pam-fprint.c',
+        'scripts/lib/tuna-smartcard-mock.py', 'scripts/lib/tuna-pam-otp.c',
+        'scripts/lib/tuna-pam-fprint.c', 'scripts/lib/tuna-pam-smartcard.c',
         'scripts/lib/tuna-proof-session-launch')},
     'bin_dir': str(bins), 'cases': cases,
     'cleanup': {'swept_pids': swept,
                 'leftover_pids': (out / 'leftover-pids.txt').read_text().split()},
     'scope': 'nested winit session on Xvfb; PAM via pam_wrapper (tuna-lock: pam_matrix + '
              'tuna-pam-otp; tuna-lock-fingerprint: tuna-pam-fprint + an expirable account '
-             'stack), fprintd via a D-Bus mock on a private bus; real compositor, private '
-             'PAM helpers, shell, GTK widgets, X11 input and AT-SPI',
+             'stack; tuna-lock-smartcard: tuna-pam-smartcard + an expirable account stack), '
+             'fprintd via a D-Bus mock on a private bus, gsd-smartcard via a D-Bus mock on '
+             'the private session bus; real compositor, private PAM helpers, shell, GTK '
+             'widgets, X11 input and AT-SPI',
     'not_covered': ['the legacy single-password fallback (password service Unavailable)',
-                    'real fprintd/libfprint hardware and polkit',
-                    'installed PAM stacks (pam_unix, pam_fprintd itself, OTP modules)',
-                    'smartcard and web login'],
+                    'real fprintd/libfprint/smartcard hardware and polkit',
+                    'installed PAM stacks (pam_unix, pam_fprintd, pam_sss itself, OTP modules)',
+                    'lock-screen web login (eidp)'],
 }
 (out / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 RECEIPT
@@ -359,6 +377,19 @@ fp_order() {
     done
 }
 press() { fp Press "$1" "$2" >/dev/null; }
+sc() {
+    gdbus call --session --dest org.gnome.SettingsDaemon.Smartcard \
+        --object-path /org/gnome/SettingsDaemon/Smartcard \
+        --method "org.gnome.SettingsDaemon.Smartcard.Test.$1" "${@:2}"
+}
+card_present() {
+    if [ "$1" = "true" ]; then
+        : >"$RUN_PRIV/pam/card-present"
+    else
+        rm -f "$RUN_PRIV/pam/card-present"
+    fi
+    sc SetInserted "$1" >/dev/null
+}
 
 # AT-SPI dump of the shell; every dump is taken locked, when exactly one
 # lock window (one monitor) may be on the accessibility tree.
@@ -410,6 +441,7 @@ HINT_PRESS="(or place finger on reader)"
 HINT_SWIPE="(or swipe finger across reader)"
 OTP_INFO="A verification code was sent to your device"
 GENERIC_FAILURE="Sorry, password authentication didn’t work. Please try again."
+SMARTCARD_FAILED="Sorry, smart card authentication didn’t work. Please try again."
 NO_MATCH="Failed to match fingerprint"
 MAX_TRIES="You reached the maximum fingerprint authentication attempts, please try another method"
 ACCOUNT_EXPIRED="Your account was given a time limit that’s now passed."
@@ -535,6 +567,12 @@ MOCK_PID=$!
 for _ in $(seq 1 50); do grep -q '^tuna-fprintd-mock: ready ' "$ARTIFACTS/fprintd-mock.out" && break; sleep 0.1; done
 grep -q '^tuna-fprintd-mock: ready ' "$ARTIFACTS/fprintd-mock.out" || fail SETUP "the fprintd mock did not start"
 
+"$PY" "$ROOT/scripts/lib/tuna-smartcard-mock.py" --address "$DBUS_SESSION_BUS_ADDRESS" --log "$SC_LOG" \
+    >"$ARTIFACTS/smartcard-mock.out" 2>"$ARTIFACTS/smartcard-mock.err" &
+SC_MOCK_PID=$!
+for _ in $(seq 1 50); do grep -q '^tuna-smartcard-mock: ready ' "$ARTIFACTS/smartcard-mock.out" && break; sleep 0.1; done
+grep -q '^tuna-smartcard-mock: ready ' "$ARTIFACTS/smartcard-mock.out" || fail SETUP "the smartcard mock did not start"
+
 # The tuna-lock PAM stack: password (requisite, so a wrong one ends the
 # conversation like pam_unix before an OTP module), then the code.
 mkdir -p "$RUN_PRIV/pam/services"
@@ -562,6 +600,16 @@ printf 'auth required %s\naccount required %s expired=%s\naccount required %s pa
     "$RUN_PRIV/pam/tuna-pam-fprint.so" "$RUN_PRIV/pam/tuna-pam-fprint.so" "$RUN_PRIV/pam/expired" \
     "$PAM_MATRIX" "$RUN_PRIV/pam/fprint-passdb" >"$RUN_PRIV/pam/services/tuna-lock-fingerprint"
 chmod 600 "$RUN_PRIV/pam/services/tuna-lock-fingerprint"
+# The tuna-lock-smartcard stack: pam_sss-like smartcard PIN + expirable account stack.
+cc -Wall -Wextra -Werror -shared -fPIC -o "$RUN_PRIV/pam/tuna-pam-smartcard.so" \
+    "$ROOT/scripts/lib/tuna-pam-smartcard.c" -lpam 2>"$ARTIFACTS/pam-smartcard-build.log" ||
+    fail SETUP "tuna-pam-smartcard.c did not build"
+sha256sum "$RUN_PRIV/pam/tuna-pam-smartcard.so" | cut -d' ' -f1 >"$ARTIFACTS/pam-smartcard-sha256.txt"
+printf 'auth required %s pin=%s present=%s\naccount required %s expired=%s\naccount required %s passdb=%s\n' \
+    "$RUN_PRIV/pam/tuna-pam-smartcard.so" "$CARD_PIN" "$RUN_PRIV/pam/card-present" \
+    "$RUN_PRIV/pam/tuna-pam-smartcard.so" "$RUN_PRIV/pam/card-expired" \
+    "$PAM_MATRIX" "$RUN_PRIV/pam/fprint-passdb" >"$RUN_PRIV/pam/services/tuna-lock-smartcard"
+chmod 600 "$RUN_PRIV/pam/services/tuna-lock-smartcard"
 
 {
     echo "source $(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -881,14 +929,102 @@ to_code_step
 unlock_with_code
 pass F-NO-PRINTS "no enrolled prints: no hint, no claim ($fp_detail); password and code unlock"
 
+# --- S: smartcard (emulated pam_sss + gsd-smartcard via Login Options) -
+CURRENT_CASE=S-SMARTCARD
+card_present false
+rm -f "$RUN_PRIV/pam/card-expired"
+lock_session
+m="$(mark)"
+lift
+await_step1 20 || fail S-SMARTCARD "the prompt did not start with Password"
+sleep 0.5
+dump S-1-options-closed
+showing S-1-options-closed "Login Options" || fail S-1-options-closed "Login Options button is missing"
+# Type password text before switching to verify typed text is cleared and never leaks to PIN.
+xdotool type --delay 40 "$WRONG_PASSWORD"
+click_node S-1-options-closed "Login Options" || fail S-SMARTCARD "could not open Login Options"
+sleep 0.4
+dump S-2-options-open
+shot S-2-options-open
+showing S-2-options-open "Password" || fail S-SMARTCARD "Login Options omitted Password"
+showing S-2-options-open "Smartcard" || fail S-SMARTCARD "Login Options omitted Smartcard"
+
+# Switch to Smartcard without a card inserted: unavailable without Unlock fallback.
+m_sw="$(mark)"
+click_node S-2-options-open "Smartcard" || fail S-SMARTCARD "could not select Smartcard"
+twait "$m_sw" "select-method service=smartcard" 10 >/dev/null ||
+    fail S-SMARTCARD "selecting Smartcard was not traced"
+twaitre "$m_sw" "begin service=smartcard request=[0-9]+$" 10 >/dev/null ||
+    fail S-SMARTCARD "the smartcard PAM service did not start"
+cwait "$m_sw" '.event == "unavailable" and .service == "smartcard" and .sent' 10 ||
+    fail S-SMARTCARD "missing smartcard did not report Unavailable"
+twaitre "$m_sw" "result service=smartcard request=[0-9]+ applied=false$" 10 >/dev/null ||
+    fail S-SMARTCARD "unavailable smartcard did not deny"
+tnone "$m_sw" "answer service=password step=1" ||
+    fail S-SMARTCARD "typed password text leaked into an answer"
+still_locked 0 || fail S-SMARTCARD "missing smartcard unlocked the session"
+dump S-3-no-card
+shot S-3-no-card
+showing S-3-no-card "$SMARTCARD_FAILED" || fail S-3-no-card "smartcard error is not on screen"
+
+# Insert the smartcard: gsd-smartcard restarts Smartcard and PAM asks the PIN.
+m_ins="$(mark)"
+card_present true
+twait "$m_ins" "smartcard inserted=true" 10 >/dev/null ||
+    fail S-SMARTCARD "smartcard insertion was not observed by the lock screen"
+twait "$m_ins" "query service=smartcard step=1 secret=true question=PIN for PIV_II" 20 >/dev/null ||
+    fail S-SMARTCARD "inserting the smartcard did not ask PIN for PIV_II"
+sleep 0.3
+dump S-4-pin
+shot S-4-pin
+showing S-4-pin "PIN for PIV_II" || fail S-4-pin "PIN for PIV_II placeholder is not showing"
+
+# Wrong PIN reports SMARTCARD_FAILED and restarts the PIN prompt.
+m_bad="$(mark)"
+answer "$WRONG_PIN"
+twait "$m_bad" "answer service=smartcard step=1" 10 >/dev/null ||
+    fail S-SMARTCARD "wrong PIN was not sent"
+twait "$m_bad" "message type=problem text=$SMARTCARD_FAILED" 15 >/dev/null ||
+    fail S-SMARTCARD "wrong PIN did not show smartcard failure message"
+twaitre "$m_bad" "result service=smartcard request=[0-9]+ applied=false$" 10 >/dev/null ||
+    fail S-SMARTCARD "wrong PIN did not deny"
+still_locked 0 || fail S-SMARTCARD "wrong PIN unlocked the session"
+twait "$m_bad" "query service=smartcard step=1 secret=true question=PIN for PIV_II" 20 >/dev/null ||
+    fail S-SMARTCARD "smartcard did not restart after wrong PIN"
+
+# Expired account on right PIN shows ACCOUNT_EXPIRED and stays locked.
+: >"$RUN_PRIV/pam/card-expired"
+m_exp="$(mark)"
+answer "$CARD_PIN"
+twait "$m_exp" "answer service=smartcard step=1" 10 >/dev/null ||
+    fail S-SMARTCARD "PIN was not sent for expired-account check"
+twait "$m_exp" "message type=problem text=$ACCOUNT_EXPIRED" 15 >/dev/null ||
+    fail S-SMARTCARD "expired smartcard account did not show ACCOUNT_EXPIRED"
+still_locked 0 || fail S-SMARTCARD "expired account unlocked the session"
+twait "$m_exp" "query service=smartcard step=1 secret=true question=PIN for PIV_II" 20 >/dev/null ||
+    fail S-SMARTCARD "smartcard did not restart after expired account"
+
+# Right PIN with valid account unlocks via tuna-lock-smartcard.
+rm -f "$RUN_PRIV/pam/card-expired"
+m_ok="$(mark)"
+answer "$CARD_PIN"
+twait "$m_ok" "answer service=smartcard step=1" 10 >/dev/null ||
+    fail S-SMARTCARD "right PIN was not sent"
+twaitre "$m_ok" "result service=smartcard request=[0-9]+ applied=true$" 20 >/dev/null ||
+    fail S-SMARTCARD "smartcard verification did not apply"
+cstate '.locked == false' 20 || fail S-SMARTCARD "right PIN did not unlock the session"
+card_present false
+pass S-SMARTCARD "Login Options switches cleanly without leaking password text; missing card waits unavailable; token insertion asks hidden PIN; wrong PIN and expired account stay locked; right PIN unlocks (emulated pam_sss + gsd-smartcard)"
+
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE
-if grep -rlF -e "$PASSWORD" -e "$CODE" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
+if grep -rlF -e "$PASSWORD" -e "$CODE" -e "$CARD_PIN" -e "$WRONG_PIN" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
     fail Z-HYGIENE "a secret reached the artifacts: $(tr '\n' ' ' <"$ARTIFACTS/secret-hits.txt")"
 fi
 grep -qi panicked "$LOG" && fail Z-HYGIENE "panic in the nested log"
 # The compositor's conversation trace: one JSON object per line, known
-# events and services only, and grants for the four unlocks.
+# events and services only, and grants for the password, fingerprint and
+# smartcard unlocks.
 trace_summary="$("$PY" - "$LOG" <<'TRACE'
 import json, sys
 prefix = 'tuna-compositor: lock conversation '
@@ -899,12 +1035,12 @@ for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
         continue
     doc = json.loads(line[len(prefix):])
     assert doc.get('event') in events, doc
-    assert doc.get('service') in ('password', 'fingerprint'), doc
+    assert doc.get('service') in ('password', 'fingerprint', 'smartcard'), doc
     key = f"{doc['service']}:{doc['event']}"
     seen[key] = seen.get(key, 0) + 1
-assert seen.get('fingerprint:granted', 0) >= 1 and seen.get('password:granted', 0) >= 3, seen
+assert seen.get('fingerprint:granted', 0) >= 1 and seen.get('password:granted', 0) >= 3 and seen.get('smartcard:granted', 0) >= 1, seen
 print(' '.join(f'{k}={v}' for k, v in sorted(seen.items())))
 TRACE
 )" || fail Z-HYGIENE "the compositor's lock conversation trace broke its contract"
 echo "$trace_summary" >"$ARTIFACTS/compositor-trace-summary.txt"
-pass Z-HYGIENE "no password or code in any artifact; no panic; compositor trace events: $trace_summary"
+pass Z-HYGIENE "no password, code or PIN in any artifact; no panic; compositor trace events: $trace_summary"

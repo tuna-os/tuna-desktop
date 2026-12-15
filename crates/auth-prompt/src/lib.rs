@@ -30,6 +30,8 @@ use std::collections::VecDeque;
 
 #[cfg(feature = "gtk")]
 pub mod entry;
+#[cfg(feature = "gtk")]
+pub mod smartcard;
 
 use tuna_shell_control::{AuthEvent, AuthService};
 
@@ -126,8 +128,16 @@ pub trait Host {
     fn cancel(&self) -> Option<u64>;
     /// The single-password `Unlock` command (no conversation backend).
     fn unlock(&self, password: String) -> Option<u64>;
+    /// `org.gnome.login-screen enable-password-authentication`.
+    fn password_enabled(&self) -> bool {
+        true
+    }
     /// `org.gnome.login-screen enable-fingerprint-authentication`.
     fn fingerprint_enabled(&self) -> bool;
+    /// `org.gnome.login-screen enable-smartcard-authentication`.
+    fn smartcard_enabled(&self) -> bool {
+        false
+    }
     /// How long a wiggle runs now (0 with animations off).
     fn wiggle_ms(&self) -> u64;
     /// authServices.js `_canRetry`: whether a failed verification may
@@ -211,6 +221,10 @@ pub struct View {
     pub entry: bool,
     /// The entry's hint is a question's (`clear()` blanks it otherwise).
     pub hinted: bool,
+    /// Enabled foreground authentication methods (`Login Options`).
+    pub methods: Vec<AuthService>,
+    /// The selected foreground authentication method.
+    pub selected_method: AuthService,
 }
 
 /// One-shot work for the widgets.
@@ -271,15 +285,24 @@ fn service_name(service: AuthService) -> &'static str {
 pub struct AuthMachine {
     multiplier: f64,
     status: Status,
-    /// The current begin of each service, by request id.
-    password: Option<u64>,
+    /// Which primary foreground service is active (`Password` or `Smartcard`).
+    selected: AuthService,
+    /// Enabled foreground methods from `org.gnome.login-screen`.
+    methods: Vec<AuthService>,
+    /// The current begin of the active foreground service and fingerprint,
+    /// by request id.
+    primary: Option<(AuthService, u64)>,
     fingerprint: Option<u64>,
     /// A Problem arrived for the current request (its Denied is a
     /// failure, not a cancellation).
-    password_problem: bool,
+    primary_problem: bool,
     fingerprint_problem: bool,
     /// Fingerprint said Unavailable: no hint, no restart until a reset.
     fingerprint_unavailable: bool,
+    /// Smartcard said Unavailable: wait for card change or method switch.
+    smartcard_unavailable: bool,
+    /// `enable-password-authentication` is false.
+    password_policy_disabled: bool,
     /// Password said Unavailable this lock cycle: single-password unlock.
     legacy: bool,
     legacy_pending: Option<u64>,
@@ -292,17 +315,17 @@ pub struct AuthMachine {
     resume_wanted: bool,
     /// The unanswered question's sequence.
     query: Option<u32>,
-    /// authPrompt.js `_queryingService === 'gdm-password'`.
+    /// authPrompt.js `_queryingService === 'gdm-password'` (or active foreground).
     queried: bool,
     step: u32,
     preemptive_answer: Option<String>,
     preemptive_input: bool,
     /// An answer held until queued messages are read
     /// (`_completePendingCallback` awaits `handlePendingMessages`).
-    deferred: Option<(u64, u32, String)>,
+    deferred: Option<(AuthService, u64, u32, String)>,
     /// A held answer the queue released (`no-more-messages`), sent once
     /// the input that drained the queue is handled.
-    ready_answer: Option<(u64, u32, String)>,
+    ready_answer: Option<(AuthService, u64, u32, String)>,
     /// The soft reset waiting on queued messages, by timer token.
     reset_wait: Option<u64>,
     /// The soft reset is due once the current input is handled.
@@ -333,11 +356,15 @@ impl AuthMachine {
         Self {
             multiplier,
             status: Status::NotVerifying,
-            password: None,
+            selected: AuthService::Password,
+            methods: vec![AuthService::Password],
+            primary: None,
             fingerprint: None,
-            password_problem: false,
+            primary_problem: false,
             fingerprint_problem: false,
             fingerprint_unavailable: false,
+            smartcard_unavailable: false,
+            password_policy_disabled: false,
             legacy: false,
             legacy_pending: None,
             retiring: Vec::new(),
@@ -382,6 +409,8 @@ impl AuthMachine {
             loading: self.loading,
             entry: self.entry,
             hinted: self.hinted,
+            methods: self.methods.clone(),
+            selected_method: self.selected,
         }
     }
 
@@ -410,14 +439,18 @@ impl AuthMachine {
     /// (`startPreemptiveInput`).
     pub fn show_prompt(&mut self, host: &dyn Host, preemptive: bool) {
         if matches!(self.status, Status::NotVerifying | Status::Failed) {
+            self.smartcard_unavailable = false;
+            self.sync_methods(host);
             self.reset(host);
             self.begin(host);
             // `updateSensitivity({sensitive: verificationStatus ===
             // NOT_VERIFYING})` with the status from before the reset; a
             // failed begin keeps the entry for the retry.
-            self.set_sensitive(true);
+            if !self.methods.is_empty() {
+                self.set_sensitive(true);
+            }
         }
-        if preemptive {
+        if preemptive && !self.methods.is_empty() {
             self.preemptive_input = true;
             self.set_sensitive(true);
         }
@@ -429,13 +462,14 @@ impl AuthMachine {
         if !self.sensitive || self.status == Status::Succeeded || self.ask.is_some() {
             return;
         }
-        if self.legacy {
+        if self.legacy && self.selected == AuthService::Password {
             self.legacy_submit(host, text);
         } else {
+            let service = self.selected;
             self.status = Status::InProgress;
             self.set_sensitive(false);
             match self.query.take() {
-                Some(sequence) => self.complete_pending(host, sequence, text),
+                Some(sequence) => self.complete_pending(host, service, sequence, text),
                 None => self.preemptive_answer = Some(text),
             }
             self.preemptive_input = false;
@@ -509,10 +543,86 @@ impl AuthMachine {
         self.status != Status::NotVerifying
     }
 
+    /// Switch the active foreground authentication method (`Login Options`).
+    pub fn select_method(&mut self, host: &dyn Host, service: AuthService) {
+        if !matches!(service, AuthService::Password | AuthService::Smartcard) || !self.can_select()
+        {
+            return;
+        }
+        self.sync_methods(host);
+        if !self.methods.contains(&service) || self.selected == service {
+            self.flush(host);
+            return;
+        }
+        self.selected = service;
+        self.legacy = false;
+        self.smartcard_unavailable = false;
+        self.preemptive_answer = None;
+        self.preemptive_input = false;
+        self.step = 0;
+        self.effects.push(Effect::Trace(format!(
+            "lock auth select-method service={}",
+            service_name(service)
+        )));
+        if self.status != Status::NotVerifying {
+            self.soft_restart(host);
+        }
+        self.flush(host);
+    }
+
+    /// gsd-smartcard reported a token inserted or removed (`_onSmartcardChanged`).
+    pub fn smartcard_changed(&mut self, host: &dyn Host, inserted: bool) {
+        self.sync_methods(host);
+        if matches!(self.status, Status::NotVerifying | Status::Succeeded)
+            || self.selected != AuthService::Smartcard
+            || !self.methods.contains(&AuthService::Smartcard)
+            || (self.status == Status::InProgress && inserted)
+        {
+            self.flush(host);
+            return;
+        }
+        if inserted {
+            self.smartcard_unavailable = false;
+        }
+        self.effects.push(Effect::Trace(format!(
+            "lock auth smartcard inserted={inserted}"
+        )));
+        self.soft_restart(host);
+        self.flush(host);
+    }
+
+    /// `org.gnome.login-screen` policy keys changed.
+    pub fn sync_policy(&mut self, host: &dyn Host) {
+        let prev_methods = self.methods.clone();
+        let prev_selected = self.selected;
+        self.sync_methods(host);
+        if matches!(self.status, Status::NotVerifying | Status::Succeeded) {
+            self.flush(host);
+            return;
+        }
+        let active_disabled = match prev_selected {
+            AuthService::Password => !host.password_enabled(),
+            AuthService::Smartcard => !host.smartcard_enabled(),
+            AuthService::Fingerprint => false,
+        };
+        if active_disabled || (prev_methods.is_empty() && !self.methods.is_empty()) {
+            self.preemptive_answer = None;
+            self.preemptive_input = false;
+            self.step = 0;
+            self.legacy = false;
+            self.smartcard_unavailable = false;
+            self.soft_restart(host);
+        }
+        self.flush(host);
+    }
+
     /// The conversation shows a step other than the entry (authPrompt.js
     /// `_onShowChoiceList`, `_onShowButton`, `_onWebLogin`).
     pub fn ask(&mut self, host: &dyn Host, request: u64, sequence: u32, ask: Ask) {
-        if self.password != Some(request) || self.status == Status::Succeeded {
+        let Some((service, active)) = self.primary else {
+            return;
+        };
+        if active != request || self.status == Status::Succeeded {
             return;
         }
         if self.queried {
@@ -524,7 +634,8 @@ impl AuthMachine {
         self.preemptive_answer = None;
         self.preemptive_input = false;
         self.effects.push(Effect::Trace(format!(
-            "lock auth ask service=password step={} kind={}",
+            "lock auth ask service={} step={} kind={}",
+            service_name(service),
             self.step,
             ask.kind()
         )));
@@ -557,7 +668,8 @@ impl AuthMachine {
             self.ask = None;
             self.sensitive = false;
         }
-        self.complete_pending(host, sequence, answer);
+        let service = self.primary.map_or(self.selected, |(s, _)| s);
+        self.complete_pending(host, service, sequence, answer);
         self.flush(host);
     }
 
@@ -573,11 +685,18 @@ impl AuthMachine {
         self.preemptive_input = false;
         self.resume_wanted = false;
         self.fingerprint_unavailable = false;
+        self.smartcard_unavailable = false;
+        self.selected = AuthService::Password;
+        self.sync_methods(host);
         self.clear_message_queue();
         self.drop_waiters();
         self.clear_entry();
         self.secret = true;
-        self.hint = DEFAULT_QUESTION.to_owned();
+        self.hint = if self.selected == AuthService::Smartcard {
+            String::new()
+        } else {
+            DEFAULT_QUESTION.to_owned()
+        };
         self.ask = None;
         self.loading = false;
         self.entry = false;
@@ -595,23 +714,21 @@ impl AuthMachine {
         service: AuthService,
         event: &AuthEvent,
     ) {
-        let current = match service {
-            AuthService::Password => self.password,
-            AuthService::Fingerprint => self.fingerprint,
-            // The lock prompt never begins the smart-card service yet (the
-            // auth-method menu, #366), so no request of it is current.
-            AuthService::Smartcard => None,
+        let current = match (self.primary, service) {
+            (Some((active, id)), s) if active == s => Some(id),
+            (_, AuthService::Fingerprint) => self.fingerprint,
+            _ => None,
         };
         if current != Some(request) || self.status == Status::Succeeded {
             return;
         }
         match (service, event) {
             // authServicesLegacy.js `_handleOnInfo` / `_handleOnProblem`.
-            (AuthService::Password, AuthEvent::Info { text }) => {
+            (AuthService::Password | AuthService::Smartcard, AuthEvent::Info { text }) => {
                 self.queue_message(host, service, Some(text.clone()), MessageKind::Info, false);
             }
-            (AuthService::Password, AuthEvent::Problem { text }) => {
-                self.password_problem = true;
+            (AuthService::Password | AuthService::Smartcard, AuthEvent::Problem { text }) => {
+                self.primary_problem = true;
                 self.queue_priority_message(
                     host,
                     service,
@@ -621,14 +738,21 @@ impl AuthMachine {
                 );
             }
             (
-                AuthService::Password,
+                AuthService::Password | AuthService::Smartcard,
                 AuthEvent::Query {
                     sequence,
                     question,
                     secret,
                 },
-            ) => self.ask_question(host, *sequence, question, *secret),
+            ) => self.ask_question(host, service, *sequence, question, *secret),
             (AuthService::Password, AuthEvent::Unavailable) => self.fall_back(host),
+            (AuthService::Smartcard, AuthEvent::Unavailable) => {
+                self.smartcard_unavailable = true;
+                self.preemptive_answer = None;
+                self.preemptive_input = false;
+                self.query = None;
+                self.set_sensitive(false);
+            }
             (AuthService::Fingerprint, AuthEvent::Problem { text }) => {
                 self.fingerprint_problem = true;
                 self.queue_priority_message(
@@ -680,12 +804,10 @@ impl AuthMachine {
             self.flush(host);
             return true;
         }
-        let service = if self.password == Some(id) {
-            AuthService::Password
-        } else if self.fingerprint == Some(id) {
-            AuthService::Fingerprint
-        } else {
-            return false;
+        let service = match self.primary {
+            Some((service, primary_id)) if primary_id == id => service,
+            _ if self.fingerprint == Some(id) => AuthService::Fingerprint,
+            _ => return false,
         };
         self.effects.push(Effect::Trace(format!(
             "lock auth result service={} request={id} applied={applied}",
@@ -695,12 +817,11 @@ impl AuthMachine {
             // `_onVerificationComplete`: wait for the unlocked snapshot.
             self.status = Status::Succeeded;
             let other = match service {
-                AuthService::Password => self.fingerprint.take(),
-                AuthService::Fingerprint => self.password.take(),
-                AuthService::Smartcard => None,
+                AuthService::Password | AuthService::Smartcard => self.fingerprint.take(),
+                AuthService::Fingerprint => self.primary.take().map(|(_, req)| req),
             };
             self.retiring.extend(other);
-            self.password = None;
+            self.primary = None;
             self.fingerprint = None;
             self.query = None;
             self.drop_waiters();
@@ -713,11 +834,21 @@ impl AuthMachine {
         // busy refusal), and after Unavailable the service is simply gone.
         let (problem, unavailable) = match service {
             AuthService::Password => {
-                self.password = None;
+                self.primary = None;
                 self.query = None;
                 self.deferred = None;
                 self.ready_answer = None;
-                (std::mem::take(&mut self.password_problem), self.legacy)
+                (std::mem::take(&mut self.primary_problem), self.legacy)
+            }
+            AuthService::Smartcard => {
+                self.primary = None;
+                self.query = None;
+                self.deferred = None;
+                self.ready_answer = None;
+                (
+                    std::mem::take(&mut self.primary_problem),
+                    self.smartcard_unavailable,
+                )
             }
             AuthService::Fingerprint => {
                 self.fingerprint = None;
@@ -726,9 +857,6 @@ impl AuthMachine {
                     self.fingerprint_unavailable,
                 )
             }
-            // Unreachable: the service is derived from a request this
-            // machine began, and it begins none for the smart card.
-            AuthService::Smartcard => (false, true),
         };
         // `_onConversationStopped` filters the service's messages.
         self.filter_service_messages(host, service, MessageKind::Error);
@@ -736,7 +864,7 @@ impl AuthMachine {
             self.verification_failed(host, service);
         } else if !problem
             && !unavailable
-            && self.password.is_none()
+            && self.primary.is_none()
             && self.fingerprint.is_none()
             && self.reset_wait.is_none()
             && !self.ready_reset
@@ -779,7 +907,7 @@ impl AuthMachine {
         } else if self.restart_wait == Some(token) {
             self.restart_wait = None;
             if self.status != Status::Succeeded
-                && self.password.is_none()
+                && self.primary.is_none()
                 && self.fingerprint.is_none()
                 && !self.begin_wanted
             {
@@ -797,16 +925,19 @@ impl AuthMachine {
         let multiplier = self.multiplier;
         let next_token = self.next_token;
         let entry_has_text = self.entry_has_text;
+        let selected = self.selected;
         let effects = std::mem::take(&mut self.effects);
         *self = Self::new(multiplier);
         self.next_token = next_token;
         self.entry_has_text = entry_has_text;
+        self.selected = selected;
+        self.sync_methods(host);
         self.effects = effects;
         self.clear_entry();
         self.set_sensitive(true);
         self.queue_priority_message(
             host,
-            AuthService::Password,
+            self.selected,
             Some(LEGACY_FAILED.to_owned()),
             MessageKind::Error,
             false,
@@ -868,6 +999,25 @@ impl AuthMachine {
         }
     }
 
+    fn sync_methods(&mut self, host: &dyn Host) {
+        let mut methods = Vec::new();
+        if host.password_enabled() {
+            methods.push(AuthService::Password);
+        }
+        if host.smartcard_enabled() {
+            methods.push(AuthService::Smartcard);
+        }
+        self.password_policy_disabled = !host.password_enabled();
+        self.methods = methods;
+        if !self.methods.contains(&self.selected) {
+            self.selected = self
+                .methods
+                .first()
+                .copied()
+                .unwrap_or(AuthService::Password);
+        }
+    }
+
     /// authPrompt.js `reset` (the unlock prompt's form): cancel, clear,
     /// and keep typed text only while preemptive input holds it.
     fn reset(&mut self, host: &dyn Host) {
@@ -890,7 +1040,11 @@ impl AuthMachine {
             self.hinted = false;
         }
         self.secret = true;
-        self.hint = DEFAULT_QUESTION.to_owned();
+        self.hint = if self.selected == AuthService::Smartcard {
+            String::new()
+        } else {
+            DEFAULT_QUESTION.to_owned()
+        };
         self.ask = None;
         self.loading = false;
     }
@@ -901,15 +1055,18 @@ impl AuthMachine {
     }
 
     fn cancel_conversations(&mut self, host: &dyn Host) {
-        let ids: Vec<u64> = [self.password.take(), self.fingerprint.take()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let ids: Vec<u64> = [
+            self.primary.take().map(|(_, id)| id),
+            self.fingerprint.take(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if !ids.is_empty() {
             let _ = host.cancel();
             self.retiring.extend(ids);
         }
-        self.password_problem = false;
+        self.primary_problem = false;
         self.fingerprint_problem = false;
         self.begin_wanted = false;
     }
@@ -931,15 +1088,37 @@ impl AuthMachine {
 
     fn start_services(&mut self, host: &dyn Host) {
         self.begin_wanted = false;
-        if !self.legacy {
-            let Some(id) = host.begin(AuthService::Password) else {
-                self.init_error(host);
-                return;
-            };
-            self.password = Some(id);
-            self.trace_begin(AuthService::Password, id);
-        } else if self.legacy_pending.is_none() {
-            self.set_sensitive(true);
+        self.sync_methods(host);
+        if self.methods.contains(&self.selected) {
+            match self.selected {
+                AuthService::Password => {
+                    if !self.legacy {
+                        let Some(id) = host.begin(AuthService::Password) else {
+                            self.init_error(host);
+                            return;
+                        };
+                        self.primary = Some((AuthService::Password, id));
+                        self.trace_begin(AuthService::Password, id);
+                    } else if self.legacy_pending.is_none() {
+                        self.set_sensitive(true);
+                    }
+                }
+                AuthService::Smartcard => {
+                    if !self.smartcard_unavailable {
+                        let Some(id) = host.begin(AuthService::Smartcard) else {
+                            self.init_error(host);
+                            return;
+                        };
+                        self.primary = Some((AuthService::Smartcard, id));
+                        self.trace_begin(AuthService::Smartcard, id);
+                    } else {
+                        self.set_sensitive(false);
+                    }
+                }
+                AuthService::Fingerprint => {}
+            }
+        } else {
+            self.set_sensitive(false);
         }
         if host.fingerprint_enabled() && !self.fingerprint_unavailable {
             if let Some(id) = host.begin(AuthService::Fingerprint) {
@@ -963,7 +1142,7 @@ impl AuthMachine {
         self.resume_wanted = true;
         self.queue_message(
             host,
-            AuthService::Password,
+            self.selected,
             Some(INIT_ERROR.to_owned()),
             MessageKind::Error,
             false,
@@ -972,7 +1151,14 @@ impl AuthMachine {
     }
 
     /// authPrompt.js `_onAskQuestion`.
-    fn ask_question(&mut self, host: &dyn Host, sequence: u32, question: &str, secret: bool) {
+    fn ask_question(
+        &mut self,
+        host: &dyn Host,
+        service: AuthService,
+        sequence: u32,
+        question: &str,
+        secret: bool,
+    ) {
         if self.queried {
             // `clear()`: the previous answer goes before the next question.
             self.clear_entry();
@@ -982,7 +1168,8 @@ impl AuthMachine {
         self.query = Some(sequence);
         let label = question_label(question);
         self.effects.push(Effect::Trace(format!(
-            "lock auth query service=password step={} secret={secret} question={label}",
+            "lock auth query service={} step={} secret={secret} question={label}",
+            service_name(service),
             self.step
         )));
         self.preemptive_input = false;
@@ -994,7 +1181,7 @@ impl AuthMachine {
         }
         if let Some(answer) = self.preemptive_answer.take() {
             self.query = None;
-            self.complete_pending(host, sequence, answer);
+            self.complete_pending(host, service, sequence, answer);
             return;
         }
         self.secret = secret;
@@ -1008,28 +1195,39 @@ impl AuthMachine {
     }
 
     /// `_completePendingCallback`: answers wait for queued messages.
-    fn complete_pending(&mut self, host: &dyn Host, sequence: u32, answer: String) {
-        let Some(request) = self.password else {
+    fn complete_pending(
+        &mut self,
+        host: &dyn Host,
+        service: AuthService,
+        sequence: u32,
+        answer: String,
+    ) {
+        let Some((active, request)) = self.primary.filter(|(s, _)| *s == service) else {
             return;
         };
         if self.queue.is_empty() {
-            self.send_answer(host, request, sequence, answer);
+            self.send_answer(host, active, request, sequence, answer);
         } else {
-            self.deferred = Some((request, sequence, answer));
+            self.deferred = Some((active, request, sequence, answer));
         }
     }
 
     /// Answer `sequence` of `request`, if that conversation still runs.
-    fn send_answer(&mut self, host: &dyn Host, request: u64, sequence: u32, answer: String) {
-        if self.password != Some(request) {
+    fn send_answer(
+        &mut self,
+        host: &dyn Host,
+        service: AuthService,
+        request: u64,
+        sequence: u32,
+        answer: String,
+    ) {
+        if self.primary != Some((service, request)) {
             return;
         }
-        if host
-            .answer(AuthService::Password, sequence, answer)
-            .is_some()
-        {
+        if host.answer(service, sequence, answer).is_some() {
             self.effects.push(Effect::Trace(format!(
-                "lock auth answer service=password step={}",
+                "lock auth answer service={} step={}",
+                service_name(service),
                 self.step
             )));
         }
@@ -1105,7 +1303,8 @@ impl AuthMachine {
     /// to begin again, or for good when the host is done trying.
     fn verification_failed(&mut self, host: &dyn Host, service: AuthService) {
         self.filter_service_messages(host, service, MessageKind::Error);
-        let was_querying = service == AuthService::Password && self.queried;
+        let was_querying =
+            matches!(service, AuthService::Password | AuthService::Smartcard) && self.queried;
         if was_querying {
             self.queried = false;
         }
@@ -1114,8 +1313,11 @@ impl AuthMachine {
         self.status = Status::Verifying;
         self.loading = false;
         self.clear_entry();
-        self.preemptive_input = retry;
-        if retry {
+        let entry_can_take_input = retry
+            && !(self.selected == AuthService::Smartcard && self.smartcard_unavailable)
+            && !self.methods.is_empty();
+        self.preemptive_input = entry_can_take_input;
+        if entry_can_take_input {
             self.set_sensitive(true);
         } else {
             self.sensitive = false;
@@ -1155,8 +1357,8 @@ impl AuthMachine {
     /// released them.
     fn flush(&mut self, host: &dyn Host) {
         loop {
-            if let Some((request, sequence, answer)) = self.ready_answer.take() {
-                self.send_answer(host, request, sequence, answer);
+            if let Some((service, request, sequence, answer)) = self.ready_answer.take() {
+                self.send_answer(host, service, request, sequence, answer);
             } else if std::mem::take(&mut self.ready_reset) {
                 if self.status != Status::Succeeded {
                     if std::mem::take(&mut self.done_trying) {
@@ -1307,7 +1509,9 @@ mod tests {
     struct Fake {
         calls: RefCell<Vec<Call>>,
         next: Cell<u64>,
+        password: Cell<bool>,
         fingerprint: Cell<bool>,
+        smartcard: Cell<bool>,
         sendable: Cell<bool>,
         retry: Cell<bool>,
     }
@@ -1317,7 +1521,9 @@ mod tests {
             Self {
                 calls: RefCell::default(),
                 next: Cell::new(100),
+                password: Cell::new(true),
                 fingerprint: Cell::new(true),
+                smartcard: Cell::new(false),
                 sendable: Cell::new(true),
                 retry: Cell::new(true),
             }
@@ -1365,8 +1571,14 @@ mod tests {
             self.calls.borrow_mut().push(Call::Unlock(password));
             Some(id)
         }
+        fn password_enabled(&self) -> bool {
+            self.password.get()
+        }
         fn fingerprint_enabled(&self) -> bool {
             self.fingerprint.get()
+        }
+        fn smartcard_enabled(&self) -> bool {
+            self.smartcard.get()
         }
         fn wiggle_ms(&self) -> u64 {
             390
@@ -2322,5 +2534,203 @@ mod ask_tests {
         assert!(m.can_select());
         m.set_prompt_step(0);
         assert!(m.cancel(&host), "first step: back to the list");
+    }
+
+    #[test]
+    fn smartcard_auth_menu_switches_methods_without_leaking_input() {
+        let host = Fake::new();
+        host.smartcard.set(true);
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, false);
+        assert_eq!(m.view().methods, vec![PW, AuthService::Smartcard]);
+        assert_eq!(m.view().selected_method, PW);
+        assert_eq!(host.begins(), vec![(PW, 101), (FP, 102)]);
+        host.take();
+
+        // User typed toward password before switching: preemptive text is cleared
+        // and never forwarded to Smartcard's PIN query.
+        m.text_changed(true);
+        m.submit(&host, "typed-pw".into());
+        // Cannot switch while Password is InProgress (checking submitted input).
+        assert!(!m.can_select());
+        m.select_method(&host, AuthService::Smartcard);
+        assert_eq!(m.view().selected_method, PW);
+
+        // Once failed and retrying, switching to Smartcard clears entry, cancels
+        // active conversations, waits for retirement, and begins Smartcard.
+        m.event(&host, 101, PW, &query(1, "Password:", true));
+        assert_eq!(host.take(), vec![Call::Answer(1, "typed-pw".into())]);
+        m.event(&host, 101, PW, &problem("Sorry"));
+        m.result(&host, 101, false);
+        let timer = m
+            .take_effects()
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Timer { token, .. } => Some(token),
+                _ => None,
+            })
+            .unwrap();
+        m.timeout(&host, timer);
+        // After soft restart, Password=104, Fingerprint=105 are active and idle.
+        assert_eq!(host.begins(), vec![(PW, 104), (FP, 105)]);
+        host.take();
+        m.take_effects();
+
+        m.text_changed(true);
+        m.select_method(&host, AuthService::Smartcard);
+        assert_eq!(m.view().selected_method, AuthService::Smartcard);
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        assert_eq!(host.take(), vec![Call::Cancel]);
+
+        // New begins wait until retired 104 and 105 finish.
+        m.result(&host, 104, false);
+        assert!(host.begins().is_empty());
+        m.result(&host, 105, false);
+        assert_eq!(
+            host.begins(),
+            vec![(AuthService::Smartcard, 107), (FP, 108)]
+        );
+        host.take();
+
+        m.event(
+            &host,
+            107,
+            AuthService::Smartcard,
+            &query(1, "PIN for PIV_II: ", true),
+        );
+        let v = m.view();
+        assert_eq!(
+            (v.secret, v.hint.as_str(), v.sensitive),
+            (true, "PIN for PIV_II", true)
+        );
+        m.submit(&host, "2468".into());
+        assert_eq!(host.take(), vec![Call::Answer(1, "2468".into())]);
+        assert!(m.result(&host, 107, true));
+        assert!(m.succeeded());
+    }
+
+    #[test]
+    fn smartcard_unavailable_does_not_fall_back_to_legacy_unlock_or_spin() {
+        let host = Fake::new();
+        host.fingerprint.set(false);
+        host.smartcard.set(true);
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, false);
+        host.take();
+
+        m.select_method(&host, AuthService::Smartcard);
+        assert_eq!(host.take(), vec![Call::Cancel]);
+        m.result(&host, 101, false);
+        assert_eq!(host.begins(), vec![(AuthService::Smartcard, 103)]);
+        host.take();
+        m.take_effects();
+
+        m.event(
+            &host,
+            103,
+            AuthService::Smartcard,
+            &info("Please insert smart card"),
+        );
+        m.event(
+            &host,
+            103,
+            AuthService::Smartcard,
+            &problem("Sorry, smart card authentication didn’t work. Please try again."),
+        );
+        m.event(&host, 103, AuthService::Smartcard, &AuthEvent::Unavailable);
+        m.result(&host, 103, false);
+
+        assert!(
+            !m.legacy(),
+            "Smartcard Unavailable must never enable Unlock fallback"
+        );
+        assert!(!m.view().sensitive);
+        let has_restart_timer = m.take_effects().iter().any(|e| match e {
+            Effect::Timer { ms, .. } => *ms == RESTART_BACKOFF_MS,
+            _ => false,
+        });
+        assert!(
+            !has_restart_timer,
+            "unavailable smartcard must not spin-restart"
+        );
+        assert!(host.take().is_empty());
+
+        // Submitting while unavailable never calls Unlock.
+        m.submit(&host, "2468".into());
+        assert!(host.take().is_empty());
+    }
+
+    #[test]
+    fn smartcard_changed_restarts_only_when_selected_and_not_in_progress() {
+        let host = Fake::new();
+        host.fingerprint.set(false);
+        host.smartcard.set(true);
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, false);
+        host.take();
+
+        // While Password is selected, card changes do not disrupt the user.
+        m.smartcard_changed(&host, true);
+        assert!(host.take().is_empty());
+
+        // Select Smartcard and let it become unavailable (no card).
+        m.select_method(&host, AuthService::Smartcard);
+        host.take();
+        m.result(&host, 101, false);
+        assert_eq!(host.begins(), vec![(AuthService::Smartcard, 103)]);
+        host.take();
+        m.event(&host, 103, AuthService::Smartcard, &AuthEvent::Unavailable);
+        m.result(&host, 103, false);
+        host.take();
+
+        // Card insertion while Smartcard is selected restarts Smartcard.
+        m.smartcard_changed(&host, true);
+        assert_eq!(host.begins(), vec![(AuthService::Smartcard, 104)]);
+        host.take();
+
+        // While InProgress (checking a submitted PIN), insertion must not cancel it.
+        m.event(&host, 104, AuthService::Smartcard, &query(1, "PIN:", true));
+        m.submit(&host, "2468".into());
+        host.take();
+        m.smartcard_changed(&host, true);
+        assert!(host.take().is_empty());
+
+        // Card removal during Smartcard cancels and restarts to detect missing card.
+        m.smartcard_changed(&host, false);
+        assert_eq!(host.take(), vec![Call::Cancel]);
+    }
+
+    #[test]
+    fn policy_changed_updates_methods_and_restarts_when_active_disabled() {
+        let host = Fake::new();
+        host.fingerprint.set(false);
+        host.smartcard.set(true);
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, false);
+        host.take();
+
+        // Disabling non-selected Smartcard updates menu without restarting Password.
+        host.smartcard.set(false);
+        m.sync_policy(&host);
+        assert_eq!(m.view().methods, vec![PW]);
+        assert!(host.take().is_empty());
+
+        // Re-enable Smartcard, switch to Smartcard, then disable Smartcard live.
+        host.smartcard.set(true);
+        m.sync_policy(&host);
+        assert_eq!(m.view().methods, vec![PW, AuthService::Smartcard]);
+        m.select_method(&host, AuthService::Smartcard);
+        host.take();
+        m.result(&host, 101, false);
+        assert_eq!(host.begins(), vec![(AuthService::Smartcard, 103)]);
+        host.take();
+
+        host.smartcard.set(false);
+        m.sync_policy(&host);
+        assert_eq!(m.view().methods, vec![PW]);
+        assert_eq!(m.view().selected_method, PW);
+        assert_eq!(host.take(), vec![Call::Cancel]);
+        m.result(&host, 103, false);
+        assert_eq!(host.begins(), vec![(PW, 105)]);
     }
 }

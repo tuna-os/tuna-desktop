@@ -2801,12 +2801,16 @@ fn build(app: &adw::Application) {
     // conversations).
     let lock_ui = {
         let interface = settings(INTERFACE_SCHEMA);
-        // GNOME's login-screen schema may be absent: fingerprint stays on,
-        // as its default.
-        let login_screen = settings("org.gnome.login-screen").filter(|s| {
-            s.settings_schema()
-                .is_some_and(|schema| schema.has_key("enable-fingerprint-authentication"))
-        });
+        // GNOME's login-screen schema may be absent: each auth toggle
+        // stays on, as its default.
+        let login_screen = settings("org.gnome.login-screen");
+        fn login_screen_flag(settings: &Option<gio::Settings>, key: &str) -> bool {
+            settings.as_ref().is_none_or(|s| {
+                !s.settings_schema()
+                    .is_some_and(|schema| schema.has_key(key))
+                    || s.boolean(key)
+            })
+        }
         let port = lock::AuthPort {
             unlock: {
                 let shell = shell.clone();
@@ -2848,13 +2852,20 @@ fn build(app: &adw::Application) {
                         .and_then(|c| c.cancel_verification().ok())
                 })
             },
-            fingerprint_enabled: Rc::new(move || {
-                login_screen
-                    .as_ref()
-                    .is_none_or(|s| s.boolean("enable-fingerprint-authentication"))
-            }),
+            password_enabled: {
+                let s = login_screen.clone();
+                Rc::new(move || login_screen_flag(&s, "enable-password-authentication"))
+            },
+            fingerprint_enabled: {
+                let s = login_screen.clone();
+                Rc::new(move || login_screen_flag(&s, "enable-fingerprint-authentication"))
+            },
+            smartcard_enabled: {
+                let s = login_screen.clone();
+                Rc::new(move || login_screen_flag(&s, "enable-smartcard-authentication"))
+            },
         };
-        lock::LockUi::new(
+        let lock_ui = lock::LockUi::new(
             app.upcast_ref(),
             port,
             Box::new(move || {
@@ -2863,7 +2874,23 @@ fn build(app: &adw::Application) {
                     .map(|s| ClockFormat::from_setting(&s.string("clock-format")))
                     .unwrap_or(ClockFormat::TwentyFourHour)
             }),
-        )
+        );
+        if let Some(s) = &login_screen {
+            let weak = Rc::downgrade(&lock_ui);
+            s.connect_changed(None, move |_, key| {
+                if matches!(
+                    key,
+                    "enable-password-authentication"
+                        | "enable-fingerprint-authentication"
+                        | "enable-smartcard-authentication"
+                ) {
+                    if let Some(lock_ui) = weak.upgrade() {
+                        lock_ui.sync_login_policy();
+                    }
+                }
+            });
+        }
+        lock_ui
     };
     // GNOME's lock screen lists unseen notifications by their policy
     // (unlockDialog.js NotificationsBox, #348), live while locked.

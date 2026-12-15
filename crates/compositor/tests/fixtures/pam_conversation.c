@@ -98,11 +98,35 @@ static int fingerprint_account(const char *mode) {
     size_t len = strlen(mode);
     return len > 8 && strcmp(mode + len - 8, "-expired") == 0 ? PAM_ACCT_EXPIRED : PAM_SUCCESS;
 }
+static int smartcard(pam_handle_t *pamh) {
+    char path[PATH_MAX], plan[16] = "";
+    if (plan_path(path, sizeof(path), "smartcard-plan") != 0) return PAM_SYSTEM_ERR;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return PAM_AUTHINFO_UNAVAIL;
+    ssize_t got = read(fd, plan, sizeof(plan) - 1);
+    close(fd);
+    unlink(path);
+    if (got < 0) return PAM_SYSTEM_ERR;
+    plan[got] = 0;
+    const char *none[] = { NULL };
+    struct pam_message info = { PAM_TEXT_INFO, "Please insert smart card" };
+    if (ask(pamh, 1, &info, none) != PAM_SUCCESS) return PAM_CONV_ERR;
+    if (plan[0] == 'u') return PAM_AUTHINFO_UNAVAIL;
+    struct pam_message pin = { PAM_PROMPT_ECHO_OFF, "PIN for PIV_II: " };
+    const char *expected[] = { "card-pin" };
+    return ask(pamh, 1, &pin, expected);
+}
+static int smartcard_account(void) {
+    char path[PATH_MAX];
+    if (plan_path(path, sizeof(path), "smartcard-expired") != 0) return PAM_SYSTEM_ERR;
+    return access(path, F_OK) == 0 ? PAM_ACCT_EXPIRED : PAM_SUCCESS;
+}
 PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     (void)flags;
     const char *mode = argc ? argv[0] : "multi";
     if (strcmp(mode, "hang") == 0) for (;;) pause();
     if (strncmp(mode, "fprint-", 7) == 0) return fingerprint(pamh, mode);
+    if (strcmp(mode, "smartcard-plan") == 0) return smartcard(pamh);
     if (strcmp(mode, "crash") == 0) abort();
     if (strcmp(mode, "runtime-delay") == 0) {
         const char *root = getenv("TUNA_AUTH_OWNER_ROOT");
@@ -182,5 +206,6 @@ PAM_EXTERN int pam_sm_setcred(pam_handle_t *pamh, int flags, int argc, const cha
 PAM_EXTERN int pam_sm_acct_mgmt(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     (void)pamh; (void)flags;
     if (argc && strncmp(argv[0], "fprint-", 7) == 0) return fingerprint_account(argv[0]);
+    if (argc && strcmp(argv[0], "smartcard-plan") == 0) return smartcard_account();
     return argc && (strcmp(argv[0], "accountdeny") == 0 || strcmp(argv[0], "single-accountdeny") == 0) ? PAM_PERM_DENIED : PAM_SUCCESS;
 }

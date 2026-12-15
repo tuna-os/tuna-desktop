@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gtk4::{gio, glib};
+
 pub const NAME: &str = "org.gnome.SettingsDaemon.Smartcard";
 pub const PATH: &str = "/org/gnome/SettingsDaemon/Smartcard";
 pub const TOKEN: &str = "org.gnome.SettingsDaemon.Smartcard.Token";
