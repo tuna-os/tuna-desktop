@@ -144,6 +144,9 @@ struct ManagedWindow {
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
     sticky: bool,
+    /// Hide from Screen Sharing (#1725): omitted from captures while kept on
+    /// screen; lasts as long as the window, not across restarts.
+    capture_excluded: bool,
     /// Trusted cross-backend modal parent, pinned to a managed generation.
     x11_parent: Option<u64>,
     /// The output this window returns to when it is connected (Mutter's
@@ -811,6 +814,9 @@ pub struct WindowManager {
     attention: attention::Attention,
     /// Mosaic mode (experiment, `org.tuna.shell.mosaic`).
     mosaic: mosaic::Mosaic,
+    /// `org.tuna.shell.privacy capture-exclusion` (#1725): false clears
+    /// any existing exclusion marks and prevents toggling them.
+    capture_exclusion_enabled: bool,
 }
 
 impl WindowManager {
@@ -1115,6 +1121,7 @@ impl WindowManager {
             suspension: Default::default(),
             attention: Default::default(),
             mosaic: Default::default(),
+            capture_exclusion_enabled: false,
         }
     }
 
@@ -2512,6 +2519,7 @@ impl WindowManager {
                 minimized: false,
                 above: false,
                 sticky: false,
+                capture_excluded: false,
                 x11_parent: None,
                 preferred_output: None,
                 unconstrained: None,
@@ -3026,6 +3034,7 @@ impl WindowManager {
                 minimized: false,
                 above: false,
                 sticky: false,
+                capture_excluded: false,
                 x11_parent: None,
                 preferred_output: None,
                 unconstrained: None,
@@ -6958,6 +6967,59 @@ impl WindowManager {
         self.windows.get(&id).is_some_and(|w| w.above)
     }
 
+    /// Enable or disable per-window capture exclusion (`org.tuna.shell.privacy
+    /// capture-exclusion`, #1725). Turning it off clears every existing mark so
+    /// the desktop behaves identically to GNOME 51.
+    pub fn set_capture_exclusion_enabled(&mut self, enabled: bool) {
+        if self.capture_exclusion_enabled == enabled {
+            return;
+        }
+        self.capture_exclusion_enabled = enabled;
+        if !enabled {
+            for window in self.windows.values_mut() {
+                window.capture_excluded = false;
+            }
+        }
+    }
+
+    /// Whether `id` itself is marked Hide from Screen Sharing.
+    pub fn is_capture_excluded(&self, id: u64) -> bool {
+        self.capture_exclusion_enabled && self.windows.get(&id).is_some_and(|w| w.capture_excluded)
+    }
+
+    /// Number of windows directly marked Hide from Screen Sharing.
+    pub fn capture_excluded_count(&self) -> usize {
+        if !self.capture_exclusion_enabled {
+            return 0;
+        }
+        self.windows
+            .values()
+            .filter(|w| w.capture_excluded)
+            .count()
+    }
+
+    /// Every window hidden from captures, including transient descendants
+    /// of a marked window (`transient_family::inherit_flags`). Empty when
+    /// `org.tuna.shell.privacy capture-exclusion` is off.
+    pub fn capture_excluded_windows(&self) -> HashSet<u64> {
+        if !self.capture_exclusion_enabled {
+            return HashSet::new();
+        }
+        let flags: HashSet<u64> = self
+            .windows
+            .iter()
+            .filter_map(|(id, w)| w.capture_excluded.then_some(*id))
+            .collect();
+        if flags.is_empty() {
+            return flags;
+        }
+        crate::transient_family::inherit_flags(
+            &self.transient_parents(),
+            &flags,
+            self.windows.keys().copied(),
+        )
+    }
+
     /// Whether `id` is hidden (minimized).
     pub fn is_minimized(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|w| w.minimized)
@@ -7048,6 +7110,15 @@ impl WindowManager {
                     window.above = !window.above;
                 }
                 self.keep_above_on_top();
+                true
+            }
+            WindowAction::ToggleCaptureExclusion => {
+                if !self.capture_exclusion_enabled {
+                    return false;
+                }
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.capture_excluded = !window.capture_excluded;
+                }
                 true
             }
             WindowAction::MoveToWorkspaceLeft | WindowAction::MoveToWorkspaceRight => {

@@ -9632,3 +9632,69 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
 }
+
+#[test]
+fn capture_exclusion_defaults_off_and_ignores_toggle_until_enabled() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    assert!(!f.manager.is_capture_excluded(f.id_a));
+    assert_eq!(f.manager.capture_excluded_count(), 0);
+    assert!(f.manager.capture_excluded_windows().is_empty());
+    assert!(!f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        WindowAction::ToggleCaptureExclusion
+    ));
+    assert!(!f.manager.is_capture_excluded(f.id_a));
+    assert_eq!(f.manager.capture_excluded_count(), 0);
+
+    f.manager.set_capture_exclusion_enabled(true);
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        WindowAction::ToggleCaptureExclusion
+    ));
+    assert!(f.manager.is_capture_excluded(f.id_a));
+    assert_eq!(f.manager.capture_excluded_count(), 1);
+    assert!(f.manager.capture_excluded_windows().contains(&f.id_a));
+    assert!(!f.manager.capture_excluded_windows().contains(&f.id_b));
+
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        WindowAction::ToggleCaptureExclusion
+    ));
+    assert!(!f.manager.is_capture_excluded(f.id_a));
+    assert_eq!(f.manager.capture_excluded_count(), 0);
+    assert!(f.manager.capture_excluded_windows().is_empty());
+}
+
+#[test]
+fn capture_exclusion_inherits_to_transients_and_clears_when_disabled() {
+    use tuna_shell_control::WindowAction;
+    let mut f = three_windows();
+    let (dialog, ..) = map_strip_dialog(&mut f, "secret-dialog");
+    f.manager.set_capture_exclusion_enabled(true);
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        f.id_a,
+        WindowAction::ToggleCaptureExclusion
+    ));
+    let excluded = f.manager.capture_excluded_windows();
+    assert!(excluded.contains(&f.id_a));
+    assert!(excluded.contains(&dialog));
+    assert!(!excluded.contains(&f.id_b));
+    assert!(!f.manager.is_capture_excluded(dialog));
+    assert_eq!(f.manager.capture_excluded_count(), 1);
+
+    // Turning the preference off clears every mark at once.
+    f.manager.set_capture_exclusion_enabled(false);
+    assert!(!f.manager.is_capture_excluded(f.id_a));
+    assert_eq!(f.manager.capture_excluded_count(), 0);
+    assert!(f.manager.capture_excluded_windows().is_empty());
+
+    // Re-enabling does not resurrect prior marks.
+    f.manager.set_capture_exclusion_enabled(true);
+    assert!(!f.manager.is_capture_excluded(f.id_a));
+    assert!(f.manager.capture_excluded_windows().is_empty());
+}

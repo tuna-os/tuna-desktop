@@ -897,6 +897,15 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send the count of windows hidden from screen sharing (#1725). Peers
+    /// older than 0.80 cannot decode it and receive nothing.
+    pub fn send_capture_exclusion(&mut self, count: u32) -> Result<(), ControlError> {
+        if self.peer_minor < 80 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::CaptureExclusion { count })
+    }
+
     /// Send where the overview's window previews sit.
     pub fn send_overview_previews(
         &mut self,
@@ -1633,6 +1642,17 @@ impl<'a> Session<'a> {
                 id,
                 kind: CommandKind::WindowAction { window, action },
             } => {
+                if action == tuna_shell_control::WindowAction::ToggleCaptureExclusion
+                    && self.peer_minor < 80
+                {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "capture exclusion requires negotiated minor 80".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
                 // The window manager carries it out (drained by the hub);
                 // unknown windows are denied here, like CloseWindow.
                 let known = model.windows().any(|w| w.id == window)
@@ -1793,6 +1813,7 @@ impl<'a> Session<'a> {
             | Message::RemoteAccess { .. }
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
+            | Message::CaptureExclusion { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -1869,6 +1890,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::OskGesture { .. } => "OskGesture",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::CaptureExclusion { .. } => "CaptureExclusion",
     }
 }
 
@@ -2416,6 +2438,10 @@ pub struct ControlHub {
     /// and the value every live session holds (#1195).
     monitor_switch: MonitorSwitchState,
     monitor_switch_sent: Option<MonitorSwitchState>,
+    /// Number of live windows hidden from screen sharing (#1725), and the
+    /// value every live session holds.
+    capture_exclusion_count: u32,
+    capture_exclusion_sent: u32,
     /// Output inventory last handed to [`set_outputs`](Self::set_outputs)
     /// (multi-monitor): the runtime refreshes this every tick from the
     /// compositor's tracking, and [`poll`](Self::poll) broadcasts it
@@ -2539,6 +2565,8 @@ impl ControlHub {
             remote_access_sent: std::rc::Rc::default(),
             monitor_switch: MonitorSwitchState::default(),
             monitor_switch_sent: Some(MonitorSwitchState::default()),
+            capture_exclusion_count: 0,
+            capture_exclusion_sent: 0,
             outputs: Vec::new(),
             native_outputs: Vec::new(),
             pointer_output: None,
@@ -2725,6 +2753,7 @@ impl ControlHub {
             || !self.clipboard_reveals.is_empty()
             || self.remote_access != self.remote_access_sent
             || self.monitor_switch_sent != Some(self.monitor_switch)
+            || self.capture_exclusion_sent != self.capture_exclusion_count
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
             || self.sessions.iter().any(|s| s.owes_deltas(model));
@@ -2882,6 +2911,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_monitor_switch(&mut self, state: MonitorSwitchState) {
         self.monitor_switch = state;
+    }
+
+    /// Refresh how many windows are hidden from screen sharing (#1725); the
+    /// next [`poll`](Self::poll) broadcasts a change.
+    pub fn set_capture_exclusion_count(&mut self, count: u32) {
+        self.capture_exclusion_count = count;
     }
 
     /// Set the session environment (#59); the next [`poll`](Self::poll)
@@ -3584,6 +3619,20 @@ impl ControlHub {
                 self.monitor_switch_sent = Some(self.monitor_switch);
             }
         }
+        if self.capture_exclusion_sent != self.capture_exclusion_count {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session
+                    .send_capture_exclusion(self.capture_exclusion_count)
+                    .is_err()
+                {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.capture_exclusion_sent = self.capture_exclusion_count;
+            }
+        }
         if self.outputs != self.outputs_sent {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -3730,6 +3779,9 @@ impl ControlHub {
                 }
                 if self.monitor_switch != MonitorSwitchState::default() {
                     let _ = session.send_monitor_switch(self.monitor_switch);
+                }
+                if self.capture_exclusion_count != 0 {
+                    let _ = session.send_capture_exclusion(self.capture_exclusion_count);
                 }
                 if self.pointer_output.is_some() {
                     let _ = session.send_window_menu(&Message::PointerOutput {

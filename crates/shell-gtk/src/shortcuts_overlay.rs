@@ -427,6 +427,7 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
             s(&format!("Move window to {where_}"))
         }
         W::ToggleShowDesktop => s("Hide all windows and show the desktop"),
+        W::ToggleCaptureExclusion => s("Hide window from screen sharing"),
     }
 }
 

@@ -334,6 +334,9 @@ struct Drained {
     outputs_changed: bool,
     /// What the switch-monitor popup reads, when the compositor changed it.
     monitor_switch: Option<(bool, bool, Option<tuna_shell_control::MonitorSwitchConfig>)>,
+    /// Number of windows hidden from screen sharing, when the compositor
+    /// changed it (wire 0.80, #1725).
+    capture_exclusion: Option<u32>,
 }
 
 /// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
@@ -536,6 +539,7 @@ fn drain(
                 has_builtin,
                 current,
             } => out.monitor_switch = Some((can_switch, has_builtin, current)),
+            Handled::CaptureExclusion(count) => out.capture_exclusion = Some(count),
             Handled::CommandResult { id, status } => out.results.push((
                 id,
                 matches!(status, tuna_shell_control::CommandStatus::Applied),
@@ -2426,10 +2430,21 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                     None::<&gio::Cancellable>,
                     move |reply| match reply {
                         Ok(reply) => {
+                            let ok = reply
+                                .try_child_value(0)
+                                .and_then(|v| v.get::<bool>())
+                                .unwrap_or(false);
                             let path = reply
                                 .try_child_value(1)
                                 .and_then(|v| v.get::<String>())
                                 .unwrap_or_default();
+                            if !ok || path.is_empty() {
+                                if let Some(scratch) = scratch {
+                                    let _ = std::fs::remove_file(&scratch);
+                                }
+                                eprintln!("tuna-shell-gtk: screenshot refused or produced no file");
+                                return;
+                            }
                             if let Some(scratch) = scratch {
                                 let texture = gtk::gdk::Texture::from_filename(&scratch).ok();
                                 let _ = std::fs::remove_file(&scratch);
@@ -2732,6 +2747,7 @@ fn build(app: &adw::Application) {
         )))
     };
     indicators.append(&remote_access.recording);
+    indicators.append(&remote_access.hidden);
     let panel_mic = status_icon("microphone-sensitivity-medium-symbolic", false);
     panel_mic.update_property(&[gtk::accessible::Property::Label("Microphone in use")]);
     // GNOME 51 status/camera.js: shown while an app holds a camera.
@@ -4459,10 +4475,15 @@ fn build(app: &adw::Application) {
         let pointer = Rc::new(tuna_shell_control::gsettings::settings(
             tuna_shell_control::gsettings::POINTER_SCHEMA,
         ));
+        // Tuna's capture exclusion (#1725) rides along too.
+        let privacy = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::PRIVACY_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
             let color_filter = color_filter.clone();
             let pointer = pointer.clone();
+            let privacy = privacy.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
                 let mut out = tuna_shell_control::gsettings::input_settings(
@@ -4476,6 +4497,8 @@ fn build(app: &adw::Application) {
                     tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
                 out.shake_to_find =
                     tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
+                out.capture_exclusion =
+                    tuna_shell_control::gsettings::capture_exclusion(privacy.as_ref().as_ref());
                 motion::set(out.motion);
                 let keymap = (
                     out.xkb_layout.clone(),
@@ -4494,6 +4517,7 @@ fn build(app: &adw::Application) {
             .iter()
             .chain(std::iter::once(&*color_filter))
             .chain(std::iter::once(&*pointer))
+            .chain(std::iter::once(&*privacy))
             .flatten()
         {
             let send = send.clone();
@@ -4502,6 +4526,7 @@ fn build(app: &adw::Application) {
         std::mem::forget(all);
         std::mem::forget(color_filter);
         std::mem::forget(pointer);
+        std::mem::forget(privacy);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock
@@ -4618,6 +4643,18 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    if let Some(privacy) =
+        tuna_shell_control::gsettings::settings(tuna_shell_control::gsettings::PRIVACY_SCHEMA)
+    {
+        window_menu.set_capture_exclusion(tuna_shell_control::gsettings::capture_exclusion(
+            Some(&privacy),
+        ));
+        let menu = window_menu.clone();
+        privacy.connect_changed(Some("capture-exclusion"), move |s, _| {
+            menu.set_capture_exclusion(tuna_shell_control::gsettings::capture_exclusion(Some(s)));
+        });
+        std::mem::forget(privacy);
+    }
 
     let shortcut_consent = {
         let shell = shell.clone();
@@ -4850,6 +4887,7 @@ fn build(app: &adw::Application) {
                     remote_access: remote_access_update,
                     outputs_changed,
                     monitor_switch: monitor_switch_state,
+                    capture_exclusion: capture_exclusion_count,
                 } = drained;
                 if outputs_changed {
                     brightness_controller.refresh_soon();
@@ -5029,6 +5067,9 @@ fn build(app: &adw::Application) {
                 remote_access.sync_connection(auth_generation);
                 if let Some(handles) = remote_access_update {
                     remote_access.update(&handles);
+                }
+                if let Some(count) = capture_exclusion_count {
+                    remote_access.set_capture_excluded_count(count);
                 }
                 if locked {
                     pad_osd_ui.close();

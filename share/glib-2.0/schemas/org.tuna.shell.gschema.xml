@@ -878,4 +878,18 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.privacy" path="/org/tuna/shell/privacy/">
+    <key name="capture-exclusion" type="b">
+      <default>false</default>
+      <summary>Hide a window from screen sharing</summary>
+      <description>
+        Ahead of GNOME (mutter!5466 and gnome-shell!4543, unmerged). When
+        true, the window menu shows "Hide from Screen Sharing", which
+        leaves that window and its transient dialogs out of monitor and
+        area screencasts, screenshots, and the screenshot UI's window
+        previews while keeping them on screen. The mark lasts as long as
+        the window, not across restarts. False is GNOME 51.
+      </description>
+    </key>
+  </schema>
 </schemalist>

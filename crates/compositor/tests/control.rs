@@ -1219,6 +1219,74 @@ fn hub_carries_rotate_monitor_and_gates_lock_and_minor() {
     ));
 }
 
+/// Capture exclusion count (#1725) broadcasts on change, replays to
+/// newcomers when non-zero, never goes to peers older than 0.80, and
+/// `WindowAction::ToggleCaptureExclusion` requires negotiated minor 80.
+#[test]
+fn hub_carries_capture_exclusion_count_and_gates_minor() {
+    use tuna_shell_control::WindowAction;
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+
+    // Zero is the initial state: no broadcast.
+    hub.set_capture_exclusion_count(0);
+    hub.poll(&mut model);
+    hub.set_capture_exclusion_count(2);
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), Message::CaptureExclusion { count: 2 });
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(
+        client_read(&mut newcomer),
+        Message::CaptureExclusion { count: 2 }
+    );
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 79),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_capture_exclusion(2).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+
+    let mut old_model = StateModel::new();
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 4,
+            kind: CommandKind::WindowAction {
+                window: 1,
+                action: WindowAction::ToggleCaptureExclusion,
+            },
+        },
+    );
+    assert!(matches!(
+        session.handle_next(&mut old_model),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}
+
 /// Force Quit and Wait reach the window manager for a known window only.
 #[test]
 fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {

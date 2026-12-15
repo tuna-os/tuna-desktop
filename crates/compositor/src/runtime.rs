@@ -3601,6 +3601,12 @@ impl Runtime {
                 .map(|w| w.id)
                 .filter(|id| self.manager.is_above(*id))
                 .collect::<Vec<_>>(),
+            "capture_excluded": snapshot
+                .windows
+                .iter()
+                .map(|w| w.id)
+                .filter(|id| self.manager.is_capture_excluded(*id))
+                .collect::<Vec<_>>(),
             "windows": self.manager.overview_windows().iter().map(|w| {
                 // An X11 window's frame (P-WM-10); all three null for a
                 // native window.
@@ -4856,6 +4862,9 @@ impl Runtime {
             return None;
         }
         let id = self.manager.model().focused()?;
+        if self.manager.capture_excluded_windows().contains(&id) {
+            return None;
+        }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
         let (w, h, rgba) =
@@ -4885,11 +4894,12 @@ impl Runtime {
         let active = model.active_workspace();
         let focused = model.focused();
         let hidden = self.manager.hidden_by_minimize();
+        let excluded = self.manager.capture_excluded_windows();
         let mut windows: Vec<(u64, Rectangle<i32, Logical>)> = self
             .manager
             .overview_windows()
             .into_iter()
-            .filter(|w| w.workspace == active && !hidden.contains(&w.id))
+            .filter(|w| w.workspace == active && !hidden.contains(&w.id) && !excluded.contains(&w.id))
             .map(|w| (w.id, w.geometry))
             .collect();
         // GNOME sorts by stable sequence: creation order (Tuna Desktop ids rise).
@@ -5198,6 +5208,7 @@ impl Runtime {
             return None;
         }
         let blank_alpha = self.blank_alpha();
+        let excluded = self.manager.capture_excluded_windows();
         let overview = (self.overview_motion.progress() > 0.0).then(|| self.overview_layout());
         let cards = overview
             .as_ref()
@@ -5205,8 +5216,21 @@ impl Runtime {
         let tile = overview
             .is_none()
             .then(|| self.manager.tile_preview(&self.state))
-            .flatten();
+            .flatten()
+            .filter(|(id, _)| !excluded.contains(id));
         let tile = self.animated_tile_preview(tile);
+        let switcher: Vec<_> = self
+            .switcher_thumbnails
+            .iter()
+            .copied()
+            .filter(|t| !excluded.contains(&t.window))
+            .collect();
+        let focus_ring_visible = overview.is_none()
+            && !self
+                .manager
+                .model()
+                .focused()
+                .is_some_and(|id| excluded.contains(&id));
         let accent = self.wallpaper.accent();
         let decor_global = cards
             .map(|layout| overview_decor(layout, accent))
@@ -5294,11 +5318,12 @@ impl Runtime {
                 .and_then(|(id, _)| self.manager.surface_of(*id))
                 .as_ref(),
             ghosts,
+            &excluded,
         );
         if let Some((_, rect)) = tile {
             elements.tile = tile_elements(rect, view, accent);
         }
-        if overview.is_none() {
+        if focus_ring_visible {
             elements
                 .tile
                 .extend(focus_ring_elements(&self.manager, view, accent));
@@ -5309,7 +5334,7 @@ impl Runtime {
             &self.state,
             &self.manager,
             view,
-            &self.switcher_thumbnails,
+            &switcher,
         );
         elements.top.extend(
             dnd_icon_elements(
@@ -5323,7 +5348,8 @@ impl Runtime {
         );
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
-        let previews = preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+        let previews =
+            preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards, &excluded);
         let paper = backdrop(
             &mut self.wallpaper,
             renderer,
@@ -6251,6 +6277,8 @@ impl Runtime {
             .set_theme(&settings.cursor_theme, settings.cursor_size);
         self.cursor.set_locate_pointer(settings.locate_pointer);
         self.cursor.shake.set_enabled(settings.shake_to_find);
+        self.manager
+            .set_capture_exclusion_enabled(settings.capture_exclusion);
         self.cursor.locate.set_key(&settings.locate_pointer_key);
         // Introspect's AnimationsEnabled is GNOME's enable-animations
         // (St): reduced motion keeps it true, as in GNOME 51.
@@ -7223,6 +7251,7 @@ impl Runtime {
                     sticky: self.manager.is_sticky(window),
                     workspace_left: self.manager.workspace_left_of(window),
                     workspace_right: self.manager.workspace_right_of(window),
+                    capture_excluded: self.manager.is_capture_excluded(window),
                 });
         }
         if !self.control.overview_open() {
@@ -7601,6 +7630,9 @@ impl Runtime {
             .background_effects
             .set_shell_surfaces(shell);
         self.publish_window_attention();
+        self.control.set_capture_exclusion_count(
+            u32::try_from(self.manager.capture_excluded_count()).unwrap_or(u32::MAX),
+        );
         if !idle
             || arrived
             || self.overlay.visible != overlay_shown
@@ -8412,6 +8444,7 @@ impl Runtime {
                             .and_then(|(id, _)| self.manager.surface_of(*id))
                             .as_ref(),
                         Ghosts::Drawn,
+                        &std::collections::HashSet::new(),
                     );
                     if let Some((_, rect)) = tile {
                         elements.tile = tile_elements(rect, view, accent);
@@ -8444,8 +8477,14 @@ impl Runtime {
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews =
-                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+                    let previews = preview_elements(
+                        renderer,
+                        &mut self.mipmaps,
+                        &self.manager,
+                        view,
+                        cards,
+                        &std::collections::HashSet::new(),
+                    );
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -8870,6 +8909,7 @@ impl Runtime {
                             .and_then(|(id, _)| self.manager.surface_of(*id))
                             .as_ref(),
                         Ghosts::Drawn,
+                        &std::collections::HashSet::new(),
                     );
                     if let Some((_, rect)) = tile {
                         elements.tile = tile_elements(rect, view, accent);
@@ -8902,8 +8942,14 @@ impl Runtime {
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews =
-                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+                    let previews = preview_elements(
+                        renderer,
+                        &mut self.mipmaps,
+                        &self.manager,
+                        view,
+                        cards,
+                        &std::collections::HashSet::new(),
+                    );
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -9495,11 +9541,12 @@ fn preview_elements(
     manager: &WindowManager,
     view: View,
     overview: Option<&crate::overview::OverviewLayout>,
+    capture_excluded: &std::collections::HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews)
+    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, capture_excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -9509,9 +9556,13 @@ fn previews_to_elements(
     manager: &WindowManager,
     view: View,
     previews: &[crate::overview::Preview],
+    capture_excluded: &std::collections::HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let mut out = Vec::new();
     for preview in previews {
+        if capture_excluded.contains(&preview.id) {
+            continue;
+        }
         let Some(surface) = manager.surface_of(preview.id) else {
             continue;
         };
@@ -9745,6 +9796,7 @@ fn switcher_elements(
         manager,
         view,
         &switcher_previews(manager, thumbnails),
+        &std::collections::HashSet::new(),
     ));
     top
 }
@@ -10241,6 +10293,7 @@ fn scene_elements(
     )>,
     split: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ghosts: Ghosts,
+    capture_excluded: &std::collections::HashSet<u64>,
 ) -> Scene {
     if !show_content {
         // Locked: only the shell's lock surface for this output, at its
@@ -10310,7 +10363,13 @@ fn scene_elements(
         for ghost in manager
             .window_lifecycle()
             .ghosts()
-            .filter(|g| ghosts.drawn() && g.before == Some(id))
+            .filter(|g| {
+                ghosts.drawn()
+                    && g.before == Some(id)
+                    && !g.capture_excluded
+                    && !capture_excluded.contains(&g.id)
+                    && !g.parent.is_some_and(|p| capture_excluded.contains(&p))
+            })
         {
             snapshots.extend(
                 manager
@@ -10318,6 +10377,9 @@ fn scene_elements(
                     .element(ghost, renderer, view)
                     .map(|e| (elements.len(), e, 1.0)),
             );
+        }
+        if capture_excluded.contains(&id) {
+            continue;
         }
         // Unassociated X11 windows contribute no surface yet and
         // render nothing this frame.
@@ -10470,7 +10532,13 @@ fn scene_elements(
     for ghost in manager
         .window_lifecycle()
         .ghosts()
-        .filter(|g| ghosts.drawn() && g.before.is_none_or(|id| !rendered_ids.contains(&id)))
+        .filter(|g| {
+            ghosts.drawn()
+                && g.before.is_none_or(|id| !rendered_ids.contains(&id))
+                && !g.capture_excluded
+                && !capture_excluded.contains(&g.id)
+                && !g.parent.is_some_and(|p| capture_excluded.contains(&p))
+        })
     {
         snapshots.extend(
             manager
@@ -10483,7 +10551,7 @@ fn scene_elements(
     // the shell's Top layer (the top bar), below its Overlay layer, where
     // GNOME Shell stacks Mutter's top window group (windows/unmanaged.rs).
     #[cfg(feature = "xwayland")]
-    let mut unmanaged = manager.x11_unmanaged_entries();
+    let mut unmanaged = manager.x11_unmanaged_entries_excluding(capture_excluded);
     // Layer shell above windows: panel strip, then overview, each with
     // its popups (toolkit popovers hang off layer surfaces).
     for (surface, (x, y), layer) in crate::layer::layer_layout(state) {

@@ -1411,6 +1411,20 @@ jobs:
           name: battery-gauge-proof
           path: ${{ runner.temp }}/battery-gauge/
           retention-days: 14
+      # Ahead of GNOME (#1725, mutter!5466, gnome-shell!4543): hide a
+      # window (and its transient descendants) from screen sharing and
+      # screenshots, off by default (`org.tuna.shell.privacy capture-exclusion`).
+      - name: Prove window capture exclusion
+        run: |
+          /usr/bin/python3 scripts/tuna-capture-exclusion-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/capture-exclusion" --display :122
+          mkdir -p gtk-shell-artifacts/capture-exclusion
+          cp "$RUNNER_TEMP/capture-exclusion/assertions.txt" "$RUNNER_TEMP/capture-exclusion/manifest.json" gtk-shell-artifacts/capture-exclusion/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: capture-exclusion-proof
+          path: ${{ runner.temp }}/capture-exclusion/
+          retention-days: 14
       # GNOME 51 runStartupAnimation (#1452, overviewControls.js:798-860):
       # search falls and controls fade over 500 ms, then dash rises over
       # 500 ms (ease-out-quad), sampled on the frozen clock by pixels.
@@ -3494,6 +3508,7 @@ jobs:
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \
             --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt \
+            --assertions ledger-in/gtk-shell/capture-exclusion/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-auth/assertions.txt \
             --assertions ledger-in/gtk-shell/colour/assertions.txt \
             --assertions ledger-in/gtk-shell/colour-icc/assertions.txt \

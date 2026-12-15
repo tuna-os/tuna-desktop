@@ -271,6 +271,16 @@ impl WindowManager {
     /// logical coordinates. What a frame draws and what the pointer can
     /// reach.
     pub fn x11_unmanaged_entries(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+        self.x11_unmanaged_entries_excluding(&std::collections::HashSet::new())
+    }
+
+    /// Unmanaged windows on screen, omitting any whose managed owner is in
+    /// `excluded` (used by screen captures when a window is hidden from
+    /// screen sharing, #1725).
+    pub fn x11_unmanaged_entries_excluding(
+        &self,
+        excluded: &std::collections::HashSet<u64>,
+    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
         if !self.x11_unmanaged_on_screen() {
             return Vec::new();
         }
@@ -282,7 +292,11 @@ impl WindowManager {
         self.x11_unmanaged
             .iter()
             .filter(|surface| surface.alive() && surface.is_override_redirect())
-            .filter(|surface| self.x11_unmanaged_shows(self.x11_unmanaged_owner(surface), &visible))
+            .filter(|surface| {
+                let owner = self.x11_unmanaged_owner(surface);
+                self.x11_unmanaged_shows(owner, &visible)
+                    && owner.is_none_or(|id| !excluded.contains(&id))
+            })
             .filter_map(|surface| Some((surface.wl_surface()?, surface.geometry())))
             .collect()
     }

@@ -345,9 +345,14 @@ impl ProtocolVersion {
     /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
     /// transform as a temporary display configuration. Positional postcard
     /// peers must ship together.
+    /// `0.80` appends `WindowAction::ToggleCaptureExclusion`,
+    /// `capture_excluded` to `Message::WindowMenu`, `capture_exclusion` to
+    /// `InputSettings`, and the compositor-to-shell `Message::CaptureExclusion`
+    /// (#1725, Hide from Screen Sharing). Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 79,
+        minor: 80,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1214,6 +1219,8 @@ pub enum WindowAction {
     /// Not per window: the window id is ignored, and it applies with no
     /// window at all.
     ToggleShowDesktop,
+    /// Since 0.80: toggle Hide from Screen Sharing on this window (#1725).
+    ToggleCaptureExclusion,
 }
 
 /// A direction on screen.
@@ -1466,6 +1473,9 @@ pub enum Message {
         /// Whether there is a workspace to its left, and to its right.
         workspace_left: bool,
         workspace_right: bool,
+        /// Since 0.80: whether the window is hidden from screen sharing (#1725).
+        #[serde(default)]
+        capture_excluded: bool,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -1724,6 +1734,11 @@ pub enum Message {
         has_builtin: bool,
         current: Option<MonitorSwitchConfig>,
     },
+    /// Since 0.80: number of live windows currently hidden from screen
+    /// sharing (`Hide from Screen Sharing`, #1725), for the panel cue.
+    /// Sent on connect (when non-zero) and whenever it changes, only to
+    /// peers advertising minor >= 80.
+    CaptureExclusion { count: u32 },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -1991,6 +2006,12 @@ pub struct InputSettings {
     /// the cursor. GNOME 51 has none; off (the default) reproduces it.
     #[serde(default)]
     pub shake_to_find: bool,
+    /// Since 0.80: Tuna's capture exclusion (`org.tuna.shell.privacy
+    /// capture-exclusion`, #1725): whether the window menu offers Hide
+    /// from Screen Sharing. GNOME 51 has none; off (the default)
+    /// reproduces it and clears any existing exclusion marks.
+    #[serde(default)]
+    pub capture_exclusion: bool,
 }
 
 /// Tuna's colour-vision filters (#1643): `org.tuna.shell.color-filter`'s
@@ -2433,6 +2454,7 @@ impl Default for InputSettings {
             xkb_model: String::new(),
             color_filter: ColorFilter::None,
             shake_to_find: false,
+            capture_exclusion: false,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -3205,7 +3227,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             return Err(DecodeError::Malformed(postcard::Error::SerdeDeCustom));
         }
         Message::OskGesture { .. } => {}
-        Message::MonitorSwitch { .. } => {}
+        Message::MonitorSwitch { .. } | Message::CaptureExclusion { .. } => {}
     }
     Ok(())
 }
@@ -3506,11 +3528,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_79() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 79));
-        // A 0.78 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_80() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
+        // A 0.79 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5774,5 +5796,65 @@ mod monitor_switch_wire_tests {
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_exclusion_wire_tests {
+    use super::*;
+
+    #[test]
+    fn capture_exclusion_follows_monitor_switch_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let monitor = tag(postcard::to_slice(
+            &Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let count_msg = Message::CaptureExclusion { count: 2 };
+        assert_eq!(
+            tag(postcard::to_slice(&count_msg, &mut buffer).unwrap()),
+            monitor + 1
+        );
+        assert_eq!(decode_frame(&encode_frame(&count_msg)).unwrap(), count_msg);
+        let menu_msg = Message::WindowMenu {
+            window: 7,
+            x: 100,
+            y: 200,
+            maximized: false,
+            above: false,
+            sticky: false,
+            workspace_left: false,
+            workspace_right: true,
+            capture_excluded: true,
+        };
+        assert_eq!(decode_frame(&encode_frame(&menu_msg)).unwrap(), menu_msg);
+        let show = tag(postcard::to_slice(&WindowAction::ToggleShowDesktop, &mut buffer).unwrap());
+        assert_eq!(
+            tag(postcard::to_slice(&WindowAction::ToggleCaptureExclusion, &mut buffer).unwrap()),
+            show + 1
+        );
+        let cmd = Message::Command {
+            id: 9,
+            kind: CommandKind::WindowAction {
+                window: 7,
+                action: WindowAction::ToggleCaptureExclusion,
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&cmd)).unwrap(), cmd);
+        assert!(!InputSettings::default().capture_exclusion);
+        let settings = InputSettings {
+            capture_exclusion: true,
+            ..InputSettings::default()
+        };
+        let mut buf = [0_u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buf).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
     }
 }

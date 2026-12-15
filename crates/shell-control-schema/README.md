@@ -170,6 +170,12 @@ before decoding.
 - Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
   the built-in panel to its next transform as a temporary display
   configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
+- Hide from Screen Sharing (0.80): `WindowAction::ToggleCaptureExclusion`
+  (peers >=80) toggles capture exclusion on a window, `Message::WindowMenu`
+  carries `capture_excluded`, `InputSettings.capture_exclusion` carries
+  `org.tuna.shell.privacy capture-exclusion`, and `Message::CaptureExclusion
+  { count }` (peers >=80) reports how many windows are currently hidden
+  (#1725).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

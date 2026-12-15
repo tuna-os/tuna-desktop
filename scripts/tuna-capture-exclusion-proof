@@ -1,0 +1,565 @@
+#!/usr/bin/python3
+"""tuna-capture-exclusion-proof — hide a window from screen sharing (#1725) in the nested session.
+
+Usage: scripts/tuna-capture-exclusion-proof --bin-dir TARGET/debug --artifacts DIR [--display :N]
+
+Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself there).
+Starts a private Xvfb, PipeWire + WirePlumber, settings (keyfile backend),
+the nested compositor with tuna-shell-gtk, and two test windows ("Public"
+green behind "Secret" red, plus "Secret"'s transient modal "Save changes?"
+dialog). Proves through actual portal screen sharing, Screenshot UI, keyboard
+shortcuts, and AT-SPI that capture exclusion defaults off, toggles from the
+window menu with visible privacy cues, and omits excluded windows and their
+transient descendants from every capture while leaving them visible on screen.
+
+Gates (assertions.txt):
+  G-CAPEXCL-OFF         with org.tuna.shell.privacy capture-exclusion at its
+                        default (false), the window menu has no "Hide from
+                        Screen Sharing" item
+  G-CAPEXCL-MENU        enabling capture-exclusion shows "Hide from Screen
+                        Sharing" in the window menu; activating it marks the
+                        item checked, shows the top-bar privacy indicator,
+                        and adds the window to compositor capture_excluded state
+  G-CAPEXCL-STREAM      with "Secret" hidden and a modal "Save changes?"
+                        transient open, "Secret" stays visible on screen
+                        (scrot) while portal monitor sharing (showing the
+                        "1 hidden" cue on Stop Screen Sharing) and area
+                        screencasting omit both "Secret" and its transient
+  G-CAPEXCL-SCREENSHOT  full-screen screenshots (Shift+Print), focused-window
+                        screenshots (Alt+Print), and Screenshot UI window
+                        previews omit both "Secret" and its transient while
+                        "Public" remains capturable and selectable
+Exits nonzero on any failure. Screenshots land in the artifacts dir.
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    # One owned session on a private bus: nothing this run starts outlives it (#1082).
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+from PIL import Image
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+a = p.parse_args()
+
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+pictures_dir = art / "Pictures"
+screenshots_dir = pictures_dir / "Screenshots"
+screenshots_dir.mkdir(parents=True, exist_ok=True)
+videos_dir = art / "Videos"
+screencasts_dir = videos_dir / "Screencasts"
+screencasts_dir.mkdir(parents=True, exist_ok=True)
+pw_runtime = Path(tempfile.mkdtemp(prefix="tuna-pw."))
+os.chmod(pw_runtime, 0o700)
+
+state = art / "state.json"
+state.unlink(missing_ok=True)
+(art / "assertions.txt").unlink(missing_ok=True)
+SOCKET = "capture-exclusion-proof"
+WIDTH, HEIGHT = 1280, 800
+PRIVACY_SCHEMA = "org.tuna.shell.privacy"
+bin_dir = a.bin_dir.resolve()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+manifest = {
+    "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+    "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()),
+    "binaries": {name: {"path": str(bin_dir / name), "sha256": digest(bin_dir / name)}
+                 for name in ("tuna-compositor", "tuna-shell-gtk")},
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "backend": "winit/Xvfb/llvmpipe",
+    "gnome_comparison": False,
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+env = dict(
+    os.environ,
+    XDG_RUNTIME_DIR=str(runtime),
+    PIPEWIRE_RUNTIME_DIR=str(pw_runtime),
+    XDG_CONFIG_HOME=str(art / "config"),
+    XDG_DATA_HOME=str(art / "data"),
+    XDG_STATE_HOME=str(art / "state"),
+    XDG_PICTURES_DIR=str(pictures_dir),
+    XDG_VIDEOS_DIR=str(videos_dir),
+    GSETTINGS_BACKEND="keyfile",
+    TUNA_COMPOSITOR_STATE=str(state),
+    TUNA_XWAYLAND="0",
+    LIBGL_ALWAYS_SOFTWARE="1",
+    ADW_DISABLE_PORTAL="1",
+    GSK_RENDERER="cairo",
+)
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+
+processes = []
+logs = []
+capture_counts = {}
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(
+        args,
+        env=env | (extra or {}),
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        **kw,
+    )
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+
+
+def wait_state(check, label, timeout=30):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            data = json.loads(state.read_text())
+            if check(data):
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+def wait_bus_owner(name, timeout=20):
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            owner = bus.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                GLib.Variant("(s)", (name,)),
+                None,
+                Gio.DBusCallFlags.NONE,
+                2000,
+                None,
+            ).unpack()[0]
+            if owner:
+                return owner
+        except Exception:
+            pass
+        time.sleep(0.1)
+    raise AssertionError(f"timed out waiting for D-Bus owner {name}")
+
+
+def screenshot(name):
+    count = capture_counts.get(name, 0)
+    capture_counts[name] = count + 1
+    suffix = "" if count == 0 else f"-{count:04d}"
+    path = art / f"{name}{suffix}.png"
+    subprocess.run(["scrot", str(path)], env=env, check=True)
+    return path
+
+
+def dump(label, press=None):
+    """Dump the shell's accessible tree (after pressing `press`, if given)."""
+    out = art / f"a11y-{label}.json"
+    args = ["/usr/bin/python3", str(root / "scripts/lib/tuna-a11y-dump.py"), "tuna-shell-gtk", str(out), "20"]
+    if press:
+        args += ["--press", press]
+    subprocess.run(args, env=env, check=True, capture_output=True, timeout=60)
+    return json.loads(out.read_text())
+
+
+def showing(tree, name):
+    return [n for n in tree if n.get("name") == name and n.get("showing")]
+
+
+def until(label, check, press=None, timeout=15):
+    """Dump until `check(tree)` holds; press once, on the first dump only."""
+    end = time.monotonic() + timeout
+    tree = dump(label, press)
+    while not check(tree):
+        if time.monotonic() > end:
+            raise AssertionError(f"{label}: condition never held; see {art / f'a11y-{label}.json'}")
+        time.sleep(0.4)
+        tree = dump(label)
+    return tree
+
+
+def count_colors(path, box=None):
+    """Count Secret-red (#e01b24) and Public-green (#2ec27e) pixels in `path`."""
+    img = Image.open(path).convert("RGB")
+    if box is not None:
+        img = img.crop(box)
+    red = 0
+    green = 0
+    for r, g, b in img.getdata():
+        if r > 170 and g < 65 and b < 75:
+            red += 1
+        elif g > 150 and r < 90 and b > 85 and b < 170:
+            green += 1
+    return {"red": red, "green": green}
+
+
+def wait_new_file(directory, pattern, after_mtime, timeout=15):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        matches = sorted(
+            p for p in directory.glob(pattern)
+            if p.stat().st_mtime > after_mtime and p.stat().st_size > 0
+        )
+        if matches:
+            return matches[-1]
+        time.sleep(0.25)
+    raise AssertionError(f"timed out waiting for new {pattern} in {directory}")
+
+
+success = False
+results = []
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(["Xvfb", a.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb")
+        env["DISPLAY"] = a.display
+    else:
+        r, w = os.pipe()
+        spawn(
+            [str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0",
+             f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
+            "xvfb",
+            pass_fds=(w,),
+        )
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(0.05)
+
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+
+    default_val = subprocess.check_output(
+        ["gsettings", "get", PRIVACY_SCHEMA, "capture-exclusion"], env=env, text=True
+    ).strip()
+    assert default_val == "false", f"capture-exclusion default was {default_val!r}, expected 'false'"
+
+    # Start PipeWire and WirePlumber before the compositor so screencast streams
+    # connect to the same isolated PipeWire daemon.
+    spawn(["pipewire"], "pipewire")
+    spawn(["wireplumber"], "wireplumber")
+    wp_deadline = time.monotonic() + 20
+    while time.monotonic() < wp_deadline:
+        if subprocess.run(["wpctl", "status"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("wireplumber never became ready")
+
+    spawn(
+        [str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+         "--shell-bin", str(bin_dir / "tuna-shell-gtk")],
+        "compositor",
+    )
+    wait_state(lambda d: d["rendered_frames"] >= 5 and (d.get("windows") is not None), "compositor ready", timeout=60)
+    env["WAYLAND_DISPLAY"] = SOCKET
+    until("panel", lambda t: showing(t, "System"), timeout=30)
+
+    wid = subprocess.check_output(
+        ["xdotool", "search", "--name", "Smithay"], env=env, text=True
+    ).split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=True)
+
+    # Start portal backend and frontend on the isolated Wayland + D-Bus session.
+    portal_backend = next(
+        (Path(p) for p in ("/usr/libexec/xdg-desktop-portal-gnome", "/usr/lib/xdg-desktop-portal-gnome")
+         if Path(p).is_file()),
+        None,
+    )
+    portal_frontend = next(
+        (Path(p) for p in ("/usr/libexec/xdg-desktop-portal", "/usr/lib/xdg-desktop-portal")
+         if Path(p).is_file()),
+        None,
+    )
+    assert portal_backend and portal_frontend, "xdg-desktop-portal and xdg-desktop-portal-gnome are required"
+    portal_conf_dir = art / "config/xdg-desktop-portal"
+    portal_conf_dir.mkdir(parents=True, exist_ok=True)
+    (portal_conf_dir / "portals.conf").write_text(
+        "[preferred]\ndefault=gnome;gtk;\norg.freedesktop.impl.portal.ScreenCast=gnome\n"
+    )
+    spawn([str(portal_backend)], "portal-gnome", extra={"XDG_CURRENT_DESKTOP": "GNOME"})
+    wait_bus_owner("org.freedesktop.impl.portal.desktop.gnome")
+    spawn([str(portal_frontend), "--replace"], "portal-frontend", extra={"XDG_CURRENT_DESKTOP": "GNOME"})
+    wait_bus_owner("org.freedesktop.portal.Desktop")
+
+    # Launch "Public" (#2ec27e) first so "Secret" (#e01b24) maps centered on top of it.
+    spawn(
+        ["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), "Public", "#2ec27e"],
+        "window-public",
+        extra={"TUNA_TEST_APP_ID": "tuna-test-public"},
+    )
+    st = wait_state(
+        lambda d: len(d["windows"]) == 1 and d["windows"][0]["app_id"] == "tuna-test-public",
+        "Public mapped",
+    )
+    public_id = st["windows"][0]["id"]
+
+    secret_requests = art / "secret-requests.json"
+    spawn(
+        ["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), "Secret", "#e01b24"],
+        "window-secret",
+        extra={"TUNA_TEST_APP_ID": "tuna-test-secret", "TUNA_TEST_REQUESTS": str(secret_requests)},
+    )
+    st = wait_state(
+        lambda d: len(d["windows"]) == 2
+        and any(w["app_id"] == "tuna-test-secret" for w in d["windows"])
+        and d.get("focused") != public_id,
+        "Secret mapped and focused",
+    )
+    secret_win = next(w for w in st["windows"] if w["app_id"] == "tuna-test-secret")
+    secret_id = secret_win["id"]
+    time.sleep(0.8)
+
+    # Move pointer clear of hot corner.
+    subprocess.run(["xdotool", "mousemove", "--window", wid, str(WIDTH - 20), str(HEIGHT - 20)], env=env, check=True)
+
+    # Gate 1: Off by default -> no "Hide from Screen Sharing" in window menu.
+    subprocess.run(["xdotool", "key", "alt+space"], env=env, check=True)
+    menu_off = until("menu-off", lambda t: showing(t, "Close"))
+    assert not showing(menu_off, "Hide from Screen Sharing"), "window menu exposed Hide from Screen Sharing while off"
+    screenshot("01-menu-off")
+    subprocess.run(["xdotool", "key", "Escape"], env=env, check=True)
+    time.sleep(0.4)
+    results.append("G-CAPEXCL-OFF pass default false keeps Hide from Screen Sharing out of window menu")
+
+    # Gate 2: Enable capture-exclusion -> mark Secret -> cues & compositor state.
+    subprocess.run(["gsettings", "set", PRIVACY_SCHEMA, "capture-exclusion", "true"], env=env, check=True)
+    time.sleep(0.3)
+    subprocess.run(["xdotool", "key", "alt+space"], env=env, check=True)
+    menu_on = until("menu-on", lambda t: showing(t, "Hide from Screen Sharing"))
+    row = showing(menu_on, "Hide from Screen Sharing")[0]
+    assert not row.get("checked"), f"unexpected initial checked state: {row}"
+
+    until("menu-toggle", lambda t: showing(t, "1 window hidden from screen sharing"), press="Hide from Screen Sharing")
+    wait_state(lambda d: secret_id in d.get("capture_excluded", []), "Secret in capture_excluded")
+
+    # Reopen window menu on Secret to verify checked + "Hidden from screen sharing" description.
+    subprocess.run(["xdotool", "key", "alt+space"], env=env, check=True)
+    menu_checked = until("menu-checked", lambda t: showing(t, "Hide from Screen Sharing"))
+    checked_row = showing(menu_checked, "Hide from Screen Sharing")[0]
+    assert checked_row.get("checked") is True, f"Hide from Screen Sharing did not mark checked: {checked_row}"
+    assert checked_row.get("description") == "Hidden from screen sharing", f"unexpected row description: {checked_row}"
+    screenshot("02-menu-checked")
+    subprocess.run(["xdotool", "key", "Escape"], env=env, check=True)
+    time.sleep(0.4)
+    results.append("G-CAPEXCL-MENU pass window menu toggles exclusion, marks row checked, and shows top-bar privacy indicator")
+
+    # Focused-window screenshot (Alt+Print) on excluded Secret itself refuses capture.
+    time.sleep(1.1)
+    before_secret = len(list(screenshots_dir.glob("Screenshot From *.png")))
+    subprocess.run(["xdotool", "key", "alt+Print"], env=env, check=True)
+    time.sleep(2.0)
+    after_secret = len(list(screenshots_dir.glob("Screenshot From *.png")))
+    assert after_secret == before_secret, "Alt+Print saved a screenshot for excluded Secret window"
+
+    # Open modal transient dialog ("Save changes?") on Secret.
+    secret_requests.write_text(json.dumps({"generation": 1, "request": "alert"}))
+    st_dialog = wait_state(
+        lambda d: any(w.get("parent_window_id") == secret_id for w in d["windows"]),
+        "transient modal alert mapped",
+    )
+    dialog_win = next(w for w in st_dialog["windows"] if w.get("parent_window_id") == secret_id)
+    dialog_rect = dialog_win["rect"]
+    time.sleep(0.8)
+
+    on_screen_png = screenshot("03-on-screen")
+    on_screen_colors = count_colors(on_screen_png)
+    assert on_screen_colors["red"] > 5000, f"Secret not visible on screen: {on_screen_colors}"
+
+    # Gate 3: Portal monitor share + area screencast omit Secret and its transient dialog.
+    portal_png = art / "portal-stream.png"
+    portal_client = spawn(
+        ["/usr/bin/python3", str(root / "scripts/lib/tuna-portal-capture-client.py"),
+         str(portal_png), "indicator-stop"],
+        "portal-client",
+    )
+    subprocess.run(
+        ["/usr/bin/python3", str(root / "scripts/lib/tuna-portal-consent.py"),
+         str(art / "a11y-portal-grant.json"), "grant"],
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    stop_tree = until("sharing-indicator", lambda t: showing(t, "Stop Screen Sharing"), timeout=20)
+    stop_btn = showing(stop_tree, "Stop Screen Sharing")[0]
+    assert stop_btn.get("description") == "1 window hidden from screen sharing", (
+        f"Stop Screen Sharing missing hidden count description: {stop_btn}"
+    )
+    assert showing(stop_tree, "1 hidden"), "Stop Screen Sharing missing '1 hidden' note"
+    screenshot("04-sharing-indicator")
+
+    until(
+        "portal-stopped",
+        lambda t: not showing(t, "Stop Screen Sharing"),
+        press="Stop Screen Sharing",
+        timeout=20,
+    )
+    portal_rc = portal_client.wait(timeout=30)
+    assert portal_rc == 0, f"portal client exited with {portal_rc}"
+    assert portal_png.is_file() and portal_png.stat().st_size > 0, "portal captured no frame"
+
+    portal_colors = count_colors(portal_png)
+    assert portal_colors["red"] == 0, f"portal monitor stream leaked Secret pixels: {portal_colors}"
+    assert portal_colors["green"] > 5000, f"portal monitor stream missing Public pixels: {portal_colors}"
+
+    # Verify modal dialog rectangle contains neither red nor dialog chrome vs on-screen scrot.
+    dbox = (
+        int(dialog_rect[0]),
+        int(dialog_rect[1]),
+        int(dialog_rect[0] + dialog_rect[2]),
+        int(dialog_rect[1] + dialog_rect[3]),
+    )
+    on_screen_dialog = Image.open(on_screen_png).convert("RGB").crop(dbox)
+    portal_dialog = Image.open(portal_png).convert("RGB").crop(dbox)
+    assert list(on_screen_dialog.getdata()) != list(portal_dialog.getdata()), "transient dialog appeared in portal stream"
+
+    # Area screencast via Screenshot UI (Record Screen -> Selection centered quarter).
+    cast_after = time.time() - 0.1
+    time.sleep(0.5)
+    subprocess.run(["xdotool", "key", "Print"], env=env, check=True)
+    until("cast-ui-open", lambda t: showing(t, "Record Screen"), timeout=20)
+    until("cast-ui-record", lambda t: showing(t, "Selection"), press="Record Screen", timeout=15)
+    dump("cast-ui-selection", press="Selection")
+    until("cast-recording", lambda t: showing(t, "Stop Screencast"), press="Capture", timeout=20)
+    time.sleep(2.0)
+    until("cast-stopped", lambda t: not showing(t, "Stop Screencast"), press="Stop Screencast", timeout=20)
+
+    webm = wait_new_file(screencasts_dir, "Screencast From *.webm", cast_after, timeout=20)
+    area_frame = art / "area-screencast-frame.png"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(webm), "-vframes", "1", str(area_frame)],
+        env=env,
+        check=True,
+    )
+    area_colors = count_colors(area_frame)
+    assert area_colors["red"] == 0, f"area screencast leaked Secret pixels: {area_colors}"
+    assert area_colors["green"] > 1000, f"area screencast missing Public pixels: {area_colors}"
+    results.append(
+        "G-CAPEXCL-STREAM pass Secret stays on screen while portal monitor cast (with '1 hidden' indicator) "
+        "and area screencast omit Secret and its transient modal"
+    )
+
+    # Gate 4: Full-screen screenshot, window screenshot, and Screenshot UI window previews.
+    # 4a: Full-screen screenshot via Shift+Print omits Secret and dialog.
+    time.sleep(1.1)
+    shot_marker = time.time() - 0.05
+    subprocess.run(["xdotool", "key", "shift+Print"], env=env, check=True)
+    full_shot = wait_new_file(screenshots_dir, "Screenshot From *.png", shot_marker, timeout=15)
+    shutil.copy2(full_shot, art / "05-fullscreen-screenshot.png")
+    full_colors = count_colors(full_shot)
+    assert full_colors["red"] == 0, f"full-screen screenshot leaked Secret pixels: {full_colors}"
+    assert full_colors["green"] > 5000, f"full-screen screenshot missing Public pixels: {full_colors}"
+    full_dialog = Image.open(full_shot).convert("RGB").crop(dbox)
+    assert list(on_screen_dialog.getdata()) != list(full_dialog.getdata()), "transient dialog appeared in full screenshot"
+
+    # 4b: Focused-window screenshot (Alt+Print) while transient modal of Secret is focused refuses capture.
+    time.sleep(1.1)
+    count_before = len(list(screenshots_dir.glob("Screenshot From *.png")))
+    subprocess.run(["xdotool", "key", "alt+Print"], env=env, check=True)
+    time.sleep(2.0)
+    count_after = len(list(screenshots_dir.glob("Screenshot From *.png")))
+    assert count_after == count_before, (
+        f"Alt+Print saved a screenshot for transient of excluded window (before={count_before}, after={count_after})"
+    )
+
+    # 4c: Screenshot UI window selector shows Public and omits Secret and Save changes?.
+    subprocess.run(["xdotool", "key", "Print"], env=env, check=True)
+    until("shot-ui-open", lambda t: showing(t, "Window"), timeout=20)
+    win_ui = until("shot-ui-windows", lambda t: showing(t, "Public"), press="Window", timeout=15)
+    assert not showing(win_ui, "Secret"), "Screenshot UI window selector included excluded Secret window"
+    assert not showing(win_ui, "Save changes?"), "Screenshot UI window selector included Secret's transient dialog"
+    screenshot("06-screenshot-ui-windows")
+
+    if not any(n.get("name") == "Public" and n.get("showing") and n.get("checked") for n in win_ui):
+        until(
+            "shot-ui-pick-public",
+            lambda t: any(n.get("name") == "Public" and n.get("showing") and n.get("checked") for n in t),
+            press="Public",
+        )
+    time.sleep(1.1)
+    public_marker = time.time() - 0.05
+    until("shot-ui-captured", lambda t: not showing(t, "Capture"), press="Capture", timeout=15)
+    public_shot = wait_new_file(screenshots_dir, "Screenshot From *.png", public_marker, timeout=15)
+    shutil.copy2(public_shot, art / "07-public-window-screenshot.png")
+    pub_colors = count_colors(public_shot)
+    assert pub_colors["red"] == 0 and pub_colors["green"] > 5000, f"Public window shot unexpected colors: {pub_colors}"
+
+    results.append(
+        "G-CAPEXCL-SCREENSHOT pass full-screen shot, Alt+Print on Secret/transient, and Screenshot UI window previews "
+        "omit Secret and Save changes? while Public captures cleanly"
+    )
+    success = True
+finally:
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(pw_runtime, ignore_errors=True)
+    if results:
+        (art / "assertions.txt").write_text("\n".join(results) + "\n")
+
+sys.exit(0 if success else 1)

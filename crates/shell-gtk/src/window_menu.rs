@@ -29,22 +29,29 @@ pub enum Item {
     Close,
 }
 
-/// One row of the menu: label, what it does, sensitive, checked.
+/// One row of the menu: label, what it does, sensitive, checked, optional icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub label: &'static str,
     pub item: Option<Item>,
     pub sensitive: bool,
     pub checked: bool,
+    pub icon: Option<&'static str>,
 }
 
 /// GNOME's rows for this window (`None` item: a separator).
 pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
+    rows_with_privacy(req, false)
+}
+
+/// Window-menu rows with optional ahead-of-GNOME capture exclusion (#1725).
+pub fn rows_with_privacy(req: &WindowMenuRequest, capture_exclusion: bool) -> Vec<Row> {
     let row = |label, item, sensitive, checked| Row {
         label,
         item: Some(item),
         sensitive,
         checked,
+        icon: None,
     };
     let mut rows = vec![
         row("Take Screenshot", Item::Screenshot, true, false),
@@ -88,11 +95,21 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
             false,
         ));
     }
+    if capture_exclusion {
+        rows.push(Row {
+            label: "Hide from Screen Sharing",
+            item: Some(Item::Action(WindowAction::ToggleCaptureExclusion)),
+            sensitive: true,
+            checked: req.capture_excluded,
+            icon: req.capture_excluded.then_some("view-conceal-symbolic"),
+        });
+    }
     rows.push(Row {
         label: "",
         item: None,
         sensitive: false,
         checked: false,
+        icon: None,
     });
     rows.push(row("Close", Item::Close, true, false));
     rows
@@ -108,6 +125,7 @@ pub struct WindowMenu {
     shown: RefCell<Option<MotionBin>>,
     player: Player,
     closing: Cell<bool>,
+    capture_exclusion: Cell<bool>,
 }
 
 impl WindowMenu {
@@ -133,6 +151,7 @@ impl WindowMenu {
             shown: RefCell::new(None),
             player: Player::new("window-menu"),
             closing: Cell::new(false),
+            capture_exclusion: Cell::new(false),
         });
         // A click anywhere but the menu, or Escape, closes it.
         let click = gtk::GestureClick::new();
@@ -170,13 +189,19 @@ impl WindowMenu {
         ui
     }
 
+    /// Whether `org.tuna.shell.privacy capture-exclusion` enables the
+    /// Hide from Screen Sharing row (#1725).
+    pub fn set_capture_exclusion(&self, enabled: bool) {
+        self.capture_exclusion.set(enabled);
+    }
+
     /// Open GNOME's menu for `req`.
     pub fn open(self: &Rc<Self>, req: &WindowMenuRequest) {
         self.drop_shown();
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("popup-menu-content");
         let mut first: Option<gtk::Button> = None;
-        for row in rows(req) {
+        for row in rows_with_privacy(req, self.capture_exclusion.get()) {
             if row.label.is_empty() {
                 let sep = gtk::Box::new(gtk::Orientation::Vertical, 0);
                 sep.add_css_class("popup-separator-menu-item");
@@ -198,8 +223,34 @@ impl WindowMenu {
             content.append(&ornament);
             let label = gtk::Label::new(Some(row.label));
             label.set_xalign(0.0);
+            label.set_hexpand(true);
             content.append(&label);
-            let button = gtk::Button::builder().child(&content).build();
+            if let Some(icon_name) = row.icon {
+                let icon = gtk::Image::from_icon_name(icon_name);
+                icon.set_pixel_size(16);
+                icon.add_css_class("popup-menu-icon");
+                content.append(&icon);
+            }
+            let button = if row.item == Some(Item::Action(WindowAction::ToggleCaptureExclusion)) {
+                let button = gtk::Button::builder()
+                    .child(&content)
+                    .accessible_role(gtk::AccessibleRole::MenuItemCheckbox)
+                    .build();
+                button.update_property(&[gtk::accessible::Property::Label(row.label)]);
+                button.update_state(&[gtk::accessible::State::Checked(if row.checked {
+                    gtk::AccessibleTristate::True
+                } else {
+                    gtk::AccessibleTristate::False
+                })]);
+                if row.checked {
+                    button.update_property(&[gtk::accessible::Property::Description(
+                        "Hidden from screen sharing",
+                    )]);
+                }
+                button
+            } else {
+                gtk::Button::builder().child(&content).build()
+            };
             button.add_css_class("popup-menu-item");
             // Rows without an action of ours stay visible but greyed.
             let sensitive = row.sensitive && row.item.is_some();
@@ -309,6 +360,7 @@ mod tests {
             sticky: false,
             workspace_left: left,
             workspace_right: true,
+            capture_excluded: false,
         }
     }
 
@@ -339,5 +391,65 @@ mod tests {
         assert!(maximized
             .iter()
             .any(|r| r.label == "Move to Workspace Left"));
+    }
+
+    #[test]
+    fn rows_include_hide_from_screen_sharing_only_when_enabled() {
+        let mut r = req(false, false);
+        r.capture_excluded = true;
+        assert!(rows_with_privacy(&r, false)
+            .iter()
+            .all(|row| row.label != "Hide from Screen Sharing"));
+        let enabled = rows_with_privacy(&r, true);
+        let labels: Vec<&str> = enabled.iter().map(|row| row.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Take Screenshot",
+                "Hide",
+                "Maximize",
+                "Move",
+                "Resize",
+                "Always on Top",
+                "Always on Visible Workspace",
+                "Move to Workspace Right",
+                "Hide from Screen Sharing",
+                "",
+                "Close",
+            ]
+        );
+        let item = enabled
+            .iter()
+            .find(|row| row.label == "Hide from Screen Sharing")
+            .unwrap();
+        assert_eq!(
+            item.item,
+            Some(Item::Action(WindowAction::ToggleCaptureExclusion))
+        );
+        assert!(item.checked);
+        assert_eq!(item.icon, Some("view-conceal-symbolic"));
+        r.capture_excluded = false;
+        let unchecked = rows_with_privacy(&r, true);
+        let item = unchecked
+            .iter()
+            .find(|row| row.label == "Hide from Screen Sharing")
+            .unwrap();
+        assert!(!item.checked);
+        assert_eq!(item.icon, None);
+    }
+
+    #[test]
+    fn capture_exclusion_schema_ships_key_off() {
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let schema = xml
+            .split("<schema id=\"org.tuna.shell.privacy\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</schema>").next())
+            .expect("org.tuna.shell.privacy schema");
+        let key = schema
+            .split("<key name=\"capture-exclusion\" type=\"b\">")
+            .nth(1)
+            .expect("capture-exclusion key");
+        assert!(key.trim_start().starts_with("<default>false</default>"));
     }
 }

@@ -87,12 +87,18 @@ pub fn sync(sharing: bool, shown_since: Option<Instant>, now: Instant) -> Sync {
 /// Stops one grant (the compositor's `StopRemoteAccess`).
 pub type Stop = Rc<dyn Fn(RemoteAccessKind, u64)>;
 
-/// GNOME's two remote access indicators.
+/// GNOME's two remote access indicators, plus the capture-exclusion note (#1725).
 pub struct RemoteAccessUi {
     /// `ScreenSharingIndicator`, for the panel's right box.
     pub sharing: gtk::Button,
     /// `RemoteAccessApplet`'s icon, first among the system indicators.
     pub recording: gtk::Image,
+    /// Privacy icon shown among the system indicators while at least one
+    /// window is hidden from screen sharing and the sharing button is not
+    /// already showing the note (#1725).
+    pub hidden: gtk::Image,
+    hidden_note: gtk::Box,
+    hidden_label: gtk::Label,
     state: Rc<State>,
 }
 
@@ -106,6 +112,18 @@ struct State {
     hide: RefCell<Option<gtk::glib::SourceId>>,
     /// The control connection the grants came over.
     generation: Cell<Option<u64>>,
+    /// Number of windows currently hidden from screen sharing (#1725).
+    excluded_count: Cell<u32>,
+}
+
+/// Short badge text and full accessible/tooltip note for `count` hidden windows.
+pub fn hidden_note_text(count: u32) -> (String, String) {
+    let full = if count == 1 {
+        "1 window hidden from screen sharing".to_owned()
+    } else {
+        format!("{count} windows hidden from screen sharing")
+    };
+    (format!("{count} hidden"), full)
 }
 
 impl RemoteAccessUi {
@@ -113,6 +131,12 @@ impl RemoteAccessUi {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.append(&gtk::Image::from_icon_name("screen-shared-symbolic"));
         row.append(&gtk::Image::from_icon_name("screencast-stop-symbolic"));
+        let hidden_note = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        hidden_note.append(&gtk::Image::from_icon_name("view-conceal-symbolic"));
+        let hidden_label = gtk::Label::new(None);
+        hidden_note.append(&hidden_label);
+        hidden_note.set_visible(false);
+        row.append(&hidden_note);
         let sharing = gtk::Button::builder().child(&row).build();
         sharing.add_css_class("panel-button");
         sharing.add_css_class("screen-sharing-indicator");
@@ -132,9 +156,16 @@ impl RemoteAccessUi {
         recording.add_css_class("system-status-icon");
         recording.add_css_class("privacy-indicator");
         recording.set_visible(false);
+        let hidden = gtk::Image::from_icon_name("view-conceal-symbolic");
+        hidden.add_css_class("system-status-icon");
+        hidden.add_css_class("privacy-indicator");
+        hidden.set_visible(false);
         Self {
             sharing,
             recording,
+            hidden,
+            hidden_note,
+            hidden_label,
             state,
         }
     }
@@ -143,8 +174,21 @@ impl RemoteAccessUi {
     /// those of the last one go.
     pub fn sync_connection(&self, generation: Option<u64>) {
         if self.state.generation.replace(generation) != generation {
+            self.state.excluded_count.set(0);
             self.update(&[]);
         }
+    }
+
+    /// Update the count of windows hidden from screen sharing (#1725).
+    pub fn set_capture_excluded_count(&self, count: u32) {
+        self.state.excluded_count.set(count);
+        sync_hidden_cue(
+            &self.sharing,
+            &self.hidden,
+            &self.hidden_note,
+            &self.hidden_label,
+            count,
+        );
     }
 
     /// The compositor's whole list of active grants.
@@ -164,26 +208,62 @@ impl RemoteAccessUi {
                 }
                 self.sharing.set_visible(true);
             }
-            Sync::Hide => hide(&self.sharing, &self.state),
+            Sync::Hide => hide(&self.sharing, &self.hidden, &self.state),
             Sync::HideIn(after) => {
-                let (button, state) = (self.sharing.downgrade(), self.state.clone());
+                let (button, hidden, state) = (
+                    self.sharing.downgrade(),
+                    self.hidden.downgrade(),
+                    self.state.clone(),
+                );
                 *self.state.hide.borrow_mut() =
                     Some(gtk::glib::timeout_add_local_once(after, move || {
                         state.hide.borrow_mut().take();
-                        if let Some(button) = button.upgrade() {
-                            hide(&button, &state);
+                        if let (Some(button), Some(hidden)) = (button.upgrade(), hidden.upgrade()) {
+                            hide(&button, &hidden, &state);
                         }
                     }));
             }
             Sync::Stay => {}
         }
+        sync_hidden_cue(
+            &self.sharing,
+            &self.hidden,
+            &self.hidden_note,
+            &self.hidden_label,
+            self.state.excluded_count.get(),
+        );
     }
 }
 
+fn sync_hidden_cue(
+    sharing: &gtk::Button,
+    hidden: &gtk::Image,
+    hidden_note: &gtk::Box,
+    hidden_label: &gtk::Label,
+    count: u32,
+) {
+    if count == 0 {
+        hidden_note.set_visible(false);
+        hidden.set_visible(false);
+        sharing.set_tooltip_text(None);
+        sharing.update_property(&[gtk::accessible::Property::Description("")]);
+        return;
+    }
+    let (short, full) = hidden_note_text(count);
+    hidden_label.set_text(&short);
+    hidden_note.set_visible(true);
+    sharing.set_tooltip_text(Some(&full));
+    sharing.update_property(&[gtk::accessible::Property::Description(&full)]);
+    hidden.set_tooltip_text(Some(&full));
+    hidden.update_property(&[gtk::accessible::Property::Label(&full)]);
+    hidden.set_visible(!sharing.is_visible());
+}
+
 /// `_hideIndicator`.
-fn hide(button: &gtk::Button, state: &State) {
+fn hide(button: &gtk::Button, hidden: &gtk::Image, state: &State) {
     button.set_visible(false);
     state.shown_since.set(None);
+    hidden.set_visible(state.excluded_count.get() > 0);
 }
 
 #[cfg(test)]
@@ -290,6 +370,24 @@ mod tests {
             Sync::HideIn(Duration::from_secs(3))
         );
         assert_eq!(sync(false, Some(now), now + MIN_SHARED_VISIBLE), Sync::Hide);
+    }
+
+    #[test]
+    fn hidden_note_text_formats_singular_and_plural() {
+        assert_eq!(
+            hidden_note_text(1),
+            (
+                "1 hidden".to_owned(),
+                "1 window hidden from screen sharing".to_owned()
+            )
+        );
+        assert_eq!(
+            hidden_note_text(3),
+            (
+                "3 hidden".to_owned(),
+                "3 windows hidden from screen sharing".to_owned()
+            )
+        );
     }
 
     /// The real widgets: the button shows with its accessible name while

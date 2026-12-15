@@ -164,6 +164,8 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
+    /// Number of live windows hidden from screen sharing (0.80, #1725).
+    CaptureExclusion(u32),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
         aid: tuna_shell_control::KeyboardAid,
@@ -1454,6 +1456,7 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                capture_excluded,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1463,6 +1466,7 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                capture_excluded,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -1531,6 +1535,7 @@ impl ControlClient {
                 has_builtin,
                 current,
             }),
+            Message::CaptureExclusion { count } => Ok(Handled::CaptureExclusion(count)),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -1829,6 +1834,7 @@ pub struct WindowMenuRequest {
     pub sticky: bool,
     pub workspace_left: bool,
     pub workspace_right: bool,
+    pub capture_excluded: bool,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window
@@ -1897,6 +1903,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::CaptureExclusion { .. } => "CaptureExclusion",
     }
 }
 
@@ -2673,6 +2680,44 @@ mod tests {
                     id: 3
                 },
             }
+        );
+    }
+
+    #[test]
+    fn capture_exclusion_state_and_window_menu_round_trip() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &Message::CaptureExclusion { count: 2 });
+        assert_eq!(
+            client.poll().expect("capture exclusion"),
+            Handled::CaptureExclusion(2)
+        );
+        server_write(
+            &mut peer,
+            &Message::WindowMenu {
+                window: 11,
+                x: 10,
+                y: 20,
+                maximized: false,
+                above: false,
+                sticky: false,
+                workspace_left: false,
+                workspace_right: true,
+                capture_excluded: true,
+            },
+        );
+        assert_eq!(
+            client.poll().expect("window menu"),
+            Handled::WindowMenu(WindowMenuRequest {
+                window: 11,
+                x: 10,
+                y: 20,
+                maximized: false,
+                above: false,
+                sticky: false,
+                workspace_left: false,
+                workspace_right: true,
+                capture_excluded: true,
+            })
         );
     }
 

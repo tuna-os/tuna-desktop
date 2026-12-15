@@ -315,6 +315,8 @@ OWNED = [
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
     # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.
     ("scripts/tuna-battery-gauge-proof", ["gtk-shell"]),
+    # G-CAPEXCL-* (#1725): hide a window from screen sharing and screenshots.
+    ("scripts/tuna-capture-exclusion-proof", ["gtk-shell"]),
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),

@@ -61,6 +61,15 @@ pub fn shake_to_find(settings: Option<&gio::Settings>) -> bool {
     settings.is_some_and(|s| has(s, "shake-to-find") && s.boolean("shake-to-find"))
 }
 
+/// Tuna's privacy schema (#1725): `capture-exclusion`.
+pub const PRIVACY_SCHEMA: &str = "org.tuna.shell.privacy";
+
+/// Whether `org.tuna.shell.privacy capture-exclusion` is on; off without
+/// the schema (GNOME 51 has no capture exclusion).
+pub fn capture_exclusion(settings: Option<&gio::Settings>) -> bool {
+    settings.is_some_and(|s| has(s, "capture-exclusion") && s.boolean("capture-exclusion"))
+}
+
 /// `schema`'s settings, when the schema is installed.
 pub fn settings(schema: &str) -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;

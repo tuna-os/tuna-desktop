@@ -192,6 +192,7 @@ struct Cached {
         >,
     >,
     brightness: f32,
+    capture_excluded: bool,
     order: usize,
     elements: Vec<
         smithay::backend::renderer::element::utils::RescaleRenderElement<
@@ -212,8 +213,9 @@ struct Running {
 pub struct Ghost {
     pub id: u64,
     pub before: Option<u64>,
+    pub capture_excluded: bool,
     order: usize,
-    parent: Option<u64>,
+    pub parent: Option<u64>,
     geometry: RectF,
     live_source_size: Option<smithay::utils::Size<i32, Logical>>,
     snapshot: Snapshot,
@@ -608,6 +610,7 @@ pub fn step_frame(
             }
         }
     }
+    let excluded = manager.capture_excluded_windows();
     let mut shown = Vec::new();
     if allowed && policy.allows_fades() {
         for (index, (id, window, geometry)) in entries.iter().enumerate() {
@@ -721,6 +724,7 @@ pub fn step_frame(
                     restoring: restoring.is_some(),
                     resize_snapshot,
                     brightness: manager.modal_dim().multiplier(*id),
+                    capture_excluded: excluded.contains(id),
                     order: index,
                     elements,
                 },
@@ -826,6 +830,7 @@ pub fn step_frame(
             life.ghosts.push(Ghost {
                 id,
                 before: next.get(old.order).copied().flatten(),
+                capture_excluded: old.capture_excluded,
                 order: old.order,
                 parent: old.parent,
                 geometry: retained_geometry(
