@@ -41,6 +41,50 @@ def valid_probes():
     }
 
 
+def load_guest_gates():
+    """Load packaging/marlin/vm-lane/tuna-vm-desktop-gates as a module.
+
+    The guest script resolves its session owner at import time, so the
+    lookup is stubbed; nothing else at module level touches the system.
+    """
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+
+    path = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+    loader = SourceFileLoader("tuna_vm_desktop_gates", str(path))
+    spec = importlib.util.spec_from_loader("tuna_vm_desktop_gates", loader)
+    module = importlib.util.module_from_spec(spec)
+    owner = mock.Mock()
+    owner.pw_uid = 1000
+    owner.pw_dir = "/home/tuna-test"
+    with mock.patch("pwd.getpwnam", return_value=owner):
+        spec.loader.exec_module(module)
+    return module
+
+
+class ExposedTextMasked(unittest.TestCase):
+    def test_masked_is_uniform_not_one_codepoint(self):
+        gates = load_guest_gates()
+        masked = gates.exposed_text_masked
+        # GTK picks the invisible character per font: U+2022 BULLET under
+        # some fonts, U+25CF BLACK CIRCLE under Cantarell, the lock
+        # screen's font. The U+2022-only check reported the VM's masked
+        # entry as revealed in every state, so both codepoints (and any
+        # other single repeated character) must read as masked.
+        self.assertTrue(masked(["\u2022"] * 6))
+        self.assertTrue(masked(["\u25CF"] * 6))
+        self.assertTrue(masked(["*"] * 6))
+        # The gate types "secret": revealed text is never uniform.
+        self.assertFalse(masked(list("secret")))
+        # A partial reveal is not masked either.
+        self.assertFalse(masked(["\u25CF"] * 5 + ["s"]))
+        self.assertFalse(masked(["s"] + ["\u25CF"] * 5))
+        # Empty and single-character observations cannot distinguish
+        # the states, so they fail closed instead of reading masked.
+        self.assertFalse(masked([]))
+        self.assertFalse(masked(["\u25CF"]))
+
+
 class Observations(unittest.TestCase):
     def test_password_entry_observations(self):
         before = {"found": True, "text_role": "password text", "peek_showing": True, "peek_label": "Show Text", "peek_extents": [500, 400, 16, 16], "text_chars": 6, "text_masked": True, "text_revealed": False}
