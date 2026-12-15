@@ -523,6 +523,9 @@ class Selection(unittest.TestCase):
             lanes = pr("crates/compositor/src/touchpad_swipe.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
             self.assertTrue(set(m.CORE) <= set(lanes), run)
+            lanes = pr("crates/compositor/src/workspace_slide.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertTrue(set(m.CORE) <= set(lanes), run)
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile
         # drives it, not whatever slice the rotation picks.

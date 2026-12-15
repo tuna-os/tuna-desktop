@@ -114,6 +114,11 @@
 #              reverses the gestures, and under reduced motion the held
 #              swipe follows and eases while with animations off it lands
 #              at once
+#   D-TOUCHPAD-RTL the same clickpad in a Hebrew session: GNOME's
+#              mirrored workspace strip (workspaceAnimation.js:247,
+#              287-317), so the next workspace enters from the left and
+#              fingers right advance it, while the workspace order and
+#              the swipe progress the shell reads stay unchanged
 #   D-TOUCHPAD-PINCH-HOLD the same clickpad's resting fingers (a hold)
 #              and two- and three-finger pinches reach the GTK 4 client
 #              with their finger count and scale, and the shell takes
@@ -177,6 +182,7 @@ CARD_ACL=""
 CARD_RULE=""
 TOUCHPAD_EMU_PID=""
 TOUCHPAD_CLIENT_PID=""
+RTL_EMU_PID=""
 KEYBOARD_EMU_PID=""
 STARTUP_DEVICE_PID=""
 
@@ -192,6 +198,7 @@ cleanup() {
     # So does the mock sensor (fd 9 above); it is ours, so make sure.
     if [ -n "$SENSOR_PID" ]; then kill "$SENSOR_PID" 2>/dev/null || true; fi
     if [ -n "$TOUCHPAD_EMU_PID" ]; then wait "$TOUCHPAD_EMU_PID" 2>/dev/null || true; fi
+    if [ -n "$RTL_EMU_PID" ]; then wait "$RTL_EMU_PID" 2>/dev/null || true; fi
     exec 7>&- 2>/dev/null || true
     if [ -n "$POINTER_EMU_PID" ]; then wait "$POINTER_EMU_PID" 2>/dev/null || true; fi
     if [ -e "$POINTER_UDEV_RULE" ]; then
@@ -2745,6 +2752,96 @@ kill -TERM "$COMP_PID"
 wait "$COMP_PID" || true
 COMP_PID=""
 if grep -q panicked "$TOUCHPAD_LOG"; then fail D-NOPANIC "panic in the touchpad session"; fi
+
+# The same clickpad in a Hebrew (right-to-left) session: GNOME mirrors
+# the workspace strip (workspaceAnimation.js:247, 287-317), so the next
+# workspace sits to the left and fingers moving right reach it. The
+# logical workspace order, and the progress the shell reads, stay as
+# they are; the drawn offsets mirror.
+locale -a | grep -qix 'he_IL.utf-\?8' ||
+    fail D-TOUCHPAD-RTL "no he_IL.UTF-8 locale (install language-pack-he-base and language-pack-gnome-he-base)"
+RTL_LOG="$ARTIFACTS/compositor-touchpad-rtl.log"
+CSTATE="$ARTIFACTS/compositor-state-touchpad-rtl.json"
+RTL_TP_OUT="$ARTIFACTS/touchpad-rtl-emulator.log"
+mkdir -p "$ARTIFACTS/config-touchpad-rtl"
+XDG_CONFIG_HOME="$ARTIFACTS/config-touchpad-rtl"
+export XDG_CONFIG_HOME
+gsettings set org.gnome.mutter dynamic-workspaces false
+gsettings set org.gnome.desktop.wm.preferences num-workspaces 3
+LOG="$RTL_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY \
+    LANG=he_IL.UTF-8 LANGUAGE=he LC_ALL=he_IL.UTF-8 \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_GRID_TRACE=1 \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-touchpad-rtl \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$RTL_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.serial >= 1 and (.layers | length > 0)' 30 ||
+    fail D-TOUCHPAD-RTL "the RTL touchpad session never lit its output"
+state '.layers | any(.namespace == "tuna-panel")' 30 ||
+    fail D-TOUCHPAD-RTL "the RTL GTK shell never mapped its panel"
+state '.right_to_left and (.workspaces | length == 3)' 10 ||
+    fail D-TOUCHPAD-RTL "the Hebrew session is not right-to-left with three workspaces: $(jq -c '{right_to_left, workspaces}' "$CSTATE")"
+mkfifo "$ARTIFACTS/touchpad-rtl-emulator.fifo"
+# shellcheck disable=SC2024
+sudo python3 "$ROOT/scripts/lib/tuna-uinput-touchpad.py" <"$ARTIFACTS/touchpad-rtl-emulator.fifo" >"$RTL_TP_OUT" 2>&1 &
+RTL_EMU_PID=$!
+exec 9>"$ARTIFACTS/touchpad-rtl-emulator.fifo"
+rtl_tp_sent=0
+rtptp() {
+    echo "$*" >&9
+    rtl_tp_sent=$((rtl_tp_sent + 1))
+    end=$(($(date +%s) + 15))
+    until [ "$(grep -c '^ok$' "$RTL_TP_OUT")" -ge "$rtl_tp_sent" ]; do
+        grep -q '^error' "$RTL_TP_OUT" && fail D-TOUCHPAD-RTL "emulator: $(grep '^error' "$RTL_TP_OUT" | tail -1)"
+        [ "$(date +%s)" -le "$end" ] || fail D-TOUCHPAD-RTL "emulator did not answer '$*'"
+        sleep 0.02
+    done
+}
+state ".input_devices | any(.name == \"$TP_NAME\" and .kind == \"touchpad\")" 15 ||
+    fail D-TOUCHPAD-RTL "libinput did not add the emulated clickpad in the RTL session: $(jq -c .input_devices "$CSTATE")"
+RTL_HOME="$(jq -r '.active_workspace' "$CSTATE")"
+# At rest, then hold fingers moving right: the next workspace is to the
+# left, so it enters from there and the current one follows the fingers.
+state '.workspace_slide.in_flight == null and (.touchpad_swipe.active | not)' 10 ||
+    fail D-TOUCHPAD-RTL "the RTL session did not start at rest"
+rtptp down 3
+rtptp move 30 0 300
+state '.touchpad_swipe.active and .touchpad_swipe.orientation == "horizontal"
+       and .workspace_slide.in_flight.direction == -1
+       and .workspace_slide.in_flight.following
+       and .workspace_slide.in_flight.position > .workspace_slide.in_flight.from_slot' 5 ||
+    fail D-TOUCHPAD-RTL "fingers right did not advance the mirrored strip: $(jq -c '{touchpad_swipe, slide: .workspace_slide.in_flight}' "$CSTATE")"
+jq -e --argjson home "$RTL_HOME" '
+    .workspace_slide.in_flight.direction == -1
+    and (.workspace_slide.in_flight.placements[] | select(.workspace == $home) | .dx > 0)
+    and (.workspace_slide.in_flight.placements[] | select(.workspace == ($home + 1)) | .dx < 0)' \
+    "$CSTATE" >/dev/null ||
+    fail D-TOUCHPAD-RTL "the drawn strip did not mirror under RTL: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+rtptp up
+state ".workspace_slide.in_flight == null and .active_workspace == $((RTL_HOME + 1))" 10 ||
+    fail D-TOUCHPAD-RTL "fingers right did not settle on the next workspace: $(jq -c '{active_workspace, slide: .workspace_slide}' "$CSTATE")"
+# Fingers left returns to the workspace on the right.
+rtptp down 3
+rtptp move -30 0 300
+state '.touchpad_swipe.active and .workspace_slide.in_flight.direction == -1
+       and .workspace_slide.in_flight.position < .workspace_slide.in_flight.from_slot' 5 ||
+    fail D-TOUCHPAD-RTL "fingers left did not move the mirrored strip back: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+rtptp up
+state ".workspace_slide.in_flight == null and .active_workspace == $RTL_HOME" 10 ||
+    fail D-TOUCHPAD-RTL "fingers left did not return to the first workspace: $(jq -c '{active_workspace, slide: .workspace_slide}' "$CSTATE")"
+exec 9>&-
+wait "$RTL_EMU_PID" 2>/dev/null || true
+RTL_EMU_PID=""
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$RTL_LOG"; then fail D-NOPANIC "panic in the RTL touchpad session"; fi
+pass D-TOUCHPAD-RTL "in a Hebrew session the workspace strip is drawn right-to-left (the next workspace enters from the left), fingers right advance it and fingers left come back, while workspace order and swipe progress stay GNOME's"
+gsettings set org.gnome.mutter dynamic-workspaces true
+gsettings reset org.gnome.desktop.wm.preferences num-workspaces
+XDG_CONFIG_HOME="$ARTIFACTS/config-touchpad"
+export XDG_CONFIG_HOME
 
 # The overview's exit with no further input (D-OVERVIEW-EXIT): a session
 # that starts in the overview, as a GDM login does, and one Escape from

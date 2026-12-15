@@ -4185,6 +4185,7 @@ impl Runtime {
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
+        slide.set_direction(self.input_settings.right_to_left);
         slide.observe(active, &workspaces, width, policy, suspended, now);
         slide.step(now);
         self.publish_workspace_progress();

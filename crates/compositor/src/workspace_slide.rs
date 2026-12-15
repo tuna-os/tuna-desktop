@@ -292,6 +292,11 @@ pub struct WorkspaceSlide {
     strip: Vec<u32>,
     /// Pixels from one workspace to the next.
     distance: f64,
+    /// How logical strip slots map to the screen: +1 when the next
+    /// workspace is to the right (LTR), -1 when it is to the left (RTL),
+    /// as GNOME's `WorkspaceGroup` lays the strip out under the shell's
+    /// text direction (workspaceAnimation.js:247, 287-317 at 51.0).
+    direction: f64,
     policy: MotionPolicy,
     phase: Phase,
     /// The active workspace when last observed.
@@ -315,6 +320,7 @@ impl Default for WorkspaceSlide {
         Self {
             strip: Vec::new(),
             distance: 0.0,
+            direction: 1.0,
             policy: MotionPolicy::default(),
             phase: Phase::Idle,
             seen: None,
@@ -336,6 +342,14 @@ pub struct Placement {
 }
 
 impl WorkspaceSlide {
+    /// Follow the shell's text direction: under RTL the next workspace
+    /// sits to the left, so the drawn strip mirrors while the logical
+    /// slots (and the progress the shell's dots read) keep GNOME's
+    /// workspace order.
+    pub fn set_direction(&mut self, right_to_left: bool) {
+        self.direction = if right_to_left { -1.0 } else { 1.0 };
+    }
+
     /// How this motion draws: a finger-driven one always slides.
     fn drawn(&self) -> Motion {
         if self.gesture {
@@ -420,7 +434,7 @@ impl WorkspaceSlide {
                 alpha: (1.0 - d.abs()) as f32,
             },
             _ => Placement {
-                dx: (d * self.distance).round() as i32,
+                dx: (d * self.distance * self.direction).round() as i32,
                 alpha: 1.0,
             },
         })
@@ -750,10 +764,28 @@ impl WorkspaceSlide {
                 Phase::Following { initial, .. } => (*initial, *initial),
                 Phase::Idle => (position, position),
             };
+            let placements: Vec<_> = self
+                .strip
+                .iter()
+                .filter_map(|workspace| {
+                    self.placement(*workspace, now).map(|placement| {
+                        serde_json::json!({
+                            "workspace": workspace,
+                            "dx": placement.dx,
+                            "alpha": placement.alpha,
+                        })
+                    })
+                })
+                .collect();
             serde_json::json!({
                 "position": position,
-                // How far the destination still is from the screen.
-                "target_dx": ((to - position) * self.distance).round(),
+                // How far the destination still is from the screen, signed
+                // as it is drawn (negative when it waits on the left).
+                "target_dx": ((to - position) * self.distance * self.direction).round(),
+                "direction": self.direction,
+                // Where each workspace is drawn this frame: the RTL
+                // mirror is in dx while the slots stay in GNOME's order.
+                "placements": placements,
                 "from_slot": from,
                 "to_slot": to,
                 "strip": self.strip,
@@ -787,6 +819,62 @@ mod tests {
         assert_eq!(ease_out_cubic(1.0), 1.0);
         assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-12);
         assert_eq!(ease_out_cubic(2.0), 1.0);
+    }
+
+    /// Under an RTL shell the workspace layout mirrors: the next
+    /// workspace waits on the left and the switch moves that way, while
+    /// the strip's slots and the progress published to the shell keep
+    /// GNOME's workspace order (workspaceAnimation.js:247, 287-317).
+    #[test]
+    fn rtl_mirrors_the_drawn_strip_without_changing_workspace_order() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_direction(true);
+        slide.observe(0, &[0, 1], 1000, on, false, t0);
+        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        let half = t0 + ms(125);
+        let outgoing = slide.placement(0, half).unwrap();
+        let incoming = slide.placement(1, half).unwrap();
+        assert_eq!(outgoing.dx, (0.875f64 * 1100.0).round() as i32);
+        assert_eq!(incoming.dx, outgoing.dx - 1100);
+        // The logical progress still runs toward workspace 1.
+        assert_eq!(slide.snapshot(half)["in_flight"]["direction"], -1.0);
+        assert_eq!(slide.snapshot(half)["in_flight"]["to_slot"], 1.0);
+        // LTR stays the default and draws the other way.
+        let mut ltr = WorkspaceSlide::default();
+        ltr.observe(0, &[0, 1], 1000, on, false, t0);
+        ltr.observe(1, &[0, 1], 1000, on, false, t0);
+        assert_eq!(ltr.placement(0, half).unwrap().dx, -outgoing.dx);
+        assert_eq!(ltr.snapshot(half)["in_flight"]["direction"], 1.0);
+    }
+
+    #[test]
+    fn an_rtl_swipe_follows_the_fingers_on_the_mirrored_strip() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_direction(true);
+        slide.observe(0, &[0, 1], 1000, on, false, t0);
+        slide.begin_swipe(0, &[0, 1], 1000, on, 1000, t0);
+        // Fingers right: on the mirrored strip the next workspace is the
+        // one on the left, so progress advances toward it.
+        slide.update_swipe(-100.0, 1010);
+        assert_eq!(slide.value(t0), Some(0.25));
+        let current = slide.placement(0, t0).unwrap();
+        let next = slide.placement(1, t0).unwrap();
+        assert!(current.dx > 0, "the workspace follows the fingers right");
+        assert!(next.dx < 0, "the next workspace waits on the left");
+        // The same progress under LTR draws the mirror image.
+        let mut ltr = slide.clone();
+        ltr.set_direction(false);
+        assert_eq!(ltr.placement(0, t0).unwrap().dx, -current.dx);
+        assert_eq!(ltr.placement(1, t0).unwrap().dx, -next.dx);
+        // A fast release keeps the momentum and lands there.
+        slide.update_swipe(-100.0, 1020);
+        assert_eq!(slide.end_swipe(false, 1020, t0), Some(1));
+        assert_eq!(slide.snapshot(t0)["in_flight"]["record"]["to"], 1);
+        assert_eq!(slide.snapshot(t0)["in_flight"]["record"]["velocity"], 10.0);
     }
 
     #[test]
