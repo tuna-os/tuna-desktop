@@ -88,3 +88,36 @@ fn settings_rows_name_shipped_keys() {
     }
     assert!(with_settings >= 3);
 }
+
+/// Every package recipe that ships the extension ports ships the Tailscale
+/// extension's Nautilus plugin beside them, as data under nautilus-python's
+/// system extension directory (docs/extension-ports.md "Tailscale").
+#[test]
+fn recipes_shipping_ports_install_the_tailscale_nautilus_plugin() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let plugin = "share/nautilus-python/extensions/tuna-tailscale.py";
+    assert!(root.join(plugin).is_file(), "{plugin} is missing");
+    let mut shipping = 0;
+    for recipe in [
+        "packaging/arch/PKGBUILD",
+        "packaging/copr/tuna-desktop.spec",
+        "scripts/tuna-release",
+    ] {
+        let text = std::fs::read_to_string(root.join(recipe)).unwrap();
+        if !text.contains("tuna-ext-") {
+            continue;
+        }
+        shipping += 1;
+        let joined = text.replace("\\\n", " ");
+        assert!(
+            joined.lines().any(|line| {
+                let line = line.trim_start();
+                line.starts_with("install -Dm0644 ")
+                    && line.contains(plugin)
+                    && line.contains("/usr/share/nautilus-python/extensions/tuna-tailscale.py")
+            }),
+            "{recipe} ships the extension ports but not {plugin}"
+        );
+    }
+    assert!(shipping >= 2, "the .deb and Arch recipes ship the ports");
+}

@@ -36,6 +36,7 @@ INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
 INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
+NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -138,6 +139,7 @@ int main(int argc, char **argv) {
                            (INITIAL_SETUP_DROP_IN, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
+                           (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64

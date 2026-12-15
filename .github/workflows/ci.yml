@@ -296,6 +296,9 @@ jobs:
       - run: python3 scripts/tests/test_core_apps_autotz.py
       - run: python3 scripts/tests/test_core_apps_legs.py
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
+      # The Tailscale extension's Nautilus plugin against a fake LocalAPI;
+      # the system interpreter, so PyGObject's settings checks run where present.
+      - run: /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # The native-desktop driver's readiness verdict and late child
       # retirement under a fake guest and clock (#1013).
       - run: python3 scripts/tests/test_vm_native_desktop.py
@@ -592,6 +595,14 @@ jobs:
       - run: python3 scripts/lib/transition-package-policy-tests.py
       - run: python3 scripts/lib/legacy-upgrade-evidence-tests.py
       - run: scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb
+      # The Tailscale extension's Nautilus plugin as the .deb installs it,
+      # against a fake LocalAPI (docs/extension-ports.md "Tailscale").
+      - name: Test the packaged Nautilus Tailscale plugin
+        run: |
+          plugin_root="$(mktemp -d)"
+          dpkg-deb -x package-artifacts/*.deb "$plugin_root"
+          TUNA_NAUTILUS_TAILSCALE_PLUGIN="$plugin_root/usr/share/nautilus-python/extensions/tuna-tailscale.py" \
+            /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # Install with declared dependencies in a clean distro image; runner
       # development libraries must not conceal missing package dependencies.
       - run: scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04
