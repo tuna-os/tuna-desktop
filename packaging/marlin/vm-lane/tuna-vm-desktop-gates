@@ -326,6 +326,21 @@ def tray_observe():
     return {"nodes": found, "visited": visited}
 
 
+def exposed_text_masked(chars):
+    """Whether exposed AT-SPI text is masked.
+
+    GTK repeats one invisible character per typed character, and which
+    character it picks depends on the current font (U+2022 BULLET under
+    some fonts, U+25CF BLACK CIRCLE under Cantarell, the lock screen's
+    font), so no single codepoint identifies masked text. Masked text
+    is always one repeated character, and the gate types "secret",
+    which is never uniform once revealed, so uniformity is the mask
+    signal. One character cannot distinguish the states, so it is not
+    masked: fail closed rather than pass on a single bullet.
+    """
+    return len(chars) > 1 and len(set(chars)) == 1
+
+
 def password_entry_observe():
     """Inspect the lock screen's Password entry and its peek icon in AT-SPI."""
     import gi
@@ -377,13 +392,14 @@ def password_entry_observe():
     # GtkPasswordEntry is itself the text node: it always reports role
     # "password text", revealed or not, and has no text descendant. The
     # entry's own role is the masked signal in every state. The reveal
-    # itself is the entry's exposed text: masked it reads as bullets,
-    # revealed it reads as clear text. That is the direct measurement of
-    # the requirement, and it is what the gate waits on; the peek
-    # control's label flipping "Show Text" -> "Hide Text" on click is
-    # the control's announced state and is reported alongside it. Only
-    # booleans and a character count leave this function: the typed text
-    # itself is never returned, logged, or saved.
+    # itself is the entry's exposed text: masked it reads as one
+    # repeated invisible character, revealed it reads as clear text.
+    # That is the direct measurement of the requirement, and it is what
+    # the gate waits on; the peek control's label flipping "Show Text"
+    # -> "Hide Text" on click is the control's announced state and is
+    # reported alongside it. Only booleans and a character count leave
+    # this function: the typed text itself is never returned, logged,
+    # or saved.
     text_role = pw.get_role_name()
     text_chars, text_masked, text_revealed = None, False, False
     try:
@@ -397,7 +413,7 @@ def password_entry_observe():
             if not all(isinstance(c, str) and len(c) == 1 for c in chars):
                 raise TypeError("unreadable exposed text")
             text_chars = count
-            text_masked = all(c == "\u2022" for c in chars)
+            text_masked = exposed_text_masked(chars)
             text_revealed = not text_masked
     except (GLib.Error, AttributeError, TypeError):
         pass

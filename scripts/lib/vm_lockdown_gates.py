@@ -6,14 +6,15 @@ Proves three installed-image requirements that nested/xvfb tests could not cover
                             (GtkPasswordEntry always reports role `password text`,
                             revealed or not, and has no text descendant, so the
                             entry's own role is the masked signal in every state;
-                            the reveal itself is the entry's exposed text, bullets
-                            while masked and clear text once revealed, and that is
-                            what the gate waits on. The peek control's label
-                            flipping `Show Text` -> `Hide Text` on click is the
-                            control's announced state and is reported alongside
-                            it, not the reveal proof: a label that never flips
-                            while the text reveals is a stale announcement, not
-                            a failed reveal):
+                            the reveal itself is the entry's exposed text, one
+                            repeated invisible character while masked and clear
+                            text once revealed, and that is what the gate waits
+                            on. The peek control's label flipping `Show Text` ->
+                            `Hide Text` on click is the control's announced
+                            state and is reported alongside it, not the reveal
+                            proof: a label that never flips while the text
+                            reveals is a stale announcement, not a failed
+                            reveal):
                             clicking the peek icon reveals the typed text,
                             flipping `disable-show-password` true hides the icon and
                             re-masks text (`password text`) live, clicking the old
@@ -68,11 +69,11 @@ def password_entry_problems(before, revealed, locked, blocked, restored):
 
     GtkPasswordEntry always reports role "password text" and has no text
     descendant, so the entry's own role is the masked signal in every
-    state. The reveal is the entry's exposed text going from bullets to
-    clear text; the peek label flip is the control's announced state and
-    is reported alongside it, not the reveal proof. A label that never
-    flips while the text reveals is a stale announcement, not a failed
-    reveal, so it is not a problem here; the evidence JSON keeps the
+    state. The reveal is the entry's exposed text going from one repeated
+    invisible character to clear text; the peek label flip is the control's
+    announced state and is reported alongside it, not the reveal proof. A label
+    that never flips while the text reveals is a stale announcement, not a
+    failed reveal, so it is not a problem here; the evidence JSON keeps the
     label for every step so a stale one stays visible.
     """
     problems = []
