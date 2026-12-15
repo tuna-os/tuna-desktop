@@ -78,7 +78,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 export TUNA_VERSION="$VERSION"
-cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports
+cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT INT TERM
@@ -152,6 +152,13 @@ install -Dm0644 packaging/marlin/tuna-portals.conf \
 # trigger on /usr/share/glib-2.0/schemas compiles them.
 install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     "$STAGE/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+# The opt-in dictation input method (#1915, docs/dictation.md): ibus-daemon
+# starts the engine only when "Dictation (Tuna)" is the input source.
+install -Dm0755 target/release/tuna-dictation-engine "$STAGE/usr/libexec/tuna-dictation-engine"
+install -Dm0644 share/ibus/component/tuna-dictation.xml \
+    "$STAGE/usr/share/ibus/component/tuna-dictation.xml"
+install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
+    "$STAGE/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
 # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
 install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml \
     "$STAGE/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"
@@ -197,7 +204,7 @@ rm "$STAGE/version-output" "$STAGE/version-expected"
 # shlibs/symbols information. Explicit dependencies below cover dlopen/tools.
 mkdir "$STAGE/debian"
 printf 'Source: tuna-desktop\nSection: x11\nPriority: optional\nMaintainer: Tuna Desktop Developers <tuna@example.invalid>\n\nPackage: tuna\nArchitecture: any\nDescription: Tuna Desktop\n' >"$STAGE/debian/control"
-SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions)" || exit 1
+SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine)" || exit 1
 case "$SHLIBS" in shlibs:Depends=*) SHLIBS="${SHLIBS#shlibs:Depends=}" ;; *) echo "tuna-release: missing ELF dependency closure" >&2; exit 1 ;; esac
 [ -n "$SHLIBS" ] || exit 1
 rm -r "$STAGE/debian"

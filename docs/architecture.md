@@ -41,6 +41,7 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 | Toolkit widget | `tuna-osk` | GTK | Smithay, `wayland-server`, D-Bus, PipeWire, KMS, workspace crates other than `tuna-shell-control` (the session keyboard types through the compositor) |
 | X11 frames client | `tuna-x11-frames` | GTK, X11 | Smithay, `wayland-server`, the wire protocol, D-Bus, PipeWire, KMS, workspace crates |
 | Identity service | `tuna-identityd` | zbus, oo7 (Secret Service), p2panda-core, matrix-sdk-crypto (device keys, 4S), ureq (Matrix client-server API) | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, the wire protocol, PipeWire, KMS, X11, workspace crates |
+| Input method engine | `tuna-dictation` ([dictation.md](dictation.md)) | GIO (IBus's D-Bus, GSettings), `tuna-ibus`, ureq (the transcription request); records through a `pw-record` child | Wayland, GTK, GdkPixbuf/Pango/Cairo, zbus, the wire protocol, PipeWire, KMS, X11, other workspace crates |
 
 No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`, `tuna-identityd`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
 

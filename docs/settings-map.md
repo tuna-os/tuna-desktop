@@ -23,6 +23,14 @@ shell-control wire 0.56. The shell and compositor must ship together because
   shell, so nothing in Tuna Desktop has to.
 - **Ignored**: the key has no effect yet. The reason and owner are given.
 
+## Dictation settings
+
+`org.tuna.dictation` (`share/glib-2.0/schemas/org.tuna.dictation.gschema.xml`)
+configures the opt-in Dictation (Tuna) input source: `endpoint`, `model`,
+`language` and `allow-remote` (default false; a non-loopback endpoint is
+refused unless it is on). [dictation.md](dictation.md#settings) describes
+them.
+
 ## Tuna Desktop shell settings
 
 Tuna's own schema (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`,

@@ -1269,7 +1269,7 @@ jobs:
       - name: Shellcheck the gtk-shell proof scripts
         run: |
           shellcheck -S warning scripts/tuna-gtk-shell-proof
-          shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/lib/tuna-fade-match
+          shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/tuna-dictation-proof scripts/lib/tuna-fade-match
       # docs/walkthrough.md must match its manifest (docs/walkthrough.tsv).
       - run: scripts/tuna-walkthrough check
       - name: Prove password origin and epoch ownership in the actual nested runtime
@@ -1882,6 +1882,13 @@ jobs:
       # supervised child, or the session's unit, never both; session end
       # leaves no ibus-* process of the display behind.
       - run: scripts/tuna-ibus-owner-proof gtk-shell-artifacts/ibus-owner
+      # Dictation input method (#1915): the tuna-dictation IBus engine on a
+      # private ibus-daemon with a stub pw-record and a stub transcription
+      # server on 127.0.0.1; F9 records and commits the server's text,
+      # focus-out cancels, a non-loopback endpoint is refused before
+      # recording (G-DICTATION-*). Independent of the shell proofs.
+      - if: ${{ !cancelled() }}
+        run: scripts/tuna-dictation-proof gtk-shell-artifacts/dictation
       # Screen magnifier (#349): real GSettings writes, magnified pixels
       # in shell screenshot captures and live output frames. Independent
       # of the shell proof above, so it runs (and gates) even when that
@@ -3512,6 +3519,7 @@ jobs:
             --assertions ledger-in/gtk-shell/protocols/assertions.txt \
             --assertions ledger-in/gtk-shell/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt \
+            --assertions ledger-in/gtk-shell/dictation/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
