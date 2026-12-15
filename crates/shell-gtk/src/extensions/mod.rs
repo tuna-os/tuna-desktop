@@ -124,7 +124,7 @@ pub struct Host {
     /// Quick Settings indicators, among the system indicators.
     system: gtk::Box,
     qs: RefCell<Option<QsHooks>>,
-    notify: Rc<crate::notify::NotifyUi>,
+    notify: Option<Rc<crate::notify::NotifyUi>>,
     settings: Option<gio::Settings>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
@@ -139,6 +139,16 @@ impl Host {
         system.add_css_class("tuna-extension-system-indicators");
         system.set_visible(false);
         let (tx, rx) = async_channel::bounded::<Msg>(1024);
+        Self::assemble(panel, system, tx, rx, Some(notify))
+    }
+
+    fn assemble(
+        panel: gtk::Box,
+        system: gtk::Box,
+        tx: async_channel::Sender<Msg>,
+        rx: async_channel::Receiver<Msg>,
+        notify: Option<Rc<crate::notify::NotifyUi>>,
+    ) -> Rc<Self> {
         let host = Rc::new(Self {
             registry: RefCell::new(Registry::default()),
             conns: RefCell::new(HashMap::new()),
@@ -164,6 +174,20 @@ impl Host {
             }
         });
         host
+    }
+
+    /// A host with no notification surface, for the headless GTK tests:
+    /// widgets are built but nothing posts to the notification daemon.
+    #[cfg(test)]
+    pub fn headless() -> Rc<Self> {
+        let panel = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        panel.add_css_class("tuna-extension-indicators");
+        panel.set_visible(false);
+        let system = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        system.add_css_class("tuna-extension-system-indicators");
+        system.set_visible(false);
+        let (tx, rx) = async_channel::bounded::<Msg>(1024);
+        Self::assemble(panel, system, tx, rx, None)
     }
 
     /// The box of extension indicators and menus for the top bar.
@@ -362,7 +386,7 @@ impl Host {
                 _ => String::new(),
             };
             let (read, default) = out.split_once("#\n").unwrap_or((out.as_str(), ""));
-            apply(registry::user_gnome_list(read, default));
+            apply(user_gnome_list(read, default));
         });
     }
 
@@ -386,7 +410,9 @@ impl Host {
                     });
                 }
                 Action::Notice { title, body } => {
-                    self.notify.post("Extensions", NOTICE_ICON, &title, &body);
+                    if let Some(notify) = self.notify.as_ref() {
+                        notify.post("Extensions", NOTICE_ICON, &title, &body);
+                    }
                 }
                 Action::TrayRules(rules) => crate::tray::set_superseding(rules),
             }
@@ -527,12 +553,19 @@ impl Host {
     }
 
     fn frame(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8]) {
+        self.frame_at(id, generation, frame, Instant::now());
+    }
+
+    /// [`Self::frame`] with the clock the broker sees. The headless
+    /// extension tests advance it so a long hostile sequence does not
+    /// trip the per-second rate limit.
+    fn frame_at(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8], now: Instant) {
         let outcome = {
             let mut conns = self.conns.borrow_mut();
             let Some(conn) = conns.get_mut(id).filter(|c| c.generation == generation) else {
                 return;
             };
-            conn.session.handle_frame(frame, Instant::now())
+            conn.session.handle_frame(frame, now)
         };
         match outcome {
             Err(fault) => self.fault(id, generation, fault),
@@ -552,7 +585,9 @@ impl Host {
                     .map(|e| e.installed.manifest.name.clone())
                     .unwrap_or_else(|| id.to_owned());
                 let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
-                self.notify.post(&name, icon, &title, &body);
+                if let Some(notify) = self.notify.as_ref() {
+                    notify.post(&name, icon, &title, &body);
+                }
             }
             Ok(Outcome::Removed(key)) => {
                 let drawn = self
@@ -1199,9 +1234,31 @@ fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
+/// GNOME's `enabled-extensions` as the user set it, from `dconf read`
+/// (`read`, the effective value) and `dconf read -d` (`default`, what
+/// the system's dconf databases give). Unset, or equal to the system
+/// default, means the image chose it: `None`. Here rather than in the
+/// toolkit-free `registry` so that file stays free of GLib: the fuzz
+/// target compiles it directly.
+fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
+    let read = read.trim();
+    if read.is_empty() || read == default.trim() {
+        return None;
+    }
+    glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), read)
+        .ok()?
+        .get::<Vec<String>>()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::insert_after;
+    use super::*;
+    use std::cell::Cell;
+
+    use glib::prelude::*;
+    use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
+    use tuna_extension::protocol::Request;
+    use tuna_extension::Manifest;
 
     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
     /// item at `position` in the box: 0 first, past the end last.
@@ -1214,5 +1271,423 @@ mod tests {
         assert_eq!(insert_after(1, u32::MAX), Some(0));
         assert_eq!(insert_after(0, 3), None);
         assert_eq!(insert_after(8, 2), Some(1));
+    }
+
+    /// Build an extension session and its connection inside a headless
+    /// host, as the shell's reader thread would after hello.
+    fn connected(
+        host: &Rc<Host>,
+        id: &str,
+        capabilities: &[Capability],
+    ) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let manifest = test_manifest(id, capabilities);
+        let now = std::time::Instant::now();
+        let mut session = Session::new(&manifest, &BTreeSet::new(), now);
+        let hello = Request::Hello {
+            api: tuna_extension::API_VERSION,
+            id: id.to_owned(),
+        };
+        let mut frame = Vec::new();
+        tuna_extension::protocol::write_frame(&mut frame, &hello).unwrap();
+        assert!(matches!(
+            session.handle_frame(&frame[4..], now),
+            Ok(Outcome::Welcome(_))
+        ));
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        host.conns.borrow_mut().insert(
+            id.to_owned(),
+            Conn {
+                generation: 0,
+                session,
+                child: None,
+                out: tx,
+                drawn: BTreeMap::new(),
+                status: None,
+            },
+        );
+        rx
+    }
+
+    fn test_manifest(id: &str, capabilities: &[Capability]) -> Manifest {
+        let caps: Vec<String> = capabilities
+            .iter()
+            .map(|c| format!("\"{}\"", c.as_str()))
+            .collect();
+        let text = format!(
+            "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n",
+            caps.join(", ")
+        );
+        Manifest::parse(&text, std::path::Path::new("/x/test.toml"), true).unwrap()
+    }
+
+    fn frame(request: &Request) -> Vec<u8> {
+        let mut frame = Vec::new();
+        tuna_extension::protocol::write_frame(&mut frame, request).unwrap();
+        frame[4..].to_vec()
+    }
+
+    fn indicator(key: &str) -> Request {
+        Request::SetIndicator {
+            key: key.into(),
+            icon: "network-vpn-symbolic".into(),
+            label: "VPN".into(),
+            tooltip: "Connected".into(),
+            area: IndicatorArea::Panel,
+        }
+    }
+
+    fn menu(key: &str, placement: Option<PanelPlacement>) -> Request {
+        Request::SetPanelMenu {
+            key: key.into(),
+            icon: "open-menu-symbolic".into(),
+            label: "Menu".into(),
+            tooltip: String::new(),
+            items: vec![
+                MenuItem::header("Header"),
+                MenuItem::action("row", "Row"),
+                MenuItem::check("check", "Check", true),
+                MenuItem::separator(),
+            ],
+            placement,
+        }
+    }
+
+    fn toggle(key: &str, title: &str, items: Vec<MenuItem>) -> Request {
+        Request::SetToggle {
+            key: key.into(),
+            title: title.into(),
+            subtitle: "Subtitle".into(),
+            icon: "network-vpn-symbolic".into(),
+            active: true,
+            menu_title: String::new(),
+            items,
+        }
+    }
+
+    fn children(widget: &impl IsA<gtk::Widget>) -> usize {
+        let mut count = 0;
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            count += 1;
+            child = next.next_sibling();
+        }
+        count
+    }
+
+    fn render(host: &Rc<Host>, id: &str, request: &Request) {
+        host.frame(id, 0, &frame(request));
+    }
+
+    /// [`render`] with the broker clock `now`; the hostile test advances
+    /// it one second per request so the rate limit sees a realistic
+    /// sustained stream rather than a flood.
+    fn render_at(host: &Rc<Host>, id: &str, request: &Request, now: Instant) {
+        host.frame_at(id, 0, &frame(request), now);
+    }
+
+    fn drawn_keys(host: &Rc<Host>, id: &str) -> Vec<String> {
+        host.conns
+            .borrow()
+            .get(id)
+            .map(|conn| conn.drawn.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn no_display() -> bool {
+        if gtk::init().is_ok() {
+            return false;
+        }
+        assert!(
+            std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none(),
+            "a display is required: run under xvfb-run with GDK_BACKEND=x11"
+        );
+        eprintln!("extension widget tests: no display, skipped");
+        true
+    }
+
+    #[test]
+    fn headless_host_renders_indicator_menu_and_toggle_updates() {
+        if no_display() {
+            return;
+        }
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        let left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let right = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        host.set_panel_boxes(&left, &center, &right);
+        let added = Rc::new(RefCell::new(Vec::<services::Tile>::new()));
+        let removed = Rc::new(Cell::new(0usize));
+        host.attach_quick_settings(QsHooks {
+            add: {
+                let added = added.clone();
+                Rc::new(move |tile, _menu| added.borrow_mut().push(tile.clone()))
+            },
+            remove: {
+                let removed = removed.clone();
+                Rc::new(move |_| removed.set(removed.get() + 1))
+            },
+        });
+        let _events = connected(
+            &host,
+            "org.fuzz.All",
+            &[
+                Capability::AddIndicator,
+                Capability::AddPanelMenu,
+                Capability::AddQuickSettingsToggle,
+            ],
+        );
+
+        // Every contribution kind renders.
+        render(&host, "org.fuzz.All", &indicator("i"));
+        assert_eq!(drawn_keys(&host, "org.fuzz.All"), vec!["i".to_owned()]);
+        assert_eq!(children(&host.panel()), 1);
+        render(
+            &host,
+            "org.fuzz.All",
+            &menu(
+                "m",
+                Some(PanelPlacement {
+                    panel_box: PanelBox::Right,
+                    position: 0,
+                }),
+            ),
+        );
+        assert_eq!(children(&right), 1, "a placed menu goes in its box");
+        render(
+            &host,
+            "org.fuzz.All",
+            &toggle("t", "Toggle", vec![MenuItem::action("a", "A")]),
+        );
+        assert_eq!(added.borrow().len(), 1);
+        assert_eq!(children(&host.system_indicators()), 0);
+
+        // Updating in place changes no widget count; moving a menu moves
+        // the widget between boxes.
+        render(
+            &host,
+            "org.fuzz.All",
+            &menu(
+                "m",
+                Some(PanelPlacement {
+                    panel_box: PanelBox::Left,
+                    position: 0,
+                }),
+            ),
+        );
+        assert_eq!(children(&right), 0, "the old placement is removed");
+        assert_eq!(children(&left), 1, "the new placement is used");
+        render(&host, "org.fuzz.All", &indicator("i"));
+        assert_eq!(children(&host.panel()), 1, "indicator updates in place");
+
+        // A toggle losing its menu is rebuilt without a menu arrow, and
+        // removing the contribution removes the tile.
+        render(&host, "org.fuzz.All", &toggle("t", "Toggle", vec![]));
+        assert_eq!(removed.get(), 1, "the old tile is removed");
+        assert_eq!(added.borrow().len(), 2, "the plain tile replaces it");
+        render(&host, "org.fuzz.All", &Request::Remove { key: "t".into() });
+        assert_eq!(removed.get(), 2);
+        assert!(drawn_keys(&host, "org.fuzz.All").contains(&"m".to_owned()));
+        assert!(!drawn_keys(&host, "org.fuzz.All").contains(&"t".to_owned()));
+
+        // Quick Settings indicators get their own per-extension box.
+        render(
+            &host,
+            "org.fuzz.All",
+            &Request::SetIndicator {
+                key: "status".into(),
+                icon: "network-vpn-symbolic".into(),
+                label: "VPN".into(),
+                tooltip: String::new(),
+                area: IndicatorArea::QuickSettings,
+            },
+        );
+        assert_eq!(children(&host.system_indicators()), 1);
+        render(
+            &host,
+            "org.fuzz.All",
+            &Request::SetIndicator {
+                key: "status".into(),
+                icon: "network-vpn-symbolic".into(),
+                label: "VPN2".into(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+            },
+        );
+        assert_eq!(children(&host.panel()), 2, "changing area rebuilds it");
+    }
+
+    #[test]
+    fn headless_host_keeps_contribution_and_menu_bounds_under_a_hostile_sequence() {
+        if no_display() {
+            return;
+        }
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        let added = Rc::new(Cell::new(0usize));
+        host.attach_quick_settings(QsHooks {
+            add: {
+                let added = added.clone();
+                Rc::new(move |_, _| added.set(added.get() + 1))
+            },
+            remove: Rc::new(|_| {}),
+        });
+        let _events = connected(
+            &host,
+            "org.fuzz.Hostile",
+            &[
+                Capability::AddIndicator,
+                Capability::AddPanelMenu,
+                Capability::AddQuickSettingsToggle,
+                Capability::SendNotification,
+            ],
+        );
+        let hostile_icon = "../../etc/passwd";
+        let hostile_text = "x".repeat(MAX_TEXT + 1);
+        let many_items: Vec<MenuItem> = (0..MAX_MENU_ITEMS + 8)
+            .map(|i| MenuItem::action(&format!("row{i}"), "Row"))
+            .collect();
+
+        // Eight valid contributions, then a quota-refused ninth.
+        for index in 0..MAX_CONTRIBUTIONS {
+            render(
+                &host,
+                "org.fuzz.Hostile",
+                &toggle(&format!("t{index}"), "Toggle", vec![]),
+            );
+        }
+        render(&host, "org.fuzz.Hostile", &indicator("ninth"));
+        assert_eq!(
+            host.conns
+                .borrow()
+                .get("org.fuzz.Hostile")
+                .unwrap()
+                .session
+                .contributions()
+                .len(),
+            MAX_CONTRIBUTIONS
+        );
+        assert_eq!(added.get(), MAX_CONTRIBUTIONS);
+
+        // Invalid content is refused without reaching any widget.
+        let mut bad_toggle = toggle("bad-icon", "Bad", vec![]);
+        if let Request::SetToggle { icon, .. } = &mut bad_toggle {
+            *icon = hostile_icon.into();
+        }
+        for bad in [
+            bad_toggle,
+            Request::SetIndicator {
+                key: "bad-icon2".into(),
+                icon: hostile_icon.into(),
+                label: String::new(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+            },
+            Request::SetIndicator {
+                key: "bad-text".into(),
+                icon: "network-vpn-symbolic".into(),
+                label: hostile_text.clone(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+            },
+            Request::SetPanelMenu {
+                key: "bad-items".into(),
+                icon: "open-menu-symbolic".into(),
+                label: String::new(),
+                tooltip: String::new(),
+                items: many_items.clone(),
+                placement: None,
+            },
+        ] {
+            render(&host, "org.fuzz.Hostile", &bad);
+        }
+        assert!(!drawn_keys(&host, "org.fuzz.Hostile").contains(&"bad-icon".to_owned()));
+        assert!(!drawn_keys(&host, "org.fuzz.Hostile").contains(&"bad-text".to_owned()));
+        assert!(!drawn_keys(&host, "org.fuzz.Hostile").contains(&"bad-items".to_owned()));
+
+        // A key cannot change contribution kind; removing frees a slot.
+        render(&host, "org.fuzz.Hostile", &indicator("t0"));
+        assert_eq!(
+            host.conns
+                .borrow()
+                .get("org.fuzz.Hostile")
+                .unwrap()
+                .session
+                .contribution("t0")
+                .map(Contribution::capability),
+            Some(Capability::AddQuickSettingsToggle)
+        );
+        render(
+            &host,
+            "org.fuzz.Hostile",
+            &Request::Remove { key: "t0".into() },
+        );
+        render(&host, "org.fuzz.Hostile", &indicator("t0"));
+        assert_eq!(
+            host.conns
+                .borrow()
+                .get("org.fuzz.Hostile")
+                .unwrap()
+                .session
+                .contribution("t0")
+                .map(Contribution::capability),
+            Some(Capability::AddIndicator)
+        );
+
+        // A flood with arbitrary keys/removals cannot grow the drawn map
+        // past the contribution limit. One second per request keeps the
+        // broker's sustained rate limit out of the way.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut now = Instant::now();
+        for _ in 0..512 {
+            now += Duration::from_secs(1);
+            let key = format!("k{}", next() % 64);
+            let request = match next() % 4 {
+                0 => Request::Remove { key },
+                1 => toggle(&key, "Toggle", vec![]),
+                2 => menu(&key, None),
+                _ => Request::SetIndicator {
+                    key,
+                    icon: "network-vpn-symbolic".into(),
+                    label: String::new(),
+                    tooltip: String::new(),
+                    area: if next() % 2 == 0 {
+                        IndicatorArea::Panel
+                    } else {
+                        IndicatorArea::QuickSettings
+                    },
+                },
+            };
+            render_at(&host, "org.fuzz.Hostile", &request, now);
+            let conns = host.conns.borrow();
+            let conn = conns.get("org.fuzz.Hostile").unwrap();
+            assert!(conn.session.contributions().len() <= MAX_CONTRIBUTIONS);
+            assert!(conn.drawn.len() <= conn.session.contributions().len());
+        }
+    }
+
+    #[test]
+    fn only_a_users_own_gnome_list_counts() {
+        let user = "['gsconnect@andyholmes.github.io']";
+        let image = "['caffeine@patapon.info', 'gsconnect@andyholmes.github.io']";
+        assert_eq!(
+            user_gnome_list(user, image),
+            Some(vec!["gsconnect@andyholmes.github.io".to_string()])
+        );
+        assert_eq!(user_gnome_list(image, image), None, "the image's default");
+        assert_eq!(user_gnome_list("", image), None);
+        assert_eq!(user_gnome_list("\n", ""), None, "unset everywhere");
+        assert_eq!(
+            user_gnome_list("@as []", ""),
+            Some(Vec::new()),
+            "the user turned everything off"
+        );
+        assert_eq!(user_gnome_list("not a variant", ""), None);
     }
 }

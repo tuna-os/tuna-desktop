@@ -360,6 +360,19 @@ Each page lists only keys the port reads.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.
+- `cargo fuzz run extension_sequence` (#1904): arbitrary request
+  sequences after hello through the broker and the shell's real lifecycle
+  registry, which the fuzz crate compiles directly from
+  `crates/shell-gtk/src/extensions/registry.rs`. Every operation checks
+  the contribution quota, menu and text bounds, icon names, the
+  capability behind each live contribution, and that only running,
+  granted extensions supersede tray items. Settings rescans, revocation,
+  restart timers, manual restart, heartbeats and clock jumps are part of
+  the sequence. The headless GTK tests
+  `extensions::tests::headless_host_*` (gtk-shell lane, step "Prove
+  extension request sequences stay bounded in GTK") drive the same
+  contribution model through the real indicator, menu and toggle widget
+  path.
 - Proof `G-EXTENSIONS` (`scripts/tuna-gtk-shell-proof`): in a nested
   session the sample is enabled through gsettings and draws its
   indicator, which reacts to a press. It hides a tray item while it runs.
