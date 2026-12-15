@@ -4094,6 +4094,7 @@ if [ "$QS_DIM_ONLY" = 1 ]; then
         fail G-QS-DIM-ALL "desktop never became ready"
     # The startup cover must be gone before frames are read.
     sleep 3
+    if [ -n "${TUNA_REPRO_TC:-}" ]; then . "$ROOT/scripts/lib/zz-repro-tc.sh"; exit 0; fi
     qs_dim_all_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate

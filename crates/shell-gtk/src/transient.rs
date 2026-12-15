@@ -735,6 +735,7 @@ mod menu_imp {
         /// has already closed the menu logically when this runs. A hidden
         /// button's menu closes unanimated (`PanelMenu.Button.vfunc_hide`).
         fn unmap(&self) {
+            trace("menu", format_args!("REPRO unmap"));
             self.player.stop();
             let hidden = closes_unanimated(self.obj().parent().map(|b| b.is_mapped()));
             self.closed_unanimated.set(hidden);
