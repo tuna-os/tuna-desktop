@@ -1366,6 +1366,11 @@ portal_probe lockdown-portal-restored org.gnome.Shell.Screenshot.Screenshot "(fa
 if ! { grep -q '^accepted (true, ' "$ARTIFACTS/portal-probe-lockdown-restored.txt" && [ -s "$ARTIFACTS/portal-probe-lockdown-restored.png" ]; }; then
     fail G-LOCKDOWN-SAVE-TO-DISK "portal Screenshot did not recover after resetting disable-save-to-disk: $(cat "$ARTIFACTS/portal-probe-lockdown-restored.txt")"
 fi
+# The two probes above displaced the live backend (portal_restart): put
+# the pair back before the suspend and lock gates, or the locked
+# screencast request would D-Bus-activate a settings-only backend with no
+# picker (#1883).
+portal_restart G-LOCKDOWN-SAVE-TO-DISK
 pass G-LOCKDOWN-SAVE-TO-DISK "disable-save-to-disk keeps screenshots on the clipboard, refuses portal Screenshot and screencasts live, and restores portal Screenshot on reset"
 
 # Monitor confirmed lock transitions over GNOME's public screen-saver API.

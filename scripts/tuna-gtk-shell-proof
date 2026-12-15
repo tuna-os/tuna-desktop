@@ -3012,23 +3012,45 @@ lock_with_menu_gate() {
 
 # The installed GNOME portal frontend and backend, with their genuine
 # root-owned executable identities, on this proof's private session bus.
+# $1 names the gate a failed start is attributed to (G-PORTAL-CONSENT).
 portal_start() {
+    portal_gate="${1:-G-PORTAL-CONSENT}"
     [ -z "$PORTAL_PIDS" ] || return 0
     PORTAL_BACKEND=/usr/libexec/xdg-desktop-portal-gnome
     [ -x "$PORTAL_BACKEND" ] || PORTAL_BACKEND=/usr/lib/xdg-desktop-portal-gnome
-    [ -x "$PORTAL_BACKEND" ] || fail G-PORTAL-CONSENT "installed GNOME backend missing"
+    [ -x "$PORTAL_BACKEND" ] || fail "$portal_gate" "installed GNOME backend missing"
     mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
     printf '[preferred]\ndefault=gnome;gtk;\norg.freedesktop.impl.portal.ScreenCast=gnome\n' >"$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
     XDG_CURRENT_DESKTOP=GNOME WAYLAND_DISPLAY="$SOCKET_NAME" GDK_BACKEND=wayland GTK_A11Y=atspi XDG_SESSION_TYPE=wayland "$PORTAL_BACKEND" --replace >"$ARTIFACTS/portal-gnome.log" 2>&1 &
     PORTAL_BACKEND_PID=$!
     PORTAL_PIDS="$PORTAL_BACKEND_PID"
     "$PY" "$ROOT/scripts/lib/tuna-portal-ready.py" org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.ScreenCast "$ARTIFACTS/portal-backend-ready.json" --pid "$PORTAL_BACKEND_PID" ||
-        fail G-PORTAL-CONSENT "installed backend capabilities never became ready"
+        fail "$portal_gate" "installed backend capabilities never became ready"
     XDG_CURRENT_DESKTOP=GNOME /usr/libexec/xdg-desktop-portal --replace >"$ARTIFACTS/portal-frontend.log" 2>&1 &
     PORTAL_FRONTEND_PID=$!
     PORTAL_PIDS="$PORTAL_PIDS $PORTAL_FRONTEND_PID"
     "$PY" "$ROOT/scripts/lib/tuna-portal-ready.py" org.freedesktop.portal.Desktop org.freedesktop.portal.ScreenCast "$ARTIFACTS/portal-frontend-ready.json" --pid "$PORTAL_FRONTEND_PID" ||
-        fail G-PORTAL-CONSENT "frontend capabilities never became ready"
+        fail "$portal_gate" "frontend capabilities never became ready"
+}
+
+# Restore the portal pair after a probe displaced it. The identity probe
+# (`portal_probe`, tuna-service-identity-probe.c) owns the backend's bus
+# name with REPLACE_EXISTING to present the backend's identity, which
+# displaces the live backend started above: a --replace owner allows
+# replacement, so the backend loses its name and exits, and the probe
+# exits without owning it. The next portal request would then D-Bus
+# activate a fresh backend without this proof's Wayland environment, and
+# it starts settings-only ("Non-compatible display server") with no
+# ScreenCast interface, so no picker can appear (#1883). $1 names the
+# gate a failed restart is attributed to (G-PORTAL-CONSENT).
+portal_restart() {
+    [ -n "$PORTAL_PIDS" ] || return 0
+    # shellcheck disable=SC2086
+    kill $PORTAL_PIDS 2>/dev/null || true
+    # shellcheck disable=SC2086
+    for portal_pid in $PORTAL_PIDS; do wait "$portal_pid" 2>/dev/null || true; done
+    PORTAL_PIDS=""
+    portal_start "${1:-G-PORTAL-CONSENT}"
 }
 
 # G-REMOTE-ACCESS-INDICATOR (#1162 F2): a portal screen share the user
