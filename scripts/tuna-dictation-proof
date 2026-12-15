@@ -3,7 +3,7 @@
 #
 # Usage: scripts/tuna-dictation-proof [ARTIFACT_DIR]
 #
-# Runs a private ibus-daemon (inside dbus-run-session, private HOME and
+# Runs a private ibus-daemon (inside scripts/lib/tuna-proof-session --bus, private HOME and
 # XDG dirs) whose component path holds only tuna-dictation.xml pointing at
 # the built engine, a stub `pw-record` on PATH (it writes a short WAV and
 # finishes the file on SIGINT, as pw-record does) and a stub
@@ -24,7 +24,7 @@
 #   G-DICTATION-LISTED   The component lists "Dictation (Tuna)".
 #
 # No microphone or PipeWire is used: the stub stands in for pw-record.
-# Needs: ibus-daemon, python3 with gi IBus 1.0, dbus-run-session,
+# Needs: ibus-daemon, python3 with gi IBus 1.0, dbus-daemon,
 # glib-compile-schemas.
 set -euo pipefail
 
@@ -88,7 +88,7 @@ export TUNA_IBUS_DEBUG=1
 : >"$TUNA_DICTATION_PROOF_LOG"
 
 status=0
-dbus-run-session -- /usr/bin/python3 -I "$root/scripts/lib/tuna-dictation-client.py" \
+"$root/scripts/lib/tuna-proof-session" --bus -- /usr/bin/python3 -I "$root/scripts/lib/tuna-dictation-client.py" \
     "$artifacts" >"$artifacts/client.log" 2>&1 || status=$?
 cat "$artifacts/client.log"
 cat "$artifacts/assertions.txt" 2>/dev/null || true
