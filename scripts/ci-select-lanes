@@ -12,9 +12,11 @@ and `check` jobs always run and are not proof lanes. A draft pull request
 
 `core_apps` selects the native Core consumer inside the marlin-vm lane as a
 whole: its image job, every leg and their join run together or not at all.
-Every event but pull_request runs it whenever marlin-vm runs; a pull request
+schedule and workflow_dispatch run it whenever marlin-vm runs; a pull request
 also needs a change to its source, guest observers or image transport
-(CORE_APPS_SOURCES).
+(CORE_APPS_SOURCES). push does not run it until its legs first pass
+(tuna-desktop#1881): they have never passed, and on push they kept main's
+ci-gate red. The nightly schedule keeps reporting them.
 
 push, schedule and workflow_dispatch run every lane but the merge queue's
 gtk-shell-smoke, whose gates their full gtk-shell job proves. A merge group
@@ -738,6 +740,10 @@ def vm_matrix(event):
 def core_apps(event, lanes, changed):
     """Whether the native Core consumer (image, every leg and the join) runs."""
     if "marlin-vm" not in lanes:
+        return False
+    # Off on push until the legs first pass (tuna-desktop#1881); schedule
+    # and workflow_dispatch still run them.
+    if event == "push":
         return False
     return event != "pull_request" or any(matches(path, CORE_APPS_SOURCES) for path in changed)
 

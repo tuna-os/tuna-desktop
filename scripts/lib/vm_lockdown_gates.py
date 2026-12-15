@@ -2,11 +2,23 @@
 
 Proves three installed-image requirements that nested/xvfb tests could not cover alone:
 
-  V-LOCKDOWN-SHOW-PASSWORD  live on the real lock screen's Password entry:
-                            clicking the peek icon reveals typed input (`text` role),
+  V-LOCKDOWN-SHOW-PASSWORD  live on the real lock screen's Password entry
+                            (GtkPasswordEntry always reports role `password text`,
+                            revealed or not, and has no text descendant, so the
+                            entry's own role is the masked signal in every state;
+                            the reveal itself is the entry's exposed text, bullets
+                            while masked and clear text once revealed, and that is
+                            what the gate waits on. The peek control's label
+                            flipping `Show Text` -> `Hide Text` on click is the
+                            control's announced state and is reported alongside
+                            it, not the reveal proof: a label that never flips
+                            while the text reveals is a stale announcement, not
+                            a failed reveal):
+                            clicking the peek icon reveals the typed text,
                             flipping `disable-show-password` true hides the icon and
                             re-masks text (`password text`) live, clicking the old
-                            spot keeps it masked, and resetting restores the icon.
+                            spot keeps it masked, and resetting restores the icon
+                            with its `Show Text` label.
   V-LOCKDOWN-USER-SWITCH    with a second account present (`tuna-zz-switch`) so
                             AccountsService reports HasMultipleUsers=true on seat0:
                             `Switch User…` shows in the power menu and `Log in as
@@ -52,21 +64,39 @@ LOCKDOWN_KEYS = (
 # ---- observations (scripts/tests/test_vm_lockdown_gates.py) ----------------
 
 def password_entry_problems(before, revealed, locked, blocked, restored):
-    """Validate the five observations of V-LOCKDOWN-SHOW-PASSWORD."""
+    """Validate the five observations of V-LOCKDOWN-SHOW-PASSWORD.
+
+    GtkPasswordEntry always reports role "password text" and has no text
+    descendant, so the entry's own role is the masked signal in every
+    state. The reveal is the entry's exposed text going from bullets to
+    clear text; the peek label flip is the control's announced state and
+    is reported alongside it, not the reveal proof. A label that never
+    flips while the text reveals is a stale announcement, not a failed
+    reveal, so it is not a problem here; the evidence JSON keeps the
+    label for every step so a stale one stays visible.
+    """
     problems = []
     if not before.get("found") or before.get("text_role") != "password text" or not before.get("peek_showing"):
         problems.append(f"initial lock prompt lacked a masked entry with peek icon: {before}")
+    if "show text" not in (before.get("peek_label") or "").lower():
+        problems.append(f"initial peek icon lacked its Show Text label: {before}")
     ext = before.get("peek_extents")
     if not (isinstance(ext, list) and len(ext) == 4 and ext[2] > 0 and ext[3] > 0):
         problems.append(f"initial peek icon has invalid extents: {ext}")
-    if revealed.get("text_role") != "text":
-        problems.append(f"clicking peek icon did not reveal password: {revealed}")
-    if locked.get("text_role") != "password text" or locked.get("peek_showing"):
+    if not before.get("text_masked"):
+        problems.append(f"initial entry did not hold masked typed text: {before}")
+    if not revealed.get("text_revealed"):
+        problems.append(f"clicking peek icon did not reveal password (exposed text stayed masked): {revealed}")
+    if revealed.get("text_role") != "password text" or not revealed.get("peek_showing"):
+        problems.append(f"revealed entry changed role or lost its peek icon: {revealed}")
+    if locked.get("text_role") != "password text" or locked.get("peek_showing") or not locked.get("text_masked"):
         problems.append(f"disable-show-password did not hide icon and re-mask text: {locked}")
-    if blocked.get("text_role") != "password text" or blocked.get("peek_showing"):
+    if blocked.get("text_role") != "password text" or blocked.get("peek_showing") or not blocked.get("text_masked"):
         problems.append(f"password revealed while disable-show-password was true: {blocked}")
-    if not restored.get("peek_showing") or restored.get("text_role") != "password text":
+    if not restored.get("peek_showing") or restored.get("text_role") != "password text" or not restored.get("text_masked"):
         problems.append(f"resetting disable-show-password did not restore masked peek icon: {restored}")
+    if "show text" not in (restored.get("peek_label") or "").lower():
+        problems.append(f"resetting disable-show-password did not restore the peek icon's Show Text label: {restored}")
     return problems
 
 
@@ -228,7 +258,7 @@ def _run_show_password(gates):
             gates.qmp.click(ext[0] + ext[2] // 2, ext[1] + ext[3] // 2)
         revealed = _wait_password(
             gates,
-            lambda s: s.get("text_role") == "text",
+            lambda s: s.get("text_revealed") is True,
             10,
             "clicking peek icon did not reveal password",
         )
@@ -255,9 +285,12 @@ def _run_show_password(gates):
         problems = password_entry_problems(before, revealed, locked, blocked, restored)
         if problems:
             raise GateError("; ".join(problems))
+        label_note = ""
+        if "hide text" not in (revealed.get("peek_label") or "").lower():
+            label_note = " (peek label stayed on Show Text while the text revealed; stale announcement, see show-password.json)"
         return ("real lock screen Password entry revealed on peek click, re-masked and hid peek icon live "
                 "under disable-show-password, stayed masked on click, and restored on reset "
-                "(lockdown-gates/show-password.json)")
+                f"(lockdown-gates/show-password.json){label_note}")
     finally:
         try:
             gates.guest("gates-lockdown-setting", "reset", "disable-show-password")

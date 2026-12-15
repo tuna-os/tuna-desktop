@@ -2853,11 +2853,11 @@ impl Runtime {
     /// closing keypress never double-acts on client UI.
     fn dispatch_manager_input(&mut self, input: ManagerInput) {
         self.client_dnd_sync();
-        let motion = matches!(input, ManagerInput::Motion { .. });
+        let drag_motion = self.is_active_dnd_motion(&input);
         self.route_manager_input(input);
         // The release or the Escape that ended a drag was routed above.
         self.client_dnd_sync();
-        if motion {
+        if drag_motion {
             self.client_dnd_motion();
         }
     }
@@ -3173,11 +3173,15 @@ impl Runtime {
                     // GNOME's corner cannot open over a fullscreen monitor.
                     // Super and Activities remain deliberate toggles; only
                     // the motion-driven corner uses this guard.
-                    let blocked = matches!(&input, ManagerInput::Motion { pos, .. }
-                        if self.manager.fullscreen_at(*pos));
+                    let pos = match input {
+                        ManagerInput::Motion { pos, .. }
+                        | ManagerInput::TouchMotion { pos, .. } => Some(pos),
+                        _ => None,
+                    };
+                    let blocked = pos.is_some_and(|pos| self.manager.fullscreen_at(pos));
                     if !blocked {
                         self.control.set_overview(true);
-                        if let ManagerInput::Motion { pos, .. } = input {
+                        if let Some(pos) = pos {
                             self.ripple_hot_corner(pos);
                         }
                     }
@@ -4237,7 +4241,7 @@ impl Runtime {
     /// (shell surfaces over them, and the search results, take the
     /// hover as they take a press).
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
-        let pos = self.manager.pointer_pos();
+        let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
@@ -4249,6 +4253,18 @@ impl Runtime {
             };
         }
         crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities)
+    }
+
+    fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
+        if let Some((drag_slot, _)) = self.state.client_dnd_touch() {
+            matches!(
+                input,
+                ManagerInput::TouchMotion { slot, .. }
+                    if smithay::backend::input::TouchSlot::from(Some(*slot)) == drag_slot
+            )
+        } else {
+            matches!(input, ManagerInput::Motion { .. })
+        }
     }
 
     /// The drag moved (after `input` reached the window manager).
@@ -4287,7 +4303,10 @@ impl Runtime {
                 DndAction::OpenOverview => {
                     // The Activities control is not under a fullscreen
                     // window, as the corner is not.
-                    if !self.manager.fullscreen_at(self.manager.pointer_pos()) {
+                    if !self
+                        .manager
+                        .fullscreen_at(self.manager.client_dnd_pos(&self.state))
+                    {
                         self.control.set_overview(true);
                     }
                 }
@@ -4404,6 +4423,15 @@ impl Runtime {
         let time = value["time"]
             .as_u64()
             .map_or(crate::state::system_millis() as u32, |t| t as u32);
+        let mut touch_frame = false;
+        let touch_slot = || value["slot"].as_u64().map_or(0, |s| s as u32);
+        let touch_pos = || -> Point<f64, Logical> {
+            (
+                value["x"].as_f64().unwrap_or(0.0),
+                value["y"].as_f64().unwrap_or(0.0),
+            )
+                .into()
+        };
         let input = match value["phase"].as_str() {
             Some("begin") => ManagerInput::SwipeBegin {
                 fingers: value["fingers"].as_u64().map_or(3, |f| f as u32),
@@ -4444,9 +4472,37 @@ impl Runtime {
                 },
                 time,
             },
+            Some("touch-down") => {
+                self.manager.set_touch_capability(&mut self.state, true);
+                touch_frame = true;
+                self.unzoom_touch(ManagerInput::TouchDown {
+                    slot: touch_slot(),
+                    pos: touch_pos(),
+                    time,
+                })
+            }
+            Some("touch-motion") => {
+                touch_frame = true;
+                self.unzoom_touch(ManagerInput::TouchMotion {
+                    slot: touch_slot(),
+                    pos: touch_pos(),
+                    time,
+                })
+            }
+            Some("touch-up") => {
+                touch_frame = true;
+                ManagerInput::TouchUp {
+                    slot: touch_slot(),
+                    time,
+                }
+            }
+            Some("touch-cancel") => ManagerInput::TouchCancel { time },
             _ => return,
         };
         self.on_manager_input(input);
+        if touch_frame {
+            self.on_manager_input(ManagerInput::TouchFrame { time });
+        }
     }
 
     /// Track a touchpad swipe as GNOME's swipe trackers do; returns
@@ -5256,9 +5312,14 @@ impl Runtime {
             &self.switcher_thumbnails,
         );
         elements.top.extend(
-            dnd_icon_elements(renderer, &self.state, view, self.manager.pointer_pos())
-                .into_iter()
-                .map(crate::scaled_surface::ScaledSurface::flat),
+            dnd_icon_elements(
+                renderer,
+                &self.state,
+                view,
+                self.manager.client_dnd_pos(&self.state),
+            )
+            .into_iter()
+            .map(crate::scaled_surface::ScaledSurface::flat),
         );
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
@@ -7623,25 +7684,32 @@ impl Runtime {
     }
 
     /// A page flip completed (hardware): mark what the frame drew
-    /// presented with the kernel's vblank time and sequence, and on the
-    /// primary output advance fifo barriers and commit timers (#89).
+    /// presented with the kernel's vblank time and sequence, advance fifo
+    /// barriers and commit timers on the primary output (#89), and only
+    /// then deliver the frame callbacks (`wl_surface.frame`) of the
+    /// surfaces that flipped (#1843).
     #[cfg(feature = "drm")]
     fn page_flipped(&mut self, flip: crate::drm::PageFlip) {
         use smithay::utils::Monotonic;
         let (time, flags) =
             crate::frame_timing::flip_presentation(flip.time, self.state.presentation_now());
-        if let Some(mut feedback) = flip.feedback {
-            feedback.presented::<_, Monotonic>(
+        let mut callbacks = None;
+        if let Some(mut queued) = flip.flip {
+            queued.feedback.presented::<_, Monotonic>(
                 time,
                 smithay::wayland::presentation::Refresh::fixed(flip.refresh),
                 flip.sequence,
                 flags,
             );
+            callbacks = Some(queued.callbacks);
         }
         if flip.primary {
             self.performance_trace.presented(flip.time, flip.sequence);
             let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
             self.state.refresh_cycle(&roots, time, flip.refresh);
+        }
+        if let Some(callbacks) = callbacks {
+            callbacks.send(&self.state, time);
         }
     }
 
@@ -8367,7 +8435,7 @@ impl Runtime {
                                 renderer,
                                 &self.state,
                                 view,
-                                self.manager.pointer_pos(),
+                                self.manager.client_dnd_pos(&self.state),
                             )
                             .into_iter()
                             .map(crate::scaled_surface::ScaledSurface::flat),
@@ -8729,7 +8797,6 @@ impl Runtime {
                 let mut timing_skipped = false;
                 let skip_timing = self.skip_timing_flips && !self.animation_clock.is_manual();
                 let mut owed = false;
-                let mut cursor_presented = false;
                 for (index, out) in outputs.iter_mut().enumerate() {
                     // Display-paced: one frame in flight per output; a
                     // switched-off CRTC gets none (#340). Its flip lets
@@ -8826,7 +8893,7 @@ impl Runtime {
                                 renderer,
                                 &self.state,
                                 view,
-                                self.manager.pointer_pos(),
+                                self.manager.client_dnd_pos(&self.state),
                             )
                             .into_iter()
                             .map(crate::scaled_surface::ScaledSurface::flat),
@@ -9135,6 +9202,26 @@ impl Runtime {
                         sync
                     };
                     let feedback = crate::frame_timing::take_feedback(&mine, &out.output);
+                    let mut callback_roots: Vec<_> = mine
+                        .iter()
+                        .filter(|root| !throttled.contains(root))
+                        .cloned()
+                        .collect();
+                    if index == 0 {
+                        for root in &timing_roots {
+                            if !throttled.contains(root)
+                                && !drawn_anywhere.contains(root)
+                                && !callback_roots.contains(root)
+                            {
+                                callback_roots.push(root.clone());
+                            }
+                        }
+                    }
+                    let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
+                    let queued_flip = crate::frame_timing::QueuedFlip {
+                        feedback,
+                        callbacks,
+                    };
                     if let Err(e) = out.surface.queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
@@ -9142,7 +9229,7 @@ impl Runtime {
                             output_transform,
                             (logical.w, logical.h),
                         )),
-                        feedback,
+                        queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
                         // Never reuse history after an unsubmitted partial update.
@@ -9170,7 +9257,6 @@ impl Runtime {
                             },
                         );
                     }
-                    cursor_presented |= presented_cursor.is_some();
                     out.last_frame = Some(signature);
                     let content_roots = mine.len()
                         - usize::from(lock_surface.is_some())
@@ -9181,11 +9267,6 @@ impl Runtime {
                 }
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
-                    // The cursor surface is not a window: its callback
-                    // follows the scanout that showed it.
-                    if cursor_presented {
-                        crate::cursor::Cursor::frame_done(&cursor_what, cursor_now);
-                    }
                     self.stats.frames += 1;
                     // A queued frame is no activity of its own (#503): its
                     // page flip, the clients' next commits and the running
@@ -9193,7 +9274,7 @@ impl Runtime {
                     // idles between a client's frames.
                 }
                 self.frame_owed = owed;
-                self.timing_waiting = timing_skipped && !queued;
+                self.timing_waiting = timing_skipped;
                 queued
             }
         };
@@ -9201,10 +9282,9 @@ impl Runtime {
         self.manager.update_suspended(&shown, Instant::now());
         let hidden = hidden_surfaces(&self.manager, &shown);
         let throttled = throttled_surfaces(&self.state, &hidden);
-        if queued {
-            // A pending page flip is not another rendered frame.
-            // Granting callbacks on every client dispatch here would
-            // let redraws outrun the display and keep the loop busy.
+        if queued && matches!(self.backend, Backend::Winit(_)) {
+            // Nested frames complete synchronously on `submit`; DRM frames
+            // deliver their callbacks on `page_flipped` after `presented`.
             send_frame_callbacks(&self.state, &self.manager, &throttled);
         }
         if self.timing_waiting {

@@ -627,6 +627,10 @@
 #                  hovering a thumbnail returns to the starting workspace,
 #                  the overview closing, when the drag is cancelled
 #                  (Escape) or dropped
+#   G-DND-TOUCH    real GTK touch drags open the overview from the hot corner
+#                  and Activities (250 ms toggle), activate a window preview
+#                  after 750 ms for a stationary drop, switch thumbnails, and
+#                  return to the starting workspace on drop
 #   G-DND-OVERVIEW all of the above
 #   G-SUSPEND-LOCK Suspend asks logind, and its PrepareForSleep locks
 #                  the session before sleep
@@ -655,6 +659,16 @@
 #   G-TRANSIENT-OFF with animations off the OSD, banners and panel menus
 #                  show and close at once; Reduced Motion keeps the fades
 #                  and drops the panel menu's rise (#501)
+#   G-TRANSIENT-MODAL-CLOCK modal dialogs and their lightbox fade
+#                  0->0.75->1.0 in and 1.0->0.25->0 out over 100 ms
+#                  ease-out-quad (pixels + frozen clock), keep the fade
+#                  under Reduced Motion, and appear/hide at once with
+#                  animations off (#501)
+#   G-TRANSIENT-MESSAGE-CLOCK message list items zoom in/out over 100 ms
+#                  ease-out-quad and notification groups expand/collapse
+#                  over 200 ms on the proof clock; Reduced Motion keeps
+#                  item fades and snaps group height; animations off
+#                  are instant (#501)
 #   G-TRANSIENT-SETTLE the transient animations ran over GNOME 51's
 #                  durations and settled; panel menus rose and grew; the
 #                  window menu faded in and closed over 150 ms (#501)
@@ -3019,6 +3033,24 @@ portal_start() {
     PORTAL_PIDS="$PORTAL_PIDS $PORTAL_FRONTEND_PID"
     "$PY" "$ROOT/scripts/lib/tuna-portal-ready.py" org.freedesktop.portal.Desktop org.freedesktop.portal.ScreenCast "$ARTIFACTS/portal-frontend-ready.json" --pid "$PORTAL_FRONTEND_PID" ||
         fail G-PORTAL-CONSENT "frontend capabilities never became ready"
+}
+
+# Bring the genuine backend back after an identity probe took its bus
+# name. The probe (scripts/lib/tuna-service-identity-probe.c) owns
+# org.freedesktop.impl.portal.desktop.gnome with REPLACE_EXISTING, and the
+# backend portal_start launched exits on losing it. Left alone, the next
+# portal request D-Bus-activates a backend without this session's Wayland
+# environment ("exposing settings only"), which has no consent picker, so
+# G-PORTAL-LOCKED failed after the G-LOCKDOWN-SAVE-TO-DISK probes.
+portal_backend_restore() {
+    [ -n "${PORTAL_BACKEND_PID:-}" ] || return 0
+    end=$(($(date +%s) + 5))
+    while kill -0 "$PORTAL_BACKEND_PID" 2>/dev/null && [ "$(date +%s)" -le "$end" ]; do sleep 0.1; done
+    XDG_CURRENT_DESKTOP=GNOME WAYLAND_DISPLAY="$SOCKET_NAME" GDK_BACKEND=wayland GTK_A11Y=atspi XDG_SESSION_TYPE=wayland "$PORTAL_BACKEND" --replace >>"$ARTIFACTS/portal-gnome.log" 2>&1 &
+    PORTAL_BACKEND_PID=$!
+    PORTAL_PIDS="$PORTAL_PIDS $PORTAL_BACKEND_PID"
+    "$PY" "$ROOT/scripts/lib/tuna-portal-ready.py" org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.ScreenCast "$ARTIFACTS/portal-backend-restored-ready.json" --pid "$PORTAL_BACKEND_PID" ||
+        fail G-PORTAL-CONSENT "installed backend did not come back after an identity probe"
 }
 
 # G-REMOTE-ACCESS-INDICATOR (#1162 F2): a portal screen share the user

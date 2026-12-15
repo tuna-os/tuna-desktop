@@ -3594,7 +3594,10 @@ fn build(app: &adw::Application) {
             Rc::new(move || {
                 // Administrative lockdown (#357): a disabled lock
                 // screen refuses screensaver and D-Bus lock requests.
+                // gsd-media-keys turns the installed session's Super+L
+                // into this call, so it logs as the other lock paths do.
                 if !lockdown::read().entry_visibility().lock_screen {
+                    eprintln!("tuna-shell-gtk: lock refused by administrator policy");
                     return Err("lock screen disabled by administrator");
                 }
                 let mut shell = shell.borrow_mut();

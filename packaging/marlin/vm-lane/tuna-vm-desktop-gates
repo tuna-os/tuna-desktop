@@ -348,7 +348,8 @@ def password_entry_observe():
                 break
     if lock_frame is None:
         return {"found": False, "text_role": None, "peek_showing": False,
-                "peek_extents": None, "entry_extents": None}
+                "peek_label": None, "peek_extents": None, "entry_extents": None,
+                "text_chars": None, "text_masked": False, "text_revealed": False}
 
     def find_password(node, visited=0):
         pending = [node]
@@ -369,10 +370,38 @@ def password_entry_observe():
     pw = find_password(lock_frame)
     if pw is None:
         return {"found": False, "text_role": None, "peek_showing": False,
-                "peek_extents": None, "entry_extents": None}
+                "peek_label": None, "peek_extents": None, "entry_extents": None,
+                "text_chars": None, "text_masked": False, "text_revealed": False}
     pw_ext = pw.get_extents(Atspi.CoordType.WINDOW)
     entry_extents = [pw_ext.x, pw_ext.y, pw_ext.width, pw_ext.height]
-    text_role, peek_showing, peek_extents = None, False, None
+    # GtkPasswordEntry is itself the text node: it always reports role
+    # "password text", revealed or not, and has no text descendant. The
+    # entry's own role is the masked signal in every state. The reveal
+    # itself is the entry's exposed text: masked it reads as bullets,
+    # revealed it reads as clear text. That is the direct measurement of
+    # the requirement, and it is what the gate waits on; the peek
+    # control's label flipping "Show Text" -> "Hide Text" on click is
+    # the control's announced state and is reported alongside it. Only
+    # booleans and a character count leave this function: the typed text
+    # itself is never returned, logged, or saved.
+    text_role = pw.get_role_name()
+    text_chars, text_masked, text_revealed = None, False, False
+    try:
+        iface = pw.get_text_iface()
+        count = Atspi.Text.get_character_count(iface)
+        if isinstance(count, int) and 0 < count <= 64 and time.monotonic() < deadline:
+            chars = []
+            for i in range(count):
+                chars.append(Atspi.Text.get_text_at_offset(
+                    iface, i, Atspi.TextBoundaryType.CHAR).content)
+            if not all(isinstance(c, str) and len(c) == 1 for c in chars):
+                raise TypeError("unreadable exposed text")
+            text_chars = count
+            text_masked = all(c == "\u2022" for c in chars)
+            text_revealed = not text_masked
+    except (GLib.Error, AttributeError, TypeError):
+        pass
+    peek_showing, peek_extents, peek_label = False, None, None
     pending = [pw]
     visited = 0
     while pending:
@@ -386,22 +415,23 @@ def password_entry_observe():
             desc = cur.get_description() or ""
             states = cur.get_state_set()
             showing = states.contains(Atspi.StateType.SHOWING)
-            if cur is not pw and role in ("password text", "text") and showing:
-                text_role = role
             label = f"{name} {desc}".lower()
             is_peek = ("show text" in label or "show password" in label
+                       or "hide text" in label or "hide password" in label
                        or (cur is not pw and role in ("image", "icon", "toggle button", "push button")
                            and "caps lock" not in label))
             if is_peek:
                 peek_showing = showing
                 ext = cur.get_extents(Atspi.CoordType.WINDOW)
                 peek_extents = [ext.x, ext.y, ext.width, ext.height]
+                peek_label = label.strip() or None
             children = [cur.get_child_at_index(i) for i in range(min(cur.get_child_count(), 64))]
         except GLib.Error:
             continue
         pending.extend(c for c in reversed(children) if c is not None)
     return {"found": True, "text_role": text_role, "peek_showing": peek_showing,
-            "peek_extents": peek_extents, "entry_extents": entry_extents}
+            "peek_label": peek_label, "peek_extents": peek_extents, "entry_extents": entry_extents,
+            "text_chars": text_chars, "text_masked": text_masked, "text_revealed": text_revealed}
 
 
 def a11y_dump():

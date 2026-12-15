@@ -474,6 +474,264 @@ if grep -q 'GtkText - did not receive a focus-out event' "$ARTIFACTS/polkit-focu
     fail G-POLKIT-FOCUS "authentication entry lost focus without clearing its cursor blink callback"
 fi
 pass G-POLKIT-FOCUS "polkit rejection and acceptance leave no GtkText focus-out warning"
+
+wait_log() {
+    wl_from=$1
+    wl_pattern=$2
+    wl_end=$(($(date +%s) + ${3:-5}))
+    while [ "$(date +%s)" -le "$wl_end" ]; do
+        if sed -n "${wl_from},\$p" "$LOG" | grep -Eq "$wl_pattern"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+
+# Modal dialogs and their lightbox (#501): ModalFade fades the window
+# (vignette lightbox + modal card) 0->0.75->1.0 in and 1.0->0.25->0 out
+# over 100 ms ease-out-quad, sampled here on the frozen proof clock and
+# in rendered desktop corner pixels.
+sleep 0.3
+scrot -o "$ARTIFACTS/modal-before.png" >/dev/null
+modal_bg_px="$(px "$ARTIFACTS/modal-before.png" 20 48)"
+modal_mark=$(($(wc -l < "$LOG") + 1))
+anim_clock 0
+cstate '.animation_clock_manual' "modal frozen clock" ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "the clock did not freeze"; }
+gdbus call --system --dest "$agent_name" --object-path "$agent_path" \
+    --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+    org.tuna.proof "Authentication is required to inspect modal lightbox timing." "" "{}" cookie-modal-clock \
+    "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$ARTIFACTS/polkit-modal-clock-reply" 2>&1 &
+MODAL_POLKIT_PID=$!
+wait_log "$modal_mark" '^tuna-shell-gtk: transient modal frame opacity=0\.0000$' 10 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal + lightbox did not start transparent at 0 ms"; }
+sleep 0.15
+scrot -o "$ARTIFACTS/modal-in-0ms.png" >/dev/null
+anim_clock 50
+wait_log "$modal_mark" '^tuna-shell-gtk: transient modal frame opacity=0\.7500$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal + lightbox were not 0.75 opaque 50 ms in (100 ms ease-out-quad)"; }
+sleep 0.15
+scrot -o "$ARTIFACTS/modal-in-50ms.png" >/dev/null
+anim_clock 100
+wait_log "$modal_mark" '^tuna-shell-gtk: transient modal settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal + lightbox did not settle at 100 ms"; }
+wait_log "$modal_mark" '^tuna-shell-gtk: transient modal frame opacity=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal + lightbox did not reach full opacity"; }
+sleep 0.15
+scrot -o "$ARTIFACTS/modal-in-100ms.png" >/dev/null
+modal_p0="$(px "$ARTIFACTS/modal-in-0ms.png" 20 48)"
+modal_p50="$(px "$ARTIFACTS/modal-in-50ms.png" 20 48)"
+modal_p100="$(px "$ARTIFACTS/modal-in-100ms.png" 20 48)"
+"$PY" - "$modal_bg_px" "$modal_p0" "$modal_p50" "$modal_p100" <<'PYMODAL' || { real_clock; fail G-TRANSIENT-MODAL-CLOCK "lightbox pixels did not follow 0->0.75->1.0 fade (bg=$modal_bg_px 0ms=$modal_p0 50ms=$modal_p50 100ms=$modal_p100)"; }
+import sys
+bg, p0, p50, p100 = [[int(x) for x in arg.split()] for arg in sys.argv[1:5]]
+assert all(abs(a - b) <= 2 for a, b in zip(bg, p0)), (bg, p0)
+drop = sum(bg) - sum(p100)
+assert drop >= 30, (bg, p100)
+ratio = (sum(bg) - sum(p50)) / drop
+assert 0.55 <= ratio <= 0.90, (bg, p50, p100, ratio)
+PYMODAL
+modal_hide_mark=$(($(wc -l < "$LOG") + 1))
+xdotool key Escape
+wait_log "$modal_hide_mark" '^tuna-shell-gtk: transient modal frame opacity=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal hide did not start opaque"; }
+anim_clock 150
+wait_log "$modal_hide_mark" '^tuna-shell-gtk: transient modal frame opacity=0\.2500$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal + lightbox were not 0.25 opaque 50 ms into hide"; }
+anim_clock 200
+wait_log "$modal_hide_mark" '^tuna-shell-gtk: transient modal settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal hide did not settle at 100 ms"; }
+wait "$MODAL_POLKIT_PID" 2>/dev/null || true
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-modal-closed.json" 10 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "accessibility dump failed after modal hide"; }
+hidden "$ARTIFACTS/a11y-modal-closed.json" "Authenticate" ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal remained visible after hide"; }
+# Reduced Motion keeps the 100 ms fade.
+gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+real_clock || fail G-TRANSIENT-MODAL-CLOCK "could not resume real clock"
+cstate '.motion_policy == "fade-only"' "reduced modal policy" 5 ||
+    fail G-TRANSIENT-MODAL-CLOCK "reduced motion did not reach compositor"
+anim_clock 0
+modal_red_mark=$(($(wc -l < "$LOG") + 1))
+gdbus call --system --dest "$agent_name" --object-path "$agent_path" \
+    --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+    org.tuna.proof "Authentication is required under reduced motion." "" "{}" cookie-modal-reduced \
+    "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$ARTIFACTS/polkit-modal-red-reply" 2>&1 &
+MODAL_POLKIT_PID=$!
+wait_log "$modal_red_mark" '^tuna-shell-gtk: transient modal frame opacity=0\.0000$' 10 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "reduced motion dropped modal fade start"; }
+anim_clock 50
+wait_log "$modal_red_mark" '^tuna-shell-gtk: transient modal frame opacity=0\.7500$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "reduced motion modal was not 0.75 at 50 ms"; }
+anim_clock 100
+wait_log "$modal_red_mark" '^tuna-shell-gtk: transient modal settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MODAL-CLOCK "reduced motion modal did not settle at 100 ms"; }
+xdotool key Escape
+anim_clock 200
+wait "$MODAL_POLKIT_PID" 2>/dev/null || true
+gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+real_clock || fail G-TRANSIENT-MODAL-CLOCK "could not resume real clock"
+cstate '.motion_policy == "full"' "full modal policy" 5 ||
+    fail G-TRANSIENT-MODAL-CLOCK "full motion policy did not return"
+# Animations off shows and hides the modal + lightbox at once.
+gsettings set org.gnome.desktop.interface enable-animations false
+cstate '.motion_policy == "off"' "off modal policy" 5 ||
+    fail G-TRANSIENT-MODAL-CLOCK "animations-off policy did not apply"
+modal_off_mark=$(($(wc -l < "$LOG") + 1))
+gdbus call --system --dest "$agent_name" --object-path "$agent_path" \
+    --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+    org.tuna.proof "Authentication is required with animations off." "" "{}" cookie-modal-off \
+    "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$ARTIFACTS/polkit-modal-off-reply" 2>&1 &
+MODAL_POLKIT_PID=$!
+wait_log "$modal_off_mark" '^tuna-shell-gtk: transient modal instant$' 10 ||
+    fail G-TRANSIENT-MODAL-CLOCK "modal did not open instant with animations off"
+if sed -n "${modal_off_mark},\$p" "$LOG" | grep -q '^tuna-shell-gtk: transient modal settled'; then
+    fail G-TRANSIENT-MODAL-CLOCK "modal played an animation with animations off"
+fi
+end=$(($(date +%s) + 10))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-modal-off.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-modal-off.json" "Authenticate" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+showing "$ARTIFACTS/a11y-modal-off.json" "Authenticate" ||
+    fail G-TRANSIENT-MODAL-CLOCK "modal did not show with animations off"
+xdotool key Escape
+wait "$MODAL_POLKIT_PID" 2>/dev/null || true
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.motion_policy == "full"' "restored full modal policy" 5 ||
+    fail G-TRANSIENT-MODAL-CLOCK "full motion policy did not return"
+pass G-TRANSIENT-MODAL-CLOCK "modal dialogs and their lightbox fade 0->0.75->1.0 in and 1.0->0.25->0 out over 100 ms ease-out-quad (pixels + frozen clock), keep the fade under Reduced Motion, and appear/hide at once with animations off"
+
+# Message list (#501): adding and removing items zoom over 100 ms
+# ease-out-quad and notification groups expand/collapse over 200 ms
+# ease-out-quad on the proof clock.
+open_calendar
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-init.json" 20 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "calendar dump failed"; }
+if ! showing "$ARTIFACTS/a11y-msg-init.json" "No Notifications"; then
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-clear.json" 20 --press "Clear" ||
+        { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not clear initial notifications"; }
+fi
+msg_mark=$(($(wc -l < "$LOG") + 1))
+anim_clock 0
+cstate '.animation_clock_manual' "message frozen clock" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "clock did not freeze"; }
+notify "Message Clock 1" "Zoom in on open empty list" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify 1 failed"; }
+wait_log "$msg_mark" '^tuna-shell-gtk: transient message frame opacity=0\.0000 dy=0\.00 scale=0\.0000 extent=0\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "new list item did not start at 0"; }
+anim_clock 50
+wait_log "$msg_mark" '^tuna-shell-gtk: transient message frame opacity=0\.7500 dy=0\.00 scale=0\.7500 extent=0\.7500$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "new list item was not 0.75 at 50 ms (100 ms ease-out-quad)"; }
+anim_clock 100
+wait_log "$msg_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "new list item did not settle at 100 ms"; }
+notify "Message Clock 2" "Forms a group" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify 2 failed"; }
+end=$(($(date +%s) + 10))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-group.json" 5 >/dev/null 2>&1 &&
+    jq -e 'any(.[]; .name == "Tuna Desktop Proof" and (.role == "push button" or .role == "button") and .showing)' "$ARTIFACTS/a11y-msg-group.json" >/dev/null ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+jq -e 'any(.[]; .name == "Tuna Desktop Proof" and (.role == "push button" or .role == "button") and .showing)' "$ARTIFACTS/a11y-msg-group.json" >/dev/null ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "second notification did not form a collapsed group"; }
+anim_clock 200
+grp_mark=$(($(wc -l < "$LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-group-open.json" 20 --press "Tuna Desktop Proof" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not expand group"; }
+wait_log "$grp_mark" '^tuna-shell-gtk: transient message-group frame height=' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "group expansion did not start"; }
+anim_clock 300
+sleep 0.15
+anim_clock 400
+wait_log "$grp_mark" '^tuna-shell-gtk: transient message-group settled after 200 ms of 200 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "group expansion did not settle at 200 ms"; }
+sed -n "${grp_mark},\$p" "$LOG" > "$ARTIFACTS/message-group-clock.log"
+"$PY" - "$ARTIFACTS/message-group-clock.log" <<'PYGRP' || { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "group expansion did not ease 0->75%->100% over 200 ms"; }
+import re, sys
+frames = [
+    tuple(int(x) for x in m.groups())
+    for line in open(sys.argv[1])
+    if (m := re.search(r"transient message-group frame height=(\d+) from=(\d+) to=(\d+)", line))
+]
+assert frames, "no message-group frames"
+_, f0, t0 = frames[0]
+assert t0 > f0, (f0, t0)
+mid = round(f0 + 0.75 * (t0 - f0))
+assert any(abs(h - mid) <= 1 for h, _, _ in frames), (frames, mid)
+assert frames[-1][0] == t0, frames
+PYGRP
+grp_collapse_mark=$(($(wc -l < "$LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-group-collapse.json" 20 --press "Collapse" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not collapse group"; }
+anim_clock 500
+sleep 0.15
+anim_clock 600
+wait_log "$grp_collapse_mark" '^tuna-shell-gtk: transient message-group settled after 200 ms of 200 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "group collapse did not settle at 200 ms"; }
+close_mark=$(($(wc -l < "$LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-close.json" 20 --press "Close" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not close collapsed group"; }
+wait_log "$close_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing item did not start at 1.0"; }
+anim_clock 650
+wait_log "$close_mark" '^tuna-shell-gtk: transient message frame opacity=0\.2500 dy=0\.00 scale=0\.2500 extent=0\.2500$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing item was not 0.25 at 50 ms"; }
+anim_clock 700
+wait_log "$close_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing item did not settle at 100 ms"; }
+end=$(($(date +%s) + 5))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-empty.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
+showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "list did not empty after close zoom-out"; }
+# Reduced Motion keeps item fades and drops zoom/group height motion.
+gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
+cstate '.motion_policy == "fade-only"' "reduced message policy" 5 ||
+    fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not apply"
+anim_clock 0
+msg_red_mark=$(($(wc -l < "$LOG") + 1))
+notify "Message Reduced 1" "Fade only" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify reduced 1 failed"; }
+wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message frame opacity=0\.0000 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not keep item fade without zoom"; }
+anim_clock 50
+wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message frame opacity=0\.7500 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion item was not 0.75 opaque at 50 ms"; }
+anim_clock 100
+wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion item fade did not settle"; }
+notify "Message Reduced 2" "Group snap" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify reduced 2 failed"; }
+end=$(($(date +%s) + 10))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-group-red.json" 5 >/dev/null 2>&1 &&
+    jq -e 'any(.[]; .name == "Tuna Desktop Proof" and (.role == "push button" or .role == "button") and .showing)' "$ARTIFACTS/a11y-msg-group-red.json" >/dev/null ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+grp_red_mark=$(($(wc -l < "$LOG") + 1))
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-group-red-open.json" 20 --press "Tuna Desktop Proof" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not expand reduced-motion group"; }
+wait_log "$grp_red_mark" '^tuna-shell-gtk: transient message-group instant$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not snap group expansion"; }
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-red-clear.json" 20 --press "Clear" ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not clear reduced notifications"; }
+gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
+cstate '.motion_policy == "full"' "full message policy" 5 ||
+    fail G-TRANSIENT-MESSAGE-CLOCK "full policy did not return"
+# Animations off snaps message addition at once.
+gsettings set org.gnome.desktop.interface enable-animations false
+cstate '.motion_policy == "off"' "off message policy" 5 ||
+    fail G-TRANSIENT-MESSAGE-CLOCK "animations-off policy did not apply"
+msg_off_mark=$(($(wc -l < "$LOG") + 1))
+notify "Message Off" "Instant" || fail G-TRANSIENT-MESSAGE-CLOCK "Notify off failed"
+wait_log "$msg_off_mark" '^tuna-shell-gtk: transient message instant$' 5 ||
+    fail G-TRANSIENT-MESSAGE-CLOCK "animations off did not snap message add"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-off-clear.json" 20 --press "Clear" ||
+    fail G-TRANSIENT-MESSAGE-CLOCK "could not clear off notifications"
+xdotool key Escape
+gsettings set org.gnome.desktop.interface enable-animations true
+cstate '.motion_policy == "full"' "restored full message policy" 5 ||
+    fail G-TRANSIENT-MESSAGE-CLOCK "full policy did not return"
+pass G-TRANSIENT-MESSAGE-CLOCK "message list items zoom in/out over 100 ms ease-out-quad and groups expand/collapse over 200 ms on the proof clock; Reduced Motion keeps item fades and snaps group height; animations off are instant"
 open_power_menu() {
     open_qs
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1.json" 20 --press "Power Off Menu"
@@ -1059,7 +1317,7 @@ sleep 1
 [ ! -e "${XDG_RUNTIME_DIR:?}/tuna-screenshot-clip.png" ] ||
     fail G-LOCKDOWN-SAVE-TO-DISK "the private capture file was left behind"
 rm -f "$ARTIFACTS/portal-probe-lockdown.png"
-portal_probe lockdown-portal org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown.png')"
+portal_probe lockdown org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown.png')"
 grep -q '^error org\.freedesktop\.DBus\.Error\.AccessDenied .*Saving to disk is disabled' "$ARTIFACTS/portal-probe-lockdown.txt" ||
     fail G-LOCKDOWN-SAVE-TO-DISK "portal Screenshot was not refused under disable-save-to-disk: $(cat "$ARTIFACTS/portal-probe-lockdown.txt")"
 [ ! -e "$ARTIFACTS/portal-probe-lockdown.png" ] ||
@@ -1104,7 +1362,7 @@ fi
 gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
 sleep 0.5
 rm -f "$ARTIFACTS/portal-probe-lockdown-restored.png"
-portal_probe lockdown-portal-restored org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown-restored.png')"
+portal_probe lockdown-restored org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown-restored.png')"
 if ! { grep -q '^accepted (true, ' "$ARTIFACTS/portal-probe-lockdown-restored.txt" && [ -s "$ARTIFACTS/portal-probe-lockdown-restored.png" ]; }; then
     fail G-LOCKDOWN-SAVE-TO-DISK "portal Screenshot did not recover after resetting disable-save-to-disk: $(cat "$ARTIFACTS/portal-probe-lockdown-restored.txt")"
 fi
@@ -1248,7 +1506,11 @@ if [ -n "$PAM_ON" ]; then
 import json, sys
 nodes = json.load(open(sys.argv[1]))
 in_lock, lock_depth, pw_depth = False, None, None
-text_role, peek_showing, peek_bounds = "none", False, None
+# GtkPasswordEntry is itself the text node: it always reports role
+# "password text", revealed or not, and has no text descendant. The
+# entry node'"'"'s own role is the masked signal; the reveal is the peek
+# control'"'"'s label flipping "Show Text" -> "Hide Text" on click.
+text_role, peek_showing, peek_bounds, peek_label = "none", False, None, "none"
 for n in nodes:
     d, role, name, desc = n.get("depth", 0), n.get("role", ""), n.get("name", ""), n.get("description", "")
     if d == 1:
@@ -1261,37 +1523,45 @@ for n in nodes:
     if pw_depth is None:
         if name == "Password" and n.get("showing"):
             pw_depth = d
+            text_role = role
         continue
     if d <= pw_depth:
         pw_depth = None
         continue
-    if role in ("password text", "text") and n.get("showing"):
-        text_role = role
     label = f"{name} {desc}".lower()
     if ("show text" in label or "show password" in label or
+            "hide text" in label or "hide password" in label or
             (role in ("image", "icon", "toggle button", "push button") and "caps lock" not in label)):
         peek_showing = bool(n.get("showing"))
         peek_bounds = n.get("bounds")
+        peek_label = label.strip() or "none"
 cx, cy = (0, 0)
 if isinstance(peek_bounds, list) and len(peek_bounds) == 4 and peek_bounds[2] > 0 and peek_bounds[3] > 0:
     cx = peek_bounds[0] + peek_bounds[2] // 2
     cy = peek_bounds[1] + peek_bounds[3] // 2
-print(f"{text_role}|{1 if peek_showing else 0}|{cx}|{cy}")
+print(f"{text_role}|{1 if peek_showing else 0}|{cx}|{cy}|{peek_label}")
 ' "$ARTIFACTS/a11y-lockdown-peek-$1.json"
     }
     xdotool type --delay 30 "secret"
     sleep 0.3
     peek_before="$(peek_probe before)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump of lock prompt failed"
-    IFS='|' read -r peek_role peek_vis peek_cx peek_cy <<EOF
+    IFS='|' read -r peek_role peek_vis peek_cx peek_cy peek_label <<EOF
 $peek_before
 EOF
+    case "$peek_label" in *"show text"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "lock prompt peek icon lacked its Show Text label: $peek_before" ;; esac
     if [ "$peek_role" != "password text" ] || [ "$peek_vis" != "1" ] || [ "$peek_cx" -le 0 ] || [ "$peek_cy" -le 0 ]; then
         fail G-LOCKDOWN-SHOW-PASSWORD "lock prompt Password entry lacked a showing peek icon: $peek_before"
     fi
     xdotool mousemove --window "$WID" "$peek_cx" "$peek_cy" click 1
     sleep 0.5
     peek_shown="$(peek_probe shown)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after peek click failed"
-    case "$peek_shown" in "text|1|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "clicking the peek icon did not reveal the password: $peek_shown" ;; esac
+    IFS='|' read -r peek_role peek_vis peek_cx peek_cy peek_label <<EOF
+$peek_shown
+EOF
+    case "$peek_label" in *"hide text"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "clicking the peek icon did not reveal the password (peek label did not flip to Hide Text): $peek_shown" ;; esac
+    if [ "$peek_role" != "password text" ] || [ "$peek_vis" != "1" ] || [ "$peek_cx" -le 0 ] || [ "$peek_cy" -le 0 ]; then
+        fail G-LOCKDOWN-SHOW-PASSWORD "peek icon vanished after revealing the password: $peek_shown"
+    fi
     gsettings set org.gnome.desktop.lockdown disable-show-password true
     sleep 1
     peek_locked="$(peek_probe locked)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump under disable-show-password failed"
@@ -1303,6 +1573,10 @@ EOF
     gsettings reset org.gnome.desktop.lockdown disable-show-password
     sleep 1
     peek_restored="$(peek_probe restored)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after reset failed"
+    IFS='|' read -r peek_role peek_vis peek_cx peek_cy peek_label <<EOF
+$peek_restored
+EOF
+    case "$peek_label" in *"show text"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "resetting disable-show-password did not restore the peek icon's Show Text label: $peek_restored" ;; esac
     case "$peek_restored" in "password text|1|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "resetting disable-show-password did not restore masked peek icon: $peek_restored" ;; esac
     xdotool key ctrl+a BackSpace
     sleep 0.3
@@ -2058,9 +2332,10 @@ sound_alerts_proof
 
 # Every transient animation (#501) that ran with animations on played
 # for its full GNOME duration and settled: the OSD and its level, the
-# banners, the panel menus, the quick-settings submenus, the modals and
-# the window menu (BoxPointer fade in, full close; windowMenu.js:239).
-for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 modal:100 window-menu:150; do
+# banners, the panel menus, the quick-settings submenus, the popup
+# submenus, the modals, the message list items/groups and the window
+# menu (BoxPointer fade in, full close; windowMenu.js:239).
+for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 popup-submenu:250 modal:100 window-menu:150 message:100 message-group:200; do
     name="${spec%%:*}"
     grep -q "tuna-shell-gtk: transient $name settled after [0-9]* ms of ${spec#*:} ms" "$LOG" ||
         fail G-TRANSIENT-SETTLE "no $name animation settled over ${spec#*:} ms"
@@ -2068,7 +2343,7 @@ done
 # Panel menus open as BoxPointer does: rising 6px and growing from 96%.
 grep -q "tuna-shell-gtk: transient menu open motion=true rise=6 scale=0.96" "$LOG" ||
     fail G-TRANSIENT-SETTLE "no panel menu opened with BoxPointer's 6px rise and 96% growth"
-pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, modals and the window menu animate over GNOME's durations and settle"
+pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, popup submenus, modals, message list items/groups and the window menu animate over GNOME's durations and settle"
 
 "$ROOT/scripts/tuna-a11y-golden" check "$ARTIFACTS" ||
     fail A11Y-GOLDEN "accessible trees differ from tests/a11y/ (see above)"
