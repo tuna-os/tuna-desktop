@@ -8,8 +8,9 @@
 //!   timeouts and a response size cap.
 //! - [`command`]: run a program with a timeout and a bounded output.
 //!
-//! Ports: [`tailscale`].
+//! Ports: [`tailscale`]. Tuna's own: [`agent_quota`].
 
+pub mod agent_quota;
 pub mod budslink;
 pub mod command;
 pub mod command_menu;
