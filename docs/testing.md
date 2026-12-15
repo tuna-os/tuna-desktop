@@ -393,6 +393,16 @@ and releasing over nothing sends `dnd_drop_performed` then `cancelled`
 and leaves the window where it fell. CI runs the slice in the `gtk-shell`
 job; its `protocols/assertions.txt` feeds the ledger.
 
+`scripts/tuna-toplevel-drag-proof` (#1742) is the real-client counterpart:
+inside an already isolated nested session it drives a Chromium build with
+`WaylandXdgToplevelDrag` using xdotool input only, and asserts from the
+client's `WAYLAND_DEBUG` trace that `get_xdg_toplevel_drag` and `attach`
+were actually sent, a tab torn out of the strip follows the pointer, a
+release sends `dnd_drop_performed`, a drop over the original window's strip
+reattaches it, Escape sends `cancelled`, and the owner's exit releases the
+grab. It is not a CI lane (no Chromium in the lane images); its parsing and
+geometry checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`).
+
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
 enabled alone opens no keyboard; `show_input_panel` and commit open the
