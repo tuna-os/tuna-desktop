@@ -492,6 +492,8 @@ fn setup(ext: &Extension) -> io::Result<()> {
         title: "Tailscale needs setup".into(),
         body: "Allow desktop control with `sudo tailscale set --operator=$USER`, then sign in with `tailscale up`.".into(),
         icon: ICON.into(),
+        id: String::new(),
+        actions: Vec::new(),
     })
 }
 
@@ -554,6 +556,8 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
                         title: "Tailscale".into(),
                         body: why,
                         icon: ICON.into(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     })?;
                 }
             }
