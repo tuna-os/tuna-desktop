@@ -22,6 +22,7 @@
 pub mod broker;
 pub mod capability;
 pub mod discovery;
+pub mod journal;
 pub mod limits;
 pub mod manifest;
 pub mod protocol;

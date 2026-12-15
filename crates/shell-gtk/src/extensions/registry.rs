@@ -74,8 +74,10 @@ pub enum Action {
         generation: u64,
         delay: Duration,
     },
-    /// Tell the user (a crash that turned an extension off).
+    /// Tell the user that the restart budget turned `id` off; the
+    /// notice offers Restart and Details (#1924).
     Notice {
+        id: String,
         title: String,
         body: String,
     },
@@ -249,10 +251,11 @@ impl Registry {
             Decision::Disable => {
                 e.state = State::Failed(reason.clone());
                 actions.push(Action::Notice {
+                    id: id.to_owned(),
                     title: format!("“{name}” was turned off"),
                     body: format!(
                         "The extension {reason} and kept failing. It stays off until you \
-                         log in again or restart it in Extensions."
+                         restart it or log in again."
                     ),
                 });
             }
@@ -521,7 +524,11 @@ mod tests {
         let body = a
             .iter()
             .find_map(|a| match a {
-                Action::Notice { body, .. } => Some(body.clone()),
+                Action::Notice { id, body, .. } => {
+                    // The notice's Restart and Details act on this one.
+                    assert_eq!(id, "org.t.Tailscale");
+                    Some(body.clone())
+                }
                 _ => None,
             })
             .expect("a notice once the budget is spent");

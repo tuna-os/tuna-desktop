@@ -3607,11 +3607,29 @@ EXT
         ext_dump
         showing "$ARTIFACTS/a11y-ext.json" "Tuna Desktop Tray Probe" ||
             ext_fail "the tray item was hidden again by a failing extension"
-        # Restart from Extensions: it runs again and supersedes again.
+        # The "turned off" banner says so and offers Restart and Details
+        # (#1924).
+        ext_wait showing "“Hello” was turned off" || ext_fail "no banner said the extension was turned off"
+        button_showing "$ARTIFACTS/a11y-ext.json" "Restart" ||
+            ext_fail "the turned-off banner offers no Restart button"
+        button_showing "$ARTIFACTS/a11y-ext.json" "Details" ||
+            ext_fail "the turned-off banner offers no Details button"
+        scrot "$ARTIFACTS/03d-extension-turned-off.png" >/dev/null
+        # The shell's reason is in the extension's own journal lines, where
+        # the Extensions window's Logs page reads them (when this runner
+        # keeps a readable user journal).
+        if journalctl --user -b -n 1 >/dev/null 2>&1 && [ -S /run/systemd/journal/stdout ]; then
+            journalctl --user -b --no-pager SYSLOG_IDENTIFIER=org.tuna.extensions.Hello \
+                >"$ARTIFACTS/ext-hello-journal.txt" 2>&1
+            if grep -q 'tuna-shell-gtk: ' "$ARTIFACTS/ext-hello-journal.txt"; then
+                echo "tuna-gtk-shell-proof: G-EXTENSIONS: the shell's fault lines are under the extension's id"
+            elif journalctl --user -b --no-pager -n 50 2>/dev/null | grep -q .; then
+                ext_fail "the shell's fault lines are not under the extension's journal identifier"
+            fi
+        fi
+        # Restart from the banner: it runs again and supersedes again.
         rm -f "$EXT_MARK"
-        gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
-            --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Hello >/dev/null ||
-            ext_fail "Restart did not answer"
+        ext_dump --press "Restart" || ext_fail "could not press the banner's Restart"
         ext_wait showing "Hello" || ext_fail "the extension did not come back after Restart"
         ext_wait hidden "Tuna Desktop Tray Probe" ||
             ext_fail "the restarted extension did not supersede the tray item again"
@@ -3621,7 +3639,7 @@ EXT
         ext_wait hidden "Hello" || ext_fail "the indicator stayed after disabling"
         kill "$EXT_TRAY_PID" 2>/dev/null || true
         rm -f "$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Hello.toml"
-        pass G-EXTENSIONS "an out-of-process extension draws, reacts, and supersedes a tray item only while it runs; a crash loop is turned off and the item returns; Restart and disable work"
+        pass G-EXTENSIONS "an out-of-process extension draws, reacts, and supersedes a tray item only while it runs; a crash loop is turned off with a banner offering Restart and Details, and the item returns; the banner's Restart and disabling work"
     fi
 }
 
