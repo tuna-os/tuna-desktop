@@ -99,11 +99,14 @@ fn badge(state: &str) -> Badge {
 }
 
 /// `journalctl` reading one extension's lines in this boot: what it
-/// printed and why the shell stopped it, both under its id.
-fn journal_argv(id: &str) -> Vec<String> {
+/// printed and why the shell stopped it, both under its id. Not
+/// `--user`: journald files lines from a process outside the user's
+/// session units (a shell in a container, say) in the system journal,
+/// so read every journal this user may open and keep to their own lines
+/// (`_UID`).
+fn journal_argv(id: &str, uid: u32) -> Vec<String> {
     [
         "journalctl",
-        "--user",
         "--boot",
         "--no-pager",
         "--output=short-iso",
@@ -111,7 +114,7 @@ fn journal_argv(id: &str) -> Vec<String> {
     ]
     .into_iter()
     .map(str::to_owned)
-    .chain([format!("SYSLOG_IDENTIFIER={id}")])
+    .chain([format!("_UID={uid}"), format!("SYSLOG_IDENTIFIER={id}")])
     .collect()
 }
 
@@ -537,7 +540,8 @@ fn logs_page(id: &str, name: &str) -> adw::NavigationPage {
 
 fn load_logs(view: &gtk::TextView, id: &str) {
     view.buffer().set_text("Reading the journal…");
-    let argv = journal_argv(id);
+    // SAFETY: getuid cannot fail and touches no memory.
+    let argv = journal_argv(id, unsafe { libc::getuid() });
     let argv: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
     let process = match gio::Subprocess::newv(
         &argv,
@@ -547,7 +551,7 @@ fn load_logs(view: &gtk::TextView, id: &str) {
         Err(_) => {
             view.buffer().set_text(&format!(
                 "journalctl is not available here. The extension's lines are in the \
-                 session journal under its id:\n\n  journalctl --user -t {id}"
+                 journal under its id:\n\n  journalctl -b -t {id}"
             ));
             return;
         }
@@ -763,10 +767,12 @@ mod tests {
 
     #[test]
     fn logs_read_one_extensions_identifier_in_this_boot() {
-        let argv = journal_argv("org.tuna.extensions.Tailscale");
+        let argv = journal_argv("org.tuna.extensions.Tailscale", 1000);
         assert_eq!(argv[0], "journalctl");
-        assert!(argv.contains(&"--user".to_owned()));
         assert!(argv.contains(&"--boot".to_owned()));
+        // Only this user's lines, wherever journald filed them.
+        assert!(argv.contains(&"_UID=1000".to_owned()));
+        assert!(!argv.contains(&"--user".to_owned()));
         assert_eq!(
             argv.last().unwrap(),
             "SYSLOG_IDENTIFIER=org.tuna.extensions.Tailscale"

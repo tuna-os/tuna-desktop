@@ -5,7 +5,7 @@
 //! `systemd-cat -t <id>` would, and writes its own fault lines for that
 //! extension under the same identifier. The Extensions window's Show
 //! Logs page then reads exactly one extension's story with
-//! `journalctl --user -b SYSLOG_IDENTIFIER=<id>`. Without journald (no
+//! `journalctl -b _UID=<uid> SYSLOG_IDENTIFIER=<id>`. Without journald (no
 //! socket) the extension inherits the shell's output, as before.
 //!
 //! This grants nothing new: any process of the user's can already write

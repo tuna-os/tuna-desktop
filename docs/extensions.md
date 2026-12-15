@@ -205,7 +205,7 @@ for each failure there too ("tuna-shell-gtk: the extension stopped
 responding"). One extension's story is then
 
 ```sh
-journalctl --user -b SYSLOG_IDENTIFIER=org.tuna.extensions.Tailscale
+journalctl -b _UID=$(id -u) SYSLOG_IDENTIFIER=org.tuna.extensions.Tailscale
 ```
 
 which the Extensions window's Logs page shows (#1924). Without journald
