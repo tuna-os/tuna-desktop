@@ -198,6 +198,35 @@ The extension's I/O runs on its own threads. The shell never waits on
 an extension. Reads apply back-pressure to the extension, and writes go
 through a bounded queue.
 
+### Shell crash recovery and safe mode
+
+An extension cannot crash the shell directly, but a shell bug triggered
+by the data it sends could. A restarted shell must not crash again on
+the same data, so (#1900, `crates/shell-gtk/src/extensions/crash_guard.rs`):
+
+- **Breadcrumb.** While the shell applies an extension's change (a
+  contribution, a removal, a notification, a press or menu choice) and
+  for 1.5 s after it, the extension's id is listed in
+  `$XDG_RUNTIME_DIR/tuna-shell/extensions-$WAYLAND_DISPLAY/breadcrumb`.
+  An idle shell leaves the file empty.
+- **Quarantine.** The compositor starts every shell after the first with
+  `TUNA_SHELL_RESTARTED=1`. Such a shell reads the breadcrumb its
+  predecessor left, holds those extensions back for the session (state
+  `quarantined`), and posts one notice naming each. Restart in the
+  Extensions window releases one. A new login discards both files.
+- **Safe mode.** When the shell exits abnormally twice in a row, each
+  time within 30 s of starting (`SAFE_MODE_AFTER`, `FAST_CRASH_MS` in
+  `crates/compositor/src/supervise.rs`), every later shell of the session
+  gets `TUNA_SHELL_SAFE_MODE=1`. It launches none of the extensions that
+  were enabled, says so in a notice, and lets the user restart them one
+  at a time. Setting `TUNA_SHELL_SAFE_MODE=1` in the session's
+  environment starts the shell in safe mode from the first start.
+
+The breadcrumb is a heuristic. An unrelated shell crash inside an
+extension's 1.5 s window quarantines that extension for the session, and
+a crash that GTK defers past the window names nothing; the second crash
+then turns on safe mode.
+
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,

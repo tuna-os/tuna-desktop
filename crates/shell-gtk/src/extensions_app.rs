@@ -97,6 +97,7 @@ fn state_label(state: &str) -> &'static str {
         "starting" => "Starting",
         "restarting" => "Restarting",
         "failed" => "Stopped after repeated failures",
+        "quarantined" => "Held back after a shell crash",
         "off" => "Off",
         "invalid" => "Not valid",
         _ => "",

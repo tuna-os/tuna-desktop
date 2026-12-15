@@ -26,6 +26,10 @@ pub enum State {
     /// The restart budget is spent: off until the next login or a
     /// manual restart.
     Failed(String),
+    /// Held back after a shell crash (#1900): the crashed shell's
+    /// breadcrumb named it, or the session is in safe mode. Off until a
+    /// manual restart or the next login.
+    Quarantined(String),
 }
 
 impl State {
@@ -36,6 +40,15 @@ impl State {
             State::Running => "running",
             State::Restarting => "restarting",
             State::Failed(_) => "failed",
+            State::Quarantined(_) => "quarantined",
+        }
+    }
+
+    /// Why an extension is held back for the session, if it is.
+    pub fn held(&self) -> Option<&str> {
+        match self {
+            State::Failed(why) | State::Quarantined(why) => Some(why),
+            _ => None,
         }
     }
 
@@ -83,6 +96,10 @@ pub enum Action {
     TrayRules(Vec<SupersedeRule>),
 }
 
+/// Fixed reasons, shown in Extensions.
+pub const QUARANTINE_REASON: &str = "was being shown when the shell crashed";
+pub const SAFE_MODE_REASON: &str = "is held back: the shell is in safe mode after repeated crashes";
+
 /// The user's settings (`org.tuna.shell.extensions`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -97,6 +114,12 @@ pub struct Registry {
     settings: Settings,
     problems: Vec<(std::path::PathBuf, String)>,
     tray_rules: Vec<SupersedeRule>,
+    /// Ids to hold back when first seen (#1900).
+    quarantine: BTreeSet<String>,
+    safe_mode: bool,
+    /// Ids whose crash notice is still to be posted.
+    blamed: BTreeSet<String>,
+    safe_mode_noticed: bool,
 }
 
 impl Registry {
@@ -119,7 +142,16 @@ impl Registry {
     fn wanted(&self, e: &Entry) -> bool {
         e.enabled
             && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
-            && !matches!(e.state, State::Failed(_))
+            && e.state.held().is_none()
+    }
+
+    /// Apply a starting shell's crash recovery. Call before the first
+    /// [`reconcile`](Self::reconcile), which holds back what it names
+    /// as the entries are first seen.
+    pub fn recover(&mut self, recovery: &super::crash_guard::Recovery) {
+        self.safe_mode = recovery.safe_mode;
+        self.quarantine.clone_from(&recovery.quarantined);
+        self.blamed.clone_from(&recovery.blamed);
     }
 
     /// Apply a fresh scan and the user's settings.
@@ -146,6 +178,7 @@ impl Registry {
         }
         for (id, installed) in found.extensions {
             let enabled = self.settings.enabled.contains(&id);
+            let is_new = !self.entries.contains_key(&id);
             let entry = self.entries.entry(id.clone()).or_insert_with(|| Entry {
                 installed: installed.clone(),
                 enabled,
@@ -154,6 +187,13 @@ impl Registry {
                 budget: RestartBudget::new(),
                 last_error: None,
             });
+            if is_new {
+                if self.quarantine.remove(&id) {
+                    entry.state = State::Quarantined(QUARANTINE_REASON.to_owned());
+                } else if self.safe_mode && enabled {
+                    entry.state = State::Quarantined(SAFE_MODE_REASON.to_owned());
+                }
+            }
             let changed_binary = entry.installed != installed;
             entry.installed = installed;
             entry.enabled = enabled;
@@ -176,7 +216,39 @@ impl Registry {
                 self.set_state(&id, State::Off);
             }
         }
+        actions.extend(self.recovery_notices());
         actions.extend(self.tray_changed());
+        actions
+    }
+
+    /// The notices a recovering shell owes the user, once each.
+    fn recovery_notices(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for id in std::mem::take(&mut self.blamed) {
+            let name = self
+                .entries
+                .get(&id)
+                .map_or_else(|| id.clone(), |e| e.installed.manifest.name.clone());
+            actions.push(Action::Notice {
+                title: format!("“{name}” was turned off"),
+                body: "The shell crashed while showing this extension. It stays off until \
+                       you log in again or restart it in Extensions."
+                    .to_owned(),
+            });
+        }
+        let held_by_safe_mode = self
+            .entries
+            .values()
+            .any(|e| matches!(&e.state, State::Quarantined(why) if why == SAFE_MODE_REASON));
+        if held_by_safe_mode && !self.safe_mode_noticed {
+            self.safe_mode_noticed = true;
+            actions.push(Action::Notice {
+                title: "Extensions are turned off".to_owned(),
+                body: "The shell crashed several times, so it started without extensions. \
+                       You can turn them back on one at a time in Extensions."
+                    .to_owned(),
+            });
+        }
         actions
     }
 
@@ -481,6 +553,94 @@ mod tests {
         let a = r.reconcile(ts(), s);
         assert_eq!(rules(&a), Some(0));
         assert!(launched(&a).is_some(), "relaunched with the reduced grant");
+    }
+
+    fn two() -> Found {
+        found(vec![
+            installed("org.t.Tailscale", TAILSCALE, Origin::System),
+            installed("org.t.Other", "", Origin::User),
+        ])
+    }
+
+    fn notices(actions: &[Action]) -> Vec<String> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Notice { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #1900: the extension a crashed shell's breadcrumb named stays off,
+    /// with one notice; the others start; Restart brings it back.
+    #[test]
+    fn a_quarantined_extension_is_held_back_until_restarted() {
+        let mut r = Registry::default();
+        r.recover(&super::super::crash_guard::Recovery {
+            safe_mode: false,
+            quarantined: ["org.t.Tailscale".to_owned()].into(),
+            blamed: ["org.t.Tailscale".to_owned()].into(),
+        });
+        let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
+        let launches: Vec<_> = a
+            .iter()
+            .filter_map(|a| match a {
+                Action::Launch { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(launches, ["org.t.Other"]);
+        assert_eq!(notices(&a), ["“org.t.Tailscale” was turned off"]);
+        let e = r.entry("org.t.Tailscale").unwrap();
+        assert_eq!(e.state.name(), "quarantined");
+        assert_eq!(e.state.held(), Some(QUARANTINE_REASON));
+        // Settings churn neither launches it nor repeats the notice.
+        let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
+        assert!(launched(&a).is_none() && notices(&a).is_empty());
+        assert!(launched(&r.manual_restart("org.t.Tailscale")).is_some());
+    }
+
+    /// #1900: in safe mode nothing enabled starts, one notice says why,
+    /// and each extension can be restarted on its own.
+    #[test]
+    fn safe_mode_starts_nothing_until_each_is_restarted() {
+        let mut r = Registry::default();
+        r.recover(&super::super::crash_guard::Recovery {
+            safe_mode: true,
+            ..Default::default()
+        });
+        // Nothing enabled: nothing held back, so nothing to say.
+        assert!(notices(&r.reconcile(found(Vec::new()), Settings::default())).is_empty());
+        let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
+        assert!(launched(&a).is_none());
+        assert_eq!(notices(&a), ["Extensions are turned off"]);
+        assert!(notices(&r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]))).is_empty());
+        let a = r.manual_restart("org.t.Other");
+        assert!(launched(&a).is_some());
+        assert_eq!(
+            r.entry("org.t.Tailscale").unwrap().state.name(),
+            "quarantined"
+        );
+    }
+
+    /// An extension enabled later in a safe-mode session is the user's
+    /// choice and starts.
+    #[test]
+    fn safe_mode_holds_back_only_what_was_enabled_at_start() {
+        let mut r = Registry::default();
+        r.recover(&super::super::crash_guard::Recovery {
+            safe_mode: true,
+            ..Default::default()
+        });
+        assert!(launched(&r.reconcile(two(), enabled(&["org.t.Tailscale"]))).is_none());
+        assert!(
+            launched(&r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]))).is_some()
+        );
+        assert_eq!(
+            r.entry("org.t.Tailscale").unwrap().state.name(),
+            "quarantined"
+        );
     }
 
     #[test]

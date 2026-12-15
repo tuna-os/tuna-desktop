@@ -3625,6 +3625,94 @@ EXT
     fi
 }
 
+# Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and
+# safe mode"): the shell dies while it is showing a busy extension's data.
+# The restarted shell holds that extension back and keeps an idle one
+# running; Restart in Extensions brings it back.
+EXT_GUARD_FROM=""
+EXT_GUARD_TO=""
+ext_guard_state() {
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List 2>/dev/null |
+        "$PY" -c 'import ast, json, sys
+raw = sys.stdin.read().strip()
+items = json.loads(ast.literal_eval(raw)[0]) if raw else []
+print(next((i.get("state", "") for i in items if i.get("id") == sys.argv[1]), ""))' "$1" 2>/dev/null
+}
+ext_guard_wait() {
+    for _ in $(seq 1 40); do
+        [ "$(ext_guard_state "$1")" = "$2" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+extension_crash_guard_gate() {
+    EXT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ ! -x "$EXT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-EXTENSIONS-CRASH-GUARD skipped: the package ships no sample extension"
+        return 0
+    elif [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-EXTENSIONS-CRASH-GUARD skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$EXT_BIN" ] || fail G-EXTENSIONS-CRASH-GUARD "no sample extension at $EXT_BIN"
+    ext_dir="$XDG_DATA_HOME/tuna/extensions"
+    mkdir -p "$ext_dir"
+    for ext_name in Ticker Idle; do
+        cat >"$ext_dir/org.tuna.extensions.$ext_name.toml" <<EXT
+id = "org.tuna.extensions.$ext_name"
+name = "$ext_name"
+description = "Crash-guard proof sample"
+exec = "$EXT_BIN"
+api = 1
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]
+EXT
+    done
+    guard_fail() {
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        rm -f "$ext_dir/org.tuna.extensions.Ticker.toml" "$ext_dir/org.tuna.extensions.Idle.toml"
+        fail G-EXTENSIONS-CRASH-GUARD "$1"
+    }
+    gsettings set org.tuna.shell.extensions enabled-extensions \
+        "['org.tuna.extensions.Ticker', 'org.tuna.extensions.Idle']"
+    ext_guard_wait org.tuna.extensions.Ticker running || guard_fail "Ticker never ran"
+    ext_guard_wait org.tuna.extensions.Idle running || guard_fail "Idle never ran"
+    old_shell="$(a11y_shell_pid)" || guard_fail "expected exactly one owned shell"
+    # The breadcrumb's path, from the shell's own environment.
+    shell_env() { tr '\0' '\n' <"/proc/$old_shell/environ" | sed -n "s/^$1=//p"; }
+    crumb="$(shell_env XDG_RUNTIME_DIR)/tuna-shell/extensions-$(shell_env WAYLAND_DISPLAY)/breadcrumb"
+    # Idle's launch-time drawing has left the window; Ticker's never does.
+    sleep 2
+    [ "$(cat "$crumb" 2>/dev/null)" = org.tuna.extensions.Ticker ] ||
+        guard_fail "the breadcrumb did not name only the busy extension: $(cat "$crumb" 2>/dev/null | tr '\n' ' ')"
+    EXT_GUARD_FROM="$(wc -c <"$LOG")"
+    kill -KILL "$old_shell"
+    end=$(($(date +%s) + 20))
+    while :; do
+        new_shell="$(a11y_shell_pid || true)"
+        [ -n "$new_shell" ] && [ "$new_shell" != "$old_shell" ] && break
+        [ "$(date +%s)" -le "$end" ] || guard_fail "the supervisor did not restart the shell"
+        sleep 0.2
+    done
+    tr '\0' '\n' <"/proc/$new_shell/environ" | grep -qx 'TUNA_SHELL_RESTARTED=1' ||
+        guard_fail "the restarted shell was not told it was restarted"
+    ext_guard_wait org.tuna.extensions.Ticker quarantined ||
+        guard_fail "the extension shown at the crash was not held back (state $(ext_guard_state org.tuna.extensions.Ticker))"
+    ext_guard_wait org.tuna.extensions.Idle running ||
+        guard_fail "an idle extension was held back too"
+    sleep 2
+    [ "$(ext_guard_state org.tuna.extensions.Ticker)" = quarantined ] ||
+        guard_fail "the quarantined extension did not stay off"
+    EXT_GUARD_TO="$(wc -c <"$LOG")"
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Ticker >/dev/null ||
+        guard_fail "Restart did not answer"
+    ext_guard_wait org.tuna.extensions.Ticker running || guard_fail "Restart did not bring the extension back"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    rm -f "$ext_dir/org.tuna.extensions.Ticker.toml" "$ext_dir/org.tuna.extensions.Idle.toml"
+    pass G-EXTENSIONS-CRASH-GUARD "a shell killed while drawing a busy extension restarts with that extension held back and an idle one running; Restart brings it back"
+}
+
 # Valent's Quick Settings tile (docs/extension-ports.md, "Valent") against
 # a stand-in Valent on the session bus (scripts/lib/tuna-valent-mock.py):
 # "Pixel 8" connected at 64% and charging, "Galaxy Tab" disconnected.
@@ -3947,6 +4035,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
+    extension_crash_guard_gate
     valent_gate
     command_menu_gate
     tailscale_gate
@@ -4404,6 +4493,7 @@ xdotool key Escape
 sleep 1
 
 extensions_gate
+extension_crash_guard_gate
 valent_gate
 command_menu_gate
 tailscale_gate

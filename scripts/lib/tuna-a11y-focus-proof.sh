@@ -339,10 +339,18 @@ shell_stable_gate() {
         [ "$shell_allowed" = 1 ] ||
             fail G-SHELL-STABLE "the deliberate accessibility-menu restart logged $shell_allowed shell exits, not one"
     fi
+    # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900).
+    if [ -n "${EXT_GUARD_TO:-}" ]; then
+        guard_exits="$(tail -c +"$((EXT_GUARD_FROM + 1))" "$LOG" |
+            head -c "$((EXT_GUARD_TO - EXT_GUARD_FROM))" | grep -c ShellExited || true)"
+        [ "$guard_exits" = 1 ] ||
+            fail G-SHELL-STABLE "the deliberate crash-guard restart logged $guard_exits shell exits, not one"
+        shell_allowed=$((shell_allowed + 1))
+    fi
     [ "$shell_exits" = "$shell_allowed" ] ||
         fail G-SHELL-STABLE "the shell exited during the journey: $((shell_exits - shell_allowed)) time(s) outside the deliberate restart"
-    if [ "$shell_allowed" = 1 ]; then
-        pass G-SHELL-STABLE "the shell never exited or restarted except the one deliberate accessibility-menu restart"
+    if [ "$shell_allowed" != 0 ]; then
+        pass G-SHELL-STABLE "the shell never exited or restarted except the $shell_allowed deliberate restart(s)"
     else
         pass G-SHELL-STABLE "the shell never exited or restarted"
     fi
