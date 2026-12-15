@@ -271,6 +271,27 @@ Proof `G-TAILSCALE-INDICATOR` (`scripts/tuna-gtk-shell-proof`) runs it
 in a nested session against a stand-in LocalAPI
 (`scripts/lib/tuna-tailscale-mock.py`).
 
+**Taildrop.** Files sent to this machine wait in tailscaled's inbox until
+someone runs `tailscale file get`; macOS, Windows and mobile save them to
+Downloads on their own, and the extension does the same
+(`crates/extension-ports/src/taildrop.rs`). A worker thread polls
+`GET /localapi/v0/files/` every 5 s, apart from the main loop, so a long
+transfer never delays the shell's heartbeat. Each waiting file streams
+(`GET /localapi/v0/files/<name>`, with no size cap and a per-read
+timeout; it does not go through `http::unix`'s 4 MiB cap) to a hidden
+`.<name>.part` in the XDG download directory, is linked to a free name
+(`name (1).ext`, never replacing a file), and only then `DELETE`d from
+the inbox. A transfer that ends early leaves no file and stays in the
+inbox for the next poll. A name that is not one plain path component
+(`/`, `\`, control characters, `.`, `..`, over 239 bytes) is refused
+and left in the inbox. One notification per poll's batch: "Received
+<name>", or "Received N files", with "Saved to Downloads". tailscaled
+accepts Taildrop only from the user's own devices. The directory is
+`$TUNA_TAILSCALE_DOWNLOADS` when set (tests), else the XDG download
+directory, else `~/Downloads`. Proof `G-TAILSCALE-DROP` leaves a file in
+the stand-in's inbox and checks it lands in Downloads under a free name,
+leaves the inbox, and posts a notification.
+
 <a id="valent-tuna-extension"></a>
 
 ### GSConnect (Tuna extension)

@@ -11,6 +11,11 @@ their `…Set` keys) into DIR/prefs.json, as tailscaled does, and appends
 the body to DIR/patches.log. Every request line is logged to
 DIR/requests.log.
 
+Taildrop's inbox is the directory DIR/inbox: GET /localapi/v0/files/
+lists its files as [{"Name", "Size"}], GET /localapi/v0/files/<name>
+sends one (chunked, as tailscaled streams it) and DELETE removes it.
+Names arrive percent-encoded.
+
 Usage: tuna-tailscale-mock.py SOCKET DIR
 """
 
@@ -19,6 +24,7 @@ import os
 import socketserver
 import sys
 import time
+import urllib.parse
 
 SOCKET, DIR = sys.argv[1], sys.argv[2]
 
@@ -62,6 +68,28 @@ class Handler(socketserver.StreamRequestHandler):
             with open(os.path.join(DIR, "patches.log"), "a", encoding="utf-8") as f:
                 f.write(json.dumps(patch, sort_keys=True) + "\n")
             status, reply = 200, json.dumps(prefs)
+        elif path.startswith("/localapi/v0/files/") and method in ("GET", "DELETE"):
+            inbox = os.path.join(DIR, "inbox")
+            name = urllib.parse.unquote(path[len("/localapi/v0/files/"):])
+            if name == "":
+                files = sorted(os.listdir(inbox)) if os.path.isdir(inbox) else []
+                listing = [{"Name": f, "Size": os.path.getsize(os.path.join(inbox, f))} for f in files]
+                status, reply = 200, json.dumps(listing)
+            elif "/" in name or name in (".", "..") or not os.path.isfile(os.path.join(inbox, name)):
+                pass
+            elif method == "DELETE":
+                os.unlink(os.path.join(inbox, name))
+                status, reply = 200, ""
+            else:
+                with open(os.path.join(inbox, name), "rb") as f:
+                    content = f.read()
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                                 b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                for i in range(0, len(content), 4096):
+                    piece = content[i:i + 4096]
+                    self.wfile.write(f"{len(piece):x}\r\n".encode("latin-1") + piece + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                return
         data = reply.encode("utf-8")
         reason = "OK" if status == 200 else "Not Found"
         self.wfile.write(

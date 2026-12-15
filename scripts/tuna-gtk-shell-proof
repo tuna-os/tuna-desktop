@@ -742,6 +742,9 @@
 #               while connected, the exit-node icon after it while one
 #               is in use, both gone once Tailscale is off, as
 #               tailscale-gnome-qs shows them (docs/extension-ports.md)
+#   G-TAILSCALE-DROP the same extension saves a file waiting in
+#               Taildrop's inbox to Downloads under a free name, deletes
+#               it from the inbox and posts a notification
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -3817,7 +3820,10 @@ EOF_CENTRE
 
 # The Tailscale extension's top-bar icons (docs/extension-ports.md,
 # "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
-# serving the unit tests' fixtures: connected, no exit node.
+# serving the unit tests' fixtures: connected, no exit node. G-TAILSCALE-DROP
+# (below, in the same session) leaves a file in the stand-in's Taildrop
+# inbox and checks it lands in Downloads, leaves the inbox and posts a
+# notification.
 tailscale_gate() {
     TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
     if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
@@ -3866,6 +3872,12 @@ tailscale_gate() {
     # This session's user is the operator, so the toggle is live.
     jq --arg u "$(id -un)" '.OperatorUser = $u' \
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
+    # Taildrop saves to the XDG download directory: point it at the
+    # artifacts, before the shell starts the extension (glib reads
+    # user-dirs.dirs once).
+    TS_DOWNLOADS="$TS_DIR/Downloads"
+    mkdir -p "$TS_DOWNLOADS" "$TS_DIR/inbox" "$XDG_CONFIG_HOME"
+    printf 'XDG_DOWNLOAD_DIR="%s"\n' "$TS_DOWNLOADS" >"$XDG_CONFIG_HOME/user-dirs.dirs"
     "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
     TS_PID=$!
     ts_cleanup_sock() {
@@ -3927,6 +3939,21 @@ tailscale_gate() {
         "$TS_DUMP" >/dev/null ||
         ts_fail "the exit-node icon is not after the logo"
     scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # Taildrop: a file waiting in the inbox is saved to Downloads, deleted
+    # from the inbox, and announced; a file already there is not replaced.
+    printf 'mine' >"$TS_DOWNLOADS/taildrop-proof.txt"
+    printf 'from another device' >"$TS_DIR/inbox/taildrop-proof.txt"
+    for _ in $(seq 1 40); do
+        [ -f "$TS_DOWNLOADS/taildrop-proof (1).txt" ] && break
+        sleep 0.5
+    done
+    [ "$(cat "$TS_DOWNLOADS/taildrop-proof (1).txt" 2>/dev/null)" = "from another device" ] ||
+        ts_fail "G-TAILSCALE-DROP: the waiting file did not land in Downloads under a free name"
+    [ "$(cat "$TS_DOWNLOADS/taildrop-proof.txt")" = "mine" ] ||
+        ts_fail "G-TAILSCALE-DROP: Taildrop replaced a file already in Downloads"
+    [ -z "$(ls -A "$TS_DIR/inbox")" ] || ts_fail "G-TAILSCALE-DROP: the file stayed in the inbox"
+    [ -z "$(find "$TS_DOWNLOADS" -name '*.part')" ] || ts_fail "G-TAILSCALE-DROP: a .part file was left behind"
+    ts_wait showing "Received taildrop-proof (1).txt" || ts_fail "G-TAILSCALE-DROP: no notification for the received file"
     # Turned off: both icons leave the top bar.
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
@@ -3938,7 +3965,8 @@ tailscale_gate() {
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
     kill "$TS_PID" 2>/dev/null || true
     ts_cleanup_sock
-    rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    rm -rf "$TS_MANIFEST" "$TS_ICONS" "$XDG_CONFIG_HOME/user-dirs.dirs"
+    pass G-TAILSCALE-DROP "the Tailscale extension saves a file waiting in Taildrop's inbox to Downloads under a free name, deletes it from the inbox, leaves no .part file and posts a notification"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 

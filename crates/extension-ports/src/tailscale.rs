@@ -512,7 +512,22 @@ fn publish_icons(ext: &Extension, old: Icons, new: Icons) -> io::Result<()> {
 
 /// The extension's loop: poll every [`POLL`], publish the toggle and
 /// the top-bar icons when they change, act on input and re-poll at once.
+/// Files waiting in Taildrop's inbox are saved to Downloads meanwhile
+/// ([`crate::taildrop`]).
 pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
+    // Taildrop's inbox is emptied on its own thread; dropping `_stop`
+    // when the loop ends stops it.
+    let (_stop, stopped) = std::sync::mpsc::channel::<()>();
+    if ext.granted(Capability::SendNotification) {
+        let sender = ext.sender();
+        crate::taildrop::watch(api.socket.clone(), POLL, stopped, move |title, body| {
+            let _ = sender.send(&Request::Notify {
+                title: clean(&title),
+                body,
+                icon: ICON.into(),
+            });
+        });
+    }
     let mut shown: Option<View> = None;
     let mut force = false;
     let mut next = Instant::now();
