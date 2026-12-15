@@ -909,7 +909,7 @@ impl Manager {
         }
     }
 
-    /// `gsm_manager_initialized`: gnome-session-ctl `--signal-init`
+    /// `gsm_manager_initialized`: gnome-session-ctl `signal-init`
     /// (`gnome-session-initialized.target`) says the session's services
     /// are up; the session starts running and `SessionRunning` goes out.
     /// A second call, or one after the session ended, is refused.
@@ -2089,6 +2089,35 @@ mod tests {
         assert_eq!(registry.uninhibit(video.cookie), None);
         assert_eq!(registry.inhibited_actions(), FLAG_SUSPEND | FLAG_LOGOUT);
         assert_eq!(registry.paths(), vec![copy.path.clone()]);
+    }
+
+    /// #1840: the session manager introspection XML must strict-parse.
+    /// zbus renders each method's doc comment as an XML comment, and
+    /// XML 1.0 forbids `--` inside a comment, so a literal flag such as
+    /// `--signal-init` in a doc comment made the whole reply unparseable
+    /// for strict parsers.
+    #[test]
+    fn session_manager_introspection_is_strict_xml() {
+        let manager = Manager {
+            registry: Arc::new(Mutex::new(Registry::default())),
+            restore: Restore::disabled(),
+            share: Share::default(),
+            active: AtomicBool::new(true),
+            policy: Arc::new(|| (false, true)),
+            perform: Arc::new(|_| {}),
+            dialogs: Arc::default(),
+            answers: Arc::default(),
+            phase: Arc::new(AtomicU8::new(PHASE_INITIALIZATION)),
+            end_timeout: END_SESSION_TIMEOUT,
+            ends: Arc::new(|_| false),
+        };
+        let mut xml = String::new();
+        zbus::object_server::Interface::introspect_to_writer(&manager, &mut xml, 0);
+        roxmltree::Document::parse(&xml).expect("introspection XML must strict-parse");
+        assert!(
+            xml.contains("method name=\"Initialized\""),
+            "introspection still documents Initialized:\n{xml}"
+        );
     }
 
     #[test]

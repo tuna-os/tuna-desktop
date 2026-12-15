@@ -7623,25 +7623,32 @@ impl Runtime {
     }
 
     /// A page flip completed (hardware): mark what the frame drew
-    /// presented with the kernel's vblank time and sequence, and on the
-    /// primary output advance fifo barriers and commit timers (#89).
+    /// presented with the kernel's vblank time and sequence, advance fifo
+    /// barriers and commit timers on the primary output (#89), and only
+    /// then deliver the frame callbacks (`wl_surface.frame`) of the
+    /// surfaces that flipped (#1843).
     #[cfg(feature = "drm")]
     fn page_flipped(&mut self, flip: crate::drm::PageFlip) {
         use smithay::utils::Monotonic;
         let (time, flags) =
             crate::frame_timing::flip_presentation(flip.time, self.state.presentation_now());
-        if let Some(mut feedback) = flip.feedback {
-            feedback.presented::<_, Monotonic>(
+        let mut callbacks = None;
+        if let Some(mut queued) = flip.flip {
+            queued.feedback.presented::<_, Monotonic>(
                 time,
                 smithay::wayland::presentation::Refresh::fixed(flip.refresh),
                 flip.sequence,
                 flags,
             );
+            callbacks = Some(queued.callbacks);
         }
         if flip.primary {
             self.performance_trace.presented(flip.time, flip.sequence);
             let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
             self.state.refresh_cycle(&roots, time, flip.refresh);
+        }
+        if let Some(callbacks) = callbacks {
+            callbacks.send(&self.state, time);
         }
     }
 
@@ -8729,7 +8736,6 @@ impl Runtime {
                 let mut timing_skipped = false;
                 let skip_timing = self.skip_timing_flips && !self.animation_clock.is_manual();
                 let mut owed = false;
-                let mut cursor_presented = false;
                 for (index, out) in outputs.iter_mut().enumerate() {
                     // Display-paced: one frame in flight per output; a
                     // switched-off CRTC gets none (#340). Its flip lets
@@ -9135,6 +9141,26 @@ impl Runtime {
                         sync
                     };
                     let feedback = crate::frame_timing::take_feedback(&mine, &out.output);
+                    let mut callback_roots: Vec<_> = mine
+                        .iter()
+                        .filter(|root| !throttled.contains(root))
+                        .cloned()
+                        .collect();
+                    if index == 0 {
+                        for root in &timing_roots {
+                            if !throttled.contains(root)
+                                && !drawn_anywhere.contains(root)
+                                && !callback_roots.contains(root)
+                            {
+                                callback_roots.push(root.clone());
+                            }
+                        }
+                    }
+                    let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
+                    let queued_flip = crate::frame_timing::QueuedFlip {
+                        feedback,
+                        callbacks,
+                    };
                     if let Err(e) = out.surface.queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
@@ -9142,7 +9168,7 @@ impl Runtime {
                             output_transform,
                             (logical.w, logical.h),
                         )),
-                        feedback,
+                        queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
                         // Never reuse history after an unsubmitted partial update.
@@ -9170,7 +9196,6 @@ impl Runtime {
                             },
                         );
                     }
-                    cursor_presented |= presented_cursor.is_some();
                     out.last_frame = Some(signature);
                     let content_roots = mine.len()
                         - usize::from(lock_surface.is_some())
@@ -9181,11 +9206,6 @@ impl Runtime {
                 }
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
-                    // The cursor surface is not a window: its callback
-                    // follows the scanout that showed it.
-                    if cursor_presented {
-                        crate::cursor::Cursor::frame_done(&cursor_what, cursor_now);
-                    }
                     self.stats.frames += 1;
                     // A queued frame is no activity of its own (#503): its
                     // page flip, the clients' next commits and the running
@@ -9193,7 +9213,7 @@ impl Runtime {
                     // idles between a client's frames.
                 }
                 self.frame_owed = owed;
-                self.timing_waiting = timing_skipped && !queued;
+                self.timing_waiting = timing_skipped;
                 queued
             }
         };
@@ -9201,10 +9221,9 @@ impl Runtime {
         self.manager.update_suspended(&shown, Instant::now());
         let hidden = hidden_surfaces(&self.manager, &shown);
         let throttled = throttled_surfaces(&self.state, &hidden);
-        if queued {
-            // A pending page flip is not another rendered frame.
-            // Granting callbacks on every client dispatch here would
-            // let redraws outrun the display and keep the loop busy.
+        if queued && matches!(self.backend, Backend::Winit(_)) {
+            // Nested frames complete synchronously on `submit`; DRM frames
+            // deliver their callbacks on `page_flipped` after `presented`.
             send_frame_callbacks(&self.state, &self.manager, &throttled);
         }
         if self.timing_waiting {

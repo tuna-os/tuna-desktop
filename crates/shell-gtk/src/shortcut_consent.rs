@@ -150,6 +150,8 @@ impl Pending {
 
 pub struct Consent {
     window: gtk::Window,
+    /// The modal fade in and out (`ModalDialog`, 100 ms).
+    fade: crate::transient::ModalFade,
     title: gtk::Label,
     pending: RefCell<Pending>,
     answer: Answer,
@@ -195,6 +197,7 @@ impl Consent {
         card.append(&buttons);
         window.set_child(Some(&card));
         let ui = Rc::new(Self {
+            fade: crate::transient::ModalFade::new(&window),
             window,
             title,
             pending: RefCell::default(),
@@ -237,7 +240,7 @@ impl Consent {
 
     pub fn dismiss(&self) {
         self.pending.borrow_mut().clear();
-        self.window.set_visible(false);
+        self.fade.hide();
     }
 
     pub fn sync(self: &Rc<Self>, request: Option<(u64, String)>) {
@@ -251,7 +254,7 @@ impl Consent {
         self.title.set_text(&title(name.as_deref()));
         self.pending.borrow_mut().show(id, stable.clone());
         let Some(app_id) = stable else {
-            self.window.present();
+            self.fade.present();
             return;
         };
         // Both bus acquisition and calls are asynchronous and bounded;
@@ -268,7 +271,7 @@ impl Consent {
                     return;
                 }
                 let Ok(conn) = result else {
-                    ui.window.present();
+                    ui.fade.present();
                     return;
                 };
                 let weak = Rc::downgrade(&ui);
@@ -292,7 +295,7 @@ impl Consent {
                         match stored_decision(result.ok().as_ref(), &app_id) {
                             Stored::Granted => ui.respond(true, false),
                             Stored::Denied => ui.respond(false, false),
-                            Stored::Ask => ui.window.present(),
+                            Stored::Ask => ui.fade.present(),
                         }
                     },
                 );
@@ -315,7 +318,7 @@ impl Consent {
             return;
         };
         (self.answer)(id, allow);
-        self.window.set_visible(false);
+        self.fade.hide();
         if let Some(app) = store {
             gio::bus_get(
                 gio::BusType::Session,

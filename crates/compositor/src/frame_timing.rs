@@ -37,8 +37,9 @@ use smithay::{
             presentation_time::server::wp_presentation_feedback,
         },
         wayland_server::{
-            protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, Resource,
-            Weak,
+            backend::ObjectId,
+            protocol::{wl_callback::WlCallback, wl_surface::WlSurface},
+            Client, DataInit, Dispatch, DisplayHandle, Resource, Weak,
         },
     },
     utils::{Clock, Monotonic, Time},
@@ -119,6 +120,94 @@ pub fn take_feedback(roots: &[WlSurface], output: &Output) -> OutputPresentation
         );
     }
     feedback
+}
+
+/// Frame callbacks (`wl_surface.frame`) drained when an output queues a
+/// frame and delivered only when that frame's page flip completes, right
+/// after its presentation feedback (#1843).
+#[derive(Debug, Default)]
+pub struct OutputFrameCallbacks {
+    callbacks: Vec<WlCallback>,
+    traced: Vec<(WlSurface, ObjectId)>,
+}
+
+impl OutputFrameCallbacks {
+    /// Deliver every queued callback's `done` event at `time` (on
+    /// `CLOCK_MONOTONIC`), optionally recording `grid_trace` drain events.
+    pub fn send(mut self, state: &State, time: Time<Monotonic>) {
+        let before_send_us = if self.traced.is_empty() {
+            0
+        } else {
+            state.presentation_now().as_micros()
+        };
+        let ms = Duration::from(time).as_millis() as u32;
+        for callback in self.callbacks.drain(..) {
+            callback.done(ms);
+        }
+        if !self.traced.is_empty() {
+            let after_send_us = state.presentation_now().as_micros();
+            let traced = std::mem::take(&mut self.traced);
+            crate::grid_trace::record_callbacks_sent(state, &traced, before_send_us, after_send_us);
+        }
+    }
+}
+
+impl Drop for OutputFrameCallbacks {
+    fn drop(&mut self) {
+        if self.callbacks.is_empty() {
+            return;
+        }
+        let ms = Duration::from(Clock::<Monotonic>::new().now()).as_millis() as u32;
+        for callback in self.callbacks.drain(..) {
+            callback.done(ms);
+        }
+    }
+}
+
+/// Presentation feedback and frame callbacks attached to one queued DRM
+/// frame (`ScanoutSurface`), both emitted when the page flip completes.
+#[derive(Debug)]
+pub struct QueuedFlip {
+    /// Presentation feedback of the surfaces the queued frame drew.
+    pub feedback: OutputPresentationFeedback,
+    /// Frame callbacks of those surfaces, sent after `feedback.presented`.
+    pub callbacks: OutputFrameCallbacks,
+}
+
+impl QueuedFlip {
+    /// Discard presentation feedback for a frame that will not scan out;
+    /// pending frame callbacks still receive `done` on drop so waiting
+    /// clients do not stall.
+    pub fn discarded(mut self) {
+        self.feedback.discarded();
+    }
+}
+
+/// Take the pending `wl_surface.frame` callbacks of every surface tree in
+/// `roots` without sending `done` yet: the caller delivers them once the
+/// queued frame's page flip completes.
+pub fn take_frame_callbacks(roots: &[WlSurface]) -> OutputFrameCallbacks {
+    use smithay::wayland::compositor::SurfaceAttributes;
+    let trace = crate::grid_trace::enabled();
+    let mut out = OutputFrameCallbacks::default();
+    for root in roots {
+        with_surface_tree_downward(
+            root,
+            (),
+            |_, _, _| TraversalAction::DoChildren(()),
+            |surface, states, _| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                for callback in attrs.current().frame_callbacks.drain(..) {
+                    if trace {
+                        out.traced.push((surface.clone(), callback.id()));
+                    }
+                    out.callbacks.push(callback);
+                }
+            },
+            |_, _, _| true,
+        );
+    }
+    out
 }
 
 /// An identical image can still owe a client a real refresh/presentation.
@@ -487,6 +576,7 @@ impl Dispatch<WpCommitTimerV1, Weak<WlSurface>> for State {
 /// stays (paced frames no longer come early). Returns the finding and the
 /// earliest the next frame may start rendering: one refresh interval
 /// after this one started, so frames are presented at the display rate.
+/// [`pace_early_flip_interval`] using userspace `Instant` flip stamps.
 pub fn pace_early_flip(
     previous_flip: Option<std::time::Instant>,
     flipped: std::time::Instant,
@@ -494,9 +584,22 @@ pub fn pace_early_flip(
     refresh: Duration,
     flips_at_once: bool,
 ) -> (bool, Option<std::time::Instant>) {
-    let early = previous_flip
-        .and_then(|previous| flipped.checked_duration_since(previous))
-        .is_some_and(|interval| interval < refresh * 3 / 4);
+    let interval = previous_flip.and_then(|previous| flipped.checked_duration_since(previous));
+    pace_early_flip_interval(interval, flipped, render_started, refresh, flips_at_once)
+}
+
+/// [`pace_early_flip`] using a precomputed completion `interval` between
+/// consecutive flips (preferring the kernel's monotonic vblank timestamp
+/// when present so userspace dispatch jitter at high refresh rates does
+/// not falsely mark a vblank-paced display as flipping without waiting).
+pub fn pace_early_flip_interval(
+    interval: Option<Duration>,
+    flipped: std::time::Instant,
+    render_started: Option<std::time::Instant>,
+    refresh: Duration,
+    flips_at_once: bool,
+) -> (bool, Option<std::time::Instant>) {
+    let early = interval.is_some_and(|interval| interval < refresh * 3 / 4);
     let flips_at_once = flips_at_once || early;
     let due = render_started
         .filter(|_| flips_at_once)
@@ -579,6 +682,32 @@ mod tests {
             }
         }
         assert!((59..=61).contains(&frames), "{frames} frames in a second");
+    }
+
+    #[test]
+    fn high_refresh_vblank_interval_ignores_userspace_dispatch_jitter() {
+        use std::time::Instant;
+        // 120 Hz: 8.333 ms refresh, 3/4 threshold is 6.25 ms.
+        let refresh = Duration::from_nanos(1_000_000_000_000 / 120_000);
+        let t0 = Instant::now();
+        // Kernel vblank interval is a full 120 Hz refresh even if userspace
+        // dispatched the previous flip late and the next flip on time.
+        assert_eq!(
+            pace_early_flip_interval(Some(refresh), t0 + refresh, Some(t0), refresh, false),
+            (false, None)
+        );
+        // Without a kernel timestamp or on an instant-flip device, < 3/4
+        // refresh still detects instant flips and caps at the refresh rate.
+        assert_eq!(
+            pace_early_flip_interval(
+                Some(Duration::from_millis(2)),
+                t0 + Duration::from_millis(2),
+                Some(t0),
+                refresh,
+                false
+            ),
+            (true, Some(t0 + refresh))
+        );
     }
 
     use super::*;

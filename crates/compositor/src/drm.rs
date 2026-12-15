@@ -35,7 +35,6 @@ use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface}
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::{LibSeatSession, LibSeatSessionNotifier};
 use smithay::backend::session::{Event as SessionEvent, Session};
-use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::drm::control::{
     self, connector, crtc, Device as ControlDevice, ModeTypeFlags,
@@ -58,16 +57,18 @@ pub mod tablet;
 pub mod touch;
 
 /// Scanout surface type: GBM buffers on the DRM device, each queued
-/// frame carrying the presentation feedback of what it drew (#89).
-pub type ScanoutSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, OutputPresentationFeedback>;
+/// frame carrying the presentation feedback and frame callbacks of what
+/// it drew (#89, #1843).
+pub type ScanoutSurface =
+    GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, crate::frame_timing::QueuedFlip>;
 
 /// A completed page flip: the frame is on the screen.
 pub struct PageFlip {
     /// The flip was the primary output's (it paces fifo and commit
     /// timers, as one output's frame clock does in Mutter).
     pub primary: bool,
-    /// Feedback of the surfaces the frame drew.
-    pub feedback: Option<OutputPresentationFeedback>,
+    /// Presentation feedback and frame callbacks of the surfaces the frame drew.
+    pub flip: Option<crate::frame_timing::QueuedFlip>,
     /// Kernel vblank timestamp on CLOCK_MONOTONIC, when it gave one.
     pub time: Option<std::time::Duration>,
     /// Kernel vblank sequence.
@@ -125,6 +126,8 @@ pub struct DrmOutput {
     pub render_started: Option<std::time::Instant>,
     /// When its last page flip completed.
     flipped_at: Option<std::time::Instant>,
+    /// Kernel vblank timestamp of its last completed page flip.
+    kernel_flipped_at: Option<std::time::Duration>,
     /// Its flips complete without waiting for a vblank.
     flips_at_once: bool,
     pacing_logged: bool,
@@ -255,14 +258,21 @@ impl DrmOutput {
         }
     }
 
+    fn reset_pacing(&mut self) {
+        self.render_started = None;
+        self.flipped_at = None;
+        self.kernel_flipped_at = None;
+        self.paced_until = None;
+    }
+
     /// Turn the CRTC off (GNOME Settings disabled the monitor): queued
     /// frames are dropped, never presented.
     fn switch_off(&mut self) {
         if !self.enabled {
             return;
         }
-        for mut feedback in self.surface.discard_pending_frames() {
-            feedback.discarded();
+        for flip in self.surface.discard_pending_frames() {
+            flip.discarded();
         }
         if let Err(error) = self.surface.surface().clear() {
             eprintln!("tuna-compositor: drm: {} off: {error}", self.name);
@@ -274,6 +284,7 @@ impl DrmOutput {
         self.rollback_color_mode = None;
         self.awaiting_configuration_commit = false;
         self.pending = false;
+        self.reset_pacing();
         self.scanout_lock.reset();
         self.last_frame = None;
         self.damage_tracker = None;
@@ -538,6 +549,7 @@ fn discover_output(
         pending: false,
         render_started: None,
         flipped_at: None,
+        kernel_flipped_at: None,
         flips_at_once: false,
         pacing_logged: false,
         paced_until: None,
@@ -1147,8 +1159,8 @@ impl DrmBackend {
                 if connected {
                     protocol_outputs.push((out.connector, out.output.clone()));
                 }
-                for mut feedback in out.surface.discard_pending_frames() {
-                    feedback.discarded();
+                for flip in out.surface.discard_pending_frames() {
+                    flip.discarded();
                 }
                 out.switch_off();
                 changes.removed.push(out.name.clone());
@@ -1345,6 +1357,7 @@ impl DrmBackend {
                 out.pending = false;
                 out.scanout_lock.reset();
             }
+            out.reset_pacing();
             out.color_mode = layout.color_mode;
             out.enabled = true;
             out.mirror_of = layout.mirror_of.clone();
@@ -1832,6 +1845,7 @@ impl DrmBackend {
                     }
                     out.surface.reset_buffers();
                     out.pending = false;
+                    out.reset_pacing();
                     out.scanout_lock.reset();
                     out.last_frame = None;
                     out.damage_tracker = None;
@@ -1890,11 +1904,12 @@ impl DrmBackend {
         // submitting an old queued scene or claiming presentation. Ordinary
         // frame_submitted() would submit queued_fb as a side effect.
         for out in &mut self.outputs {
-            for mut feedback in out.surface.discard_pending_frames() {
-                feedback.discarded();
+            for flip in out.surface.discard_pending_frames() {
+                flip.discarded();
             }
             out.surface.reset_buffers();
             out.pending = false;
+            out.reset_pacing();
             out.scanout_lock.reset();
             out.last_frame = None;
             out.damage_tracker = None;
@@ -1988,30 +2003,14 @@ impl DrmBackend {
                 }
                 let index = self.outputs.iter().position(|o| o.crtc == crtc)?;
                 let out = &mut self.outputs[index];
-                let feedback = match out.surface.frame_submitted() {
-                    Ok(feedback) => feedback,
+                let flip = match out.surface.frame_submitted() {
+                    Ok(flip) => flip,
                     Err(e) => {
                         eprintln!("tuna-compositor: drm: frame_submitted: {e}");
                         None
                     }
                 };
                 out.pending = false;
-                let flipped = std::time::Instant::now();
-                (out.flips_at_once, out.paced_until) = crate::frame_timing::pace_early_flip(
-                    out.flipped_at.replace(flipped),
-                    flipped,
-                    out.render_started,
-                    crate::frame_timing::refresh_of(&out.output),
-                    out.flips_at_once,
-                );
-                if out.flips_at_once && out.paced_until.is_some() && !out.pacing_logged {
-                    out.pacing_logged = true;
-                    eprintln!(
-                        "tuna-compositor: drm: {} flips without waiting for vblank; frames capped at the refresh rate",
-                        out.name
-                    );
-                }
-                out.scanout_lock.flipped();
                 let (time, sequence) = match metadata.as_ref() {
                     Some(meta) => (
                         match meta.time {
@@ -2022,12 +2021,42 @@ impl DrmBackend {
                     ),
                     None => (None, 0),
                 };
+                let refresh = crate::frame_timing::refresh_of(&out.output);
+                let flipped = std::time::Instant::now();
+                let prev_instant = out.flipped_at.replace(flipped);
+                let prev_kernel = match time {
+                    Some(t) => out.kernel_flipped_at.replace(t),
+                    None => {
+                        out.kernel_flipped_at = None;
+                        None
+                    }
+                };
+                let interval = match (prev_kernel, time) {
+                    (Some(prev), Some(curr)) => curr.checked_sub(prev),
+                    _ => prev_instant.and_then(|prev| flipped.checked_duration_since(prev)),
+                };
+                (out.flips_at_once, out.paced_until) =
+                    crate::frame_timing::pace_early_flip_interval(
+                        interval,
+                        flipped,
+                        out.render_started,
+                        refresh,
+                        out.flips_at_once,
+                    );
+                if out.flips_at_once && out.paced_until.is_some() && !out.pacing_logged {
+                    out.pacing_logged = true;
+                    eprintln!(
+                        "tuna-compositor: drm: {} flips without waiting for vblank; frames capped at the refresh rate",
+                        out.name
+                    );
+                }
+                out.scanout_lock.flipped();
                 Some(PageFlip {
                     primary: index == 0,
-                    feedback,
+                    flip,
                     time,
                     sequence,
-                    refresh: crate::frame_timing::refresh_of(&out.output),
+                    refresh,
                 })
             }
             DrmEvent::Error(e) => {

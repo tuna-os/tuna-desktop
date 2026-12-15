@@ -64,6 +64,8 @@ pub fn dialog_text(
 pub struct KbdA11yDialog {
     settings: Option<gio::Settings>,
     window: gtk::Window,
+    /// The modal fade in and out (`ModalDialog`, 100 ms).
+    fade: crate::transient::ModalFade,
     title: gtk::Label,
     body: gtk::Label,
     on: gtk::Button,
@@ -117,6 +119,7 @@ impl KbdA11yDialog {
         window.set_child(Some(&card));
         let ui = Rc::new(Self {
             settings: crate::settings(KEYBOARD_A11Y_SCHEMA),
+            fade: crate::transient::ModalFade::new(&window),
             window,
             title,
             body,
@@ -163,7 +166,7 @@ impl KbdA11yDialog {
         self.on.set_label(on);
         self.off.set_label(off);
         self.pending.set(Some((aid, enabled)));
-        self.window.present();
+        self.fade.present();
         // The default button holds the focus: keep the new state.
         if enabled {
             self.on.grab_focus();
@@ -174,7 +177,7 @@ impl KbdA11yDialog {
 
     pub fn dismiss(&self) {
         self.pending.set(None);
-        self.window.set_visible(false);
+        self.fade.hide();
     }
 
     fn save(&self, aid: KeyboardAid, enabled: bool) {
@@ -189,7 +192,7 @@ impl KbdA11yDialog {
         if let Some((aid, _)) = self.pending.take() {
             self.save(aid, enabled);
         }
-        self.window.set_visible(false);
+        self.fade.hide();
     }
 }
 

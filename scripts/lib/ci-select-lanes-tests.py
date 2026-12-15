@@ -310,9 +310,12 @@ class Selection(unittest.TestCase):
         # A draft pull request runs no lane and no Core consumer.
         lanes, matrix, core = run("--event", "pull_request", "--draft")
         self.assertEqual((lanes, matrix, core), ([], m.vm_matrix("pull_request"), False))
-        lanes, matrix, core = run("--event", "push")
+        lanes, matrix, core = run("--event", "schedule")
         battery = [lane for lane in m.LANES if lane not in m.MERGE_QUEUE]
-        self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("push"), True))
+        self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("schedule"), True))
+        # push runs the same lanes without the Core consumer (tuna-desktop#1881).
+        lanes, matrix, core = run("--event", "push")
+        self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("push"), False))
         # The merge queue's fast battery has no marlin-vm, so no Core consumer.
         lanes, _, core = run("--event", "merge_group")
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
@@ -587,10 +590,15 @@ class CoreApps(unittest.TestCase):
         lanes = m.select(event, run, 2, list(changed))[0]
         return m.core_apps(event, lanes, list(changed))
 
-    def test_every_event_but_a_pull_request_selects_it_with_marlin_vm(self):
-        for event in ('push', 'schedule', 'workflow_dispatch'):
+    def test_schedule_and_dispatch_select_it_with_marlin_vm(self):
+        for event in ('schedule', 'workflow_dispatch'):
             self.assertTrue(self.selected(event))
             self.assertFalse(m.core_apps(event, ['journey'], []))
+
+    def test_push_does_not_select_it_until_its_legs_pass(self):
+        # tuna-desktop#1881: drop this test and the push guard once they do.
+        self.assertIn('marlin-vm', m.select('push', 0, 2, [])[0])
+        self.assertFalse(self.selected('push'))
 
     def test_pull_request_selects_it_exactly_when_the_single_leg_was_selected(self):
         for path in self.SOURCES + self.OTHERS:
@@ -630,9 +638,11 @@ class CoreApps(unittest.TestCase):
                          {'lanes': '["arch-package","marlin-vm"]', 'vm_matrix': primary, 'core_apps': 'false'})
         self.assertEqual(outputs('--event', 'pull_request', '--changed', '-', changed='README.md\n'),
                          {'lanes': '[]', 'vm_matrix': primary, 'core_apps': 'false'})
-        every = outputs('--event', 'push')
+        every = outputs('--event', 'schedule')
         battery = [lane for lane in m.LANES if lane not in m.MERGE_QUEUE]
         self.assertEqual((json.loads(every['lanes']), every['core_apps']), (battery, 'true'))
+        pushed = outputs('--event', 'push')
+        self.assertEqual((json.loads(pushed['lanes']), pushed['core_apps']), (battery, 'false'))
 
 
 class WorkflowEdits(unittest.TestCase):

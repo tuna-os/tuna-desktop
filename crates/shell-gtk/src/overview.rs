@@ -1855,10 +1855,46 @@ impl OverviewUi {
         glib::Propagation::Proceed
     }
 
+    /// Clear an active search query without holding a borrow on `ui`.
+    fn clear_search(ui: &Rc<RefCell<Self>>) {
+        let entry = {
+            let me = ui.borrow();
+            me.search_active.get().then(|| me.entry.clone())
+        };
+        if let Some(entry) = entry {
+            entry.set_text("");
+        }
+    }
+
+    /// Hide the app grid without dropping Show Apps state so search results sit
+    /// cleanly on the overview background and clearing search restores the grid.
+    fn suspend_grid_for_search(&self) {
+        self.folder_dialog.close_now();
+        self.menus.close();
+        if self.keynav.get() == Keynav::Grid {
+            self.reset_keynav();
+        }
+        self.grid_fade.stop();
+        self.grid.set_visible(false);
+        if let Some(content) = self.grid.child() {
+            content.set_opacity(1.0);
+            content.set_can_target(true);
+        }
+    }
+
     fn show_results(&self, query: &str) {
         let active = !query.trim().is_empty();
         if self.search_active.replace(active) != active {
             self.actions.set_search(active);
+        }
+        let grid_action = grid_action_for_search(
+            self.open,
+            self.apps_shown.get(),
+            self.grid.is_visible(),
+            active,
+        );
+        if grid_action == GridSearchAction::Hide {
+            self.suspend_grid_for_search();
         }
         while let Some(child) = self.results.first_child() {
             self.results.remove(&child);
@@ -1894,6 +1930,9 @@ impl OverviewUi {
         }
         self.search_providers(query);
         self.selection.refresh();
+        if grid_action == GridSearchAction::Restore {
+            self.fade_grid(true);
+        }
     }
 
     /// Ask every provider, in order; each fills its own section when it
@@ -2485,14 +2524,20 @@ impl OverviewUi {
                 // process edit too. Before the fade, which eases the
                 // grid's content.
                 if active {
+                    Self::clear_search(&ui);
                     Self::rebuild_grid(&ui);
                 }
-                let me = ui.borrow();
-                match me.swipe_settle.take() {
-                    Some(settle_ms) => me.settle_grid(active, settle_ms),
-                    None => me.fade_grid(active),
+                {
+                    let me = ui.borrow();
+                    match me.swipe_settle.take() {
+                        Some(settle_ms) => me.settle_grid(active, settle_ms),
+                        None => me.fade_grid(active),
+                    }
+                    me.actions.set_app_grid(active);
                 }
-                me.actions.set_app_grid(active);
+                if !active {
+                    Self::clear_search(&ui);
+                }
             })
         };
         let item = crate::dash_motion::DashItem::new("show-apps", &show_apps, "Show Apps");
@@ -3239,8 +3284,10 @@ impl OverviewUi {
     pub fn show_apps(ui: &Rc<RefCell<Self>>) {
         let me = ui.borrow();
         if me.open {
-            if let Some(toggle) = me.show_apps.as_ref().map(|(toggle, _)| toggle.clone()) {
-                drop(me);
+            let toggle = me.show_apps.as_ref().map(|(toggle, _)| toggle.clone());
+            drop(me);
+            Self::clear_search(ui);
+            if let Some(toggle) = toggle {
                 toggle.set_active(true);
             }
         } else {
@@ -3254,7 +3301,7 @@ impl OverviewUi {
     pub fn toggle_apps(ui: &Rc<RefCell<Self>>) {
         let showing = {
             let me = ui.borrow();
-            me.open && me.apps_shown.get()
+            me.open && me.apps_shown.get() && !me.search_active.get()
         };
         if showing {
             ui.borrow().actions.close_overview();
@@ -3313,10 +3360,16 @@ impl OverviewUi {
             Group::Apps | Group::OverviewWindows => {
                 let apps = group == Group::Apps;
                 let toggle = ui.borrow().show_apps.as_ref().map(|(t, _)| t.clone());
+                if apps {
+                    Self::clear_search(ui);
+                }
                 if let Some(toggle) = toggle {
                     if toggle.is_active() != apps {
                         toggle.set_active(apps);
                     }
+                }
+                if !apps {
+                    Self::clear_search(ui);
                 }
                 ui.borrow().reset_keynav();
                 ui.borrow().entry.grab_focus();
@@ -3358,6 +3411,9 @@ impl OverviewUi {
             return;
         }
         let Some(settle_ms) = settle_ms else {
+            if me.search_active.get() {
+                return;
+            }
             let shown = (state - 1.0).clamp(0.0, 1.0);
             // The fingers bring the grid in before Show Apps is set.
             if shown > 0.0 && me.grid.child().is_none() {
@@ -3377,7 +3433,9 @@ impl OverviewUi {
             return;
         };
         if toggle.is_active() == grid {
-            me.settle_grid(grid, settle_ms);
+            if !me.search_active.get() {
+                me.settle_grid(grid, settle_ms);
+            }
             return;
         }
         me.swipe_settle.set(Some(settle_ms));
@@ -3387,6 +3445,9 @@ impl OverviewUi {
 
     /// Fingers hold the grid `shown` of the way in (0 hidden, 1 shown).
     fn hold_grid(&self, shown: f64) {
+        if self.search_active.get() {
+            return;
+        }
         let Some(content) = self.grid.child() else {
             return;
         };
@@ -3541,6 +3602,7 @@ impl OverviewUi {
             }
             me.grid_fade.stop();
             me.apps_shown.set(false);
+            me.search_active.set(false);
             me.grid.set_visible(false);
             // A tile per installed app (button, icon, label, drag and
             // hover controllers) is rebuilt whenever the grid shows, so
@@ -5033,6 +5095,36 @@ fn fuzzy_app_search() -> bool {
     SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("fuzzy-app-search")))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridSearchAction {
+    None,
+    Hide,
+    Restore,
+}
+
+/// Whether search suspends a visible app grid or clearing search restores it.
+/// Any active query hides the grid immediately (including an in-flight fade)
+/// so grid icons never mix with or intercept search results; clearing the
+/// query while Show Apps stays active fades the grid back in.
+fn grid_action_for_search(
+    open: bool,
+    apps_shown: bool,
+    grid_visible: bool,
+    search_active: bool,
+) -> GridSearchAction {
+    if search_active {
+        if grid_visible || apps_shown {
+            GridSearchAction::Hide
+        } else {
+            GridSearchAction::None
+        }
+    } else if open && apps_shown && !grid_visible {
+        GridSearchAction::Restore
+    } else {
+        GridSearchAction::None
+    }
+}
+
 #[cfg(test)]
 mod dash_fit_tests {
     use super::{app_grid_margin, dash_fit_width, dash_icon_origin};
@@ -5475,5 +5567,46 @@ mod keynav_tests {
         assert_eq!(typed_text(Key::Return, none), None);
         assert_eq!(typed_text(Key::a, ModifierType::CONTROL_MASK), None);
         assert_eq!(typed_text(Key::a, ModifierType::ALT_MASK), None);
+    }
+}
+
+#[cfg(test)]
+mod grid_search_tests {
+    use super::{grid_action_for_search, GridSearchAction};
+
+    #[test]
+    fn typing_in_app_grid_hides_grid_and_clearing_restores_it() {
+        assert_eq!(
+            grid_action_for_search(true, true, true, true),
+            GridSearchAction::Hide
+        );
+        assert_eq!(
+            grid_action_for_search(true, true, false, true),
+            GridSearchAction::Hide
+        );
+        assert_eq!(
+            grid_action_for_search(true, true, false, false),
+            GridSearchAction::Restore
+        );
+        assert_eq!(
+            grid_action_for_search(true, true, true, false),
+            GridSearchAction::None
+        );
+    }
+
+    #[test]
+    fn mid_fade_out_grid_hides_on_search_and_stays_hidden_without_show_apps() {
+        assert_eq!(
+            grid_action_for_search(true, false, true, true),
+            GridSearchAction::Hide
+        );
+        assert_eq!(
+            grid_action_for_search(true, false, false, false),
+            GridSearchAction::None
+        );
+        assert_eq!(
+            grid_action_for_search(false, true, false, false),
+            GridSearchAction::None
+        );
     }
 }
