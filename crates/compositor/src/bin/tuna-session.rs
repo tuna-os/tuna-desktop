@@ -5,6 +5,17 @@
 //! `PATH` lookup) and replaces itself with it, pinning `--shell-bin` to the
 //! same resolution the compositor would compute. Extra arguments pass
 //! through untouched.
+//!
+//! In a display manager's login, where this process starts in logind's
+//! `session-N.scope`, it first splits as gnome-session does: it stays there as
+//! the session leader and runs the compositor in `tuna-session-N-PID.scope` under
+//! the systemd user manager's `session.slice`, beside GNOME Shell's
+//! `org.gnome.Shell@wayland.service`. That is the slice uresourced and
+//! systemd-oomd protect for the active user's session, so the compositor, the
+//! shell and the lock screen keep their memory and CPU while builds and apps
+//! in `app.slice` or `user.slice` contend for them. Anywhere else (a nested or
+//! development run, no user manager, `TUNA_SESSION_SLICE=0`) it replaces itself
+//! with the compositor as before.
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -73,6 +84,225 @@ fn current_desktop(set: Option<&std::ffi::OsStr>) -> Option<&'static str> {
 /// backend.
 const SESSION_TYPE: &str = "wayland";
 
+/// `TUNA_SESSION_SLICE=0` keeps the whole session in logind's scope.
+const SLICE_OPT_OUT: &str = "TUNA_SESSION_SLICE";
+
+/// Set by the leader for its child only: the scope that child moves into
+/// before it execs the compositor. Never inherited further.
+const CHILD_SCOPE: &str = "TUNA_SESSION_SCOPE";
+
+/// How long the child waits for the user manager to move it. A move that
+/// has not happened by then leaves the session in logind's scope, as before.
+const MOVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The logind session this process runs in, from `/proc/self/cgroup` on the
+/// unified hierarchy: `2` for `0::/user.slice/user-1000.slice/session-2.scope`.
+/// `None` anywhere else, including a process the user manager already runs
+/// (`user@1000.service/...`, a terminal in `app.slice`) and cgroup v1.
+fn logind_session(cgroup: &str) -> Option<&str> {
+    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let mut parts = path.rsplit('/');
+    let leaf = parts.next()?;
+    let parent = parts.next()?;
+    if !(parent.starts_with("user-") && parent.ends_with(".slice")) {
+        return None;
+    }
+    let id = leaf.strip_prefix("session-")?.strip_suffix(".scope")?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(id)
+}
+
+/// The compositor's scope for logind session `id`, led by `leader`. The
+/// leader's pid keeps it apart from an earlier session's scope that has not
+/// emptied yet (a lingering child of an earlier run in the same logind
+/// session), as GNOME's `app-gnome-<id>-<pid>.scope` names do.
+fn scope_unit(id: &str, leader: u32) -> String {
+    format!("tuna-session-{id}-{leader}.scope")
+}
+
+/// Whether `cgroup` (`/proc/self/cgroup`) is `unit` in the user manager's
+/// `session.slice`.
+fn in_session_slice(cgroup: &str, unit: &str) -> bool {
+    cgroup
+        .lines()
+        .filter_map(|line| line.strip_prefix("0::"))
+        .any(|path| {
+            path.strip_suffix(unit)
+                .is_some_and(|parent| parent.ends_with(".service/session.slice/"))
+        })
+}
+
+/// Whether the session may leave logind's scope: on unless
+/// `TUNA_SESSION_SLICE` is `0`.
+fn slice_wanted(opt_out: Option<&std::ffi::OsStr>) -> bool {
+    opt_out.is_none_or(|value| value != "0")
+}
+
+/// `busctl` arguments for the user manager's `StartTransientUnit`: `unit`
+/// holding `pid`, in `session.slice` as GNOME Shell's service is, which
+/// systemd-oomd kills last (`ManagedOOMPreference=avoid`) and collects once
+/// empty. Memory and CPU protection are the slice's: uresourced's
+/// `[SessionSlice]` for the active user.
+fn start_scope_args(unit: &str, pid: u32) -> Vec<String> {
+    let pid = pid.to_string();
+    [
+        "--user",
+        "--timeout=5",
+        "call",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit",
+        "ssa(sv)a(sa(sv))",
+        unit,
+        "fail",
+        "5",
+        "PIDs",
+        "au",
+        "1",
+        &pid,
+        "Slice",
+        "s",
+        "session.slice",
+        "Description",
+        "s",
+        "Tuna Desktop session (compositor and shell)",
+        "CollectMode",
+        "s",
+        "inactive-or-failed",
+        "ManagedOOMPreference",
+        "s",
+        "avoid",
+        "0",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The child's half of the split: ask the user manager to move this process
+/// into `unit`, then wait until it has (the job runs after the call
+/// returns), so the shell and every other child start inside it. Best
+/// effort: any failure leaves the session in logind's scope and says so.
+#[cfg(target_os = "linux")]
+fn enter_session_slice(unit: &str) -> bool {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    let start = Instant::now();
+    let child = Command::new("busctl")
+        .args(start_scope_args(unit, std::process::id()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn();
+    let called = match child {
+        Ok(mut child) => loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if start.elapsed() < MOVE_DEADLINE => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        },
+        Err(_) => false,
+    };
+    if called {
+        while start.elapsed() < MOVE_DEADLINE {
+            let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            if in_session_slice(&cgroup, unit) {
+                eprintln!("tuna-session: running in session.slice/{unit}");
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    eprintln!("tuna-session: could not move into session.slice/{unit}; staying in logind's scope");
+    false
+}
+
+/// An exit code for the leader that reports how the compositor ended:
+/// its own code, else 128 + the signal that ended it, as a shell reports.
+fn leader_exit_code(code: Option<i32>, signal: Option<i32>) -> u8 {
+    match (code, signal) {
+        (Some(code), _) => u8::try_from(code).unwrap_or(1),
+        (None, Some(signal)) => u8::try_from(128 + signal).unwrap_or(1),
+        (None, None) => 1,
+    }
+}
+
+/// The leader's half: run this binary again as the compositor's process,
+/// told which scope to enter, and stay in logind's scope until it exits, as
+/// gnome-session's leader stays for gnome-shell. Logind ends the session by
+/// stopping its scope, which signals only the leader; the leader passes
+/// SIGTERM, SIGINT and SIGHUP on, and if the leader is killed outright the
+/// compositor gets SIGTERM (`PR_SET_PDEATHSIG`). `None` when the child could
+/// not be started; the caller then execs the compositor itself.
+#[cfg(target_os = "linux")]
+fn lead(extra: &[OsString], unit: &str, session: &str) -> Option<ExitCode> {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let exe = std::env::current_exe().ok()?;
+    let mut command = std::process::Command::new(exe);
+    command.args(extra).env(CHILD_SCOPE, unit);
+    // The compositor and its shell find their logind session by this once
+    // they are no longer in its scope, as GNOME Shell does.
+    if std::env::var_os("XDG_SESSION_ID").is_none_or(|id| id.is_empty()) {
+        command.env("XDG_SESSION_ID", session);
+    }
+    // SAFETY: getpid() before the fork; prctl, getppid and _exit are
+    // async-signal-safe.
+    let leader = unsafe { libc::getpid() };
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != leader {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("tuna-session: cannot start the session child: {err}");
+            return None;
+        }
+    };
+    let pid = child.id() as libc::pid_t;
+    match signal_hook::iterator::Signals::new([libc::SIGTERM, libc::SIGINT, libc::SIGHUP]) {
+        Ok(mut signals) => {
+            let _ = std::thread::Builder::new()
+                .name("tuna-session-signals".into())
+                .spawn(move || {
+                    for signal in signals.forever() {
+                        // SAFETY: plain kill(2) of our own unreaped child.
+                        unsafe { libc::kill(pid, signal) };
+                    }
+                });
+        }
+        Err(err) => eprintln!("tuna-session: cannot forward signals: {err}"),
+    }
+    let status = loop {
+        match child.wait() {
+            Ok(status) => break status,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                eprintln!("tuna-session: lost the compositor: {err}");
+                return Some(ExitCode::FAILURE);
+            }
+        }
+    };
+    Some(ExitCode::from(leader_exit_code(
+        status.code(),
+        status.signal(),
+    )))
+}
+
 fn print_help() {
     println!("tuna-session: launch one Tuna Desktop session (image entry point)");
     println!();
@@ -82,6 +312,12 @@ fn print_help() {
     println!("and replaces itself with it, pinning --shell-bin to the");
     println!("TUNA_SHELL_BIN / sibling / PATH chain. All other arguments");
     println!("pass through to tuna-compositor unchanged.");
+    println!();
+    println!("Started in a logind session scope (a display manager login), it");
+    println!("stays there as the session leader and runs the compositor in");
+    println!("tuna-session-<ID>-<PID>.scope in the user manager's session.slice,");
+    println!("the slice uresourced and systemd-oomd protect. TUNA_SESSION_SLICE=0");
+    println!("keeps the whole session in logind's scope.");
 }
 
 fn main() -> ExitCode {
@@ -93,6 +329,26 @@ fn main() -> ExitCode {
     if extra.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("tuna-session {}", release_version());
         return ExitCode::SUCCESS;
+    }
+    #[cfg(target_os = "linux")]
+    let child_scope = std::env::var(CHILD_SCOPE)
+        .ok()
+        .filter(|unit| !unit.is_empty());
+    #[cfg(target_os = "linux")]
+    match &child_scope {
+        Some(unit) => {
+            enter_session_slice(unit);
+        }
+        None if slice_wanted(std::env::var_os(SLICE_OPT_OUT).as_deref()) => {
+            let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+            if let Some(session) = logind_session(&cgroup) {
+                if let Some(code) = lead(&extra, &scope_unit(session, std::process::id()), session)
+                {
+                    return code;
+                }
+            }
+        }
+        None => {}
     }
     let compositor = resolve_compositor_bin();
     let shell = resolve_shell_bin(None);
@@ -106,6 +362,7 @@ fn main() -> ExitCode {
             command.env("XDG_CURRENT_DESKTOP", desktop);
         }
         command.env("XDG_SESSION_TYPE", SESSION_TYPE);
+        command.env_remove(CHILD_SCOPE);
         let err = command.exec();
         eprintln!(
             "tuna-session: cannot exec {}: {err}",
@@ -198,6 +455,98 @@ mod tests {
         assert_eq!(sibling_binary(&dir, "absent-bin"), None);
         std::fs::remove_file(&present).expect("cleanup");
         std::fs::remove_dir(&dir).expect("cleanup");
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    #[test]
+    fn a_display_manager_login_runs_in_logind_session_scope() {
+        assert_eq!(
+            logind_session("0::/user.slice/user-1000.slice/session-2.scope\n"),
+            Some("2")
+        );
+        assert_eq!(
+            logind_session("0::/user.slice/user-1000.slice/session-c17.scope"),
+            Some("c17")
+        );
+        // Already the user manager's: a terminal, a unit, a nested run.
+        for elsewhere in [
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Ptyxis-42.scope",
+            "0::/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2.scope",
+            "0::/system.slice/sshd.service",
+            "0::/",
+            "",
+            // cgroup v1 has no unified line to read.
+            "1:name=systemd:/user.slice/user-1000.slice/session-2.scope",
+            "0::/machine.slice/session-2.scope",
+            "0::/user.slice/user-1000.slice/session-2;x.scope",
+        ] {
+            assert_eq!(logind_session(elsewhere), None, "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn the_compositor_scope_sits_in_the_user_managers_session_slice() {
+        let unit = scope_unit("2", 2563);
+        assert_eq!(unit, "tuna-session-2-2563.scope");
+        assert!(in_session_slice(
+            "0::/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2-2563.scope\n",
+            &unit
+        ));
+        assert!(!in_session_slice(
+            "0::/user.slice/user-1000.slice/session-2.scope",
+            &unit
+        ));
+        assert!(!in_session_slice(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tuna-session-2-2563.scope",
+            &unit
+        ));
+        assert!(!in_session_slice(
+            "0::/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2-25630.scope",
+            &unit
+        ));
+    }
+
+    #[test]
+    fn the_scope_is_asked_for_with_its_pid_slice_and_oomd_preference() {
+        let args = start_scope_args("tuna-session-2.scope", 4242);
+        let text = args.join(" ");
+        assert!(text.starts_with(
+            "--user --timeout=5 call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+             org.freedesktop.systemd1.Manager StartTransientUnit ssa(sv)a(sa(sv)) \
+             tuna-session-2.scope fail 5 "
+        ));
+        assert!(text.contains(" PIDs au 1 4242 "));
+        assert!(text.contains(" Slice s session.slice "));
+        assert!(text.contains(" CollectMode s inactive-or-failed "));
+        assert!(text.contains(" ManagedOOMPreference s avoid "));
+        assert!(text.ends_with(" 0"));
+        // The property count busctl reads matches the properties given:
+        // three words each (name, signature, value), and PIDs a fourth (the
+        // array's length), then the empty auxiliary list.
+        let count: usize = args[10].parse().unwrap();
+        let props = &args[11..args.len() - 1];
+        assert_eq!(props.len(), 3 * count + 1);
+    }
+
+    #[test]
+    fn only_tuna_session_slice_zero_keeps_loginds_scope() {
+        assert!(slice_wanted(None));
+        assert!(slice_wanted(Some(std::ffi::OsStr::new("1"))));
+        assert!(slice_wanted(Some(std::ffi::OsStr::new(""))));
+        assert!(!slice_wanted(Some(std::ffi::OsStr::new("0"))));
+    }
+
+    #[test]
+    fn the_leader_reports_how_the_compositor_ended() {
+        assert_eq!(leader_exit_code(Some(0), None), 0);
+        assert_eq!(leader_exit_code(Some(3), None), 3);
+        assert_eq!(leader_exit_code(None, Some(libc::SIGTERM)), 143);
+        assert_eq!(leader_exit_code(None, Some(libc::SIGKILL)), 137);
+        assert_eq!(leader_exit_code(None, None), 1);
     }
 }
 

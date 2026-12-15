@@ -2715,6 +2715,24 @@ def fresh_state(name):
                          "effective": effective, "record_after": after}}
 
 
+def session_cgroups():
+    """The unified-hierarchy cgroup of each of the login's session leader,
+    compositor and shell processes, by fixed process name only: which of
+    logind's scope and the user manager's session.slice each runs in
+    (V-SESSION-SLICE)."""
+    found = {}
+    for name in ("tuna-session", COMPOSITOR_COMM, SHELL_GTK[:15]):
+        paths = []
+        for pid in call("pgrep", "-u", str(OWNER.pw_uid), "-x", name, check=False).splitlines():
+            try:
+                text = pathlib.Path(f"/proc/{pid}/cgroup").read_text()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            paths += [line[3:] for line in text.splitlines() if line.startswith("0::")]
+        found[name] = paths
+    return found
+
+
 def fresh_session(name):
     """The account's gdm-password sessions on a VT and the desktop processes
     it runs, by fixed process name only."""
@@ -3693,7 +3711,8 @@ print(json.dumps(result))
         result = {"probe_uid": os.geteuid(), "session_uid": OWNER.pw_uid,
                   "session": owner_login_session(),
                   "desktop": [name for name in ("tuna-session", COMPOSITOR_COMM, "gnome-shell", "gnome-session-s")
-                              if call("pgrep", "-u", str(OWNER.pw_uid), "-x", name, check=False)]}
+                              if call("pgrep", "-u", str(OWNER.pw_uid), "-x", name, check=False)],
+                  "cgroups": session_cgroups()}
     elif action == "greeter":
         # GDM's greeter runs in a logind greeter-class session of its own
         # (dynamic) non-root user: GNOME Shell, or Tuna's login screen (#1164).
