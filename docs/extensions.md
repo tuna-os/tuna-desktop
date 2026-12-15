@@ -257,6 +257,21 @@ single capabilities, and shows the last failure with a Restart button.
 It reads live state from the shell's `org.tuna.Shell.Extensions`
 (`List`, `Restart`, `Reload`, signal `Changed`) on the session bus.
 
+The overview's search finds installed extensions, built-in features and
+each of their settings rows by name, the way GNOME Settings' panels are
+found (#1923). `tuna-extensions` serves `org.gnome.Shell.SearchProvider2`
+at `/org/tuna/Extensions/SearchProvider`
+(`share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini`),
+and D-Bus starts it without a window for the first query
+(`share/dbus-1/services/org.tuna.Extensions.service`). Every term must
+match; a title that starts with the terms ranks first
+(`crates/shell-gtk/src/extensions_search.rs`). Choosing a result opens
+the window on that page: a settings page, or the extension's row
+expanded when it has none. `tuna-extensions --extension <id>` (or
+`builtin:<id>`, as `builtin:dock`) does the same from the command line.
+`org.gnome.desktop.search-providers` can disable or reorder it like any
+provider.
+
 The window also changes settings (#1573). Every row is bound to the key
 the shell or the extension already watches (`g_settings_bind`), so a
 change applies at once. The window has no defaults of its own; it shows
