@@ -243,7 +243,7 @@ pub fn capture(argv: &[String], timeout: Duration) -> Option<String> {
     let out = reader.join().ok()?;
     let status = status?;
     let text = String::from_utf8_lossy(&out);
-    (status.success()).then(|| clip(&text).to_owned())
+    status.success().then(|| clip(&text).to_owned())
 }
 
 #[cfg(test)]

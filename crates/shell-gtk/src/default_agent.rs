@@ -42,10 +42,11 @@ pub fn terminal_setting() -> Option<TerminalSetting> {
     let s = settings(tuna_agent::TERMINAL_SCHEMA)?;
     let schema = s.settings_schema()?;
     let read = |key: &str| {
-        schema
-            .has_key(key)
-            .then(|| s.string(key).to_string())
-            .unwrap_or_default()
+        if schema.has_key(key) {
+            s.string(key).to_string()
+        } else {
+            String::new()
+        }
     };
     Some(TerminalSetting {
         exec: read("exec"),
