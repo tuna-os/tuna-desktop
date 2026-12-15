@@ -132,6 +132,10 @@ mod tests {
             // Relocatable (one per app path): the tools take fixed-path
             // schemas only.
             "org.gnome.desktop.notifications.application",
+            // Compass's list-windows consent grants (#1940): the user sets
+            // them through the consent prompt, so the settings tools never
+            // touch them.
+            "org.tuna.shell.launcher",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
@@ -162,6 +166,9 @@ mod tests {
         // writes it (crate::extensions), never set_setting.
         assert!(!schema_allowed("org.tuna.shell.extensions"));
         assert!(!schema_allowed("org.gnome.desktop.lockdown"));
+        // Compass's list-windows consent grants (#1940): the user sets them
+        // through the consent prompt, never the agent.
+        assert!(!schema_allowed("org.tuna.shell.launcher"));
         assert!(!schema_allowed("org.gnome.online-accounts"));
         assert!(!schema_allowed("ca.desrt.dconf-editor.Settings"));
         assert!(!schema_allowed(""));
