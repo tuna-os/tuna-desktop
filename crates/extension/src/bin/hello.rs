@@ -2,7 +2,9 @@
 //!
 //! As `org.tuna.extensions.Hello` it shows a top-bar cell that counts
 //! presses and a Quick Settings toggle with a small menu, and posts a
-//! notification when the toggle turns on. To try it, build it and put
+//! notification when the toggle turns on. Each press also posts (or
+//! replaces) a notification with a Reset Counter button, whose press
+//! comes back as `notification-action`. To try it, build it and put
 //! a manifest in `~/.local/share/tuna/extensions/` (the proof
 //! `G-EXTENSIONS` in `scripts/tuna-gtk-shell-proof` writes one), then
 //! enable `org.tuna.extensions.Hello` in Extensions.
@@ -14,7 +16,7 @@
 use std::io;
 use std::time::Duration;
 
-use tuna_extension::protocol::{Event, MenuItem, Request};
+use tuna_extension::protocol::{Event, MenuItem, NotificationAction, Request};
 use tuna_extension::sdk::Extension;
 
 fn main() -> io::Result<()> {
@@ -91,6 +93,17 @@ fn toggle(on: bool) -> Request {
     }
 }
 
+/// The notification for `presses`, replaced in place by its id.
+fn pressed(presses: u32) -> Request {
+    Request::NotifyWithActions {
+        title: "Hello".into(),
+        body: format!("The sample's cell was pressed {presses} times."),
+        icon: "face-smile-symbolic".into(),
+        id: "presses".into(),
+        actions: vec![NotificationAction::new("reset", "Reset Counter")],
+    }
+}
+
 fn hello(id: &str) -> io::Result<()> {
     let mut ext = Extension::connect(id)?;
     let (mut presses, mut on) = (0, false);
@@ -112,8 +125,13 @@ fn hello(id: &str) -> io::Result<()> {
             Event::Activate { .. } => {
                 presses += 1;
                 ext.send(&cell(presses))?;
+                ext.send(&pressed(presses))?;
             }
             Event::MenuItem { item, .. } if item == "reset" => {
+                presses = 0;
+                ext.send(&cell(presses))?;
+            }
+            Event::NotificationAction { id, action } if id == "presses" && action == "reset" => {
                 presses = 0;
                 ext.send(&cell(presses))?;
             }

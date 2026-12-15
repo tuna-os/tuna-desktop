@@ -91,7 +91,8 @@
 #   (G-OV-OPEN, G-OV-PICK), locking over the open date menu and quick
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
-#   --extensions-only runs desktop readiness, G-EXTENSIONS and the
+#   --extensions-only runs desktop readiness, G-EXTENSIONS (with
+#   G-EXTENSIONS-NOTIFY-ACTION) and the
 #   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
@@ -748,6 +749,9 @@
 #               it is killed, still back once a crash loop turns it off,
 #               hidden after Restart, back when it is disabled
 #               (docs/extensions.md)
+#   G-EXTENSIONS-NOTIFY-ACTION the sample's notification shows the
+#               Reset Counter button it sent; pressing it reaches the
+#               extension as notification-action (#1909)
 #   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
 #               position 0 sits ahead of Activities; a press opens it and
 #               not the overview, Activities still toggles it, and the
@@ -3583,6 +3587,27 @@ EXT
         ext_dump --press "Hello" || ext_fail "could not press the indicator"
         ext_wait showing "Hello ×1" || ext_fail "the press never reached the extension"
         scrot "$ARTIFACTS/03c-extension.png" >/dev/null
+        # Notification actions (#1909): the press also posted a
+        # notification with a Reset Counter button. Expanded, its banner
+        # shows the button; pressing it reaches the extension as
+        # notification-action, and the sample resets its cell.
+        ext_notify_fail() {
+            kill "$EXT_TRAY_PID" 2>/dev/null || true
+            gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+            fail G-EXTENSIONS-NOTIFY-ACTION "$1"
+        }
+        ext_wait showing "Expand" || ext_notify_fail "the extension's notification showed no banner"
+        ext_dump
+        if ! showing "$ARTIFACTS/a11y-ext.json" "Reset Counter"; then
+            ext_dump --press "Expand" || ext_notify_fail "could not expand the banner"
+        fi
+        ext_wait showing "Reset Counter" || ext_notify_fail "the banner showed no Reset Counter button"
+        scrot "$ARTIFACTS/03c-extension-notification.png" >/dev/null
+        ext_dump --press "Reset Counter" || ext_notify_fail "could not press Reset Counter"
+        ext_wait hidden "Hello ×1" ||
+            ext_notify_fail "the button press never reached the extension as notification-action"
+        ext_wait showing "Hello" || ext_notify_fail "the extension's indicator went away"
+        pass G-EXTENSIONS-NOTIFY-ACTION "an extension's notification shows the button it sent; pressing it reaches the extension as notification-action"
         gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
             --method org.tuna.Shell.Extensions.List >"$ARTIFACTS/extensions-list.txt" ||
             ext_fail "org.tuna.Shell.Extensions did not answer"

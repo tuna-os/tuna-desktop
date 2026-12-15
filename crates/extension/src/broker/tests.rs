@@ -97,6 +97,10 @@ fn each_request_succeeds_only_with_its_capability() {
             },
             Capability::SendNotification,
         ),
+        (
+            notify_with(&[("open", "Open")]),
+            Capability::SendNotification,
+        ),
     ];
     for (request, needed) in &requests {
         for held in Capability::ALL {
@@ -405,6 +409,172 @@ fn notification_flood_is_refused_then_recovers() {
         s.handle_frame(&n, later),
         Ok(Outcome::Notify { .. })
     ));
+}
+
+fn notify_with(actions: &[(&str, &str)]) -> Request {
+    Request::NotifyWithActions {
+        title: "Received a file".into(),
+        body: String::new(),
+        icon: String::new(),
+        id: "taildrop".into(),
+        actions: actions
+            .iter()
+            .map(|(id, label)| NotificationAction::new(id, label))
+            .collect(),
+    }
+}
+
+#[test]
+fn notification_actions_are_validated_like_menu_rows() {
+    let (mut s, now) = session(&[Capability::SendNotification]);
+    let ok = s.handle_frame(
+        &frame(&notify_with(&[("open", "Open"), ("show", "Show in Files")])),
+        now,
+    );
+    let Ok(Outcome::Notify { id, actions, .. }) = ok else {
+        panic!("{ok:?}")
+    };
+    assert_eq!(id, "taildrop");
+    assert_eq!(actions.len(), 2);
+    let mut bad: Vec<(&str, Request)> = vec![
+        (
+            "too many",
+            notify_with(&[("a", "A"), ("b", "B"), ("c", "C"), ("d", "D")]),
+        ),
+        ("bad id", notify_with(&[("a/b", "A")])),
+        ("empty id", notify_with(&[("", "A")])),
+        ("long id", notify_with(&[(&"k".repeat(MAX_KEY + 1), "A")])),
+        ("reserved id", notify_with(&[("default", "Open")])),
+        ("duplicate", notify_with(&[("a", "A"), ("a", "B")])),
+        ("empty label", notify_with(&[("a", "")])),
+        ("two-line label", notify_with(&[("a", "two\nlines")])),
+        ("bidi label", notify_with(&[("a", "a\u{202E}evil")])),
+        (
+            "long label",
+            notify_with(&[("a", &"x".repeat(MAX_TEXT + 1))]),
+        ),
+    ];
+    let Request::NotifyWithActions {
+        title,
+        body,
+        icon,
+        actions,
+        ..
+    } = notify_with(&[("a", "A")])
+    else {
+        unreachable!()
+    };
+    bad.push((
+        "actions without an id",
+        Request::NotifyWithActions {
+            title: title.clone(),
+            body: body.clone(),
+            icon: icon.clone(),
+            id: String::new(),
+            actions,
+        },
+    ));
+    bad.push((
+        "bad notification id",
+        Request::NotifyWithActions {
+            title,
+            body,
+            icon,
+            id: "a b".into(),
+            actions: Vec::new(),
+        },
+    ));
+    for (why, request) in bad {
+        let later = now + Duration::from_secs(60);
+        assert!(is_denied(&s.handle_frame(&frame(&request), later)), "{why}");
+    }
+    assert!(s.welcomed(), "refusals keep the extension running");
+}
+
+#[test]
+fn only_sent_notification_actions_are_reported_once() {
+    let (mut s, now) = session(&[Capability::SendNotification]);
+    s.handle_frame(
+        &frame(&notify_with(&[("open", "Open"), ("show", "Show")])),
+        now,
+    )
+    .unwrap();
+    assert!(s.has_notification("taildrop"));
+    assert_eq!(s.notification_action("taildrop", "delete"), None);
+    assert_eq!(s.notification_action("other", "open"), None);
+    assert_eq!(
+        s.notification_action("taildrop", "open"),
+        Some(Event::NotificationAction {
+            id: "taildrop".into(),
+            action: "open".into()
+        })
+    );
+    // The first press retires the rest.
+    assert_eq!(s.notification_action("taildrop", "open"), None);
+    assert_eq!(s.notification_action("taildrop", "show"), None);
+    // A replacement's buttons replace the old ones.
+    let later = now + Duration::from_secs(10);
+    s.handle_frame(&frame(&notify_with(&[("open", "Open")])), later)
+        .unwrap();
+    s.handle_frame(&frame(&notify_with(&[("show", "Show")])), later)
+        .unwrap();
+    assert_eq!(s.notification_action("taildrop", "open"), None);
+    assert!(s.notification_action("taildrop", "show").is_some());
+    // A plain notification reports nothing.
+    let plain = Request::Notify {
+        title: "Hi".into(),
+        body: String::new(),
+        icon: String::new(),
+    };
+    s.handle_frame(&frame(&plain), later).unwrap();
+    assert!(!s.has_notification(""));
+}
+
+#[test]
+fn remembered_notifications_are_bounded() {
+    let (mut s, start) = session(&[Capability::SendNotification]);
+    for i in 0..MAX_LIVE_NOTIFICATIONS + 1 {
+        let Request::NotifyWithActions {
+            title,
+            body,
+            icon,
+            actions,
+            ..
+        } = notify_with(&[("open", "Open")])
+        else {
+            unreachable!()
+        };
+        let request = Request::NotifyWithActions {
+            title,
+            body,
+            icon,
+            id: format!("n{i}"),
+            actions,
+        };
+        let now = start + Duration::from_secs(3 * i as u64);
+        assert!(matches!(
+            s.handle_frame(&frame(&request), now),
+            Ok(Outcome::Notify { .. })
+        ));
+    }
+    assert!(!s.has_notification("n0"), "the oldest is forgotten");
+    assert!(s.notification_action("n0", "open").is_none());
+    assert!(s
+        .notification_action(&format!("n{MAX_LIVE_NOTIFICATIONS}"), "open")
+        .is_some());
+}
+
+#[test]
+fn notification_actions_need_the_grant() {
+    let mut revoked = BTreeSet::new();
+    revoked.insert(Capability::SendNotification);
+    let now = Instant::now();
+    let mut s = Session::new(&manifest(&[Capability::SendNotification]), &revoked, now);
+    s.handle_frame(&hello(), now).unwrap();
+    assert!(is_denied(
+        &s.handle_frame(&frame(&notify_with(&[("open", "Open")])), now)
+    ));
+    assert!(s.notification_action("taildrop", "open").is_none());
 }
 
 // --- Heartbeat and events ----------------------------------------------------------

@@ -9,15 +9,15 @@
 //! notification flood, an unknown request from a newer API) is a
 //! [`Outcome::Reply`] with [`Event::Denied`] and nothing else changes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
 use crate::capability::Capability;
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
-    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, PanelPlacement,
-    Request,
+    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, NotificationAction,
+    PanelPlacement, Request,
 };
 use crate::API_VERSION;
 
@@ -83,11 +83,15 @@ pub enum Outcome {
     Upsert(String),
     /// Remove the contribution under this key.
     Removed(String),
-    /// Show a notification from this extension.
+    /// Show a notification from this extension. With an `id`, it
+    /// replaces the extension's notification with that id; `actions`
+    /// become buttons whose presses go to [`Session::notification_action`].
     Notify {
         title: String,
         body: String,
         icon: String,
+        id: String,
+        actions: Vec<NotificationAction>,
     },
     /// Send this event back (a refusal).
     Reply(Event),
@@ -177,6 +181,9 @@ pub struct Session {
     notify: Bucket,
     ping_serial: u64,
     awaiting_pong: Option<u64>,
+    /// Notification ids and the action ids each may still report,
+    /// oldest first, at most [`MAX_LIVE_NOTIFICATIONS`].
+    notifications: VecDeque<(String, Vec<String>)>,
 }
 
 impl Session {
@@ -195,6 +202,7 @@ impl Session {
             notify: Bucket::new(NOTIFY_BURST, 1.0 / NOTIFY_EVERY_SECONDS, now),
             ping_serial: 0,
             awaiting_pong: None,
+            notifications: VecDeque::new(),
         }
     }
 
@@ -281,14 +289,15 @@ impl Session {
                 Outcome::Nothing
             }),
             Request::Notify { title, body, icon } => {
-                if let Err(why) = check_notification(&title, &body, &icon) {
-                    return Ok(deny(kind, &why));
-                }
-                if !self.notify.take(now) {
-                    return Ok(deny(kind, "too many notifications"));
-                }
-                Ok(Outcome::Notify { title, body, icon })
+                self.notification(kind, title, body, icon, String::new(), Vec::new(), now)
             }
+            Request::NotifyWithActions {
+                title,
+                body,
+                icon,
+                id,
+                actions,
+            } => self.notification(kind, title, body, icon, id, actions, now),
             Request::SetIndicator {
                 key,
                 icon,
@@ -344,6 +353,43 @@ impl Session {
                 },
             ),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notification(
+        &mut self,
+        kind: &str,
+        title: String,
+        body: String,
+        icon: String,
+        id: String,
+        actions: Vec<NotificationAction>,
+        now: Instant,
+    ) -> Result<Outcome, Fault> {
+        if let Err(why) = check_notification(&title, &body, &icon, &id, &actions) {
+            return Ok(deny(kind, &why));
+        }
+        if !self.notify.take(now) {
+            return Ok(deny(kind, "too many notifications"));
+        }
+        if !id.is_empty() {
+            // A replaced notification's old buttons report nothing.
+            self.notifications.retain(|(known, _)| *known != id);
+            if !actions.is_empty() {
+                if self.notifications.len() >= MAX_LIVE_NOTIFICATIONS {
+                    self.notifications.pop_front();
+                }
+                let ids = actions.iter().map(|a| a.id.clone()).collect();
+                self.notifications.push_back((id.clone(), ids));
+            }
+        }
+        Ok(Outcome::Notify {
+            title,
+            body,
+            icon,
+            id,
+            actions,
+        })
     }
 
     fn upsert(&mut self, kind: &str, key: String, c: Contribution) -> Result<Outcome, Fault> {
@@ -413,6 +459,29 @@ impl Session {
                 key: key.to_owned(),
                 item: item.to_owned(),
             })
+    }
+}
+
+impl Session {
+    /// Whether the notification `id` still has buttons that report.
+    pub fn has_notification(&self, id: &str) -> bool {
+        self.notifications.iter().any(|(known, _)| known == id)
+    }
+
+    /// The event for a press on a notification's button, only for an
+    /// action the extension sent with that notification, and once: the
+    /// first press retires the notification's other buttons, as the
+    /// shell's notification list does. A dismissal never calls this.
+    pub fn notification_action(&mut self, id: &str, action: &str) -> Option<Event> {
+        let at = self
+            .notifications
+            .iter()
+            .position(|(known, actions)| known == id && actions.iter().any(|a| a == action))?;
+        self.notifications.remove(at);
+        Some(Event::NotificationAction {
+            id: id.to_owned(),
+            action: action.to_owned(),
+        })
     }
 }
 
@@ -513,7 +582,13 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
     }
 }
 
-fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String> {
+fn check_notification(
+    title: &str,
+    body: &str,
+    icon: &str,
+    id: &str,
+    actions: &[NotificationAction],
+) -> Result<(), String> {
     if title.is_empty() {
         return Err("a notification needs a title".into());
     }
@@ -521,7 +596,42 @@ fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String>
     if !limits::valid_text(body, MAX_BODY, true) {
         return Err(format!("body must be at most {MAX_BODY} bytes"));
     }
-    check_icon(icon, false)
+    check_icon(icon, false)?;
+    if !id.is_empty() && !limits::valid_key(id) {
+        return Err("notification ids must be valid keys".into());
+    }
+    check_notification_actions(id, actions)
+}
+
+/// Buttons, bounded and plain like menu rows. `default` is the shell's
+/// own key for a click on the notification itself, so an extension
+/// cannot name it.
+fn check_notification_actions(id: &str, actions: &[NotificationAction]) -> Result<(), String> {
+    if actions.is_empty() {
+        return Ok(());
+    }
+    if id.is_empty() {
+        return Err("a notification with actions needs an id".into());
+    }
+    if actions.len() > MAX_NOTIFICATION_ACTIONS {
+        return Err(format!(
+            "more than {MAX_NOTIFICATION_ACTIONS} notification actions"
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    for action in actions {
+        if !limits::valid_key(&action.id) || action.id == "default" {
+            return Err("notification action ids must be valid keys other than `default`".into());
+        }
+        if !ids.insert(action.id.as_str()) {
+            return Err(format!("duplicate notification action `{}`", action.id));
+        }
+        if action.label.is_empty() {
+            return Err("a notification action needs a label".into());
+        }
+        check_text(&action.label)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

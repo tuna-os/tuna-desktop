@@ -18,6 +18,11 @@ pub const MAX_ICON: usize = 128;
 pub const MAX_CONTRIBUTIONS: usize = 8;
 /// Items in one menu.
 pub const MAX_MENU_ITEMS: usize = 32;
+/// Buttons on one notification.
+pub const MAX_NOTIFICATION_ACTIONS: usize = 3;
+/// Notifications with actions the broker remembers per extension; a
+/// press on an older one is not reported.
+pub const MAX_LIVE_NOTIFICATIONS: usize = 16;
 /// Sustained requests per second before the extension is cut off.
 pub const RATE_PER_SECOND: f64 = 50.0;
 /// Burst of requests allowed on top of the sustained rate.

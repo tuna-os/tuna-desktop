@@ -125,6 +125,27 @@ fn sample_runs_reacts_and_exits_on_shutdown() {
         }
         other => panic!("{other:?}"),
     }
+    // The press also posted a notification with a button; pressing it
+    // reaches the process, which resets the cell.
+    assert!(
+        seen.iter().any(|o| matches!(
+            o,
+            Outcome::Notify { id, actions, .. } if id == "presses"
+                && actions.iter().any(|a| a.id == "reset" && a.label == "Reset Counter")
+        )),
+        "{seen:?}"
+    );
+    assert!(h.session.notification_action("presses", "close").is_none());
+    let reset = h.session.notification_action("presses", "reset").unwrap();
+    h.send(&reset);
+    let (_, fault) = h.run(Duration::from_millis(800), Duration::from_secs(60));
+    assert_eq!(fault, None);
+    match h.session.contribution("cell") {
+        Some(tuna_extension::broker::Contribution::Indicator { label, .. }) => {
+            assert_eq!(label, "Hello")
+        }
+        other => panic!("{other:?}"),
+    }
     // Shutdown: the process exits by itself.
     h.send(&Event::Shutdown);
     let deadline = Instant::now() + Duration::from_secs(5);

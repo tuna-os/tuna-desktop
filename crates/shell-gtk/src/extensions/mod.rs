@@ -34,11 +34,15 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::discovery::{self, Origin};
-use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
+use tuna_extension::limits::{
+    HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_LIVE_NOTIFICATIONS, MAX_QUEUED_EVENTS,
+};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
+    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, NotificationAction,
+    PanelBox, PanelPlacement,
 };
 use tuna_extension::{supervisor, Capability};
+use tuna_shell_host::notifications::Urgency;
 
 use self::registry::{Action, Registry, Settings, State};
 use crate::services;
@@ -107,6 +111,9 @@ struct Conn {
     /// Its system indicators, GNOME's one `SystemIndicator` per
     /// extension: made at its first, kept while it runs.
     status: Option<gtk::Box>,
+    /// Its notifications with an `id`, to the notification list's id:
+    /// sending the id again replaces that notification in place.
+    notices: HashMap<String, u64>,
 }
 
 /// The top bar's left, center and right boxes.
@@ -432,6 +439,7 @@ impl Host {
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,
+                notices: HashMap::new(),
             },
         );
         let weak = Rc::downgrade(self);
@@ -544,16 +552,13 @@ impl Host {
                 self.changed();
             }
             Ok(Outcome::Reply(event)) => self.send(id, &event),
-            Ok(Outcome::Notify { title, body, icon }) => {
-                let name = self
-                    .registry
-                    .borrow()
-                    .entry(id)
-                    .map(|e| e.installed.manifest.name.clone())
-                    .unwrap_or_else(|| id.to_owned());
-                let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
-                self.notify.post(&name, icon, &title, &body);
-            }
+            Ok(Outcome::Notify {
+                title,
+                body,
+                icon,
+                id: notice,
+                actions,
+            }) => self.post(id, generation, &title, &body, &icon, &notice, &actions),
             Ok(Outcome::Removed(key)) => {
                 let drawn = self
                     .conns
@@ -566,6 +571,102 @@ impl Host {
                 self.relayout();
             }
             Ok(Outcome::Upsert(key)) => self.draw(id, &key),
+        }
+    }
+
+    /// Show an extension's notification. Its actions become buttons;
+    /// a press reaches the extension through its session, which reports
+    /// only actions it sent. Dismissing reports nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn post(
+        self: &Rc<Self>,
+        id: &str,
+        generation: u64,
+        title: &str,
+        body: &str,
+        icon: &str,
+        notice: &str,
+        actions: &[NotificationAction],
+    ) {
+        let name = self
+            .registry
+            .borrow()
+            .entry(id)
+            .map(|e| e.installed.manifest.name.clone())
+            .unwrap_or_else(|| id.to_owned());
+        let icon = if icon.is_empty() { NOTICE_ICON } else { icon };
+        if notice.is_empty() {
+            self.notify.post(&name, icon, title, body);
+            return;
+        }
+        let replaces = self
+            .conns
+            .borrow()
+            .get(id)
+            .and_then(|c| c.notices.get(notice).copied());
+        let buttons: Vec<(String, String)> = actions
+            .iter()
+            .map(|a| (a.id.clone(), a.label.clone()))
+            .collect();
+        let Some(center_id) = self.notify.post_with_actions(
+            &name,
+            icon,
+            title,
+            body,
+            &buttons,
+            Urgency::Normal,
+            replaces,
+        ) else {
+            return;
+        };
+        // A replacement's old buttons go with it.
+        self.notify.drop_notification_actions(center_id);
+        for action in actions {
+            let (weak, ext, key, act) = (
+                Rc::downgrade(self),
+                id.to_owned(),
+                notice.to_owned(),
+                action.id.clone(),
+            );
+            self.notify.on_notification_action(
+                center_id,
+                &action.id,
+                Rc::new(move || {
+                    // Off the notification list's dispatch: a full queue
+                    // faults the extension, which may post a notice.
+                    let (weak, ext, key, act) =
+                        (weak.clone(), ext.clone(), key.clone(), act.clone());
+                    glib::idle_add_local_once(move || {
+                        if let Some(host) = weak.upgrade() {
+                            host.notification_action(&ext, generation, &key, &act);
+                        }
+                    });
+                }),
+            );
+        }
+        if let Some(conn) = self.conns.borrow_mut().get_mut(id) {
+            conn.notices.insert(notice.to_owned(), center_id);
+            // Forget ids whose buttons no longer report, keeping those
+            // still shown without buttons for replacement.
+            if conn.notices.len() > MAX_LIVE_NOTIFICATIONS {
+                let session = &conn.session;
+                conn.notices
+                    .retain(|n, _| n == notice || session.has_notification(n));
+            }
+        }
+    }
+
+    /// A press on one of an extension's notification buttons: reported
+    /// only to the connection that posted it, for an action it sent.
+    fn notification_action(self: &Rc<Self>, id: &str, generation: u64, notice: &str, action: &str) {
+        let event = self
+            .conns
+            .borrow_mut()
+            .get_mut(id)
+            .filter(|c| c.generation == generation)
+            .and_then(|c| c.session.notification_action(notice, action));
+        if let Some(event) = event {
+            self.send(id, &event);
         }
     }
 

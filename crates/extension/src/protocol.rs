@@ -142,6 +142,27 @@ pub struct PanelPlacement {
     pub position: u32,
 }
 
+/// A notification button (GNOME's `Notification.addAction`). Added
+/// within v1 (append-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationAction {
+    /// Reported back in [`Event::NotificationAction`]; a valid key, not
+    /// `default`.
+    pub id: String,
+    /// The button's text: plain, one line, at most
+    /// [`crate::limits::MAX_TEXT`] bytes.
+    pub label: String,
+}
+
+impl NotificationAction {
+    pub fn new(id: &str, label: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        }
+    }
+}
+
 /// Where an indicator sits in the top bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -220,6 +241,31 @@ pub enum Request {
         #[serde(default)]
         icon: String,
     },
+    /// The same wire request as [`Request::Notify`] (`type` `notify`),
+    /// with its optional `id` and `actions` (added within v1,
+    /// append-only): the shell shows the actions as buttons and reports
+    /// a press as [`Event::NotificationAction`]. A separate variant so
+    /// code that builds a plain `Notify` keeps compiling.
+    /// [`decode_request`] returns this variant for a `notify` that
+    /// carries an id or actions, and [`Request::Notify`] otherwise; an
+    /// older shell ignores the two fields and shows a plain
+    /// notification. Sending the same `id` again replaces the
+    /// notification. Needs [`Capability::SendNotification`].
+    #[serde(rename = "notify", skip_deserializing)]
+    NotifyWithActions {
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        icon: String,
+        /// Names the notification in [`Event::NotificationAction`]; a
+        /// valid key. Required with `actions`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id: String,
+        /// At most [`crate::limits::MAX_NOTIFICATION_ACTIONS`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<NotificationAction>,
+    },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
 }
@@ -231,7 +277,9 @@ impl Request {
             Request::SetIndicator { .. } => Some(Capability::AddIndicator),
             Request::SetPanelMenu { .. } => Some(Capability::AddPanelMenu),
             Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
-            Request::Notify { .. } => Some(Capability::SendNotification),
+            Request::Notify { .. } | Request::NotifyWithActions { .. } => {
+                Some(Capability::SendNotification)
+            }
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -244,7 +292,7 @@ impl Request {
             Request::SetPanelMenu { .. } => "set-panel-menu",
             Request::SetToggle { .. } => "set-toggle",
             Request::Remove { .. } => "remove",
-            Request::Notify { .. } => "notify",
+            Request::Notify { .. } | Request::NotifyWithActions { .. } => "notify",
             Request::Pong { .. } => "pong",
         }
     }
@@ -265,6 +313,12 @@ pub enum Event {
     },
     /// A menu row was chosen.
     MenuItem { key: String, item: String },
+    /// A notification's button was pressed: `id` and `action` as the
+    /// extension sent them in [`Request::NotifyWithActions`]. Only
+    /// actions the extension sent are reported, at most once per
+    /// notification; a dismissal reports nothing. Added within v1
+    /// (append-only): only an extension that sent actions receives it.
+    NotificationAction { id: String, action: String },
     /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
     Ping { serial: u64 },
     /// A request was refused; the extension keeps running.
@@ -378,7 +432,45 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     if !KNOWN_REQUESTS.contains(&kind.as_str()) {
         return Err(DecodeError::Unknown(kind));
     }
+    if kind == "notify" {
+        return decode_notify(value);
+    }
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
+}
+
+/// Every field a `notify` can carry.
+#[derive(Deserialize)]
+struct NotifyFields {
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    actions: Vec<NotificationAction>,
+}
+
+/// A `notify` without an id or actions is a plain [`Request::Notify`].
+fn decode_notify(value: serde_json::Value) -> Result<Request, DecodeError> {
+    let n: NotifyFields =
+        serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))?;
+    Ok(if n.id.is_empty() && n.actions.is_empty() {
+        Request::Notify {
+            title: n.title,
+            body: n.body,
+            icon: n.icon,
+        }
+    } else {
+        Request::NotifyWithActions {
+            title: n.title,
+            body: n.body,
+            icon: n.icon,
+            id: n.id,
+            actions: n.actions,
+        }
+    })
 }
 
 const KNOWN_REQUESTS: [&str; 7] = [
@@ -544,6 +636,83 @@ mod tests {
             ),
             Err(DecodeError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn notification_actions_are_optional_and_round_trip() {
+        // A notify from before actions existed is still a plain one.
+        let plain = decode_request(br#"{"type":"notify","title":"Hi"}"#).unwrap();
+        assert_eq!(
+            plain,
+            Request::Notify {
+                title: "Hi".into(),
+                body: String::new(),
+                icon: String::new(),
+            }
+        );
+        let with = Request::NotifyWithActions {
+            title: "Received a file".into(),
+            body: "notes.txt".into(),
+            icon: String::new(),
+            id: "taildrop:1".into(),
+            actions: vec![
+                NotificationAction::new("open", "Open"),
+                NotificationAction::new("show", "Show in Files"),
+            ],
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &with).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&wire[4..]).unwrap();
+        assert_eq!(json["type"], "notify", "the same wire request: {json}");
+        assert_eq!(json["actions"][1]["label"], "Show in Files");
+        assert_eq!(decode_request(&wire[4..]).unwrap(), with);
+        // Without an id or actions nothing new goes on the wire, so it
+        // reads as the plain request an older shell knows.
+        let bare = Request::NotifyWithActions {
+            title: "Hi".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &bare).unwrap();
+        let text = String::from_utf8_lossy(&wire[4..]).into_owned();
+        assert!(
+            !text.contains("actions") && !text.contains("\"id\""),
+            "{text}"
+        );
+        assert_eq!(decode_request(&wire[4..]).unwrap(), plain);
+        // An id alone is kept: it names the notification to replace.
+        assert!(matches!(
+            decode_request(br#"{"type":"notify","title":"Hi","id":"n"}"#).unwrap(),
+            Request::NotifyWithActions { ref id, ref actions, .. } if id == "n" && actions.is_empty()
+        ));
+        // A malformed action is a malformed request.
+        assert!(matches!(
+            decode_request(br#"{"type":"notify","title":"Hi","actions":[{"id":"a"}]}"#),
+            Err(DecodeError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_request(br#"{"type":"notify","title":"Hi","actions":"open"}"#),
+            Err(DecodeError::Malformed(_))
+        ));
+        assert_eq!(with.kind(), "notify");
+        assert_eq!(with.capability(), Some(Capability::SendNotification));
+    }
+
+    #[test]
+    fn notification_action_event_round_trips() {
+        let event = Event::NotificationAction {
+            id: "taildrop:1".into(),
+            action: "open".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"notification-action","id":"taildrop:1","action":"open"}"#
+        );
+        assert_eq!(decode_event(json.as_bytes()).unwrap(), event);
     }
 
     #[test]

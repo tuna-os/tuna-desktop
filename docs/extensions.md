@@ -90,7 +90,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `remove {key}` | none |
-| `notify {title, body, icon}` | `send-notification` |
+| `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
 
 | Shell to extension | When |
@@ -98,6 +98,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `welcome {api, granted}` | after hello |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item}` | a menu row was chosen; only rows the extension drew are ever reported |
+| `notification-action {id, action}` | a notification's button was pressed; only actions the extension sent are ever reported |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -114,6 +115,25 @@ Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
 `radio`, `header` or `separator`), plus `checked` and `sensitive`.
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
+
+A notification's optional `id` and `actions` (added within v1) give it
+buttons, as GNOME's `Notification.addAction` does. `actions` is a list of
+at most three `{id, label}`. Each `id` is a key, unique on the
+notification and not `default` (the shell's own key for a click on the
+notification). Each `label` is plain one-line text, as a menu row's is.
+A notification with actions needs an `id`, a key that names it. Sending
+the same `id` again replaces it in place, and the old buttons stop
+reporting. The shell shows the buttons when the notification is
+expanded. A press sends `notification-action {id, action}` with the
+notification's and the button's ids. The first press on a notification
+is the only one reported, and dismissing it, letting it expire or
+clicking it reports nothing. The broker remembers the buttons of an
+extension's last 16 notifications; a press on an older one is not
+reported. Without `id` and `actions` a notification is what it was
+before. A shell that predates them ignores both and shows a plain
+notification, and it never sends `notification-action`, so an extension
+must not depend on a press arriving. Only an extension that sent actions
+receives the event.
 
 An indicator's optional `area` says where it sits. `panel`, the default,
 is its own button left of the tray that reports presses, like GNOME's
@@ -163,13 +183,32 @@ while let Some(event) = ext.next_event()? {
 }
 ```
 
+In Rust a notification with buttons is `Request::NotifyWithActions`, the
+same wire `notify` as `Request::Notify` with `id` and `actions` filled in:
+
+```rust
+use tuna_extension::protocol::{Event, NotificationAction, Request};
+
+ext.send(&Request::NotifyWithActions {
+    title: "Received a file".into(),
+    body: "notes.txt".into(),
+    icon: String::new(),
+    id: "taildrop".into(),
+    actions: vec![NotificationAction::new("open", "Open")],
+})?;
+// Later, in the event loop:
+if let Event::NotificationAction { id, action } = event {
+    eprintln!("{id}: {action}");
+}
+```
+
 `next_event_timeout` suits extensions that poll a service between
 events. The shell's pings don't postpone its timeout: after answering one
 it re-arms the read with the time left. `Extension::sender` returns a handle that other threads can send
 from. An extension that stops reading its events misses the heartbeat
 and is restarted. The sample, `crates/extension/src/bin/hello.rs`
-(`tuna-extension-hello`), shows an indicator, a toggle with a menu and a
-notification.
+(`tuna-extension-hello`), shows an indicator, a toggle with a menu and
+notifications, one with a Reset Counter button.
 
 ### Limits and crash containment
 
@@ -178,6 +217,7 @@ notification.
 | Frame size | 64 KiB, or the connection closes |
 | Contributions per extension | 8 |
 | Menu rows | 32 |
+| Notification buttons | 3; the buttons of the last 16 notifications report |
 | Text / notification body | 256 / 1024 bytes |
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
@@ -352,7 +392,11 @@ Each page lists only keys the port reads.
   - the capability matrix: every request succeeds only with its grant;
   - spoofing, a bad API version, a second hello, malformed and oversized
     frames, floods, revocation, the heartbeat, and events only for rows
-    the extension drew;
+    and notification buttons the extension drew;
+  - notification actions: optional on the wire, round-tripped, and
+    refused when there are more than three, an id is not a key or is
+    `default`, a label is empty or not plain one-line text, or there is
+    no notification id;
   - process-level containment with real processes
     (`crates/extension/tests/process.rs`): crash, hang, spoofed id,
     undeclared capability, flood, an orphaned child, and an oversized
@@ -368,6 +412,10 @@ Each page lists only keys the port reads.
   out and the extension is turned off. After Restart from
   `org.tuna.Shell.Extensions` it hides again, and it comes back when the
   sample is disabled. `--extensions-only` runs this gate alone.
+- Proof `G-EXTENSIONS-NOTIFY-ACTION`, inside `G-EXTENSIONS`: the press
+  also posts the sample's notification with a Reset Counter button. The
+  expanded banner shows it, and pressing it reaches the sample as
+  `notification-action`, which resets the indicator's count.
 - `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
