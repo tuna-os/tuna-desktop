@@ -3045,9 +3045,7 @@ portal_start() {
 # gate a failed restart is attributed to (G-PORTAL-CONSENT).
 portal_restart() {
     [ -n "$PORTAL_PIDS" ] || return 0
-    # shellcheck disable=SC2086
-    kill $PORTAL_PIDS 2>/dev/null || true
-    # shellcheck disable=SC2086
+    for portal_pid in $PORTAL_PIDS; do kill "$portal_pid" 2>/dev/null || true; done
     for portal_pid in $PORTAL_PIDS; do wait "$portal_pid" 2>/dev/null || true; done
     PORTAL_PIDS=""
     portal_start "${1:-G-PORTAL-CONSENT}"
