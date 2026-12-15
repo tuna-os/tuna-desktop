@@ -12,6 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use crate::capability::Capability;
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
@@ -21,8 +23,10 @@ use crate::protocol::{
 };
 use crate::API_VERSION;
 
-/// What the shell draws for one contribution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the shell draws for one contribution. It also travels from the
+/// extension broker process to the shell ([`crate::link`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Contribution {
     Indicator {
         icon: String,

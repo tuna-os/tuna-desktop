@@ -1,16 +1,16 @@
 //! The extension lifecycle, free of GTK and processes: which extensions
 //! should run, what happens when one fails, and which tray items are
-//! superseded right now. The host ([`super::Host`]) performs the
-//! [`Action`]s and reports back.
+//! superseded right now. The broker process ([`crate::service`]) performs
+//! the [`Action`]s and reports back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use tuna_extension::broker::Fault;
-use tuna_extension::discovery::{Found, Installed, Origin};
-use tuna_extension::supervisor::{Decision, RestartBudget};
-use tuna_extension::tray::SupersedeRule;
-use tuna_extension::Capability;
+use crate::broker::Fault;
+use crate::discovery::{Found, Installed, Origin};
+use crate::supervisor::{Decision, RestartBudget};
+use crate::tray::SupersedeRule;
+use crate::Capability;
 
 /// Where one extension is in its life this session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,25 +353,11 @@ pub fn migrate_enabled(
     enabled
 }
 
-/// GNOME's `enabled-extensions` as the user set it, from `dconf read`
-/// (`read`, the effective value) and `dconf read -d` (`default`, what
-/// the system's dconf databases give). Unset, or equal to the system
-/// default, means the image chose it: `None`.
-pub fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
-    let read = read.trim();
-    if read.is_empty() || read == default.trim() {
-        return None;
-    }
-    glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), read)
-        .ok()?
-        .get::<Vec<String>>()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Manifest;
     use std::path::{Path, PathBuf};
-    use tuna_extension::Manifest;
 
     fn installed(id: &str, extra: &str, origin: Origin) -> Installed {
         let text =
@@ -564,25 +550,6 @@ mod tests {
         s.disable_user_extensions = true;
         assert!(launched(&r.reconcile(f(), s)).is_none());
         assert!(launched(&r.reconcile(f(), enabled(&["org.u.Mine"]))).is_some());
-    }
-
-    #[test]
-    fn only_a_users_own_gnome_list_counts() {
-        let user = "['gsconnect@andyholmes.github.io']";
-        let image = "['caffeine@patapon.info', 'gsconnect@andyholmes.github.io']";
-        assert_eq!(
-            user_gnome_list(user, image),
-            Some(vec!["gsconnect@andyholmes.github.io".to_string()])
-        );
-        assert_eq!(user_gnome_list(image, image), None, "the image's default");
-        assert_eq!(user_gnome_list("", image), None);
-        assert_eq!(user_gnome_list("\n", ""), None, "unset everywhere");
-        assert_eq!(
-            user_gnome_list("@as []", ""),
-            Some(Vec::new()),
-            "the user turned everything off"
-        );
-        assert_eq!(user_gnome_list("not a variant", ""), None);
     }
 
     #[test]

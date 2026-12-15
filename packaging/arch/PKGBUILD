@@ -103,7 +103,7 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension -p tuna-extension-ports -p tuna-identityd
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -136,6 +136,9 @@ package() {
     # Tuna Accounts' identity service (#1547): D-Bus activated through its
     # user unit.
     install -Dm0755 "$target/tuna-identityd" "$pkgdir/usr/bin/tuna-identityd"
+    # The process that owns extensions across shell restarts (#1902); the
+    # shell finds it next to itself.
+    install -Dm0755 "$target/tuna-extension-broker" "$pkgdir/usr/bin/tuna-extension-broker"
     install -Dm0644 "$root/share/systemd/user/tuna-identityd.service" \
         "$pkgdir/usr/lib/systemd/user/tuna-identityd.service"
     install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Identity1.service" \

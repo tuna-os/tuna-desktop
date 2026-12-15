@@ -11,6 +11,11 @@
 //! against the [`supervisor::RestartBudget`]; once it is spent the
 //! extension stays off for the session with a visible notice.
 //!
+//! The processes that run extensions live here too: [`service`] is the
+//! loop of the `tuna-extension-broker` binary, which owns the extension
+//! processes so a shell restart restarts none ([`link`] is the shell's
+//! connection to it).
+//!
 //! The same crate is the SDK an extension links: [`sdk::Extension`]
 //! connects, says hello, answers the shell's heartbeat and hands the
 //! extension its [`protocol::Event`]s.
@@ -23,9 +28,12 @@ pub mod broker;
 pub mod capability;
 pub mod discovery;
 pub mod limits;
+pub mod link;
 pub mod manifest;
 pub mod protocol;
+pub mod registry;
 pub mod sdk;
+pub mod service;
 pub mod supervisor;
 pub mod tray;
 

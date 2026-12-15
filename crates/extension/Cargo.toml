@@ -19,5 +19,10 @@ rustix = { workspace = true, features = ["stdio"] }
 name = "tuna-extension-hello"
 path = "src/bin/hello.rs"
 
+# The process that owns the extensions across shell restarts (#1902).
+[[bin]]
+name = "tuna-extension-broker"
+path = "src/bin/broker.rs"
+
 [dev-dependencies]
 tempfile = "3"
