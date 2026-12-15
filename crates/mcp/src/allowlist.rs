@@ -74,6 +74,13 @@ pub const READ_ONLY_KEYS: &[(&str, &str)] = &[
     ("org.gnome.shell", "welcome-dialog-last-shown-version"),
 ];
 
+/// Allowed schemas an agent may read but never write: the lock screen
+/// and the idle delay that starts it. An agent that could turn off
+/// screen locking could leave an unattended session open, so these stay
+/// with the user (#1914).
+pub const READ_ONLY_SCHEMAS: &[&str] =
+    &["org.gnome.desktop.screensaver", "org.gnome.desktop.session"];
+
 /// Whether the settings tools accept `schema`.
 pub fn schema_allowed(schema: &str) -> bool {
     SETTINGS_SCHEMAS.contains(&schema)
@@ -81,12 +88,26 @@ pub fn schema_allowed(schema: &str) -> bool {
 
 /// Whether `key` of an allowed `schema` may be written.
 pub fn key_writable(schema: &str, key: &str) -> bool {
-    !READ_ONLY_KEYS.contains(&(schema, key))
+    !READ_ONLY_SCHEMAS.contains(&schema) && !READ_ONLY_KEYS.contains(&(schema, key))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_screen_settings_are_readable_but_never_writable() {
+        for schema in READ_ONLY_SCHEMAS {
+            assert!(schema_allowed(schema), "{schema} should stay readable");
+        }
+        assert!(!key_writable(
+            "org.gnome.desktop.screensaver",
+            "lock-enabled"
+        ));
+        assert!(!key_writable("org.gnome.desktop.screensaver", "lock-delay"));
+        assert!(!key_writable("org.gnome.desktop.session", "idle-delay"));
+        assert!(key_writable("org.gnome.desktop.interface", "color-scheme"));
+    }
 
     const SETTINGS_MAP: &str = include_str!("../../../docs/settings-map.md");
 

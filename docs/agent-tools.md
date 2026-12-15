@@ -99,6 +99,10 @@ prompt for MCP tools is the second gate.
   through `set_extension_enabled` only, and `revoked-capabilities` and
   `disable-user-extensions` (the user's security controls) are not
   writable at all. Relocatable schemas are refused.
+- **Lock screen and idle settings** (`org.gnome.desktop.screensaver`,
+  `org.gnome.desktop.session`): readable, never writable
+  (`allowlist::READ_ONLY_SCHEMAS`). An agent must not be able to turn off
+  screen locking; the user changes these in Settings.
 - **Bookkeeping keys** inside allowed schemas (`migrated` flags, lists the
   shell writes for itself, command history): readable, not writable.
 - **Values of the wrong type or out of range**: the value is parsed as a

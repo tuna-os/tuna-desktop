@@ -100,6 +100,9 @@ starts and stops extensions as it changes.
   `send-notification`, `add-quick-settings-toggle`). Tell the user which
   before you enable it. Never edit `revoked-capabilities` or
   `disable-user-extensions`; those are the user's security controls.
+  The lock screen and idle delay (`org.gnome.desktop.screensaver`,
+  `org.gnome.desktop.session`) are read-only to agents too: point the user
+  at Settings → Privacy & Security → Screen Lock instead.
 - Built-in replacements for popular GNOME extensions (Dash to Dock, Blur
   my Shell, Caffeine, AppIndicator tray) are settings, not extensions: see
   above.
