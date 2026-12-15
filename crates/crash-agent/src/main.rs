@@ -275,7 +275,7 @@ async fn notify(state: &Shared, offer: Offer) {
             "org.freedesktop.DBus",
             "GetNameOwner",
             Some(&(NOTIFICATIONS,).to_variant()),
-            Some(<(String,) as glib::StaticVariantType>::static_variant_type().as_ref()),
+            Some(<(String,) as glib::variant::StaticVariantType>::static_variant_type().as_ref()),
             gio::DBusCallFlags::NONE,
             5_000,
         )
@@ -308,7 +308,7 @@ async fn notify(state: &Shared, offer: Offer) {
             NOTIFICATIONS,
             "Notify",
             Some(&params),
-            Some(<(u32,) as glib::StaticVariantType>::static_variant_type().as_ref()),
+            Some(<(u32,) as glib::variant::StaticVariantType>::static_variant_type().as_ref()),
             gio::DBusCallFlags::NONE,
             10_000,
         )
@@ -547,7 +547,7 @@ async fn post(state: &Shared, summary: &str, body: &str) {
             NOTIFICATIONS,
             "Notify",
             Some(&params),
-            Some(<(u32,) as glib::StaticVariantType>::static_variant_type().as_ref()),
+            Some(<(u32,) as glib::variant::StaticVariantType>::static_variant_type().as_ref()),
             gio::DBusCallFlags::NONE,
             10_000,
         )
