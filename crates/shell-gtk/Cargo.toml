@@ -56,6 +56,7 @@ tuna-background = { path = "../background", version = "0.1.0" }
 tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] }
 tuna-backlight = { path = "../backlight", version = "0.1.0" }
 tuna-extension = { path = "../extension", version = "0.1.0" }
+tuna-agent = { path = "../agent", version = "0.1.0" }
 
 [build-dependencies]
 # GNOME Shell's own icons, compiled in as a GResource (build.rs).

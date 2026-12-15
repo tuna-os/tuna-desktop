@@ -5890,6 +5890,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-agent"
+version = "0.1.0"
+
+[[package]]
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
@@ -5960,6 +5964,16 @@ dependencies = [
  "xkbcommon 0.9.0",
  "zbus",
  "zruntime",
+]
+
+[[package]]
+name = "tuna-crash-agent"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tuna-agent",
 ]
 
 [[package]]
@@ -6110,6 +6124,7 @@ dependencies = [
  "serde_json",
  "svgtypes",
  "tempfile",
+ "tuna-agent",
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",

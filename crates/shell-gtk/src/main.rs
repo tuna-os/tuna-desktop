@@ -120,6 +120,7 @@ mod cli;
 mod clipboard;
 mod close_dialog;
 mod ctrl_alt_tab;
+mod default_agent;
 mod dash_motion;
 mod display_change;
 mod dock;
@@ -4039,6 +4040,7 @@ fn build(app: &adw::Application) {
                         run_dialog.open();
                     }
                     Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
+                    Action::OpenAgent => default_agent::open(&notify),
                     Action::SwitchMonitor => {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);
