@@ -15,6 +15,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -309,6 +311,125 @@ fail() { printf '%s\n' "$2" >&2; exit 7; }
         for label in ('gray', 'fade', 'both'):
             self.assertRegex(source, 'wb_await_off G-WELLBEING-PIXEL-' + label.upper()
                              + r'\nwb_capture ' + label + '-off\n')
+
+
+class AnimClockSync(unittest.TestCase):
+    """Execute the real anim_clock against controlled compositor snapshots.
+
+    The compositor polls the clock file once per loop pass, after input
+    dispatch, so an Escape or click sent right after anim_clock writes
+    is processed on the old clock and a reopened menu never leaves t=0
+    (G-TRANSIENT-CLOSE-CLOCK). anim_clock must therefore wait for the
+    published state to show the new clock value before returning, and
+    must still return promptly when the clock never lands.
+    """
+
+    def extract(self, name):
+        match = re.search(r'^%s\(\) \{\n.*?^\}' % re.escape(name),
+                          proof_text(), re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, f'{name}() went missing from the proof')
+        return match.group(0)
+
+    def run_calls(self, initial, updates, calls, sync_s='2'):
+        """Run anim_clock calls while a driver thread publishes states.
+
+        initial: state dict written before launch (or None for no file).
+        updates: [(delay_seconds, state_dict)] applied in order.
+        calls: shell lines run sequentially after the helpers load.
+        Returns (returncode, elapsed_seconds, clock_file_body, stdout).
+        """
+        script = r'''set -eu
+CSTATE="$1"
+TUNA_ANIMATION_CLOCK="$2"
+TUNA_ANIM_CLOCK_SYNC_S="$3"
+_anim_clock_base=
+cstate() {
+    end=$(( $(date +%s) + ${3:-5} ))
+    while [ "$(date +%s)" -le "$end" ]; do
+        [ -s "$CSTATE" ] && jq -e "$1" "$CSTATE" >/dev/null 2>&1 && return 0
+        sleep 0.2
+    done
+    return 1
+}
+''' + '\n'.join((self.extract('anim_clock'),
+                 self.extract('_anim_clock_sync'),
+                 self.extract('real_clock'))) + '\n' + '\n'.join(calls) + '\n'
+        with tempfile.TemporaryDirectory() as directory:
+            cstate = Path(directory) / 'state.json'
+            clock = Path(directory) / 'clock'
+            if initial is not None:
+                cstate.write_text(json.dumps(initial))
+            stop = threading.Event()
+
+            def drive():
+                for delay, state in updates:
+                    if stop.wait(delay):
+                        return
+                    cstate.write_text(json.dumps(state))
+
+            thread = threading.Thread(target=drive, daemon=True)
+            start = time.monotonic()
+            proc = subprocess.Popen(['bash', '-c', script, 'animclock-test',
+                                     str(cstate), str(clock), sync_s],
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+            thread.start()
+            try:
+                stdout, _ = proc.communicate(timeout=30)
+            finally:
+                stop.set()
+                thread.join(timeout=5)
+            elapsed = time.monotonic() - start
+            body = clock.read_text().strip() if clock.exists() else None
+            return proc.returncode, elapsed, body, stdout
+
+    @staticmethod
+    def state(ms, manual=True):
+        return {'animation_clock_ms': ms, 'animation_clock_manual': manual}
+
+    def test_step_waits_for_the_published_clock(self):
+        # Freeze at 910824, then step to 911124: anim_clock must not
+        # return from the step until the published clock shows it.
+        rc, elapsed, body, _ = self.run_calls(
+            self.state(0, manual=False),
+            [(0.7, self.state(910824)), (1.4, self.state(911124))],
+            ['anim_clock 0', 'anim_clock 300'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(body, '300')
+        self.assertGreaterEqual(elapsed, 1.2, 'returned before the clock landed')
+
+    def test_stuck_clock_is_bounded(self):
+        # The clock never reaches base+300: anim_clock still returns
+        # (bounded wait), having written the value.
+        rc, elapsed, body, _ = self.run_calls(
+            self.state(910974), [],
+            ['anim_clock 0', 'anim_clock 300'], sync_s='2')
+        self.assertEqual(rc, 0)
+        self.assertEqual(body, '300')
+        self.assertGreaterEqual(elapsed, 1.5, 'did not wait for the clock')
+        self.assertLess(elapsed, 8, 'wait was not bounded')
+
+    def test_no_state_file_returns_at_once(self):
+        rc, elapsed, body, _ = self.run_calls(
+            None, [], ['anim_clock 300'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(body, '300')
+        self.assertLess(elapsed, 2, 'waited without a published state')
+
+    def test_real_clock_rebases(self):
+        # Freeze at 5000, resume real time, freeze again at 8000: the
+        # second freeze must learn the new base, not reuse 5000.
+        rc, elapsed, body, _ = self.run_calls(
+            self.state(5000),
+            [(0.5, self.state(0, manual=False)),
+             (1.0, self.state(8000)),
+             (1.5, self.state(8150))],
+            ['anim_clock 0',
+             'real_clock || { echo REALCLOCK-FAILED; exit 7; }',
+             'anim_clock 0', 'anim_clock 150'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(body, '150')
+        self.assertGreaterEqual(elapsed, 1.3, 'returned before the rebase landed')
 
 
 if __name__ == '__main__':
