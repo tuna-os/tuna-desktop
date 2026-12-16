@@ -106,6 +106,8 @@ fn hello(id: &str) -> io::Result<()> {
                         title: "Hello".into(),
                         body: "The sample extension's toggle is on.".into(),
                         icon: "face-smile-symbolic".into(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     })?;
                 }
             }
