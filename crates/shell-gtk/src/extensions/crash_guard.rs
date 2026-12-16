@@ -227,7 +227,6 @@ impl Breadcrumb {
         self.live.values().min().copied()
     }
 
-
     fn flush(&mut self) {
         let Some(file) = self.file.as_mut() else {
             return;

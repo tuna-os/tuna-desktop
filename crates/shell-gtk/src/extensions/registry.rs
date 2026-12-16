@@ -615,7 +615,9 @@ mod tests {
         let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
         assert!(launched(&a).is_none());
         assert_eq!(notices(&a), ["Extensions are turned off"]);
-        assert!(notices(&r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]))).is_empty());
+        assert!(
+            notices(&r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]))).is_empty()
+        );
         let a = r.manual_restart("org.t.Other");
         assert!(launched(&a).is_some());
         assert_eq!(
