@@ -326,7 +326,6 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
                 "Tailscale unavailable",
                 false,
                 true,
-                "",
                 &Value::Null,
                 &Value::Null,
                 "",
@@ -343,30 +342,21 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
     let unauthorized = text(prefs, "OperatorUser") != user;
     let (label, needs_setup) = state(&backend, unauthorized);
     let active = flag(prefs, "WantRunning") && backend == "Running";
-    let exit = text(prefs, "ExitNodeID");
-    Some(build(
-        label,
-        active,
-        needs_setup,
-        &exit,
-        status,
-        prefs,
-        suggested,
-        files,
-    ))
+    let view = build(label, active, needs_setup, status, prefs, suggested, files);
+    Some(view)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build(
     label: &str,
     active: bool,
     needs_setup: bool,
-    exit: &str,
     status: &Value,
     prefs: &Value,
     suggested: &str,
     files: &FilesInput,
 ) -> View {
+    let exit = text(prefs, "ExitNodeID");
+    let exit = exit.as_str();
     // Files rows only while connected and set up.
     let live = active && !needs_setup;
     let bookmark =
