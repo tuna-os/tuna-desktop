@@ -3624,11 +3624,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_80() {
+    fn current_version_is_0_81() {
         assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 81));
-        // A 0.79 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+        // A 0.80 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
