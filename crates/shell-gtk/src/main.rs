@@ -171,6 +171,9 @@ mod overview;
 mod pad_osd;
 mod pad_osd_dbus;
 mod panel_focus;
+// Not wired to a MalcontentTimer1 client yet (#1637).
+#[allow(dead_code)]
+mod parental_limits;
 mod pointer_a11y;
 mod polkit;
 mod portal_opt_out;

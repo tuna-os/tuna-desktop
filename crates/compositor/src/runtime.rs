@@ -1313,6 +1313,9 @@ pub struct Runtime {
     unlock_worker: Option<UnlockWorker>,
     unlock_quarantined: Option<crate::auth_owner::Attempt>,
     unlock_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Parental session limit reached (#1637). Set by the shell once the
+    /// protocol carries it; until then always false.
+    parental_hard_lock: bool,
     /// logind's sleep delay inhibitor, held until the lock shows (G3).
     #[cfg(feature = "drm")]
     sleep_delay: crate::sleep::Delay,
@@ -2137,6 +2140,7 @@ impl Runtime {
             unlock_worker: None,
             unlock_quarantined: None,
             unlock_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            parental_hard_lock: false,
             #[cfg(feature = "drm")]
             sleep_delay: crate::sleep::Delay::default(),
             auth: auth::Conversations::default(),
@@ -2742,6 +2746,11 @@ impl Runtime {
     #[cfg(feature = "drm")]
     fn unlock_for_logind(&mut self) {
         if !self.is_locked() {
+            return;
+        }
+        // A parental session limit hard-locks the session: logind `Unlock`
+        // must not release it (GNOME 51.rc, gnome-shell !4321; #1637).
+        if self.parental_hard_lock {
             return;
         }
         self.unlock_slot.release_by_session(&self.unlock_generation);
