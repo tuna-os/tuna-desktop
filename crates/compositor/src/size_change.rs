@@ -754,7 +754,9 @@ pub fn step_frame(
             let committed = committed_size(window.wl_surface()?.as_ref())?;
             // Transitions run in workspace coordinates; a switch's slide
             // offset is added only when drawing.
-            target.loc.x -= manager.slide_dx(id);
+            let (dx, dy) = manager.slide_offset(id);
+            target.loc.x -= dx;
+            target.loc.y -= dy;
             Some((id, Live { target, committed }))
         })
         .collect();

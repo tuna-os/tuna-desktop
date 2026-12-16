@@ -74,11 +74,13 @@ swipes.
 
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
-strip on screen snaps to its start only. Workspaces still slide sideways and
-use GNOME's 400 units per workspace where niri uses 300
-([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)). In the
-overview a three-finger sideways swipe moves GNOME's workspaces, where niri
-scrolls the hovered workspace's columns.
+strip on screen snaps to its start only. In scroll mode workspace
+slides draw vertically and three-finger vertical workspace swipes use
+niri's 300 units per workspace (`WORKSPACE_GESTURE_MOVEMENT`,
+[#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)), while
+GNOME's horizontal overview and `touchpad-swipe 'gnome'` keep 400 units.
+In the overview a three-finger sideways swipe moves GNOME's workspaces,
+where niri scrolls the hovered workspace's columns.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
 on 2026-12-04. Dialogs (windows with a parent, such as a file chooser or
@@ -258,7 +260,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Tabbed columns | Mod+W | none | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | requests keep the column's width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view offset, vertical slide (300 units), primary output only, GNOME overview and keys | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
 | Interactive move | window leaves the layout, 300px insert hint, right click floats, DnD edge scroll | keeps its slot, 8px bars, edge scroll only for its own move | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
 

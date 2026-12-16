@@ -9632,3 +9632,168 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
 }
+
+#[test]
+fn per_workspace_strip_view_is_preserved_across_switches() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    // Center beta: 316px, a view offset that follow_focus would not derive
+    // on its own (follow_focus from 0 gives 0, from 632 gives 632).
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, C_KEYCODE);
+    release(&mut f.manager, &mut f.comp, C_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_view(), 316.0);
+
+    // Switching to an empty workspace starts its own view at 0.
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert_eq!(f.manager.strip_view(), 0.0);
+
+    // Map three windows on workspace 1 and scroll it to its own offset.
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    let (conn_e, mut queue_e, mut client_e) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_e, &mut queue_e, &mut client_e, "epsilon");
+    let (conn_f, mut queue_f, mut client_f) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_f, &mut queue_f, &mut client_f, "zeta");
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -132.0));
+    assert_eq!(f.manager.strip_offset(), 500.0);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+
+    // Workspace 0's inactive strip lays out at its own saved 316px view.
+    let ws0_b = f
+        .manager
+        .overview_windows()
+        .into_iter()
+        .find(|w| w.id == f.id_b)
+        .unwrap();
+    assert_eq!(ws0_b.geometry.loc.x, 332);
+
+    // Returning to workspace 0 restores its saved offset and focus instead
+    // of re-deriving them from stacking order.
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.strip_view(), 316.0);
+    assert_eq!(screen_xs(&f), (-300, 332, 964));
+
+    // Switching back to workspace 1 restores its 500px view as well.
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 500.0);
+    assert_eq!(f.manager.strip_view(), 500.0);
+    let _keep = (
+        conn_d, queue_d, client_d, conn_e, queue_e, client_e, conn_f, queue_f, client_f,
+    );
+}
+
+#[test]
+fn shell_focus_workspace_preserves_per_workspace_strip_view() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -432.0));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+
+    // Shell FocusWorkspace mutates the model directly before reconcile.
+    assert!(f.manager.model_mut().set_active_workspace(1));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+
+    assert!(f.manager.model_mut().set_active_workspace(0));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+}
+
+#[test]
+fn dynamic_workspace_compaction_remaps_strip_views() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for id in [f.id_a, f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 2));
+    }
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, C_KEYCODE);
+    release(&mut f.manager, &mut f.comp, C_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+
+    // Empty workspaces 0 and 1 prune, renumbering workspace 2 down to 0.
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.strip_view(), 316.0);
+}
+
+#[test]
+fn vertical_workspace_slide_offsets_render_entries_in_scroll_mode() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let id_d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, id_d, 1));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, C_KEYCODE);
+    release(&mut f.manager, &mut f.comp, C_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_view(), 316.0);
+
+    let t0 = std::time::Duration::from_secs(10);
+    let motion = tuna_shell_control::motion::MotionPolicy::default();
+    f.manager.workspace_slide_mut().observe_on(
+        0,
+        &[0, 1],
+        800,
+        tuna_compositor::workspace_slide::SlideAxis::Vertical,
+        motion,
+        false,
+        t0,
+    );
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    f.manager.workspace_slide_mut().observe_on(
+        1,
+        &[0, 1],
+        800,
+        tuna_compositor::workspace_slide::SlideAxis::Vertical,
+        motion,
+        false,
+        t0,
+    );
+    let mid = t0 + std::time::Duration::from_millis(125);
+    assert!(f.manager.workspace_slide_mut().step(mid));
+    assert_eq!(f.manager.slide_offset(id_d).0, 0);
+    assert!(f.manager.slide_offset(id_d).1 > 0);
+
+    let entries = f.manager.render_entries();
+    let ws0_b = entries.iter().find(|e| e.0 == f.id_b).unwrap().2;
+    let ws1_d = entries.iter().find(|e| e.0 == id_d).unwrap().2;
+    // Workspace 0 slides up while keeping its 316px strip view; workspace 1
+    // slides in from below at its own 0px strip view.
+    assert_eq!(ws0_b.loc.x, 332);
+    assert!(ws0_b.loc.y < 48);
+    assert_eq!(ws1_d.loc.x, 16);
+    assert!(ws1_d.loc.y > 48);
+    let _keep = (conn_d, queue_d, client_d);
+}

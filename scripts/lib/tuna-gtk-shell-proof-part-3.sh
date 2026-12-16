@@ -1486,7 +1486,10 @@ cstate "(.strip_swipe | not) and .focused != $swipe_first and .strip_offset > 0 
 strip_whole "swipe-focused column whole" || fail G-SCROLL-SWIPE "the swipe-focused column is not whole"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-snapped.json"
 strip_swipe begin 0 0 41000
-strip_swipe update 0 -240 41010
+strip_swipe update 0 -150 41010
+cstate ".workspace_slide.in_flight.following and .workspace_slide.in_flight.axis == \"vertical\" and .workspace_slide.in_flight.target_dx == 0 and .workspace_slide.in_flight.target_dy < 0 and (((.workspace_slide.in_flight.position - (.workspace_slide.in_flight.strip | index($swipe_ws))) - 0.5) | fabs) < 0.001" "vertical swipe 300u" ||
+    fail G-SCROLL-SWIPE "a three-finger vertical swipe in scroll mode did not follow vertically at 300 units/workspace: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+strip_swipe update 0 -90 41020
 strip_swipe end 0 0 41600
 cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
     fail G-SCROLL-SWIPE "a three-finger up swipe did not switch workspace in scroll mode"
@@ -1526,9 +1529,15 @@ sleep 1
 scrot "$ARTIFACTS/24l-scroll-overview.png" >/dev/null
 xdotool key Escape
 cstate '.overview_open == false' "scroll overview closed" || fail G-SCROLL-OVERVIEW "overview did not close"
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+xdotool key super+Right
+xdotool key super+c
+strip_whole "centered column before workspace switch" || fail G-SCROLL-WORKSPACES "could not center column before workspace switch"
+scroll_ws0_offset="$(jq '.strip_offset' "$CSTATE")"
+[ "$(jq -n "$scroll_ws0_offset > 0")" = true ] || fail G-SCROLL-WORKSPACES "expected positive centered offset before workspace switch, got $scroll_ws0_offset"
 scroll_workspace="$(jq .active_workspace "$CSTATE")"
 xdotool key ctrl+alt+Right
-cstate ".active_workspace != $scroll_workspace and .session_mode == \"scroll\"" "scroll workspace" || fail G-SCROLL-WORKSPACES "workspace switch failed"
+cstate ".active_workspace != $scroll_workspace and .session_mode == \"scroll\" and .strip_offset == 0" "scroll workspace" || fail G-SCROLL-WORKSPACES "workspace switch failed or leaked view offset"
 xdotool key Super_L
 cstate ".overview_open and any(.workspace_cards[]; .active and .workspace != $scroll_workspace) and any(.workspace_cards[]; (.active | not) and .workspace == $scroll_workspace and .rect[2] > 0 and .rect[3] > 0)" "scroll workspace cards" || fail G-SCROLL-WORKSPACES "active and occupied neighbor workspace cards missing"
 sleep 1
@@ -1536,8 +1545,10 @@ scrot "$ARTIFACTS/24m-scroll-workspaces.png" >/dev/null
 xdotool key Escape
 cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
 xdotool key ctrl+alt+Left
-cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
+cstate ".active_workspace == $scroll_workspace and ((.strip_offset - $scroll_ws0_offset) | fabs) < 0.1" "scroll workspace restored" ||
+    fail G-SCROLL-WORKSPACES "workspace or its view offset ($scroll_ws0_offset) was not restored: $(jq -c '{active_workspace, strip_offset, strip_view}' "$CSTATE")"
+strip_whole "scroll workspace view restored" || fail G-SCROLL-WORKSPACES "restored view left focused column unwhole"
+pass G-SCROLL-WORKSPACES "workspace switching preserves per-workspace strip views and overview thumbnails in scroll mode"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"

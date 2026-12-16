@@ -4172,20 +4172,26 @@ impl Runtime {
         );
     }
 
-    /// Follow the active workspace with GNOME's switch animation; the
-    /// overview (and the lock) settle it at once.
+    /// Follow the active workspace with GNOME's switch animation (or
+    /// vertical slides in scroll mode); the overview (and the lock)
+    /// settle it at once.
     fn step_workspace_slide(&mut self) {
         let now = self.animation_clock.now();
         let policy = self.input_settings.motion;
         let suspended = self.overview_motion.progress() > 0.0
             || self.control.overview_open()
             || self.is_locked();
-        let width = self.state.primary_size().w;
+        let size = self.state.primary_size();
+        let (span, axis) = if self.manager.session_mode() == crate::windows::SessionMode::Scroll {
+            (size.h, crate::workspace_slide::SlideAxis::Vertical)
+        } else {
+            (size.w, crate::workspace_slide::SlideAxis::Horizontal)
+        };
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
-        slide.observe(active, &workspaces, width, policy, suspended, now);
+        slide.observe_on(active, &workspaces, span, axis, policy, suspended, now);
         slide.step(now);
         self.publish_workspace_progress();
     }
@@ -4758,17 +4764,36 @@ impl Runtime {
         )
     }
 
-    /// A horizontal swipe on the desktop holds the workspace strip
-    /// where it is drawn.
+    /// A swipe on the desktop holds the workspace strip where it is
+    /// drawn.
     fn workspace_swipe_begin(&mut self, time: u32) {
         let policy = self.input_settings.motion;
         let now = self.animation_clock.now();
-        let width = self.state.primary_size().w;
+        let size = self.state.primary_size();
+        let (span, axis) = if self.manager.session_mode() == crate::windows::SessionMode::Scroll {
+            (size.h, crate::workspace_slide::SlideAxis::Vertical)
+        } else {
+            (size.w, crate::workspace_slide::SlideAxis::Horizontal)
+        };
+        let swipe_distance = if self.niri_swipe() {
+            crate::workspace_slide::WORKSPACE_GESTURE_MOVEMENT
+        } else {
+            crate::workspace_slide::TOUCHPAD_BASE_WIDTH
+        };
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
-        slide.begin_swipe(active, &workspaces, width, policy, time, now);
+        slide.begin_swipe_on(
+            active,
+            &workspaces,
+            span,
+            axis,
+            swipe_distance,
+            policy,
+            time,
+            now,
+        );
     }
 
     /// The strip follows the fingers' `dx` (negative towards the next
@@ -10156,13 +10181,15 @@ fn niri_ring_elements(
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
     const WIDTH: i32 = 4;
-    let Some(rect) = manager
-        .model()
-        .focused()
-        .and_then(|id| manager.render_geometry(id))
-    else {
+    let Some(focused) = manager.model().focused() else {
         return Vec::new();
     };
+    let Some(mut rect) = manager.render_geometry(focused) else {
+        return Vec::new();
+    };
+    let (dx, dy) = manager.slide_offset(focused);
+    rect.loc.x = rect.loc.x.saturating_add(dx);
+    rect.loc.y = rect.loc.y.saturating_add(dy);
     let outer = view.physical(f64::from(rect.loc.x - WIDTH), f64::from(rect.loc.y - WIDTH));
     let outer_end = view.physical(
         f64::from(rect.loc.x + rect.size.w + WIDTH),
@@ -10355,9 +10382,11 @@ fn scene_elements(
             if let Some((mut frame, snapshot)) = manager.size_changes().frame(id) {
                 // A workspace switch carries the transition along with its
                 // window: the live frame and the snapshot above it.
-                let dx = f64::from(manager.slide_dx(id));
-                frame.live.loc.x += dx;
-                frame.snapshot.loc.x += dx;
+                let (dx, dy) = manager.slide_offset(id);
+                frame.live.loc.x += f64::from(dx);
+                frame.live.loc.y += f64::from(dy);
+                frame.snapshot.loc.x += f64::from(dx);
+                frame.snapshot.loc.y += f64::from(dy);
                 let alpha = manager.render_alpha(&window);
                 frame.snapshot_alpha *= alpha;
                 // GNOME's size-change transition (#496): the live window

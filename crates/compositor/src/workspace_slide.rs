@@ -32,6 +32,9 @@ pub const SWITCH_MS: f64 = 250.0;
 pub const WORKSPACE_SPACING: i32 = 100;
 /// `TOUCHPAD_BASE_WIDTH`: finger travel that moves one whole workspace.
 pub const TOUCHPAD_BASE_WIDTH: f64 = 400.0;
+/// niri `WORKSPACE_GESTURE_MOVEMENT`: vertical finger travel that moves
+/// one whole workspace in scroll mode (#1669).
+pub const WORKSPACE_GESTURE_MOVEMENT: f64 = 300.0;
 /// `EVENT_HISTORY_THRESHOLD_MS`: the window the release velocity is
 /// measured over.
 const HISTORY_MS: u32 = 150;
@@ -285,13 +288,34 @@ enum Phase {
     },
 }
 
+/// Direction workspaces sit along when sliding.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SlideAxis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl SlideAxis {
+    fn name(self) -> &'static str {
+        match self {
+            SlideAxis::Horizontal => "horizontal",
+            SlideAxis::Vertical => "vertical",
+        }
+    }
+}
+
 /// The workspace strip's drawn position and its motion.
 #[derive(Debug, Clone)]
 pub struct WorkspaceSlide {
-    /// Workspace ids left to right while a motion runs.
+    /// Workspace ids left to right (or top to bottom) while a motion runs.
     strip: Vec<u32>,
     /// Pixels from one workspace to the next.
     distance: f64,
+    /// Which axis (`Horizontal` in GNOME mode, `Vertical` in scroll mode).
+    axis: SlideAxis,
+    /// Touchpad units that move one whole workspace during a swipe.
+    swipe_distance: f64,
     policy: MotionPolicy,
     phase: Phase,
     /// The active workspace when last observed.
@@ -315,6 +339,8 @@ impl Default for WorkspaceSlide {
         Self {
             strip: Vec::new(),
             distance: 0.0,
+            axis: SlideAxis::Horizontal,
+            swipe_distance: TOUCHPAD_BASE_WIDTH,
             policy: MotionPolicy::default(),
             phase: Phase::Idle,
             seen: None,
@@ -332,6 +358,7 @@ impl Default for WorkspaceSlide {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
     pub dx: i32,
+    pub dy: i32,
     pub alpha: f32,
 }
 
@@ -417,12 +444,24 @@ impl WorkspaceSlide {
         Some(match self.drawn() {
             Motion::Fade => Placement {
                 dx: 0,
+                dy: 0,
                 alpha: (1.0 - d.abs()) as f32,
             },
-            _ => Placement {
-                dx: (d * self.distance).round() as i32,
-                alpha: 1.0,
-            },
+            _ => {
+                let offset = (d * self.distance).round() as i32;
+                match self.axis {
+                    SlideAxis::Horizontal => Placement {
+                        dx: offset,
+                        dy: 0,
+                        alpha: 1.0,
+                    },
+                    SlideAxis::Vertical => Placement {
+                        dx: 0,
+                        dy: offset,
+                        alpha: 1.0,
+                    },
+                }
+            }
         })
     }
 
@@ -489,6 +528,8 @@ impl WorkspaceSlide {
         }
         self.phase = Phase::Idle;
         self.gesture = false;
+        self.axis = SlideAxis::Horizontal;
+        self.swipe_distance = TOUCHPAD_BASE_WIDTH;
         self.last_value = None;
         self.strip.clear();
     }
@@ -506,8 +547,32 @@ impl WorkspaceSlide {
         suspended: bool,
         now: Duration,
     ) {
+        self.observe_on(
+            active,
+            workspaces,
+            output_width,
+            SlideAxis::Horizontal,
+            policy,
+            suspended,
+            now,
+        );
+    }
+
+    /// [`observe`](Self::observe) along `axis` with output extent `span`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_on(
+        &mut self,
+        active: u32,
+        workspaces: &[u32],
+        span: i32,
+        axis: SlideAxis,
+        policy: MotionPolicy,
+        suspended: bool,
+        now: Duration,
+    ) {
         self.policy = policy;
-        self.distance = f64::from(output_width + WORKSPACE_SPACING);
+        self.axis = axis;
+        self.distance = f64::from(span + WORKSPACE_SPACING);
         let previous = self.seen.replace(active);
         if suspended {
             if !matches!(self.phase, Phase::Idle) {
@@ -633,8 +698,36 @@ impl WorkspaceSlide {
         time: u32,
         now: Duration,
     ) {
+        self.begin_swipe_on(
+            active,
+            workspaces,
+            output_width,
+            SlideAxis::Horizontal,
+            TOUCHPAD_BASE_WIDTH,
+            policy,
+            time,
+            now,
+        );
+    }
+
+    /// [`begin_swipe`](Self::begin_swipe) along `axis` with output
+    /// extent `span` and `swipe_distance` touchpad units per workspace.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_swipe_on(
+        &mut self,
+        active: u32,
+        workspaces: &[u32],
+        span: i32,
+        axis: SlideAxis,
+        swipe_distance: f64,
+        policy: MotionPolicy,
+        time: u32,
+        now: Duration,
+    ) {
         self.policy = policy;
-        self.distance = f64::from(output_width + WORKSPACE_SPACING);
+        self.axis = axis;
+        self.swipe_distance = swipe_distance.max(1.0);
+        self.distance = f64::from(span + WORKSPACE_SPACING);
         self.last_value = self.value(now);
         self.merge_strip(workspaces, &[active]);
         let progress = match self.last_value {
@@ -688,7 +781,7 @@ impl WorkspaceSlide {
         {
             let delta = -dx;
             history.append(time, delta);
-            *progress = (*progress + delta / TOUCHPAD_BASE_WIDTH).clamp(*low, *high);
+            *progress = (*progress + delta / self.swipe_distance).clamp(*low, *high);
             let progress = *progress;
             self.last_value = Some(progress);
             self.publish(progress, 0.0);
@@ -716,7 +809,7 @@ impl WorkspaceSlide {
             self.strip.len(),
             velocity,
             cancelled,
-            TOUCHPAD_BASE_WIDTH,
+            self.swipe_distance,
         );
         let target = self.strip.get(end as usize).copied();
         let duration = scaled(self.policy, ms);
@@ -750,10 +843,17 @@ impl WorkspaceSlide {
                 Phase::Following { initial, .. } => (*initial, *initial),
                 Phase::Idle => (position, position),
             };
+            let remaining = ((to - position) * self.distance).round();
+            let (target_dx, target_dy) = match self.axis {
+                SlideAxis::Horizontal => (remaining, 0.0),
+                SlideAxis::Vertical => (0.0, remaining),
+            };
             serde_json::json!({
                 "position": position,
                 // How far the destination still is from the screen.
-                "target_dx": ((to - position) * self.distance).round(),
+                "target_dx": target_dx,
+                "target_dy": target_dy,
+                "axis": self.axis.name(),
                 "from_slot": from,
                 "to_slot": to,
                 "strip": self.strip,
@@ -1010,6 +1110,7 @@ mod tests {
                 slide.placement(1, t0),
                 Some(Placement {
                     dx: 825,
+                    dy: 0,
                     alpha: 1.0
                 }),
                 "{level:?}"
@@ -1137,5 +1238,56 @@ mod tests {
         assert_eq!(history[0]["retargets"], 3);
         assert_eq!(history[0]["gesture"], true);
         assert_eq!(history[0]["reversed"], false);
+    }
+
+    #[test]
+    fn vertical_key_switch_slides_along_y_and_leaves_dx_zero() {
+        let t0 = Duration::from_secs(10);
+        let mut slide = WorkspaceSlide::default();
+        let on = MotionPolicy::default();
+        slide.observe_on(0, &[0], 800, SlideAxis::Vertical, on, false, t0);
+        slide.observe_on(1, &[0, 1], 800, SlideAxis::Vertical, on, false, t0);
+        assert!(slide.running());
+        let half = t0 + ms(125);
+        let p0 = slide.placement(0, half).unwrap();
+        let p1 = slide.placement(1, half).unwrap();
+        assert_eq!((p0.dx, p1.dx), (0, 0));
+        let expected = -(0.875f64 * 900.0).round() as i32;
+        assert_eq!(p0.dy, expected);
+        assert!((p1.dy - (900 + expected)).abs() <= 1);
+        let snap = slide.snapshot(half);
+        assert_eq!(snap["in_flight"]["axis"], "vertical");
+        assert_eq!(snap["in_flight"]["target_dx"], 0.0);
+        assert!(snap["in_flight"]["target_dy"].as_f64().unwrap() > 0.0);
+        assert!(!slide.step(t0 + ms(250)));
+    }
+
+    #[test]
+    fn vertical_swipe_uses_300_units_and_slides_vertically() {
+        let t0 = Duration::from_secs(10);
+        let mut slide = WorkspaceSlide::default();
+        let on = MotionPolicy::default();
+        slide.observe_on(0, &[0, 1], 800, SlideAxis::Vertical, on, false, t0);
+        slide.begin_swipe_on(
+            0,
+            &[0, 1],
+            800,
+            SlideAxis::Vertical,
+            WORKSPACE_GESTURE_MOVEMENT,
+            on,
+            1000,
+            t0,
+        );
+        slide.update_swipe(-150.0, 1010);
+        assert_eq!(slide.value(t0), Some(0.5));
+        let p0 = slide.placement(0, t0).unwrap();
+        let p1 = slide.placement(1, t0).unwrap();
+        assert_eq!((p0.dx, p0.dy), (0, -450));
+        assert_eq!((p1.dx, p1.dy), (0, 450));
+        let snap = slide.snapshot(t0);
+        assert_eq!(snap["in_flight"]["axis"], "vertical");
+        assert_eq!(snap["in_flight"]["target_dx"], 0.0);
+        assert_eq!(snap["in_flight"]["target_dy"], -450.0);
+        assert_eq!(slide.end_swipe(false, 1500, t0), Some(1));
     }
 }
