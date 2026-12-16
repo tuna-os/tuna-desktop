@@ -4,7 +4,8 @@
 //! Serves the compositor-owned clipboard history over the session bus
 //! with caller identification (`.flatpak-info` or systemd
 //! `app-*.scope`), `read-clipboard-history` grants backed by
-//! `org.tuna.shell.clipboard` `allowed-clients` / `denied-clients`, a
+//! `org.tuna.shell.launcher` `clipboard-history-allowed-clients` /
+//! `clipboard-history-denied-clients`, a
 //! per-client rate limit (20 calls/s), and compositor-sent `Paste`.
 //!
 //! Sensitive items, the live clipboard outside history, and anything
@@ -370,18 +371,25 @@ impl ClipboardGrants {
         }
     }
 
-    /// Apply the user's Allow/Deny decision from the trusted shell.
-    pub(crate) fn answer_consent(&mut self, request: u64, allow: bool, locked: bool) {
+    /// Apply the user's Allow/Deny decision from the trusted shell
+    /// (`None`: closed unanswered, which records nothing). The shell has
+    /// already saved the verdict to GSettings and re-sends the lists; this
+    /// only spares the app a second prompt in between.
+    pub(crate) fn answer_consent(&mut self, request: u64, allow: Option<bool>, locked: bool) {
         if locked || !self.pending.as_ref().is_some_and(|(id, _)| *id == request) {
             return;
         }
         let (_, app_id) = self.pending.take().expect("checked pending");
-        if allow {
-            self.denied.remove(&app_id);
-            self.allowed.insert(app_id);
-        } else {
-            self.allowed.remove(&app_id);
-            self.denied.insert(app_id);
+        match allow {
+            Some(true) => {
+                self.denied.remove(&app_id);
+                self.allowed.insert(app_id);
+            }
+            Some(false) => {
+                self.allowed.remove(&app_id);
+                self.denied.insert(app_id);
+            }
+            None => {}
         }
         self.advance_queue();
         self.dirty = true;
@@ -392,12 +400,16 @@ impl ClipboardGrants {
     }
 }
 
+/// A test's stand-in for caller discovery: sender to `(app_id, pid)`.
+#[cfg(test)]
+pub(crate) type MockLookup = Arc<dyn Fn(&str) -> (Option<String>, Option<u32>) + Send + Sync>;
+
 /// How D-Bus callers are resolved to `(app_id, pid)`.
 #[derive(Clone)]
 pub(crate) enum CallerLookup {
     Real,
     #[cfg(test)]
-    Mock(Arc<dyn Fn(&str) -> (Option<String>, Option<u32>) + Send + Sync>),
+    Mock(MockLookup),
 }
 
 impl CallerLookup {
@@ -822,7 +834,7 @@ mod tests {
         assert_eq!(grants.take_consent_update(), None);
 
         // Answering Allow grants access.
-        grants.answer_consent(prompt.0, true, false);
+        grants.answer_consent(prompt.0, Some(true), false);
         assert_eq!(grants.take_consent_update(), Some(None));
         assert_eq!(
             grants.authorize(Some("org.tunaos.compass"), false, true),
@@ -847,7 +859,7 @@ mod tests {
         );
         let prompt2 = grants.take_consent_update().unwrap().unwrap();
         // Answering Deny stores in denied-clients; further calls never prompt.
-        grants.answer_consent(prompt2.0, false, false);
+        grants.answer_consent(prompt2.0, Some(false), false);
         assert_eq!(grants.take_consent_update(), Some(None));
         assert_eq!(
             grants.authorize(Some("org.tunaos.compass"), false, true),
@@ -868,6 +880,29 @@ mod tests {
             Err(RpcError::NotAllowed)
         );
         assert!(grants.take_consent_update().unwrap().is_some());
+    }
+
+    #[test]
+    fn closing_the_prompt_unanswered_records_nothing() {
+        let mut grants = ClipboardGrants::default();
+        assert_eq!(
+            grants.authorize(Some("org.tunaos.compass"), false, true),
+            Err(RpcError::NotAllowed)
+        );
+        let prompt = grants.take_consent_update().unwrap().unwrap();
+        grants.answer_consent(prompt.0, None, false);
+        assert_eq!(grants.take_consent_update(), Some(None));
+        // Neither granted nor denied: the next call asks again.
+        assert_eq!(
+            grants.authorize(Some("org.tunaos.compass"), false, true),
+            Err(RpcError::NotAllowed)
+        );
+        let again = grants.take_consent_update().unwrap().unwrap();
+        assert_eq!(again.1, "org.tunaos.compass");
+        assert_ne!(again.0, prompt.0);
+        // A stale answer for the old request changes nothing.
+        grants.answer_consent(prompt.0, Some(true), false);
+        assert_eq!(grants.take_consent_update(), None);
     }
 
     #[test]

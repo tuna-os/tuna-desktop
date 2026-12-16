@@ -172,8 +172,8 @@ before decoding.
   configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
 - Clipboard history D-Bus grants (0.80):
   `CommandKind::SetClipboardHistoryClients { allowed, denied }` keeps the
-  compositor synced with `org.tuna.shell.clipboard` `allowed-clients` and
-  `denied-clients`; `Message::ClipboardConsent { request }` asks the
+  compositor synced with `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+  `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
   shell to prompt for `read-clipboard-history` access (peers >=80), and
   `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

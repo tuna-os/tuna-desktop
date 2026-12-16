@@ -4,9 +4,13 @@
 //! When an unknown app id calls the D-Bus interface, the compositor
 //! replies `NotAllowed` and asks the shell to prompt once:
 //! `"Allow “App” to see and paste your clipboard history?"` with Deny
-//! and Allow. The verdict is saved in `org.tuna.shell.clipboard`
-//! `allowed-clients` / `denied-clients` and sent back over the control
-//! socket.
+//! and Allow (Escape is Deny). The verdict is saved in
+//! `org.tuna.shell.launcher` `clipboard-history-allowed-clients` /
+//! `clipboard-history-denied-clients`, next to the `list-windows` grant
+//! (#1940), and sent back over the control socket. Closing the prompt
+//! otherwise saves nothing. The grant keys live in the launcher schema,
+//! not `org.tuna.shell.clipboard`, so that an agent's settings tools,
+//! which may write the clipboard preferences, can never grant access.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -17,10 +21,14 @@ use gtk4 as gtk;
 use gtk4::gio;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-const ALLOWED_KEY: &str = "allowed-clients";
-const DENIED_KEY: &str = "denied-clients";
+use crate::compass_windows::{update_client_lists, SCHEMA};
 
-type Answer = Rc<dyn Fn(u64, bool)>;
+pub const ALLOWED_KEY: &str = "clipboard-history-allowed-clients";
+pub const DENIED_KEY: &str = "clipboard-history-denied-clients";
+
+/// Sends the user's answer for a request: `Some(allow)`, or `None` when
+/// the prompt was closed unanswered.
+type Answer = Rc<dyn Fn(u64, Option<bool>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -31,24 +39,25 @@ enum Choice {
 }
 
 impl Choice {
-    fn response(self) -> (bool, bool) {
+    /// The verdict to save and send; `None` saves nothing.
+    fn verdict(self) -> Option<bool> {
         match self {
-            Self::Allow => (true, true),
-            Self::Deny | Self::Escape => (false, true),
-            Self::Close => (false, false),
+            Self::Allow => Some(true),
+            Self::Deny | Self::Escape => Some(false),
+            Self::Close => None,
         }
     }
 }
 
-fn has_client_keys(settings: &gio::Settings) -> bool {
-    settings
-        .settings_schema()
-        .is_some_and(|schema| schema.has_key(ALLOWED_KEY) && schema.has_key(DENIED_KEY))
+/// `org.tuna.shell.launcher`, when installed with the clipboard grant keys.
+pub fn settings() -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(SCHEMA, true)?;
+    (schema.has_key(ALLOWED_KEY) && schema.has_key(DENIED_KEY)).then(|| gio::Settings::new(SCHEMA))
 }
 
-/// Read `(allowed-clients, denied-clients)` from `org.tuna.shell.clipboard`.
+/// `(allowed, denied)` from the settings; both empty without the schema.
 pub fn read_clients(settings: Option<&gio::Settings>) -> (Vec<String>, Vec<String>) {
-    let Some(settings) = settings.filter(|s| has_client_keys(s)) else {
+    let Some(settings) = settings else {
         return (Vec::new(), Vec::new());
     };
     let read = |key: &str| {
@@ -62,33 +71,8 @@ pub fn read_clients(settings: Option<&gio::Settings>) -> (Vec<String>, Vec<Strin
     (read(ALLOWED_KEY), read(DENIED_KEY))
 }
 
-/// Update `allowed` and `denied` lists for `app_id` without duplicates.
-pub fn update_client_lists(
-    allowed: &[String],
-    denied: &[String],
-    app_id: &str,
-    allow: bool,
-) -> (Vec<String>, Vec<String>) {
-    let mut next_allowed: Vec<String> = allowed
-        .iter()
-        .filter(|id| id.as_str() != app_id)
-        .cloned()
-        .collect();
-    let mut next_denied: Vec<String> = denied
-        .iter()
-        .filter(|id| id.as_str() != app_id)
-        .cloned()
-        .collect();
-    if allow {
-        next_allowed.push(app_id.to_owned());
-    } else {
-        next_denied.push(app_id.to_owned());
-    }
-    (next_allowed, next_denied)
-}
-
 fn write_verdict(settings: Option<&gio::Settings>, app_id: &str, allow: bool) {
-    let Some(settings) = settings.filter(|s| has_client_keys(s)) else {
+    let Some(settings) = settings else {
         return;
     };
     let (allowed, denied) = read_clients(Some(settings));
@@ -138,9 +122,8 @@ impl Pending {
         self.0 = None;
     }
 
-    fn answer(&mut self, allow: bool, remember: bool) -> Option<(u64, Option<String>, bool)> {
-        let (id, app_id) = self.0.take()?;
-        Some((id, remember.then_some(app_id), allow))
+    fn take(&mut self) -> Option<(u64, String)> {
+        self.0.take()
     }
 }
 
@@ -247,6 +230,23 @@ impl Consent {
         ui
     }
 
+    /// The grant lists as saved.
+    pub fn clients(&self) -> (Vec<String>, Vec<String>) {
+        read_clients(self.settings.as_ref())
+    }
+
+    /// Run `changed` whenever a grant list changes (a verdict here, or a
+    /// revocation with `gsettings`), so the compositor hears of it at once.
+    pub fn watch(&self, changed: impl Fn() + 'static) {
+        if let Some(settings) = &self.settings {
+            settings.connect_changed(None, move |_, key| {
+                if key == ALLOWED_KEY || key == DENIED_KEY {
+                    changed();
+                }
+            });
+        }
+    }
+
     pub fn dismiss(&self) {
         self.pending.borrow_mut().clear();
         self.window.set_visible(false);
@@ -264,14 +264,14 @@ impl Consent {
     }
 
     fn choose(&self, choice: Choice) {
-        let (allow, remember) = choice.response();
-        let Some((id, store_app, allow)) = self.pending.borrow_mut().answer(allow, remember) else {
+        let Some((id, app_id)) = self.pending.borrow_mut().take() else {
             return;
         };
-        if let Some(app_id) = store_app.as_deref() {
-            write_verdict(self.settings.as_ref(), app_id, allow);
+        let verdict = choice.verdict();
+        if let Some(allow) = verdict {
+            write_verdict(self.settings.as_ref(), &app_id, allow);
         }
-        (self.answer)(id, allow);
+        (self.answer)(id, verdict);
         self.window.set_visible(false);
     }
 }
@@ -307,37 +307,54 @@ mod tests {
     }
 
     #[test]
-    fn update_client_lists_moves_between_allowed_and_denied_without_duplicates() {
-        let (allowed, denied) = update_client_lists(
-            &["org.a".into(), "org.b".into()],
-            &["org.b".into(), "org.c".into()],
-            "org.b",
-            true,
-        );
-        assert_eq!(allowed, vec!["org.a", "org.b"]);
-        assert_eq!(denied, vec!["org.c"]);
-
-        let (allowed, denied) = update_client_lists(&allowed, &denied, "org.b", false);
-        assert_eq!(allowed, vec!["org.a"]);
-        assert_eq!(denied, vec!["org.c", "org.b"]);
-    }
-
-    #[test]
     fn choices_map_allow_deny_escape_and_close() {
-        assert_eq!(Choice::Allow.response(), (true, true));
-        assert_eq!(Choice::Deny.response(), (false, true));
-        assert_eq!(Choice::Escape.response(), (false, true));
-        assert_eq!(Choice::Close.response(), (false, false));
+        assert_eq!(Choice::Allow.verdict(), Some(true));
+        assert_eq!(Choice::Deny.verdict(), Some(false));
+        assert_eq!(Choice::Escape.verdict(), Some(false));
+        // Closing unanswered saves nothing and denies nothing.
+        assert_eq!(Choice::Close.verdict(), None);
     }
 
     #[test]
     fn pending_answers_once() {
         let mut pending = Pending::default();
         pending.show(7, "org.tunaos.compass".into());
+        assert_eq!(pending.take(), Some((7, "org.tunaos.compass".into())));
+        assert_eq!(pending.take(), None);
+    }
+
+    #[test]
+    fn verdicts_are_saved_to_the_launcher_clipboard_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        std::fs::write(dir.path().join("org.tuna.shell.gschema.xml"), xml).unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no glib-compile-schemas");
+            return;
+        }
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = source.lookup(SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert_eq!(read_clients(Some(&settings)), (vec![], vec![]));
+        write_verdict(Some(&settings), "org.tunaos.compass", true);
+        write_verdict(Some(&settings), "org.example.Spy", false);
         assert_eq!(
-            pending.answer(true, true),
-            Some((7, Some("org.tunaos.compass".into()), true))
+            read_clients(Some(&settings)),
+            (
+                vec!["org.tunaos.compass".to_owned()],
+                vec!["org.example.Spy".to_owned()]
+            )
         );
-        assert_eq!(pending.answer(false, true), None);
+        // The list-windows grant is separate.
+        assert!(settings
+            .strv(crate::compass_windows::ALLOWED_KEY)
+            .is_empty());
+        // The clipboard preferences schema carries no grant.
+        let prefs = source.lookup("org.tuna.shell.clipboard", false).unwrap();
+        assert!(!prefs.has_key("allowed-clients") && !prefs.has_key(ALLOWED_KEY));
     }
 }

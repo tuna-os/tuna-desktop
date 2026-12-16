@@ -25,8 +25,10 @@
 #                          versioned metadata, enforces caller identity
 #                          and the once-per-app Allow/Deny prompt,
 #                          withholds concealed items, serves List/Get/
-#                          Delete, and lets Paste focus-wait and send
-#                          Ctrl+V or Ctrl+Shift+V.
+#                          Delete/Clear, lets Paste focus-wait and send
+#                          Ctrl+V or Ctrl+Shift+V, and refuses every
+#                          call while locked (Locked with a grant,
+#                          NotAllowed and no prompt without one).
 
 CLIP_REQUESTS="$ARTIFACTS/clipboard-requests.json"
 CLIP_GENERATION=0
@@ -235,6 +237,8 @@ clipboard_history_proof() {
 
     # G-CLIPBOARD-DBUS: org.tuna.Shell.ClipboardHistory1 (#1651).
     clip_dbus_client="$ROOT/scripts/lib/tuna-clipboard-dbus-client.py"
+    # In the history from G-CLIPBOARD-HISTORY, and not the clipboard now.
+    CLIP_DBUS_TEXT="tuna clipboard beta"
     clip_props="$("$PY" "$clip_dbus_client" props 2>&1)" ||
         fail G-CLIPBOARD-DBUS "GetAll on ClipboardHistory1 failed: $clip_props"
     printf '%s\n' "$clip_props" | jq -e '.Version == 1 and .Enabled == true and .MaxItemSize == 1048576 and .MaxItems > 0' >/dev/null ||
@@ -270,23 +274,23 @@ clipboard_history_proof() {
         fail G-CLIPBOARD-DBUS "no Allow button in consent dialog"
 
     clip_end=$(($(date +%s) + 10))
-    until gsettings get org.tuna.shell.clipboard allowed-clients | grep -qF "$clip_app"; do
+    until gsettings get org.tuna.shell.launcher clipboard-history-allowed-clients | grep -qF "$clip_app"; do
         [ "$(date +%s)" -le "$clip_end" ] ||
-            fail G-CLIPBOARD-DBUS "Allow did not persist $clip_app in allowed-clients"
+            fail G-CLIPBOARD-DBUS "Allow did not persist $clip_app in clipboard-history-allowed-clients"
         sleep 0.2
     done
     sleep 0.3
 
     clip_list="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" list 0 20 2>&1)" ||
         fail G-CLIPBOARD-DBUS "allowed List failed: $clip_list"
-    printf '%s\n' "$clip_list" | jq -e --arg s "$CLIP_SECRET" \
-        'any(.items[]; .preview == "tuna-two") and (any(.items[]; .preview | contains($s)) | not)' >/dev/null ||
-        fail G-CLIPBOARD-DBUS "List missing tuna-two or exposed concealed secret: $clip_list"
+    printf '%s\n' "$clip_list" | jq -e --arg s "$CLIP_SECRET" --arg t "$CLIP_DBUS_TEXT" \
+        'any(.items[]; .preview == $t) and (any(.items[]; .preview | contains($s)) | not)' >/dev/null ||
+        fail G-CLIPBOARD-DBUS "List missing $CLIP_DBUS_TEXT or exposed concealed secret: $clip_list"
 
-    clip_id="$(printf '%s\n' "$clip_list" | jq -r '[.items[] | select(.preview == "tuna-two")][0].id')"
+    clip_id="$(printf '%s\n' "$clip_list" | jq -r --arg t "$CLIP_DBUS_TEXT" '[.items[] | select(.preview == $t)][0].id')"
     clip_got="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" get "$clip_id" "text/plain;charset=utf-8" 2>&1)" ||
         fail G-CLIPBOARD-DBUS "Get($clip_id) failed: $clip_got"
-    printf '%s\n' "$clip_got" | jq -e '.text == "tuna-two"' >/dev/null ||
+    printf '%s\n' "$clip_got" | jq -e --arg t "$CLIP_DBUS_TEXT" '.text == $t' >/dev/null ||
         fail G-CLIPBOARD-DBUS "Get($clip_id) returned wrong payload: $clip_got"
 
     clip_missing="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" get 999999 "text/plain;charset=utf-8" 2>&1 || true)"
@@ -298,7 +302,7 @@ clipboard_history_proof() {
     clip_paste_out="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" paste "$clip_id" 2>&1)" ||
         fail G-CLIPBOARD-DBUS "Paste($clip_id, []) failed: $clip_paste_out"
     clip_end=$(($(date +%s) + 10))
-    until [ "$(clip_read_entry)" = "tuna-two" ] && [ "$(clip_read_chord)" = "ctrl+v" ]; do
+    until [ "$(clip_read_entry)" = "$CLIP_DBUS_TEXT" ] && [ "$(clip_read_chord)" = "ctrl+v" ]; do
         [ "$(date +%s)" -le "$clip_end" ] ||
             fail G-CLIPBOARD-DBUS "Paste did not deliver Ctrl+V text (entry=$(clip_read_entry) chord=$(clip_read_chord))"
         sleep 0.2
@@ -322,7 +326,44 @@ clipboard_history_proof() {
     printf '%s\n' "$clip_after_del" | jq -e --argjson id "$clip_id" 'any(.items[]; .id == $id) | not' >/dev/null ||
         fail G-CLIPBOARD-DBUS "deleted item $clip_id still appeared in List"
 
-    gsettings reset org.tuna.shell.clipboard allowed-clients
+    # Clear empties every entry the client can see.
+    clip_cleared="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" clear 2>&1)" ||
+        fail G-CLIPBOARD-DBUS "Clear() failed: $clip_cleared"
+    clip_after_clear="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" list 0 20 2>&1)" ||
+        fail G-CLIPBOARD-DBUS "List after Clear failed: $clip_after_clear"
+    printf '%s\n' "$clip_after_clear" | jq -e '.items | length == 0' >/dev/null ||
+        fail G-CLIPBOARD-DBUS "List after Clear was not empty: $clip_after_clear"
+
+    # Locked: the granted app gets Locked from every method, an app with
+    # no grant gets NotAllowed and is not prompted, then or after unlock.
+    [ -n "$PAM_ON" ] || fail G-CLIPBOARD-DBUS "pam_wrapper is required to unlock after the locked check"
+    clip_other="org.tuna.ClipboardDbusOther"
+    clip_other_info="$ARTIFACTS/clipboard-dbus-other-flatpak-info"
+    printf '[Application]\nname=%s\n' "$clip_other" >"$clip_other_info"
+    clip_other_question="$(printf 'Allow \342\200\234%s\342\200\235 to see and paste your clipboard history?' "$clip_other")"
+    xdotool key super+l
+    cstate '.locked' "clipboard D-Bus locked" 10 || fail G-CLIPBOARD-DBUS "Super+L did not lock"
+    for clip_call in "list 0 10" "get $clip_id text/plain;charset=utf-8" "clear"; do
+        # shellcheck disable=SC2086 # the method and its arguments
+        clip_locked="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" $clip_call 2>&1 || true)"
+        printf '%s\n' "$clip_locked" | jq -e '.error == "org.tuna.Shell.ClipboardHistory.Error.Locked"' >/dev/null ||
+            fail G-CLIPBOARD-DBUS "granted ${clip_call%% *} while locked did not fail with Locked: $clip_locked"
+    done
+    clip_locked="$(clip_sandbox "$clip_other_info" "$PY" "$clip_dbus_client" list 0 10 2>&1 || true)"
+    printf '%s\n' "$clip_locked" | jq -e '.error == "org.tuna.Shell.ClipboardHistory.Error.NotAllowed"' >/dev/null ||
+        fail G-CLIPBOARD-DBUS "an app without a grant was not refused while locked: $clip_locked"
+    sleep 1
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    sleep 1
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate '(.locked | not)' "clipboard D-Bus unlocked" 15 || fail G-CLIPBOARD-DBUS "the password did not unlock"
+    sleep 1
+    clip_dump dbus-locked-no-prompt G-CLIPBOARD-DBUS
+    hidden "$ARTIFACTS/a11y-clipboard-dbus-locked-no-prompt.json" "$clip_other_question" ||
+        fail G-CLIPBOARD-DBUS "a call made while locked opened the consent dialog"
+
+    gsettings reset org.tuna.shell.launcher clipboard-history-allowed-clients
     sleep 0.3
     clip_reask="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" list 0 10 2>&1 || true)"
     printf '%s\n' "$clip_reask" | jq -e '.error == "org.tuna.Shell.ClipboardHistory.Error.NotAllowed"' >/dev/null ||
@@ -339,9 +380,9 @@ clipboard_history_proof() {
         fail G-CLIPBOARD-DBUS "no Deny button in consent dialog"
 
     clip_end=$(($(date +%s) + 10))
-    until gsettings get org.tuna.shell.clipboard denied-clients | grep -qF "$clip_app"; do
+    until gsettings get org.tuna.shell.launcher clipboard-history-denied-clients | grep -qF "$clip_app"; do
         [ "$(date +%s)" -le "$clip_end" ] ||
-            fail G-CLIPBOARD-DBUS "Deny did not persist $clip_app in denied-clients"
+            fail G-CLIPBOARD-DBUS "Deny did not persist $clip_app in clipboard-history-denied-clients"
         sleep 0.2
     done
     sleep 0.3
@@ -353,10 +394,10 @@ clipboard_history_proof() {
     hidden "$ARTIFACTS/a11y-clipboard-dbus-no-reprompt.json" "$clip_question" ||
         fail G-CLIPBOARD-DBUS "denied caller re-opened consent dialog"
 
-    pass G-CLIPBOARD-DBUS "org.tuna.Shell.ClipboardHistory1 serves properties, enforces caller identity and Allow/Deny grant, hides concealed items, serves List/Get/Delete, and delivers Paste as Ctrl+V or Ctrl+Shift+V"
+    pass G-CLIPBOARD-DBUS "org.tuna.Shell.ClipboardHistory1 serves properties, enforces caller identity and the Allow/Deny grant, hides concealed items, serves List/Get/Delete/Clear, delivers Paste as Ctrl+V or Ctrl+Shift+V, and refuses every call while locked without prompting"
 
-    gsettings reset org.tuna.shell.clipboard allowed-clients
-    gsettings reset org.tuna.shell.clipboard denied-clients
+    gsettings reset org.tuna.shell.launcher clipboard-history-allowed-clients
+    gsettings reset org.tuna.shell.launcher clipboard-history-denied-clients
     gsettings reset org.tuna.shell.clipboard enabled
     kill "$CLIP_PID" 2>/dev/null || true
     wait "$CLIP_PID" 2>/dev/null || true

@@ -369,7 +369,7 @@ pub struct Session<'a> {
     activities_bounds: Option<(u32, u32)>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
     clipboard_clients: Option<(Vec<String>, Vec<String>)>,
-    clipboard_consent: Vec<(u64, bool)>,
+    clipboard_consent: Vec<(u64, Option<bool>)>,
     clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
@@ -2191,12 +2191,12 @@ pub struct PollOutcome {
     /// `org.tuna.shell.clipboard`: enabled, max items, max age and
     /// sensitive max age (s), when the shell sent them.
     pub clipboard_settings: Option<(bool, u32, u32, u32)>,
-    /// `org.tuna.shell.clipboard` `allowed-clients` and `denied-clients`,
+    /// `org.tuna.shell.clipboard` `allowed-clients` and `clipboard-history-denied-clients`,
     /// when sent (#1651).
     pub clipboard_clients: Option<(Vec<String>, Vec<String>)>,
     /// Trusted shell decisions for pending clipboard-history consent
     /// prompts (#1651).
-    pub clipboard_consent: Vec<(u64, bool)>,
+    pub clipboard_consent: Vec<(u64, Option<bool>)>,
     /// What the user did in the clipboard history popover, in order.
     pub clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,

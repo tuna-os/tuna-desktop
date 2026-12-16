@@ -766,8 +766,8 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Update `org.tuna.shell.clipboard` `allowed-clients` and
-    /// `denied-clients` in the compositor (#1651). Returns the request id.
+    /// Update `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients` in the compositor (#1651). Returns the request id.
     pub fn set_clipboard_history_clients(
         &mut self,
         allowed: Vec<String>,
@@ -782,7 +782,12 @@ impl ControlClient {
     }
 
     /// Answer the compositor's pending clipboard-history consent request (#1651).
-    pub fn clipboard_consent(&mut self, request: u64, allow: bool) -> Result<u64, ControlError> {
+    /// `allow` is `None` when the prompt was closed unanswered.
+    pub fn clipboard_consent(
+        &mut self,
+        request: u64,
+        allow: Option<bool>,
+    ) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         self.write_message(&Message::Command {
             id,

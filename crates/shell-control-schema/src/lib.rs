@@ -729,16 +729,19 @@ pub enum CommandKind {
     /// step the built-in panel to its next transform as a temporary display
     /// configuration. Denied while locked.
     RotateMonitor,
-    /// Since 0.80: `org.tuna.shell.clipboard` `allowed-clients` and
-    /// `denied-clients`, sent on connect and on any change (#1651). At
+    /// Since 0.80: `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients`, sent on connect and on any change (#1651). At
     /// most [`MAX_CLIP_CLIENTS`] entries each.
     SetClipboardHistoryClients {
         allowed: Vec<String>,
         denied: Vec<String>,
     },
     /// Since 0.80: trusted shell decision for a pending
-    /// [`Message::ClipboardConsent`] grant prompt (#1651).
-    ClipboardConsent { request: u64, allow: bool },
+    /// [`Message::ClipboardConsent`] grant prompt (#1651): `Some(allow)`
+    /// for Allow or Deny, `None` when the prompt was closed unanswered
+    /// (nothing is granted or denied, and the app is asked again on its
+    /// next call).
+    ClipboardConsent { request: u64, allow: Option<bool> },
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -5822,7 +5825,7 @@ mod clipboard_consent_wire_tests {
     use super::*;
 
     #[test]
-    fn clipboard_consent_follows_0_78_and_bounds_clients() {
+    fn clipboard_consent_follows_rotate_monitor_and_bounds_clients() {
         let tag = |bytes: &[u8]| bytes[0];
         let mut buffer = [0_u8; 64];
         let activities = tag(postcard::to_slice(
@@ -5843,7 +5846,7 @@ mod clipboard_consent_wire_tests {
         );
         let consent_cmd = CommandKind::ClipboardConsent {
             request: 42,
-            allow: true,
+            allow: Some(true),
         };
         assert_eq!(
             tag(postcard::to_slice(&consent_cmd, &mut buffer).unwrap()),

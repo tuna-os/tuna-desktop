@@ -270,6 +270,10 @@ fn is_would_block(e: &ControlError) -> bool {
         || matches!(e, ControlError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
 }
 
+/// The `read-clipboard-history` grant lists last sent to the compositor,
+/// with the connection they went to: `(generation, allowed, denied)`.
+type SentClipboardClients = (u64, Vec<String>, Vec<String>);
+
 /// What one drain of the control socket brought that the views act on
 /// once the model is current.
 #[derive(Default)]
@@ -4717,7 +4721,7 @@ fn build(app: &adw::Application) {
         let shell = shell.clone();
         clipboard_consent::Consent::new(
             app.upcast_ref(),
-            clipboard_settings.clone(),
+            clipboard_consent::settings(),
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.clipboard_consent(request, allow);
@@ -4835,8 +4839,7 @@ fn build(app: &adw::Application) {
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
-        let clipboard_clients_sent: Rc<RefCell<Option<(u64, Vec<String>, Vec<String>)>>> =
-            Rc::default();
+        let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
         let activities_button = activities.clone();
         // Where Activities is, for the compositor's Activities press:
         // after each panel frame (an extension menu placed ahead of it
@@ -4902,6 +4905,12 @@ fn build(app: &adw::Application) {
                 clipboard_ui.set_enabled(clipboard::wire_settings(Some(settings)).0);
                 resync_after(Duration::ZERO);
             });
+        }
+        // So do the clipboard history's grant lists (#1651): a revocation
+        // takes effect on the client's next call.
+        {
+            let resync_after = resync_after.clone();
+            clipboard_consent.watch(move || resync_after(Duration::ZERO));
         }
         let sync: Rc<dyn Fn(Drained)> = {
             let (chrome, notify, switcher_ui) =
@@ -5281,8 +5290,7 @@ fn build(app: &adw::Application) {
                         {
                             clipboard_sent.set(Some(key));
                         }
-                        let (allowed, denied) =
-                            clipboard_consent::read_clients(clipboard_settings.as_ref());
+                        let (allowed, denied) = clipboard_consent.clients();
                         let clients_key = (control.connection_generation(), allowed, denied);
                         if clipboard_clients_sent.borrow().as_ref() != Some(&clients_key)
                             && control

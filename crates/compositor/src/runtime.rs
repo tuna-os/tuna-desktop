@@ -1368,6 +1368,10 @@ fn app_ids_match(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// The focused window a clipboard `Paste` may type into: its id, its
+/// app id, its verified sandbox app id and its client's pid.
+type PasteTarget = (u64, Option<String>, Option<String>, Option<u32>);
+
 fn window_belongs_to_caller(
     caller_app_id: &str,
     caller_pid: Option<u32>,
@@ -6152,9 +6156,7 @@ impl Runtime {
         }
     }
 
-    fn focused_clipboard_paste_target(
-        &self,
-    ) -> Option<(u64, Option<String>, Option<String>, Option<u32>)> {
+    fn focused_clipboard_paste_target(&self) -> Option<PasteTarget> {
         if self.is_locked() || self.control.overview_open() {
             return None;
         }
