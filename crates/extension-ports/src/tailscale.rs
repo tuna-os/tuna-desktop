@@ -527,6 +527,8 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
                 title: clean(&title),
                 body,
                 icon: ICON.into(),
+                id: String::new(),
+                actions: Vec::new(),
             });
         });
     }

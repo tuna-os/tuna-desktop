@@ -120,7 +120,7 @@ impl<R: Read> Read for StreamBody<R> {
                 Ok(n)
             }
             Body::Close => self.inner.read(buf),
-            Body::Chunked { left, done } => loop {
+            Body::Chunked { left, done } => {
                 if *done {
                     return Ok(0);
                 }
@@ -160,8 +160,8 @@ impl<R: Read> Read for StreamBody<R> {
                         return Err(bad());
                     }
                 }
-                return Ok(n);
-            },
+                Ok(n)
+            }
         }
     }
 }
