@@ -22,9 +22,9 @@
 //! `tuna-extensions --extension <id>` opens on a page directly.
 
 mod extension_settings;
-mod extensions_search;
 mod extensions_app_dev;
 mod extensions_dev_dir;
+mod extensions_search;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -162,6 +162,7 @@ fn journal_argv(id: &str, uid: u32) -> Vec<String> {
     .map(str::to_owned)
     .chain([format!("_UID={uid}"), format!("SYSLOG_IDENTIFIER={id}")])
     .collect()
+}
 
 thread_local! {
     /// How to open each page of the window, by [`Page::key`]; rebuilt
@@ -931,11 +932,17 @@ mod tests {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let show_arg = |a: &[String]| option_value(a, "--show");
         assert_eq!(
-            option_value(&args(&["tuna-extensions", "--extension=builtin:dock"]), "--extension"),
+            option_value(
+                &args(&["tuna-extensions", "--extension=builtin:dock"]),
+                "--extension"
+            ),
             Some("builtin:dock".into())
         );
         // A longer option that starts with the flag is not it.
-        assert_eq!(option_value(&args(&["tuna-extensions", "--showing=x"]), "--show"), None);
+        assert_eq!(
+            option_value(&args(&["tuna-extensions", "--showing=x"]), "--show"),
+            None
+        );
         assert_eq!(
             show_arg(&args(&[
                 "tuna-extensions",

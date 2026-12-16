@@ -241,6 +241,7 @@ impl Registry {
                 .get(&id)
                 .map_or_else(|| id.clone(), |e| e.installed.manifest.name.clone());
             actions.push(Action::Notice {
+                id: id.clone(),
                 title: format!("“{name}” was turned off"),
                 body: "The shell crashed while showing this extension. It stays off until \
                        you log in again or restart it in Extensions."
@@ -254,6 +255,8 @@ impl Registry {
         if held_by_safe_mode && !self.safe_mode_noticed {
             self.safe_mode_noticed = true;
             actions.push(Action::Notice {
+                // About every extension, so no one extension's actions.
+                id: String::new(),
                 title: "Extensions are turned off".to_owned(),
                 body: "The shell crashed several times, so it started without extensions. \
                        You can turn them back on one at a time in Extensions."
