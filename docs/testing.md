@@ -1811,6 +1811,7 @@ connected output and preserved PCI checks remain unchanged.
 | `V-SHELL` | `tuna-shell-gtk: keybindings:` appears and shell supervision never logs `BudgetExhausted` |
 | `V-PANEL` | The session opens on the overview, where the panel is transparent. After Escape, a screendump shows a pure black strip at y=5 across at least 90 percent of the width (the top panel) over a desktop that is not one flat color |
 | `V-NOPANIC` | No `panicked` anywhere in the serial log |
+| `V-WAYLAND-0` | The login session's compositor listens on `wayland-0` and hands its shell `WAYLAND_DISPLAY=wayland-0`, as GNOME's login session does, so libwayland clients with no `WAYLAND_DISPLAY` reach it (source-built image only; published packages before it used `tuna-nested-<pid>`) |
 | `V-NO-UPDATER` | The test layer's masked updaters (uupd and its timer, bootc's and podman's auto-updaters) never started, uupd's failure notifier never ran, only vetted timers armed or fired, and the serial journal shows no updater or update notification, so no gate depends on the time of day ([vm-lifecycle.md](vm-lifecycle.md#no-updater-during-the-lane)) |
 
 The lane retains plymouth and makes five pristine snapshot boots. Tuna Desktop

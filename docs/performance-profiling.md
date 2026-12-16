@@ -67,9 +67,10 @@ RUSTFLAGS="-C force-frame-pointers=yes" CARGO_PROFILE_RELEASE_DEBUG=line-tables-
   cargo build --release -p tuna-compositor -p tuna-shell-gtk
 ```
 
-Run the nested session from those binaries. These are the same flags
-`tuna-nested` passes (`crates/compositor/src/main.rs` parses `--socket`
-and `--shell-bin`):
+Run the nested session from those binaries. These are the flags
+`tuna-nested` passes when given `--socket` (`crates/compositor/src/main.rs`
+parses `--socket` and `--shell-bin`; without `--socket` the compositor takes
+the first free `wayland-N`):
 
 ```bash
 target/release/tuna-compositor --socket tuna-prof \

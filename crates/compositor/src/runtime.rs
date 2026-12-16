@@ -339,8 +339,12 @@ const DEFAULT_HEIGHT: i32 = 800;
 /// Nested session configuration: socket identity plus output geometry.
 #[derive(Debug, Clone)]
 pub struct NestedSession {
-    /// Private Wayland socket name, e.g. `tuna-nested-<pid>`.
-    pub socket_name: String,
+    /// Wayland socket name (`--socket`). `None` binds the first free
+    /// `wayland-N` under `XDG_RUNTIME_DIR`, as Mutter does
+    /// (`wl_display_add_socket_auto`): `wayland-0` for a login session,
+    /// `wayland-1` for a nested run inside one. The runtime then uses the
+    /// bound name everywhere.
+    pub socket_name: Option<String>,
     /// Output width in physical pixels.
     pub width: i32,
     /// Output height in physical pixels.
@@ -440,7 +444,7 @@ impl NestedSession {
     /// Session with an explicit socket name and size.
     pub fn new(socket_name: String, width: i32, height: i32) -> Self {
         Self {
-            socket_name,
+            socket_name: Some(socket_name),
             width,
             height,
             scale: 1.0,
@@ -454,13 +458,12 @@ impl NestedSession {
         }
     }
 
-    /// Default session: unique socket name from our pid, default size.
-    pub fn default_for_pid() -> Self {
-        Self::new(
-            format!("tuna-nested-{}", std::process::id()),
-            DEFAULT_WIDTH,
-            DEFAULT_HEIGHT,
-        )
+    /// Default session: the first free `wayland-N` socket, default size.
+    pub fn first_free_socket() -> Self {
+        Self {
+            socket_name: None,
+            ..Self::new(String::new(), DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        }
     }
 }
 
@@ -1026,6 +1029,9 @@ pub struct Runtime {
     manager: WindowManager,
     control: ControlHub,
     shell: ShellDriver,
+    /// The bound Wayland socket's name (`WAYLAND_DISPLAY`): `--socket`, or
+    /// the first free `wayland-N`.
+    socket_name: String,
     /// [`NestedSession::greeter`]: the login screen, not a user session.
     greeter: bool,
     /// [`NestedSession::initial_setup`]: the greeter is only a panel.
@@ -1435,10 +1441,6 @@ impl Runtime {
             Display::new().map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let dh = display.handle();
         let mut state = State::new(&dh);
-        state
-            .protocols
-            .bell
-            .set_wayland_display(&session.socket_name);
         if let Some(path) = crate::xdg_session::default_store_path() {
             state.window_sessions_mut().attach_store(path);
         }
@@ -1654,7 +1656,32 @@ impl Runtime {
         let manager = WindowManager::new(&mut state);
         native_keyboard_observer::enable(&state);
         let tokens = std::rc::Rc::new(TokenStore::new());
-        let control_path = control_socket_path(&session.socket_name)
+        let backend = match backend {
+            Some(backend) => backend,
+            None => {
+                let (backend, winit_loop) = winit::init::<GlesRenderer>()
+                    // Smithay's Display omits the underlying Winit error.
+                    // Retain it so missing runtime libraries/display errors
+                    // can be distinguished from candidate render failures.
+                    .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
+                event_loop
+                    .handle()
+                    .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
+                        runtime.on_winit_event(event);
+                    })
+                    .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                Backend::Winit(Box::new(backend))
+            }
+        };
+        // The Wayland socket, once the backend is up: the first free
+        // wayland-N unless --socket names one. Binding is what decides a
+        // name is free, so the bound name is the one every consumer below
+        // (bell, control socket, shell, IME, Orca, session environment) uses.
+        let (listener, socket_name) = crate::client_listener::bind(session.socket_name.as_deref())
+            .map_err(|e| RuntimeError::Socket(e.to_string()))?;
+        println!("tuna-compositor: Wayland socket {socket_name}");
+        state.protocols.bell.set_wayland_display(&socket_name);
+        let control_path = control_socket_path(&socket_name)
             .ok_or_else(|| RuntimeError::Socket("XDG_RUNTIME_DIR is unset".to_owned()))?;
         let control = ControlHub::bind(control_path.clone(), tokens, crate::SEAT_NAME)
             .map_err(|e| RuntimeError::Socket(e.to_string()))?;
@@ -1678,7 +1705,7 @@ impl Runtime {
             } else {
                 resolve_shell_bin(session.shell_bin.as_deref())
             },
-            session.socket_name.clone(),
+            socket_name.clone(),
             control_path,
         );
         // GNOME Initial Setup's session supervises the greeter as its
@@ -1688,23 +1715,6 @@ impl Runtime {
         }
         let overlay = Overlay::new(shell_policy.max_attempts);
 
-        let backend = match backend {
-            Some(backend) => backend,
-            None => {
-                let (backend, winit_loop) = winit::init::<GlesRenderer>()
-                    // Smithay's Display omits the underlying Winit error.
-                    // Retain it so missing runtime libraries/display errors
-                    // can be distinguished from candidate render failures.
-                    .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
-                event_loop
-                    .handle()
-                    .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
-                        runtime.on_winit_event(event);
-                    })
-                    .map_err(|e| RuntimeError::Loop(e.to_string()))?;
-                Backend::Winit(Box::new(backend))
-            }
-        };
         {
             // Accepted clients also wake the nested backend, independently of
             // host window input. The scheduler separately accounts for active work.
@@ -1721,7 +1731,7 @@ impl Runtime {
         // the socket instead of ending the session (#203).
         crate::client_listener::listen(
             &event_loop.handle(),
-            &session.socket_name,
+            listener,
             |stream, runtime: &mut Runtime| {
                 let mut client_data = ClientState::native_connection(&stream);
                 // Layer-shell is the supervised shell's alone (#1048).
@@ -1995,12 +2005,13 @@ impl Runtime {
             manager,
             control,
             shell,
+            socket_name: socket_name.clone(),
             greeter: session.greeter,
             initial_setup: session.initial_setup,
             greeter_ready_sent: false,
             ime: crate::login_services::Service::IbusBridge
                 .runs(session.greeter)
-                .then(|| crate::ime::ImeBridge::configured(&session.socket_name))
+                .then(|| crate::ime::ImeBridge::configured(&socket_name))
                 .flatten(),
             overlay,
             wallpaper: Wallpaper::new(),
@@ -2103,7 +2114,7 @@ impl Runtime {
             touch: touch::RuntimeTouch::default(),
             dnd_escape_held: false,
             dnd_overview: Default::default(),
-            orca: crate::orca::Reader::new(&session.socket_name, a11y_keyboard.clone()),
+            orca: crate::orca::Reader::new(&socket_name, a11y_keyboard.clone()),
             a11y_keyboard,
             pipewire: None,
             casts: Vec::new(),
@@ -2145,7 +2156,7 @@ impl Runtime {
             // gnome-session owns the name at the login screen.
             session_manager: if crate::login_services::Service::SessionManager.runs(session.greeter)
             {
-                crate::session_manager::start(&session.socket_name)
+                crate::session_manager::start(&socket_name)
             } else {
                 crate::session_manager::Share::default()
             },
@@ -11387,7 +11398,7 @@ fn run_loop(
     #[cfg(feature = "drm")]
     let _session_services = if matches!(runtime.backend, Backend::Drm(_)) {
         Some(crate::session_services::publish(
-            &session.socket_name,
+            &runtime.socket_name,
             session.greeter,
         ))
     } else {

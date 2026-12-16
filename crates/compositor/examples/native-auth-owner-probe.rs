@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         return tuna_compositor::pam_helper::entry();
     }
     let root = PathBuf::from(std::env::var_os("TUNA_AUTH_OWNER_ROOT").expect("owned fixture root"));
-    let mut session = NestedSession::default_for_pid();
+    let mut session = NestedSession::first_free_socket();
     session.shell_bin = Some(
         std::env::var_os("TUNA_AUTH_OWNER_TEST_BIN")
             .expect("admitted owned test binary")
