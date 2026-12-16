@@ -1611,7 +1611,7 @@ mod dynamic_workspace_tests {
         let launcher = model.insert_skipped("Compass", Some("org.tunaos.compass"), 0, true);
         assert!(model.window(launcher).unwrap().skip_taskbar);
 
-        model.focus(Some(launcher));
+        model.set_focused(Some(launcher));
         model.reissue(None);
         let changes: Vec<StateChange> = model
             .changes_since(rev0)
@@ -1649,7 +1649,7 @@ mod dynamic_workspace_tests {
                 ..Default::default()
             },
         );
-        model.focus(Some(app));
+        model.set_focused(Some(app));
         let post: Vec<StateChange> = model
             .changes_since(rev1)
             .unwrap()

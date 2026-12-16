@@ -7215,12 +7215,14 @@ impl WindowManager {
             .collect();
         let inherited =
             crate::transient_family::inherit_flags(&parents, &flags, self.windows.keys().copied());
-        self.stacking.sort_by_key(|id| {
-            (
-                self.is_launcher_family(*id, &parents),
-                inherited.contains(id),
-            )
-        });
+        let launchers: HashSet<u64> = self
+            .stacking
+            .iter()
+            .copied()
+            .filter(|id| self.is_launcher_family(*id, &parents))
+            .collect();
+        self.stacking
+            .sort_by_key(|id| (launchers.contains(id), inherited.contains(id)));
     }
 
     /// Whether `id` is on every workspace.

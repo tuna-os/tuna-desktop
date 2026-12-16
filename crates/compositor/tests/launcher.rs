@@ -51,7 +51,7 @@ use wayland_protocols::xdg::{
     },
     shell::client::{
         xdg_surface::{self, XdgSurface},
-        xdg_toplevel::{self, XdgToplevel},
+        xdg_toplevel::XdgToplevel,
         xdg_wm_base::{self, XdgWmBase},
     },
 };

@@ -3514,6 +3514,14 @@ impl Runtime {
         let x11_ready = self.state.xwm.is_some();
         #[cfg(not(feature = "xwayland"))]
         let x11_ready = false;
+        // Launcher placement rule (#1686): configured app ids, sorted.
+        let mut launcher_app_ids: Vec<&str> = self
+            .manager
+            .launcher_app_ids()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        launcher_app_ids.sort_unstable();
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
@@ -3596,16 +3604,7 @@ impl Runtime {
             // Mosaic (experiment): on, arranging, and its last layout.
             "mosaic": self.manager.mosaic_summary(),
             // Launcher placement rule (#1686): configured app ids and live launchers.
-            "launcher_app_ids": {
-                let mut ids: Vec<&str> = self
-                    .manager
-                    .launcher_app_ids()
-                    .iter()
-                    .map(String::as_str)
-                    .collect();
-                ids.sort_unstable();
-                ids
-            },
+            "launcher_app_ids": launcher_app_ids,
             "launchers": snapshot
                 .windows
                 .iter()

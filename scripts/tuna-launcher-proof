@@ -191,6 +191,13 @@ def open_test_window(title, display, app_id, size, req_path=None):
     )
 
 
+def screenshot(name):
+    """Best-effort capture of the nested session (Xvfb root) for review,
+    after the map/close transitions settle. The gates read state, not pixels."""
+    time.sleep(0.6)
+    subprocess.run(["scrot", "-o", str(art / f"launcher-{name}.png")], env=env, check=False)
+
+
 def send_request(req_path, gen, req, timeout=10):
     tmp = req_path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"generation": gen, "request": req}))
@@ -329,6 +336,7 @@ try:
     )
     assert d["launcher_app_ids"] == [], f"expected empty launcher_app_ids: {d['launcher_app_ids']}"
     assert d["launchers"] == [], f"launcher rule fired while disabled: {d['launchers']}"
+    screenshot("off")
     results.append("G-LAUNCHER-OFF pass default empty app-ids places sandboxed Compass normally")
 
     send_request(req_off, 1, "quit")
@@ -366,6 +374,7 @@ try:
     assert launcher["layout"] == "Floating", f"expected Floating launcher, got {launcher}"
     assert w < work[2] and h < work[3], f"launcher unexpectedly filled work area {launcher['rect']} in {work}"
     assert abs(cx - wcx) <= 2 and abs(cy - wcy) <= 2, f"launcher {launcher['rect']} not centred in {work}"
+    screenshot("float")
     results.append(f"G-LAUNCHER-FLOAT pass launcher centred floating rect={launcher['rect']} work={work}")
 
     win_ids = {win["id"] for win in d["windows"]}
@@ -388,6 +397,7 @@ try:
     assert len(d["launchers"]) == 1 and d["launchers"][0]["id"] == compass_id, (
         f"host impostor matched launcher rule: {d['launchers']}"
     )
+    screenshot("host-refused")
     impostor_ids = [w["id"] for w in d["windows"] if w["id"] != normal_id]
     assert len(impostor_ids) == 1
     send_request(req_impostor, 1, "quit")
@@ -412,6 +422,7 @@ try:
         lambda s: len(s["launchers"]) == 0 and s["focused"] == normal_id,
         "launcher-closed-focus-returned",
     )
+    screenshot("focus-return")
     results.append(f"G-LAUNCHER-FOCUS-RETURN pass closing launcher restored focus to {normal_id}")
 
     send_request(req_normal, 1, "quit")
