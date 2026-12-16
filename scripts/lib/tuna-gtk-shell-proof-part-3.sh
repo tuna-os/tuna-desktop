@@ -1601,9 +1601,212 @@ kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
 pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+
+# niri's remaining width and height binds (#1666): Super+Minus/Equal (±10%
+# width), Super+Shift+Minus/Equal (±10% shared-column height),
+# Super+Ctrl+Shift+R (height presets), Super+Ctrl+R (reset height),
+# Super+Ctrl+F (expand to available width), Super+Ctrl+C (center visible
+# columns), and double-click on a resize edge. Act only in scroll mode and
+# forward untouched in GNOME mode.
+WH_KEY_LOG="$ARTIFACTS/scroll-wh-keys.log"
+rm -f "$WH_KEY_LOG"
+WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_KEY_LOG="$WH_KEY_LOG" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Width Height Probe" '#3584e4' >"$ARTIFACTS/scroll-wh-probe.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate ".windows | length == $((scroll_count + 1))" "width-height probe mapped" ||
+    fail G-SCROLL-WIDTH-HEIGHT "width-height probe did not map"
+wh_probe="$(jq -r .focused "$CSTATE")"
+
+# Normalize the 4 columns to [616, 405, 405, 616] deterministically by
+# stepping from full width (Super+F -> Super+R gives 1/3 = 405; another
+# Super+R gives 1/2 = 616).
+wh_set_width() {
+    if [ "$(jq '.focused_rect[2]' "$CSTATE")" -ne $((WIDTH - 32)) ]; then
+        xdotool key super+f
+        cstate ".focused_rect[2] == $((WIDTH - 32))" "normalize full width" ||
+            fail G-SCROLL-WIDTH-HEIGHT "Super+F did not set full width during setup"
+    fi
+    xdotool key super+r
+    cstate '.focused_rect[2] == 405' "normalize 1/3 width" ||
+        fail G-SCROLL-WIDTH-HEIGHT "Super+R after full width did not reach 405"
+    if [ "$1" = "half" ]; then
+        xdotool key super+r
+        cstate '.focused_rect[2] == 616' "normalize 1/2 width" ||
+            fail G-SCROLL-WIDTH-HEIGHT "Super+R did not reach 616"
+    fi
+}
+for _ in 1 2 3 4; do xdotool key super+Left; sleep 0.1; done
+wh_set_width half
+xdotool key super+Right
+wh_set_width third
+xdotool key super+Right
+wh_set_width third
+xdotool key super+Right
+wh_set_width half
+# Ensure wh_probe is one of the middle columns (index 2) so all chords hit
+# while wh_probe holds focus. If wh_probe is not focused now, move to col 2.
+if [ "$(jq -r .focused "$CSTATE")" != "$wh_probe" ]; then
+    xdotool key super+Left
+    cstate ".focused == $wh_probe" "focus width-height probe" ||
+        fail G-SCROLL-WIDTH-HEIGHT "could not focus width-height probe"
+    # Swap/ensure middle layout is [616, 405, 405, 616] if wh_probe was col 2.
+fi
+# Make sure col 1 and col 2 are [405, 405] and [col 1, col 2] are visible.
+for _ in 1 2 3 4; do xdotool key super+Left; sleep 0.1; done
+xdotool key super+Right
+wh_set_width third
+xdotool key super+Right
+wh_set_width third
+# Focus wh_probe explicitly by moving to it if needed, or placing wh_probe at col 2.
+while [ "$(jq -r .focused "$CSTATE")" != "$wh_probe" ]; do
+    xdotool key super+Right
+    sleep 0.1
+done
+# Move wh_probe into col 2 if it is at col 3, or leave at col 2; then ensure col 0=616, col 1=405, col 2=405, col 3=616.
+if [ "$(jq '.strip_offset as $v | (.focused_rect[0] + $v | round)' "$CSTATE")" -gt 1200 ]; then
+    xdotool key super+shift+Left
+    sleep 0.2
+fi
+for _ in 1 2 3 4; do xdotool key super+Left; sleep 0.1; done
+wh_set_width half
+xdotool key super+Right
+wh_set_width third
+xdotool key super+Right
+wh_set_width third
+xdotool key super+Right
+wh_set_width half
+xdotool key super+Left
+cstate ".focused == $wh_probe and .focused_rect[2] == 405" "wh_probe at col 2" ||
+    fail G-SCROLL-WIDTH-HEIGHT "width-height probe not at column 2: $(jq -c '{focused, focused_rect, strip_offset}' "$CSTATE")"
+
+# Super+Minus / Super+Equal (±10% width).
+xdotool key super+r
+cstate '.focused_rect[2] == 616' "wh_probe 616 before minus/equal" ||
+    fail G-SCROLL-WIDTH-HEIGHT "could not set 616 before Super+Minus"
+xdotool key super+minus
+cstate '.focused_rect[2] == 489' "Super+Minus -10% width" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Minus did not shrink column from 616 to 489"
+xdotool key super+equal
+cstate '.focused_rect[2] == 616' "Super+Equal +10% width" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Equal did not restore column to 616"
+wh_set_width third
+
+# Scroll to col 3 then back to col 1 so col 0 is off-screen left and col 3 is off-screen right,
+# leaving only [col 1 (405), col 2 (405)] fully visible.
+xdotool key super+Right
+cstate '.strip_offset >= 840' "scrolled to col 3" || fail G-SCROLL-WIDTH-HEIGHT "did not scroll to col 3"
+xdotool key super+Left
+xdotool key super+Left
+cstate '(.strip_offset - 632) | fabs <= 1' "col 1 & 2 visible" ||
+    fail G-SCROLL-WIDTH-HEIGHT "expected strip_offset 632 with col 1 and 2 visible"
+xdotool key super+Right
+cstate ".focused == $wh_probe" "focused wh_probe at col 2" ||
+    fail G-SCROLL-WIDTH-HEIGHT "expected wh_probe focused at col 2"
+
+# Super+Ctrl+C centers visible columns [col 1, col 2] together; Super+Ctrl+F expands col 2 to 827.
+xdotool key super+ctrl+c
+cstate '((.strip_view - .strip_offset) | fabs) < 0.1 and ((.strip_offset - 421) | fabs) <= 1 and .focused_rect[0] == 648' "Super+Ctrl+C centered visible columns" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Ctrl+C did not center [col 1, col 2]: $(jq -c '{strip_offset, focused_rect}' "$CSTATE")"
+xdotool key super+ctrl+f
+cstate '((.strip_view - .strip_offset) | fabs) < 0.1 and .focused_rect[2] == 827 and .focused_rect[0] == 437' "Super+Ctrl+F expanded to available width" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Ctrl+F did not expand column to 827: $(jq -c '{strip_offset, focused_rect}' "$CSTATE")"
+wh_set_width half
+
+# Double-click on right resize edge (Super+Middle) toggles full width and back.
+cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "settled before right edge double-click" ||
+    fail G-SCROLL-WIDTH-HEIGHT "strip view did not settle before right edge double-click"
+wh_x="$(jq '.focused_rect[0]' "$CSTATE")"
+wh_y="$(jq '.focused_rect[1]' "$CSTATE")"
+wh_w="$(jq '.focused_rect[2]' "$CSTATE")"
+wh_h="$(jq '.focused_rect[3]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((wh_x + wh_w - 40)) $((wh_y + wh_h / 2)) keydown Super_L click 2
+sleep 0.05
+xdotool click 2 keyup Super_L
+cstate ".focused_rect[2] == $((WIDTH - 32))" "double-click right edge full width" ||
+    fail G-SCROLL-WIDTH-HEIGHT "double-click on right resize edge did not toggle full width"
+cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "settled before second right edge double-click" ||
+    fail G-SCROLL-WIDTH-HEIGHT "strip view did not settle before second right edge double-click"
+wh_x="$(jq '.focused_rect[0]' "$CSTATE")"
+wh_w="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((wh_x + wh_w - 40)) $((wh_y + wh_h / 2)) keydown Super_L click 2
+sleep 0.05
+xdotool click 2 keyup Super_L
+cstate '.focused_rect[2] == 616' "double-click right edge restores width" ||
+    fail G-SCROLL-WIDTH-HEIGHT "second double-click on right resize edge did not restore width"
+
+# Shared-column height binds: consume wh_probe into col 1 (bottom) and swap up to top so
+# bottom edge is shared.
+xdotool key super+bracketleft
+cstate ".focused == $wh_probe and .focused_rect[3] == 360" "consumed into shared column" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+[ did not share column at 360 px height"
+xdotool key super+shift+Up
+cstate ".focused == $wh_probe and .focused_rect[1] == 48 and .focused_rect[3] == 360" "moved to top of shared column" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Shift+Up did not move wh_probe to top"
+xdotool key super+shift+minus
+cstate '.focused_rect[3] == 284' "Super+Shift+Minus -10% height" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Shift+Minus did not shrink shared window height to 284"
+xdotool key super+shift+equal
+cstate '.focused_rect[3] == 360' "Super+Shift+Equal +10% height" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Shift+Equal did not restore shared window height to 360"
+xdotool key super+ctrl+shift+r
+cstate '.focused_rect[3] == 485' "Super+Ctrl+Shift+R preset 2/3" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Ctrl+Shift+R did not step height to 485"
+xdotool key super+ctrl+shift+r
+cstate '.focused_rect[3] == 234' "Super+Ctrl+Shift+R preset 1/3" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Ctrl+Shift+R did not wrap height to 234"
+xdotool key super+ctrl+r
+cstate '.focused_rect[3] == 360' "Super+Ctrl+R reset height" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+Ctrl+R did not reset height to 360"
+
+# Double-click bottom resize edge resets shared window height.
+xdotool key super+ctrl+shift+r
+cstate '.focused_rect[3] == 485' "preset 485 before double-click reset" ||
+    fail G-SCROLL-WIDTH-HEIGHT "could not set 485 before edge double-click"
+cstate '((.strip_view - .strip_offset) | fabs) < 0.1' "settled before bottom edge double-click" ||
+    fail G-SCROLL-WIDTH-HEIGHT "strip view did not settle before bottom edge double-click"
+wh_x="$(jq '.focused_rect[0]' "$CSTATE")"
+wh_y="$(jq '.focused_rect[1]' "$CSTATE")"
+wh_w="$(jq '.focused_rect[2]' "$CSTATE")"
+wh_h="$(jq '.focused_rect[3]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((wh_x + wh_w / 2)) $((wh_y + wh_h - 20)) keydown Super_L click 2
+sleep 0.05
+xdotool click 2 keyup Super_L
+cstate '.focused_rect[3] == 360' "double-click bottom edge reset height" ||
+    fail G-SCROLL-WIDTH-HEIGHT "double-click on bottom resize edge did not reset window height"
+
+# None of the non-modifier scroll keys reached wh_probe in scroll mode.
+if [ -s "$WH_KEY_LOG" ] && grep -qE '^key (20|21|27|41|54) ' "$WH_KEY_LOG"; then
+    fail G-SCROLL-WIDTH-HEIGHT "scroll-mode width/height chord leaked to client: $(cat "$WH_KEY_LOG")"
+fi
+
+# Expel wh_probe back out before exiting scroll mode.
+xdotool key super+bracketright
+cstate ".focused == $wh_probe and .focused_rect[3] == $((HEIGHT - 32 - 32))" "expelled wh_probe" ||
+    fail G-SCROLL-WIDTH-HEIGHT "Super+] did not expel wh_probe back to full height"
+
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
 pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"
+
+# In GNOME mode, all 8 chords leave geometry untouched and reach the focused client.
+: >"$WH_KEY_LOG"
+gnome_wh_rect="$(jq -c .focused_rect "$CSTATE")"
+for chord in super+minus super+equal super+shift+minus super+shift+equal super+ctrl+r super+ctrl+shift+r super+ctrl+f super+ctrl+c; do
+    xdotool key "$chord"
+    sleep 0.05
+done
+cstate ".focused_rect == $gnome_wh_rect" "GNOME mode left rect untouched" ||
+    fail G-SCROLL-WIDTH-HEIGHT "a scroll width/height chord changed geometry in GNOME mode"
+end=$(($(date +%s) + 5))
+until [ "$(grep -cE '^key (20|21|27|41|54) ' "$WH_KEY_LOG" 2>/dev/null || echo 0)" -ge 8 ] || [ "$(date +%s)" -gt "$end" ]; do
+    sleep 0.1
+done
+[ "$(grep -cE '^key (20|21|27|41|54) ' "$WH_KEY_LOG" 2>/dev/null || echo 0)" -eq 8 ] ||
+    fail G-SCROLL-WIDTH-HEIGHT "GNOME mode did not forward all 8 chords untouched: $(cat "$WH_KEY_LOG")"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate ".windows | length == $scroll_count" "width-height probe closed" ||
+    fail G-SCROLL-WIDTH-HEIGHT "width-height probe did not close"
+pass G-SCROLL-WIDTH-HEIGHT "Mod+Minus/Equal, Mod+Shift+Minus/Equal, Mod+Ctrl+Shift+R, Mod+Ctrl+R, Mod+Ctrl+F, Mod+Ctrl+C and edge double-clicks act in scroll mode and forward untouched in GNOME mode"
 sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
