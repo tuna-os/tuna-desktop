@@ -70,6 +70,7 @@ optdepends=(
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
+    'python-gobject: portal screenshots from the tuna-desktop agent skill'
 )
 options=('!lto' '!debug')
 backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
@@ -103,7 +104,7 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-crash-agent
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-crash-agent -p tuna-mcp
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -114,7 +115,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-crash-agent; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-crash-agent tuna-mcp; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -145,6 +146,13 @@ package() {
     install -Dm0755 "$target/tuna-crash-agent" "$pkgdir/usr/bin/tuna-crash-agent"
     install -Dm0644 "$root/share/systemd/user/tuna-crash-agent.service" \
         "$pkgdir/usr/lib/systemd/user/tuna-crash-agent.service"
+    # The coding-agent MCP server and Agent Skill (#1914, docs/agent-tools.md):
+    # installed only; no agent's configuration is touched.
+    install -Dm0755 "$target/tuna-mcp" "$pkgdir/usr/bin/tuna-mcp"
+    install -Dm0644 "$root/share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md" \
+        "$pkgdir/usr/share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md"
+    install -Dm0755 "$root/share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py" \
+        "$pkgdir/usr/share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     # Extension ports (docs/extension-ports.md): one binary and manifest

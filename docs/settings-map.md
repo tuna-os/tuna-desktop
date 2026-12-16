@@ -10,6 +10,10 @@ explain common keys and related Shell/Mutter/settings-daemon settings. The Marli
 establish functional compatibility: [the GNOME Settings audit](gnome-settings-audit.md)
 tracks ineffective controls and unqualified service integrations. Ledger row P-ST-01 tracks this page.
 
+The schemas below are also the allowlist of the coding-agent tools
+([agent-tools.md](agent-tools.md)): `tuna-mcp` reads and writes no other
+schema, and a unit test fails when this page and its list disagree.
+
 This page records that decision for R9 (knowledge entry
 `learnings/dconf-settings-interop.md`).
 

@@ -6070,6 +6070,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-mcp"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
 name = "tuna-osk"
 version = "0.1.0"
 dependencies = [

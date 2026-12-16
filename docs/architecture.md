@@ -43,8 +43,9 @@ The process boundaries above are also crate boundaries. `scripts/tuna-crate-boun
 | Identity service | `tuna-identityd` | zbus, oo7 (Secret Service), p2panda-core, matrix-sdk-crypto (device keys, 4S), ureq (Matrix client-server API) | Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, the wire protocol, PipeWire, KMS, X11, workspace crates |
 | Agent registry | `tuna-agent` | std only | any other workspace crate, Wayland, GTK, GLib/GIO, GdkPixbuf/Pango/Cairo, D-Bus, `postcard`/`tuna-shell-control`, PipeWire, KMS, X11 |
 | Crash-to-agent service | `tuna-crash-agent` | GIO (GSettings, D-Bus), serde_json, `tuna-agent` | Wayland, GTK, GdkPixbuf/Pango/Cairo, zbus, the wire protocol, PipeWire, KMS, X11, other workspace crates |
+| Coding-agent tools | `tuna-mcp` | GIO (GSettings), `tuna-extension` (manifest discovery), serde_json | Wayland, GTK, GdkPixbuf/Pango/Cairo, D-Bus stacks, the wire protocol, PipeWire, KMS, X11, other workspace crates |
 
-No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`, `tuna-identityd`, `tuna-crash-agent`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
+No crate links a process crate (`tuna-compositor`, `tuna-shell-gtk`, `tuna-greeter`, `tuna-x11-frames`, `tuna-wallpaper-svg`, `tuna-identityd`, `tuna-crash-agent`, `tuna-mcp`); each runs as its own process. Vendored crates under `third-party/` are dependencies, never rule subjects.
 
 Known violations are dated `[[exception]]` entries with a tracking issue; none is recorded.
 

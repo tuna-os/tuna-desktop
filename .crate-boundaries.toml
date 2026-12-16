@@ -36,7 +36,7 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
-             "tuna-identityd", "tuna-crash-agent"]
+             "tuna-identityd", "tuna-crash-agent", "tuna-mcp"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -238,6 +238,16 @@ reason = """The crash-to-agent service (#1913) is a session process that reads G
 the journal and talks to org.freedesktop.Notifications through GIO; it links the agent registry
 and no display server, toolkit, zbus, control protocol or other workspace crate."""
 
+[[rule]]
+name = "agent-tools"
+crates = ["tuna-mcp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+allow = ["tuna-extension"]
+reason = """The coding-agent MCP server (#1914) changes the desktop only as a user would: GSettings
+through GIO and the extension manifests through the extension API's discovery. It links no display
+server, toolkit, control protocol or D-Bus stack, so an agent's tool call can never reach the
+compositor or the shell except through the settings they already watch."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -246,7 +256,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd", "tuna-agent", "tuna-crash-agent"]
+          "tuna-identityd", "tuna-agent", "tuna-crash-agent", "tuna-mcp"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

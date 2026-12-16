@@ -21,6 +21,7 @@ members = [
     "crates/shell-gtk",
     "crates/wallpaper",
     "crates/magnifier",
+    "crates/mcp",
     "crates/wallpaper-svg",
     "crates/x11-frames",
 ]
