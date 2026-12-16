@@ -91,6 +91,34 @@ const SLICE_OPT_OUT: &str = "TUNA_SESSION_SLICE";
 /// before it execs the compositor. Never inherited further.
 const CHILD_SCOPE: &str = "TUNA_SESSION_SCOPE";
 
+/// Set by the leader for its child only: the leader's pid, so the child can
+/// ask for SIGTERM when the leader dies and check the leader is still there.
+#[cfg(target_os = "linux")]
+const CHILD_LEADER: &str = "TUNA_SESSION_LEADER";
+
+/// The child's half of `PR_SET_PDEATHSIG`: SIGTERM when the leader dies, set
+/// before anything else runs, then a check that the leader did not die first
+/// (the death signal would never come). The death signal survives the exec
+/// into the compositor.
+#[cfg(target_os = "linux")]
+fn bind_to_leader() {
+    let Some(leader) = std::env::var(CHILD_LEADER)
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok())
+    else {
+        return;
+    };
+    if let Err(err) =
+        rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM))
+    {
+        eprintln!("tuna-session: cannot bind to the session leader: {err}");
+    }
+    if rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get()) != Some(leader) {
+        eprintln!("tuna-session: the session leader is gone; not starting");
+        std::process::exit(1);
+    }
+}
+
 /// How long the child waits for the user manager to move it. A move that
 /// has not happened by then leaves the session in logind's scope, as before.
 const MOVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -243,7 +271,7 @@ fn leader_exit_code(code: Option<i32>, signal: Option<i32>) -> u8 {
 /// not be started; the caller then execs the compositor itself.
 #[cfg(target_os = "linux")]
 fn lead(extra: &[OsString], unit: &str, session: &str) -> Option<ExitCode> {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::os::unix::process::ExitStatusExt;
     let exe = std::env::current_exe().ok()?;
     let mut command = std::process::Command::new(exe);
     command.args(extra).env(CHILD_SCOPE, unit);
@@ -252,20 +280,9 @@ fn lead(extra: &[OsString], unit: &str, session: &str) -> Option<ExitCode> {
     if std::env::var_os("XDG_SESSION_ID").is_none_or(|id| id.is_empty()) {
         command.env("XDG_SESSION_ID", session);
     }
-    // SAFETY: getpid() before the fork; prctl, getppid and _exit are
-    // async-signal-safe.
-    let leader = unsafe { libc::getpid() };
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != leader {
-                libc::_exit(1);
-            }
-            Ok(())
-        });
-    }
+    // The child binds itself to this leader (`bind_to_leader`): it asks for
+    // SIGTERM when its parent dies and exits if this leader is already gone.
+    command.env(CHILD_LEADER, std::process::id().to_string());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
@@ -280,8 +297,13 @@ fn lead(extra: &[OsString], unit: &str, session: &str) -> Option<ExitCode> {
                 .name("tuna-session-signals".into())
                 .spawn(move || {
                     for signal in signals.forever() {
-                        // SAFETY: plain kill(2) of our own unreaped child.
-                        unsafe { libc::kill(pid, signal) };
+                        // Our own unreaped child: its pid cannot be reused yet.
+                        if let (Some(pid), Some(signal)) = (
+                            rustix::process::Pid::from_raw(pid),
+                            rustix::process::Signal::from_named_raw(signal),
+                        ) {
+                            let _ = rustix::process::kill_process(pid, signal);
+                        }
                     }
                 });
         }
@@ -337,6 +359,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     match &child_scope {
         Some(unit) => {
+            bind_to_leader();
             enter_session_slice(unit);
         }
         None if slice_wanted(std::env::var_os(SLICE_OPT_OUT).as_deref()) => {
@@ -363,6 +386,8 @@ fn main() -> ExitCode {
         }
         command.env("XDG_SESSION_TYPE", SESSION_TYPE);
         command.env_remove(CHILD_SCOPE);
+        #[cfg(target_os = "linux")]
+        command.env_remove(CHILD_LEADER);
         let err = command.exec();
         eprintln!(
             "tuna-session: cannot exec {}: {err}",
