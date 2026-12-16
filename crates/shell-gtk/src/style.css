@@ -95,6 +95,26 @@ window.tuna-panel.overview.shaded {
   margin: 0 4px;
 }
 
+/* System colour probes for custom-drawn widgets (battery_gauge.rs) in
+   high contrast: reading Widget::color() avoids deprecated
+   GtkStyleContext::lookup_color. */
+.tuna-colour-probe.success {
+  color: @success_color;
+}
+.tuna-colour-probe.warning {
+  color: @warning_color;
+}
+.tuna-colour-probe.error {
+  color: @error_color;
+}
+.tuna-colour-probe.bg {
+  color: @window_bg_color;
+}
+
+.tuna-battery-gauge.high-contrast {
+  color: @window_fg_color;
+}
+
 /* #panel .screen-recording-indicator: a filled $red_4 button, white
    text and icon, 6px between the elapsed time and the stop icon. */
 .tuna-panel button.panel-button.screen-recording-indicator {
