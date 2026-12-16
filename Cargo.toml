@@ -2,10 +2,12 @@
 resolver = "2"
 exclude = ["third-party/reis", "third-party/smithay"]
 members = [
+    "crates/agent",
     "crates/auth-prompt",
     "crates/background",
     "crates/backlight",
     "crates/compositor",
+    "crates/crash-agent",
     "crates/extension",
     "crates/extension-ports",
     "crates/gdm",

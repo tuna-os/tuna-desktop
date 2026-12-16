@@ -122,6 +122,7 @@ mod close_dialog;
 mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
+mod default_agent;
 mod display_change;
 mod dock;
 mod events;
@@ -4119,6 +4120,7 @@ fn build(app: &adw::Application) {
                         run_dialog.open();
                     }
                     Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
+                    Action::OpenAgent => default_agent::open(&notify),
                     Action::SwitchMonitor => {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);
