@@ -343,12 +343,14 @@ clipboard_history_proof() {
     clip_other_question="$(printf 'Allow \342\200\234%s\342\200\235 to see and paste your clipboard history?' "$clip_other")"
     xdotool key super+l
     cstate '.locked' "clipboard D-Bus locked" 10 || fail G-CLIPBOARD-DBUS "Super+L did not lock"
-    for clip_call in "list 0 10" "get $clip_id text/plain;charset=utf-8" "clear"; do
-        # shellcheck disable=SC2086 # the method and its arguments
-        clip_locked="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" $clip_call 2>&1 || true)"
+    clip_expect_locked() {
+        clip_locked="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" "$@" 2>&1 || true)"
         printf '%s\n' "$clip_locked" | jq -e '.error == "org.tuna.Shell.ClipboardHistory.Error.Locked"' >/dev/null ||
-            fail G-CLIPBOARD-DBUS "granted ${clip_call%% *} while locked did not fail with Locked: $clip_locked"
-    done
+            fail G-CLIPBOARD-DBUS "granted $1 while locked did not fail with Locked: $clip_locked"
+    }
+    clip_expect_locked list 0 10
+    clip_expect_locked get "$clip_id" "text/plain;charset=utf-8"
+    clip_expect_locked clear
     clip_locked="$(clip_sandbox "$clip_other_info" "$PY" "$clip_dbus_client" list 0 10 2>&1 || true)"
     printf '%s\n' "$clip_locked" | jq -e '.error == "org.tuna.Shell.ClipboardHistory.Error.NotAllowed"' >/dev/null ||
         fail G-CLIPBOARD-DBUS "an app without a grant was not refused while locked: $clip_locked"
