@@ -10,3 +10,12 @@ license = "GPL-3.0-or-later"
 url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#valent-tuna-extension"
 # A user who had either enabled under GNOME gets phone integration here.
 gnome-uuid = ["valent@andyholmes.ca", "gsconnect@andyholmes.github.io"]
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.Valent/menu.png"
+caption = "Battery, ring, send files and clipboard for your phone"
+
+[[screenshot]]
+file = "org.tuna.extensions.Valent/tile.png"
+caption = "The connected phone in Quick Settings"

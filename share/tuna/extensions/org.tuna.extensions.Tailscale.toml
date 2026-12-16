@@ -18,3 +18,12 @@ gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]
 [[supersedes-tray-item]]
 id = "tailscale"
 process = "tailscale"
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.Tailscale/menu.png"
+caption = "Exit nodes, Taildrive files and Public folder sharing in Quick Settings"
+
+[[screenshot]]
+file = "org.tuna.extensions.Tailscale/taildrop.png"
+caption = "A file received by Taildrop, with Show in Files"

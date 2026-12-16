@@ -252,6 +252,10 @@ OWNED = [
     ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
     # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
     ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
+    # The extension gates and their listing screenshots.
+    ("scripts/lib/tuna-extension-shots.sh", ["gtk-shell"]),
+    ("scripts/lib/tuna-budslink-mock.py", ["gtk-shell"]),
+    ("scripts/tuna-extension-screenshots", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),

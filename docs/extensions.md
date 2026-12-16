@@ -246,6 +246,31 @@ the owner's executable and `argv[0]`, so `tailscale systray` matches
 `process = "tailscale"` (`crates/extension/src/tray.rs`,
 `crates/shell-gtk/src/tray.rs`).
 
+### Screenshots
+
+A manifest lists its pictures for a store-like listing, the primary one
+first. `file` is a PNG path relative to the `screenshots` directory beside
+the manifest (no `..`, at most eight), `caption` one line that also names
+the picture to screen readers. `Manifest::screenshots` holds the resolved
+paths; a missing file never stops an extension. The Extensions window does
+not show them yet.
+
+```toml
+[[screenshot]]
+file = "org.tuna.extensions.Tailscale/menu.png"
+caption = "Exit nodes and Taildrive files in Quick Settings"
+```
+
+The shipped ports' pictures are generated, never drawn by hand:
+`scripts/tuna-gtk-shell-proof --extensions-only` takes each one inside its
+port's gate, against stand-in services, and
+`scripts/tuna-extension-screenshots collect <artifacts>` copies the changed
+ones into `share/tuna/extensions/screenshots`. CI's gtk-shell lane runs
+both: it fails when a named picture was not taken, and uploads changed
+pictures as the `extension-screenshots` artifact to commit. A new port adds
+an `extension_shot` call to its gate (`scripts/lib/tuna-extension-shots.sh`)
+and names the picture in its manifest.
+
 ### Settings and the Extensions window
 
 `org.tuna.shell.extensions`:

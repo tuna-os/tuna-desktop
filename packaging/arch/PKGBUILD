@@ -165,6 +165,9 @@ package() {
     # theme, docs/extensions.md "Icons").
     install -d "$pkgdir/usr/share/tuna/extensions/icons"
     cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
+    # Listing pictures the manifests name (docs/extensions.md, "Screenshots").
+    install -d "$pkgdir/usr/share/tuna/extensions/screenshots"
+    cp -a "$root/share/tuna/extensions/screenshots/." "$pkgdir/usr/share/tuna/extensions/screenshots/"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.

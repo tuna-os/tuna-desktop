@@ -1634,6 +1634,26 @@ jobs:
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
+      # The extensions' listing pictures (docs/extensions.md, "Screenshots"):
+      # every picture a manifest names must come out of its port's gate.
+      # Changed pictures are uploaded to commit; they never fail the lane.
+      - name: Take the extensions' listing screenshots
+        run: |
+          scripts/tuna-gtk-shell-proof --extensions-only --artifacts gtk-shell-artifacts/extensions
+          scripts/tuna-extension-screenshots collect gtk-shell-artifacts/extensions
+          if [[ -n "$(git status --porcelain share/tuna/extensions/screenshots)" ]]; then
+            echo "::warning::Extension screenshots changed: commit the extension-screenshots artifact over share/tuna/extensions/screenshots."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: extension_screenshots
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.extension_screenshots.outputs.changed == 'true'
+        with:
+          name: extension-screenshots
+          path: share/tuna/extensions/screenshots/
+      # The gtk-shell proofs compare the source tree: leave it as checked out.
+      - name: Restore the committed screenshots
+        run: git checkout -- share/tuna/extensions/screenshots && git clean -fdq share/tuna/extensions/screenshots
       - run: scripts/tuna-gtk-shell-proof --artifacts gtk-shell-artifacts
         env:
           TUNA_REQUIRE_PAM_WRAPPER: "1"

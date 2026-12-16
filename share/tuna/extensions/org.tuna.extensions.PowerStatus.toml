@@ -8,3 +8,8 @@ api = 1
 capabilities = ["add-panel-menu"]
 license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.PowerStatus/menu.png"
+caption = "A restart reminder once an update is staged"

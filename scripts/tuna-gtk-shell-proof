@@ -3680,6 +3680,7 @@ valent_gate() {
     jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
         valent_fail "the tile's subtitle does not name the connected device"
     scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
+    extension_shot org.tuna.extensions.Valent tile right
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
         valent_fail "could not open the tile's menu"
     sleep 1
@@ -3689,6 +3690,7 @@ valent_gate() {
         sleep 0.5
     done
     scrot "$ARTIFACTS/03e-valent-menu.png" >/dev/null
+    extension_shot org.tuna.extensions.Valent menu right 800
     for row in "Devices" "Pixel 8, 64% (charging)" "Ring" "Send Files…" "Share Clipboard" "Messages" \
         "Browse Files" "Ping" "Galaxy Tab, Disconnected" "Pair New Device…" "Valent Settings"; do
         showing "$VALENT_DUMP" "$row" || valent_fail "the menu has no showing row \"$row\""
@@ -3725,6 +3727,9 @@ valent_gate() {
     rm -f "$VALENT_MANIFEST" "$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
     pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
 }
+
+# shellcheck source=lib/tuna-extension-shots.sh
+. "$ROOT/scripts/lib/tuna-extension-shots.sh"
 
 # Custom Command Menu's placement (docs/extension-ports.md): the port reads
 # the upstream extension's menulocation-setting/menuposition-setting and
@@ -3770,6 +3775,9 @@ command_menu_gate() {
     cmd_set menuoptions-setting 0
     cmd_set menulocation-setting 1
     cmd_set menuposition-setting 0
+    cmd_set command1 "('Terminal', 'true', 'utilities-terminal-symbolic', true)"
+    cmd_set command2 "('Update System', 'true', 'software-update-available-symbolic', true)"
+    cmd_set command3 "('Documentation', 'true', 'help-browser-symbolic', true)"
     gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.CommandMenu']"
     for _ in $(seq 1 30); do
         cmd_dump
@@ -3791,10 +3799,11 @@ EOF_CENTRE
     xdotool mousemove --window "$WID" "$cx" "$cy" click 1
     for _ in $(seq 1 10); do
         cmd_dump
-        showing "$CMD_DUMP" "Hello world!" && break
+        showing "$CMD_DUMP" "Terminal" && break
         sleep 0.5
     done
-    showing "$CMD_DUMP" "Hello world!" || cmd_fail "a press on the command menu did not open it"
+    showing "$CMD_DUMP" "Terminal" || cmd_fail "a press on the command menu did not open it"
+    extension_shot org.tuna.extensions.CommandMenu menu left
     jq -e '.overview_open | not' "$CSTATE" >/dev/null || cmd_fail "a press on the command menu toggled the overview"
     xdotool key Escape
     sleep 0.5
@@ -3981,32 +3990,46 @@ tailscale_gate() {
         "$TS_DUMP" >/dev/null ||
         ts_fail "the exit-node icon is not after the logo"
     scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # The toggle's menu, with Taildrive's rows, for its listing picture.
+    if [ "$EXTENSIONS_ONLY" = 1 ]; then
+        xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+        ts_wait showing "Tailscale Menu" || ts_fail "no Tailscale tile in Quick Settings" G-TAILSCALE-FILES
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Tailscale Menu" >/dev/null 2>&1
+        ts_wait showing "Open Tailnet Files" || ts_fail "the menu has no Open Tailnet Files row" G-TAILSCALE-FILES
+        # A long menu scrolls: the picture shows its end, where the files rows are.
+        xdotool mousemove --window "$WID" $((WIDTH - 208)) $((HEIGHT - 110)) click --repeat 20 5
+        extension_shot org.tuna.extensions.Tailscale menu right 800
+        xdotool key Escape
+        sleep 0.5
+        xdotool key Escape
+    fi
     # Taildrop: a file waiting in the inbox is saved to Downloads, deleted
     # from the inbox, and announced; a file already there is not replaced.
-    printf 'mine' >"$TS_DOWNLOADS/taildrop-proof.txt"
-    printf 'from another device' >"$TS_DIR/inbox/taildrop-proof.txt"
+    printf 'mine' >"$TS_DOWNLOADS/Trip Itinerary.pdf"
+    printf 'from another device' >"$TS_DIR/inbox/Trip Itinerary.pdf"
     for _ in $(seq 1 40); do
-        [ -f "$TS_DOWNLOADS/taildrop-proof (1).txt" ] && break
+        [ -f "$TS_DOWNLOADS/Trip Itinerary (1).pdf" ] && break
         sleep 0.5
     done
-    [ "$(cat "$TS_DOWNLOADS/taildrop-proof (1).txt" 2>/dev/null)" = "from another device" ] ||
+    [ "$(cat "$TS_DOWNLOADS/Trip Itinerary (1).pdf" 2>/dev/null)" = "from another device" ] ||
         ts_fail "the waiting file did not land in Downloads under a free name" G-TAILSCALE-DROP
-    [ "$(cat "$TS_DOWNLOADS/taildrop-proof.txt")" = "mine" ] ||
+    [ "$(cat "$TS_DOWNLOADS/Trip Itinerary.pdf")" = "mine" ] ||
         ts_fail "Taildrop replaced a file already in Downloads" G-TAILSCALE-DROP
     [ -z "$(ls -A "$TS_DIR/inbox")" ] || ts_fail "the file stayed in the inbox" G-TAILSCALE-DROP
     [ -z "$(find "$TS_DOWNLOADS" -name '*.part')" ] || ts_fail "a .part file was left behind" G-TAILSCALE-DROP
-    ts_wait showing "Received taildrop-proof (1).txt" || ts_fail "no notification for the received file" G-TAILSCALE-DROP
+    ts_wait showing "Received Trip Itinerary (1).pdf" || ts_fail "no notification for the received file" G-TAILSCALE-DROP
     # Its button shows once the banner is expanded, as GNOME's banners.
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Expand" >/dev/null 2>&1 ||
         ts_fail "could not expand the Taildrop banner" G-TAILSCALE-DROP
     ts_wait button_showing "Show in Files" ||
         ts_fail "the Taildrop banner offers no Show in Files button" G-TAILSCALE-DROP
     scrot "$ARTIFACTS/03i-tailscale-taildrop.png" >/dev/null
+    extension_shot org.tuna.extensions.Tailscale taildrop center
     # Close it: an expanded banner stays, and its "Tailscale" source label
     # would read as the top-bar icon below.
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Close" >/dev/null 2>&1 ||
         ts_fail "could not close the Taildrop banner" G-TAILSCALE-DROP
-    ts_wait hidden "Received taildrop-proof (1).txt" ||
+    ts_wait hidden "Received Trip Itinerary (1).pdf" ||
         ts_fail "the Taildrop banner did not close" G-TAILSCALE-DROP
     # Turned off: both icons leave the top bar.
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
@@ -4040,6 +4063,9 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     valent_gate
     command_menu_gate
     tailscale_gate
+    syncthing_gate
+    budslink_gate
+    power_status_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
