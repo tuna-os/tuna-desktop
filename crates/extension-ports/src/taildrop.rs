@@ -180,14 +180,15 @@ pub fn downloads_dir() -> Option<PathBuf> {
 }
 
 /// Poll the inbox every `every` until `stop`'s other end is dropped,
-/// saving what waits and calling `notify` with each batch's notice. It
-/// runs apart from the extension's loop, so a long transfer never delays
-/// the shell's heartbeat.
+/// saving what waits and calling `saved` with each non-empty batch: the
+/// names saved and the folder they are in ([`notice`] words it). It runs
+/// apart from the extension's loop, so a long transfer never delays the
+/// shell's heartbeat.
 pub fn watch(
     socket: PathBuf,
     every: std::time::Duration,
     stop: std::sync::mpsc::Receiver<()>,
-    notify: impl Fn(String, String) + Send + 'static,
+    saved: impl Fn(&[String], &Path) + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -196,9 +197,9 @@ pub fn watch(
                 continue;
             }
             let Some(dir) = downloads_dir() else { continue };
-            let saved = receive_all(&socket, &dir).unwrap_or_default();
-            if let Some((title, body)) = notice(&saved) {
-                notify(title, body);
+            let names = receive_all(&socket, &dir).unwrap_or_default();
+            if !names.is_empty() {
+                saved(&names, &dir);
             }
         }
     })

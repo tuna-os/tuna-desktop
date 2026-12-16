@@ -518,9 +518,16 @@ fn loop_publishes_patches_and_republishes() {
     let patches = fake_localapi(&socket);
     let api = LocalApi { socket };
     let (shell, ext_end) = UnixStream::pair().unwrap();
+    let desktop = Desktop {
+        bookmarks: files::Bookmarks {
+            path: dir.path().join("bookmarks"),
+        },
+        public_dir: None,
+        open_folders: false,
+    };
     let port = std::thread::spawn(move || {
         let mut ext = Extension::over(ext_end, ID).unwrap();
-        run(&mut ext, &api, "user")
+        run(&mut ext, &api, "user", &desktop)
     });
     let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
     let mut frames = FrameReader::new();
@@ -581,4 +588,116 @@ fn loop_publishes_patches_and_republishes() {
     );
     write_frame(&mut out, &Event::Shutdown).unwrap();
     port.join().unwrap().unwrap();
+}
+
+/// A wedged tailscaled (it accepts and never answers) must not cost the
+/// heartbeat: the shell counts an unanswered ping as a hang, and three in
+/// a minute turn the extension off. The daemon is talked to on a thread
+/// of its own, so the ping is answered at once.
+#[test]
+fn a_wedged_daemon_does_not_stop_the_heartbeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("tailscaled.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for conn in listener.incoming().flatten() {
+            held.push(conn);
+        }
+    });
+    let api = LocalApi { socket };
+    let desktop = Desktop {
+        bookmarks: files::Bookmarks {
+            path: dir.path().join("bookmarks"),
+        },
+        public_dir: None,
+        open_folders: false,
+    };
+    let (shell, ext_end) = UnixStream::pair().unwrap();
+    std::thread::spawn(move || {
+        let mut ext = Extension::over(ext_end, ID).unwrap();
+        let _ = run(&mut ext, &api, "user", &desktop);
+    });
+    let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
+    let mut frames = FrameReader::new();
+    shell
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    let Ok(Outcome::Welcome(welcome)) = s.handle_frame(&frame, Instant::now()) else {
+        panic!("no hello")
+    };
+    let mut out = shell.try_clone().unwrap();
+    write_frame(&mut out, &welcome).unwrap();
+    // Let the first poll start and wedge, then ping.
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = Instant::now();
+    write_frame(&mut out, &Event::Ping { serial: 7 }).unwrap();
+    loop {
+        let frame = frames
+            .read_frame(&mut &shell)
+            .expect("the ping went unanswered while the daemon was wedged")
+            .unwrap();
+        if tuna_extension::protocol::decode_request(&frame).ok()
+            == Some(Request::Pong { serial: 7 })
+        {
+            break;
+        }
+    }
+    assert!(
+        sent.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        sent.elapsed()
+    );
+    write_frame(&mut out, &Event::Shutdown).unwrap();
+}
+
+#[test]
+fn taildrop_notice_offers_show_in_files() {
+    let names = vec!["photo.jpg".to_owned()];
+    let notice = received_notice(&names).unwrap();
+    let Request::Notify {
+        ref title,
+        ref id,
+        ref actions,
+        ..
+    } = notice
+    else {
+        panic!("{notice:?}");
+    };
+    assert_eq!(title, "Received photo.jpg");
+    assert_eq!(id, TAILDROP_NOTICE);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        (actions[0].id.as_str(), actions[0].label.as_str()),
+        (SHOW_RECEIVED, "Show in Files")
+    );
+    // The broker takes it as sent, button and all.
+    let (mut s, now) = session();
+    let mut frame = Vec::new();
+    write_frame(&mut frame, &notice).unwrap();
+    assert!(matches!(
+        s.handle_frame(&frame[4..], now),
+        Ok(Outcome::Notify { ref actions, .. }) if actions.len() == 1
+    ));
+    // Nothing saved, no notice.
+    assert!(received_notice(&[]).is_none());
+    // The button shows the last batch; anything else does nothing.
+    let saved = vec![PathBuf::from("/home/u/Downloads/photo.jpg")];
+    assert_eq!(
+        notification_action(TAILDROP_NOTICE, SHOW_RECEIVED, &saved),
+        Action::ShowReceived(saved.clone())
+    );
+    assert_eq!(
+        notification_action(TAILDROP_NOTICE, SHOW_RECEIVED, &[]),
+        Action::Nothing
+    );
+    assert_eq!(
+        notification_action("other", SHOW_RECEIVED, &saved),
+        Action::Nothing
+    );
+    assert_eq!(
+        notification_action(TAILDROP_NOTICE, "open", &saved),
+        Action::Nothing
+    );
 }

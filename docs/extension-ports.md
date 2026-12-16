@@ -46,7 +46,7 @@ its port is written from a description of its behaviour alone.
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | ported: `tuna-ext-syncthing` |
-| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
+| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs; adds tailnet files (Taildrive in Nautilus) | No settings | ported: `tuna-ext-tailscale` |
 
 **Defaults.** Tuna follows GNOME's defaults, and Ohio follows Dakota's
 (owner rule).
@@ -60,10 +60,13 @@ its port is written from a description of its behaviour alone.
   - Bazaar's store pages (`org.tuna.shell.app-menu flatpak-store-pages`);
   - Gradia's actions (`org.tuna.shell.screenshot gradia-integration`).
 - The audio hider and renamer do nothing until a device is listed.
-- Ohio's image (tuna-os/ohio `files/tuna-extensions/`) turns on exactly
-  the equivalents of Dakota's default set:
+- Ohio's image (tuna-os/ohio `files/tuna-extensions/`) turns on the
+  equivalents of Dakota's default set, plus one exception:
   - Valent (for GSConnect), Custom Command Menu and BudsLink, as Tuna extensions;
-  - Caffeine, fuzzy search, Bazaar and Gradia, as built-ins.
+  - Caffeine, fuzzy search, Bazaar and Gradia, as built-ins;
+  - Tailscale, which Dakota leaves off (owner decision, tuna-os/ohio#235).
+    It shows nothing without a running tailscaled, so it costs machines
+    without Tailscale nothing.
 - Image defaults are never taken for the user's choice. The shell
   imports GNOME's `enabled-extensions` only when the user set it.
 
@@ -264,12 +267,42 @@ Capabilities: `add-indicator`, `add-quick-settings-toggle`,
 `tailscale`). Hiding it needs no change to the systray process, and the
 icon returns when the extension is off or crashes.
 
+#### Tailnet files
+
+While Tailscale runs and the user is its operator, the extension also
+brings the tailnet's files to the desktop
+(`crates/extension-ports/src/tailscale/files.rs`, #1906):
+
+- **Tailnet in Nautilus (Taildrive).** tailscaled serves every folder
+  shared on the tailnet over WebDAV at
+  `http://100.100.100.100:8080/<tailnet>/<machine>/<share>`; Nautilus
+  opens it through gvfs. With the node attribute `drive:access`, the
+  extension keeps a `dav://100.100.100.100:8080/<CurrentTailnet.Name>/ Tailnet`
+  line in Nautilus's bookmarks (`$XDG_CONFIG_HOME/gtk-3.0/bookmarks`),
+  and the menu gains **Open Tailnet Files**, which asks the file manager
+  over `org.freedesktop.FileManager1.ShowFolders` (an extension has no
+  display). The line goes when Tailscale stops, the daemon goes, or the
+  extension stops; a stale one is removed on the next start. Other lines
+  are never touched, and the file is replaced atomically.
+  Nautilus's Network view finds machines over mDNS, which does not cross
+  Tailscale; this bookmark is the tailnet's equivalent.
+- **Share Public Folder.** With `drive:share`, a check row shares the
+  user's Public folder (`XDG_PUBLICSHARE_DIR`, GNOME's File Sharing
+  folder) as the Taildrive share `public` (`PUT` / `DELETE
+  /localapi/v0/drive/shares`). A `public` share that points elsewhere is
+  the user's own: the row shows greyed and leaves it alone. Other folders
+  are shared from Nautilus (#1910): an extension has no folder chooser.
+
+Files rows come out of the menu's exit-node budget (32 rows in all).
+
 Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
-Off by default, as in Dakota: turn it on in Extensions. Without
-tailscaled (no socket) it shows nothing and checks again on each poll.
-Proof `G-TAILSCALE-INDICATOR` (`scripts/tuna-gtk-shell-proof`) runs it
-in a nested session against a stand-in LocalAPI
-(`scripts/lib/tuna-tailscale-mock.py`).
+Off in Tuna Desktop, as GNOME enables no extension; Ohio turns it on
+(see Defaults). Without tailscaled (no socket) it shows nothing, adds no
+bookmark and receives nothing, and checks again on each poll.
+Proofs `G-TAILSCALE-INDICATOR`, `G-TAILSCALE-FILES` and
+`G-TAILSCALE-DROP` (`scripts/tuna-gtk-shell-proof`) run it in a nested
+session against a stand-in LocalAPI (`scripts/lib/tuna-tailscale-mock.py`):
+the top-bar icons, the Tailnet bookmark, and a received Taildrop file.
 
 **Taildrop.** Files sent to this machine wait in tailscaled's inbox until
 someone runs `tailscale file get`; macOS, Windows and mobile save them to
@@ -285,12 +318,17 @@ the inbox. A transfer that ends early leaves no file and stays in the
 inbox for the next poll. A name that is not one plain path component
 (`/`, `\`, control characters, `.`, `..`, over 239 bytes) is refused
 and left in the inbox. One notification per poll's batch: "Received
-<name>", or "Received N files", with "Saved to Downloads". tailscaled
+<name>", or "Received N files", with "Saved to Downloads" and a **Show
+in Files** button (a notification action, API 1's `notify` `id` and
+`actions`), which shows that batch selected in the file manager
+(`org.freedesktop.FileManager1.ShowItems`); a new batch's notice replaces
+the last one's. tailscaled
 accepts Taildrop only from the user's own devices. The directory is
 `$TUNA_TAILSCALE_DOWNLOADS` when set (tests), else the XDG download
 directory, else `~/Downloads`. Proof `G-TAILSCALE-DROP` leaves a file in
 the stand-in's inbox and checks it lands in Downloads under a free name,
-leaves the inbox, and posts a notification.
+leaves the inbox, and posts a notification with the Show in Files
+button.
 
 <a id="valent-tuna-extension"></a>
 
