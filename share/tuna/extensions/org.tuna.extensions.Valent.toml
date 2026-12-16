@@ -10,3 +10,7 @@ license = "GPL-3.0-or-later"
 url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#valent-tuna-extension"
 # A user who had either enabled under GNOME gets phone integration here.
 gnome-uuid = ["valent@andyholmes.ca", "gsconnect@andyholmes.github.io"]
+
+# What the extension asks of the OS sandbox (docs/extensions.md, "Sandbox").
+[sandbox]
+fs-read = ["~/.local/share/flatpak/exports/share", "/var/lib/flatpak/exports/share"]

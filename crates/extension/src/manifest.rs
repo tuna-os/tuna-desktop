@@ -28,6 +28,17 @@
 //! title = "Keep Login Startup"
 //! ```
 //!
+//! An extension's operating-system needs go in `[sandbox]`
+//! ([`SandboxSpec`]). Everything is denied unless declared:
+//!
+//! ```toml
+//! [sandbox]
+//! fs-read = ["~/.config/syncthing"]
+//! fs-write = []
+//! net-connect = ["127.0.0.1:8384"]
+//! dbus-talk = ["org.freedesktop.UPower"]
+//! ```
+//!
 //! The shell reads the manifest, never the binary, to decide what to
 //! launch and what to grant. Unknown keys are refused, so a typo in a
 //! capability or a key never silently grants or drops anything.
@@ -67,6 +78,8 @@ struct Raw {
     supersedes_tray_item: Vec<SupersedeRule>,
     #[serde(default)]
     settings: Option<SettingsSpec>,
+    #[serde(default)]
+    sandbox: SandboxSpec,
 }
 
 /// A validated manifest.
@@ -89,6 +102,117 @@ pub struct Manifest {
     pub supersedes_tray_items: Vec<SupersedeRule>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
+    /// What the extension asks of the OS sandbox beyond the default.
+    pub sandbox: SandboxSpec,
+}
+
+/// Most entries one `[sandbox]` list may carry.
+pub const MAX_SANDBOX_ENTRIES: usize = 32;
+
+/// `[sandbox]`: the needs an extension declares. The default grants
+/// read-only system directories and a private read-write directory,
+/// and no TCP bind or connect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SandboxSpec {
+    /// Extra paths readable (absolute, `~/…` or `$XDG_RUNTIME_DIR/…`).
+    #[serde(default)]
+    pub fs_read: Vec<String>,
+    /// Extra paths writable (same forms).
+    #[serde(default)]
+    pub fs_write: Vec<String>,
+    /// `host:port` pairs. Landlock filters by port only; the host
+    /// documents intent.
+    #[serde(default)]
+    pub net_connect: Vec<String>,
+    /// Well-known bus names (`org.example.Name` or `org.example.*`)
+    /// reachable through an `xdg-dbus-proxy` filter.
+    #[serde(default)]
+    pub dbus_talk: Vec<String>,
+}
+
+impl SandboxSpec {
+    /// True when nothing beyond the default is declared.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The TCP ports `net-connect` names.
+    pub fn connect_ports(&self) -> Vec<u16> {
+        self.net_connect
+            .iter()
+            .filter_map(|e| parse_host_port(e).map(|(_, p)| p))
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (key, list) in [
+            ("fs-read", &self.fs_read),
+            ("fs-write", &self.fs_write),
+            ("net-connect", &self.net_connect),
+            ("dbus-talk", &self.dbus_talk),
+        ] {
+            if list.len() > MAX_SANDBOX_ENTRIES {
+                return Err(format!(
+                    "sandbox {key}: more than {MAX_SANDBOX_ENTRIES} entries"
+                ));
+            }
+        }
+        for path in self.fs_read.iter().chain(&self.fs_write) {
+            let ok = (path.starts_with('/')
+                || path.starts_with("~/")
+                || path.starts_with("$XDG_RUNTIME_DIR/"))
+                && path.len() <= 4096
+                && !path.contains('\0')
+                && !Path::new(path)
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir));
+            if !ok {
+                return Err(format!(
+                    "sandbox path `{path}` must be absolute, `~/…` or `$XDG_RUNTIME_DIR/…`, without `..`"
+                ));
+            }
+            if path == "/" {
+                return Err("sandbox path `/` grants the whole filesystem".into());
+            }
+        }
+        for entry in &self.net_connect {
+            if parse_host_port(entry).is_none() {
+                return Err(format!("sandbox net-connect `{entry}` is not host:port"));
+            }
+        }
+        for name in &self.dbus_talk {
+            let base = name.strip_suffix(".*").unwrap_or(name);
+            let ok = base.contains('.')
+                && base.len() <= 255
+                && base.split('.').all(|part| {
+                    !part.is_empty()
+                        && !part.starts_with(|c: char| c.is_ascii_digit())
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                });
+            if !ok {
+                return Err(format!("sandbox dbus-talk `{name}` is not a bus name"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Split `host:port` (`[::1]:80` for IPv6); the port is 1-65535.
+fn parse_host_port(entry: &str) -> Option<(&str, u16)> {
+    let (host, port) = entry.rsplit_once(':')?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    (port != 0).then_some((host, port))
 }
 
 /// Most rows one `[settings]` table may list.
@@ -299,6 +423,7 @@ impl Manifest {
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
+        raw.sandbox.validate()?;
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -311,6 +436,7 @@ impl Manifest {
             gnome_uuids: raw.gnome_uuid,
             supersedes_tray_items: raw.supersedes_tray_item,
             settings: raw.settings,
+            sandbox: raw.sandbox,
         })
     }
 }
@@ -364,6 +490,32 @@ process = "tailscale"
         assert!(m.capabilities.contains(&Capability::SupersedeTrayItems));
         assert_eq!(m.supersedes_tray_items.len(), 1);
         assert_eq!(m.gnome_uuids, ["tailscale-gnome-qs@tailscale-qs.github.io"]);
+    }
+
+    #[test]
+    fn sandbox_needs_parse_and_validate() {
+        let base = "id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\n";
+        let p = PathBuf::from("/t/org.t.A.toml");
+        let ok = format!(
+            "{base}[sandbox]\nfs-read = [\"~/.config/syncthing\"]\nnet-connect = [\"127.0.0.1:8384\"]\ndbus-talk = [\"org.freedesktop.UPower\"]\n"
+        );
+        let m = Manifest::parse(&ok, &p, true).unwrap();
+        assert_eq!(m.sandbox.connect_ports(), vec![8384]);
+        assert!(Manifest::parse(base, &p, true).unwrap().sandbox.is_empty());
+        for bad in [
+            "fs-read = [\"relative\"]",
+            "fs-read = [\"/a/../b\"]",
+            "fs-write = [\"/\"]",
+            "net-connect = [\"host\"]",
+            "net-connect = [\"h:0\"]",
+            "dbus-talk = [\"nodots\"]",
+            "typo = []",
+        ] {
+            assert!(
+                Manifest::parse(&format!("{base}[sandbox]\n{bad}\n"), &p, true).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -209,14 +209,49 @@ private keyfile, for example), not the user's dconf defaults. There is no
 and draws only through the shell. No compositor or shell control socket
 variable is passed either.
 Resource limits apply: no core dumps, 256 open files, and 2 GiB of
-address space.
+address space (without a cgroup scope).
 
-v1 does not sandbox the filesystem or the network. Extensions run as the
-user, so a Tailscale or Syncthing extension can reach its daemon's local
-socket or port. Same-user processes are out of scope
-([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The boundary v1
-enforces is what an extension can do *to the shell*. A per-extension
-systemd scope or bubblewrap profile is further work.
+### Sandbox
+
+Each extension is confined by the OS, not only by the broker
+(`crates/extension/src/sandbox.rs`):
+
+- **Landlock**, applied between `fork` and `exec` so the rules survive the
+  exec. The default is read-only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`,
+  `/opt`, `/proc`, `/sys` and `/dev`, the extension's own binary, and a
+  read-write private directory under `$XDG_RUNTIME_DIR/tuna/extensions/<id>`
+  and `$XDG_CACHE_HOME/tuna/extensions/<id>`. TCP bind and connect are
+  denied (Landlock ABI 4, kernel 6.7 or later). On an older kernel the
+  extension still runs with whatever the ABI offers, and
+  `supervisor::Launched::sandbox` reports "not sandboxed" or the missing
+  part. Unix-socket connects are not filtered by Landlock (the session
+  bus, a daemon's local socket).
+- **cgroup scope**: when the systemd user manager is running, the extension
+  starts in `app-tuna-ext-<id>-<n>.scope` with `MemoryMax=512M`,
+  `MemorySwapMax=0`, `CPUQuota=100%` and `TasksMax=64`, visible in
+  `systemctl --user`. A memory hog is killed by the cgroup and the exit is
+  one failure in the restart budget. Without a user manager the extension
+  is spawned directly, with the 2 GiB address-space limit instead.
+
+Needs beyond the default are declared in the manifest. The keys are
+append-only and unknown keys are still refused:
+
+```toml
+[sandbox]
+fs-read = ["~/.config/syncthing"]   # absolute, ~/ or $XDG_RUNTIME_DIR/
+fs-write = []
+net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
+dbus-talk = ["org.freedesktop.UPower"]
+```
+
+`dbus-talk` starts an `xdg-dbus-proxy --filter --talk=<name>` on a socket
+in the private directory and points `DBUS_SESSION_BUS_ADDRESS` at it. If
+the proxy cannot start, the extension is not launched. The Extensions
+window lists the declared needs next to the capabilities. The in-tree
+extensions declare theirs in `share/tuna/extensions/*.toml`.
+
+Same-user processes are out of scope
+([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
 
 ### Superseding tray items
 

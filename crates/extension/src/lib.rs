@@ -25,6 +25,7 @@ pub mod discovery;
 pub mod limits;
 pub mod manifest;
 pub mod protocol;
+pub mod sandbox;
 pub mod sdk;
 pub mod supervisor;
 pub mod tray;

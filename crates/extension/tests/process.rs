@@ -37,7 +37,7 @@ struct Harness {
 impl Harness {
     fn start(name: &str, caps: &[Capability]) -> Self {
         let m = manifest(name, caps);
-        let Launched { child, socket } = launch(&m).expect("launch");
+        let Launched { child, socket, .. } = launch(&m).expect("launch");
         socket
             .set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
@@ -217,4 +217,43 @@ fn an_oversized_frame_from_a_raw_process_is_refused() {
         Err(FrameError::TooLarge(_))
     ));
     drop(m);
+}
+
+/// Run a probe extension to completion: its exit code.
+fn probe(id_last: &str, sandbox: &str) -> i32 {
+    let id = format!("org.tuna.test.{id_last}");
+    let text = format!(
+        "id = \"{id}\"\nname = \"p\"\nexec = \"{HELLO}\"\napi = 1\n{sandbox}"
+    );
+    let m = Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap();
+    let Launched { mut child, .. } = launch(&m).expect("launch");
+    child.wait().unwrap().code().unwrap_or(-1)
+}
+
+fn landlock_net() -> bool {
+    tuna_extension::sandbox::landlock_abi() >= 4
+}
+
+#[test]
+fn home_is_unreadable_without_fs_read_and_readable_with_it() {
+    if tuna_extension::sandbox::landlock_abi() < 1 || std::env::var_os("HOME").is_none() {
+        eprintln!("skipped: no Landlock");
+        return;
+    }
+    assert_eq!(probe("ReadHome", ""), 3);
+    assert_eq!(probe("ReadHome", "[sandbox]\nfs-read = [\"~/\"]\n"), 0);
+}
+
+#[test]
+fn loopback_connect_needs_net_connect() {
+    if !landlock_net() {
+        eprintln!("skipped: no Landlock TCP rules");
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let id = format!("Connect{port}");
+    assert_eq!(probe(&id, ""), 3);
+    let allow = format!("[sandbox]\nnet-connect = [\"127.0.0.1:{port}\"]\n");
+    assert_eq!(probe(&id, &allow), 0);
 }

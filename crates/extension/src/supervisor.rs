@@ -15,11 +15,14 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::manifest::Manifest;
+use crate::sandbox::{self, Status};
 use crate::API_VERSION;
 
 /// Restarts allowed inside [`WINDOW`] before the extension is turned
@@ -118,33 +121,129 @@ pub fn environment(
 pub struct Launched {
     pub child: Child,
     pub socket: UnixStream,
+    /// What containment is in force; "not sandboxed" when none.
+    pub sandbox: Status,
+    /// The `xdg-dbus-proxy` serving `dbus-talk`, killed on drop.
+    pub proxy: Option<ProxyGuard>,
+}
+
+/// Kills and reaps the D-Bus proxy when the extension's launch ends.
+pub struct ProxyGuard(Child);
+
+impl Drop for ProxyGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+static LAUNCHES: AtomicU64 = AtomicU64::new(0);
+
+/// Start the bus filter for `manifest`'s `dbus-talk` and wait for its
+/// socket. Fails closed: with no proxy the extension would get the
+/// whole bus.
+fn start_proxy(
+    manifest: &Manifest,
+    lookup: &dyn Fn(&str) -> Option<OsString>,
+) -> io::Result<(ProxyGuard, PathBuf)> {
+    let other = |m: String| io::Error::new(io::ErrorKind::Other, m);
+    let dir = sandbox::private_dirs(manifest, lookup)
+        .into_iter()
+        .next()
+        .ok_or_else(|| other("dbus-talk needs XDG_RUNTIME_DIR".into()))?;
+    std::fs::create_dir_all(&dir)?;
+    let socket = dir.join("bus");
+    let _ = std::fs::remove_file(&socket);
+    let bus = match lookup("DBUS_SESSION_BUS_ADDRESS") {
+        Some(a) => a.to_string_lossy().into_owned(),
+        None => format!(
+            "unix:path={}/bus",
+            lookup("XDG_RUNTIME_DIR")
+                .ok_or_else(|| other("no session bus".into()))?
+                .to_string_lossy()
+        ),
+    };
+    let mut command = Command::new("xdg-dbus-proxy");
+    command
+        .args(sandbox::dbus_proxy_args(manifest, &bus, &socket))
+        .stdin(Stdio::null());
+    // SAFETY: only an async-signal-safe prctl between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let guard = ProxyGuard(command.spawn()?);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !socket.exists() {
+        if Instant::now() >= deadline {
+            return Err(other("xdg-dbus-proxy did not create its socket".into()));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok((guard, socket))
 }
 
 /// Spawn `manifest`'s binary with a fresh socket pair on its standard
-/// input. Standard output and error go to the shell's (the journal).
+/// input, sandboxed ([`crate::sandbox`]). Standard output and error go
+/// to the shell's (the journal).
 pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
+    let lookup = |k: &str| std::env::var_os(k);
     let (ours, theirs) = UnixStream::pair()?;
+    let scoped = sandbox::user_manager_available(&lookup);
+    let plan = sandbox::plan(manifest, &lookup, scoped);
+    let mut env = environment(manifest, lookup);
+    let proxy = if manifest.sandbox.dbus_talk.is_empty() {
+        None
+    } else {
+        let (guard, socket) = start_proxy(manifest, &lookup)?;
+        env.retain(|(k, _)| k != "DBUS_SESSION_BUS_ADDRESS");
+        let mut addr = OsString::from("unix:path=");
+        addr.push(socket);
+        env.push(("DBUS_SESSION_BUS_ADDRESS".into(), addr));
+        Some(guard)
+    };
     let exec: &Path = &manifest.exec;
-    let mut command = Command::new(exec);
+    let mut command = if scoped {
+        let mut c = Command::new("systemd-run");
+        c.args(sandbox::scope_args(
+            manifest,
+            LAUNCHES.fetch_add(1, Ordering::Relaxed),
+        ))
+        .arg(exec);
+        c
+    } else {
+        Command::new(exec)
+    };
     command
         .env_clear()
-        .envs(environment(manifest, |k| std::env::var_os(k)))
+        .envs(env)
         .current_dir("/")
         .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    let enforce = plan.clone();
+    // SAFETY: `enforce` allocates nothing and uses only syscalls.
+    unsafe {
+        command.pre_exec(move || enforce.enforce());
+    }
     let child = command.spawn()?;
-    limit(&child);
+    limit(&child, scoped);
+    let mut status = plan.status;
+    status.cgroup = scoped;
     Ok(Launched {
         child,
         socket: ours,
+        sandbox: status,
+        proxy,
     })
 }
 
 /// Apply the resource limits to a just-spawned child. Best effort: a
 /// kernel that refuses leaves the defaults, and the broker's quotas
 /// still bound what reaches the shell.
-fn limit(child: &Child) {
+fn limit(child: &Child, scoped: bool) {
     use rustix::process::{prlimit, Pid, Resource, Rlimit};
     let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
         return;
@@ -161,7 +260,10 @@ fn limit(child: &Child) {
     };
     set(Resource::Core, 0);
     set(Resource::Nofile, MAX_FILES);
-    set(Resource::As, MAX_ADDRESS_SPACE);
+    // The scope's MemoryMax bounds memory; address space is a poor proxy.
+    if !scoped {
+        set(Resource::As, MAX_ADDRESS_SPACE);
+    }
 }
 
 #[cfg(test)]
