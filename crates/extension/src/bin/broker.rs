@@ -11,7 +11,18 @@ fn main() {
         std::process::exit(1);
     };
     match link::bind(&path) {
-        Ok(Some(listener)) => service::serve(listener, service::Config::system()),
+        Ok(Some(listener)) => {
+            let config = service::Config::system();
+            eprintln!(
+                "tuna-extension-broker: serving {}; session lock {}",
+                path.display(),
+                config
+                    .session_lock
+                    .as_deref()
+                    .map_or("none".into(), |l| l.display().to_string())
+            );
+            service::serve(listener, config)
+        }
         // Another broker is serving this session.
         Ok(None) => {}
         Err(e) => {

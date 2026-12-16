@@ -210,9 +210,14 @@ recovery, therefore restarts no extension (their pids stay the same).
   and `synced`; after that, only changes. The shell sends its settings
   again on connect; unchanged settings change nothing.
 - **Who starts it.** The shell starts the broker when nothing listens,
-  as its own process group, so it outlives the shell. When no shell has
-  been connected for two minutes the broker stops its extensions and
-  exits, so a finished session leaves nothing behind.
+  as its own process group, so it outlives the shell. While no shell
+  is connected the broker checks the compositor's Wayland socket lock
+  (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY.lock`, which the compositor holds
+  for the whole session) every 5 s. When the lock is free the session is
+  over, and the broker stops its extensions and exits at once. A shell
+  restart keeps the lock held, so it gets the full two minutes, after
+  which the broker gives up as well. A finished session leaves nothing
+  behind.
 - **Broker crash.** The shell starts it again on the extension restart
   budget (3 within 60 s). Meanwhile, and after the budget is spent,
   what was drawn stays on screen insensitive, and the Extensions window

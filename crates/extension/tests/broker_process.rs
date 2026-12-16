@@ -1,7 +1,9 @@
 //! The broker outlives its shell (#1902): a real extension process is
 //! started through the broker's service loop, the shell link is dropped
 //! and made again, and the extension's pid is unchanged while the new
-//! link gets the contributions back in its snapshot.
+//! link gets the contributions back in its snapshot. When the session
+//! ends (the compositor's socket lock is released) an orphaned broker
+//! stops its extensions and exits without waiting out the grace.
 
 use std::collections::BTreeMap;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -96,6 +98,7 @@ fn extensions_survive_the_shell_and_come_back_in_the_snapshot() {
             Config {
                 dirs: vec![(manifests, Origin::System)],
                 orphan_grace: Duration::from_secs(60),
+                session_lock: None,
             },
         )
     });
@@ -170,4 +173,90 @@ fn extensions_survive_the_shell_and_come_back_in_the_snapshot() {
         "the extension gone",
         |u| matches!(u, Update::Gone { id } if id == ID),
     );
+}
+
+/// The compositor holds its Wayland socket lock for the whole session. A
+/// broker without a shell keeps its extensions while the lock is held (a
+/// shell restart), and ends them soon after it is released (the session
+/// is over) instead of waiting out the orphan grace.
+#[test]
+fn an_orphaned_broker_ends_with_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifests = dir.path().join("manifests");
+    std::fs::create_dir(&manifests).unwrap();
+    std::fs::write(
+        manifests.join(format!("{ID}.toml")),
+        format!(
+            "id = \"{ID}\"\nname = \"Hello\"\nexec = \"{HELLO}\"\napi = 1\n\
+             capabilities = [\"add-indicator\", \"add-quick-settings-toggle\"]\n"
+        ),
+    )
+    .unwrap();
+    // The compositor's lock, held as the compositor would.
+    let lock_path = dir.path().join("wayland-test.lock");
+    let compositor = std::fs::File::create(&lock_path).unwrap();
+    compositor.lock().unwrap();
+
+    let socket = dir.path().join("broker.sock");
+    let listener: UnixListener = tuna_extension::link::bind(&socket).unwrap().unwrap();
+    let lock = lock_path.clone();
+    let broker = std::thread::spawn(move || {
+        serve(
+            listener,
+            Config {
+                dirs: vec![(manifests, Origin::System)],
+                orphan_grace: Duration::from_secs(600),
+                session_lock: Some(lock),
+            },
+        )
+    });
+
+    let mut shell = Shell::connect(&socket);
+    shell.until("the first snapshot", |u| *u == Update::Synced);
+    shell.send(&configure(&[ID]));
+    let mut pid = None;
+    shell.until("the extension running", |u| {
+        if let Update::State { json } = u {
+            if let Some((p, state)) = pid_and_state(json) {
+                if state == "running" {
+                    pid = Some(p);
+                }
+            }
+        }
+        pid.is_some()
+    });
+    let pid = pid.unwrap();
+    let alive = || Path::new(&format!("/proc/{pid}")).exists();
+
+    // The shell goes while the compositor runs: a restart, so nothing ends.
+    drop(shell);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!broker.is_finished(), "the broker waits for a new shell");
+    assert!(alive(), "the extension outlives the shell");
+
+    // The compositor exits: the broker ends within a heartbeat or two,
+    // not after the 600 s grace, and takes its extension with it.
+    drop(compositor);
+    let start = Instant::now();
+    while !broker.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "the broker must end with the session"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    broker.join().unwrap();
+    let start = Instant::now();
+    while alive() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the extension must stop with the broker"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A removed lock file also means the session is over.
+    assert!(tuna_extension::service::session_ended(
+        &dir.path().join("gone.lock")
+    ));
 }

@@ -9,14 +9,15 @@
 //! running; a new link only replays what is there.
 //!
 //! The broker ends itself when no shell has been connected for
-//! [`Config::orphan_grace`], so a finished session leaves nothing
-//! behind. The shell restarts the broker if it dies, within a finite
+//! [`Config::orphan_grace`], or sooner when the session is over
+//! ([`Config::session_lock`] is free), so a finished session leaves
+//! nothing behind. The shell restarts the broker if it dies, within a finite
 //! budget (`tuna-shell-gtk`'s link, `supervisor::RestartBudget`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::{Duration, Instant};
@@ -38,6 +39,13 @@ pub struct Config {
     /// Where manifests are searched.
     pub dirs: Vec<(PathBuf, Origin)>,
     pub orphan_grace: Duration,
+    /// The compositor's Wayland socket lock (`$XDG_RUNTIME_DIR/
+    /// $WAYLAND_DISPLAY.lock`), which the compositor holds with flock for
+    /// as long as it runs. While no shell is linked, the broker checks it
+    /// on every heartbeat: when nobody holds it, the session is over, and
+    /// the broker ends then instead of waiting out `orphan_grace`, which
+    /// is only there to bridge a shell restart.
+    pub session_lock: Option<PathBuf>,
 }
 
 impl Config {
@@ -45,7 +53,39 @@ impl Config {
         Self {
             dirs: discovery::default_dirs(),
             orphan_grace: ORPHAN_GRACE,
+            session_lock: session_lock_path(),
         }
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY.lock`, or `$WAYLAND_DISPLAY.lock`
+/// when the display is an absolute path; None outside a Wayland session.
+fn session_lock_path() -> Option<PathBuf> {
+    let display = std::env::var_os("WAYLAND_DISPLAY").filter(|d| !d.is_empty())?;
+    let socket = Path::new(&display);
+    let socket = if socket.is_absolute() {
+        socket.to_path_buf()
+    } else {
+        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(socket)
+    };
+    let mut lock = socket.into_os_string();
+    lock.push(".lock");
+    Some(PathBuf::from(lock))
+}
+
+/// True when the compositor that held `lock` is gone: the lock file was
+/// removed, or nobody holds its flock any more. Any other error counts as
+/// alive, so a broken check falls back to `orphan_grace`.
+pub fn session_ended(lock: &Path) -> bool {
+    let file = match std::fs::File::open(lock) {
+        Ok(file) => file,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    match file.try_lock_shared() {
+        // Taken: no compositor holds it. Dropping `file` releases it.
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(_)) => false,
     }
 }
 
@@ -125,6 +165,7 @@ impl Engine {
     fn run(&mut self, rx: Receiver<Msg>) {
         let heartbeat = Duration::from_secs(HEARTBEAT_SECONDS);
         let mut next_heartbeat = Instant::now() + heartbeat;
+        let mut next_session_check = Instant::now();
         loop {
             let now = Instant::now();
             let due: Vec<Timer> = {
@@ -143,10 +184,29 @@ impl Engine {
             }
             if let Some(since) = self.no_link_since {
                 if now.saturating_duration_since(since) >= self.config.orphan_grace {
+                    eprintln!(
+                        "tuna-extension-broker: no shell for {:?}; stopping",
+                        self.config.orphan_grace
+                    );
                     break;
                 }
             }
+            if self.no_link_since.is_some() && now >= next_session_check {
+                next_session_check = now + heartbeat;
+                if let Some(lock) = self.config.session_lock.as_deref() {
+                    if session_ended(lock) {
+                        eprintln!(
+                            "tuna-extension-broker: the session ended ({} is free); stopping",
+                            lock.display()
+                        );
+                        break;
+                    }
+                }
+            }
             let mut wake = next_heartbeat;
+            if self.no_link_since.is_some() && self.config.session_lock.is_some() {
+                wake = wake.min(next_session_check);
+            }
             for (at, _) in &self.timers {
                 wake = wake.min(*at);
             }
