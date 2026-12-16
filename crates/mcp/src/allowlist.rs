@@ -138,8 +138,10 @@ mod tests {
             "org.tuna.shell.launcher",
             // The default coding agent (#1912): it decides which program
             // gets launched with prompts and crash logs, so an agent must
-            // never be able to pick itself or another one.
+            // never be able to pick itself or another one. Its shortcut
+            // (open-agent) is excused with it.
             "org.tuna.shell",
+            "org.tuna.shell.keybindings",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
@@ -172,6 +174,7 @@ mod tests {
         assert!(!schema_allowed("org.gnome.desktop.lockdown"));
         // The default coding agent (#1912) is the user's choice alone.
         assert!(!schema_allowed("org.tuna.shell"));
+        assert!(!schema_allowed("org.tuna.shell.keybindings"));
         // Compass's list-windows consent grants (#1940): the user sets them
         // through the consent prompt, never the agent.
         assert!(!schema_allowed("org.tuna.shell.launcher"));
