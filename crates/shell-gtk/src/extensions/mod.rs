@@ -499,7 +499,7 @@ impl Host {
                 _ => String::new(),
             };
             let (read, default) = out.split_once("#\n").unwrap_or((out.as_str(), ""));
-            apply(registry::user_gnome_list(read, default));
+            apply(user_gnome_list(read, default));
         });
     }
 
