@@ -41,7 +41,7 @@ host Wayland/X display exists and as a DRM/KMS hardware
 session otherwise (from GDM or a TTY; needs a seat
 from logind or seatd). --width/--height apply to nested runs.
 The shell binary (default: TUNA_SHELL_BIN, else the
-tuna-shell-host sibling) is spawned supervised with a
+tuna-shell-gtk sibling) is spawned supervised with a
 finite restart budget; WAYLAND_DISPLAY is configured for
 supervised children without mutating process environment.
 --startup-overview opens the overview at start, as GNOME

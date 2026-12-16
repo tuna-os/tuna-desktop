@@ -161,7 +161,7 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
-          for bin in tuna-compositor tuna-session tuna-shell-host tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
             out="$("target/release/$bin" --version)"
             echo "$out"
             case "$out" in *"${TAG#v}"*) ;; *) echo "::error::$bin reports '$out', not ${TAG#v}"; exit 1 ;; esac

@@ -14,13 +14,15 @@ pub enum Invocation {
     Help,
     /// `--version`/`-V`: print the version and exit successfully.
     Version,
+    /// `--status-notifier-watcher`: D-Bus activated early StatusNotifierWatcher.
+    StatusNotifierWatcher,
     /// An argument the shell does not take: report it and fail.
     Unknown(String),
 }
 
 /// Read `args` (without the program name). `--help` anywhere wins, then
-/// `--version`; otherwise the first argument is one the shell does not
-/// take.
+/// `--version`, then `--status-notifier-watcher`; otherwise the first
+/// argument is one the shell does not take.
 pub fn parse<I, S>(args: I) -> Invocation
 where
     I: IntoIterator<Item = S>,
@@ -32,6 +34,8 @@ where
         Invocation::Help
     } else if has(&["--version", "-V"]) {
         Invocation::Version
+    } else if has(&["--status-notifier-watcher"]) {
+        Invocation::StatusNotifierWatcher
     } else if let Some(other) = args.first() {
         Invocation::Unknown(other.as_ref().to_owned())
     } else {
@@ -49,8 +53,9 @@ pub fn usage() -> String {
          session; it needs that session's Wayland display.\n\
          \n\
          Options:\n\
-         \x20 -h, --help     Show this help and exit\n\
-         \x20 -V, --version  Show the version and exit\n"
+         \x20 -h, --help                    Show this help and exit\n\
+         \x20 -V, --version                 Show the version and exit\n\
+         \x20 --status-notifier-watcher     Hold org.kde.StatusNotifierWatcher until replaced\n"
     )
 }
 
@@ -95,6 +100,10 @@ mod tests {
         // Help wins, then version, wherever they are.
         assert_eq!(parse(["--version", "--help"]), Invocation::Help);
         assert_eq!(parse(["--bogus", "-V"]), Invocation::Version);
+        assert_eq!(
+            parse(["--status-notifier-watcher"]),
+            Invocation::StatusNotifierWatcher
+        );
     }
 
     #[test]

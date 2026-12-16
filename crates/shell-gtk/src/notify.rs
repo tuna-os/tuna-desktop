@@ -111,6 +111,17 @@ impl BannerTimer {
     }
 }
 
+/// Hold the banner on screen when an explicit interaction (such as clicking
+/// Expand) occurs while the pointer is already inside the card.
+fn hold_banner_if_hovered(contains_pointer: bool, pointer_in: &Cell<bool>) -> bool {
+    if contains_pointer {
+        pointer_in.set(true);
+        true
+    } else {
+        false
+    }
+}
+
 /// What the banner timers ask for at one moment.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Due {
@@ -1563,19 +1574,17 @@ impl NotifyUi {
         // History list. Like GNOME's message list it is only built for the
         // open calendar: rebuilding every card of every group on each
         // arrival and expiry while the list was off screen was most of the
-        // shell's notification CPU (#782). It catches up when it maps.
+        // shell's notification CPU (#782). Update the placeholder first so
+        // the first notification arriving in an open empty list maps it
+        // before `build_history` checks `is_mapped()` and zooms it in.
+        self.sync_placeholder(now.history.len());
         if self.list.is_mapped() {
             self.build_history(&center, &groups, &before.history, &now.expanded);
         } else {
             self.history_stale.set(true);
         }
-        self.sync_placeholder(now.history.len());
         drop(center);
         *self.shown.borrow_mut() = Some(now);
-        // Showing the list above maps it while the store was held.
-        if self.list.is_mapped() {
-            self.sync_history();
-        }
     }
 
     /// Move the banner surface along GNOME's message tray cycle (see
@@ -1785,20 +1794,37 @@ impl NotifyUi {
             })
         };
         set_expanded(expanded, false);
+        // `_onNotificationHoverChanged` and `_updateState`: the
+        // pointer on a shown banner holds it and expands it. One
+        // already under the pointer as it drops in waits for the
+        // pointer to come back onto it. The pointer gone for
+        // `HIDE_TIMEOUT`, the banner goes at once.
+        let motion = gtk::EventControllerMotion::new();
         {
-            let (set_expanded, c) = (set_expanded.clone(), c.downgrade());
+            let (me, set_expanded, c, motion_weak) = (
+                Rc::downgrade(self),
+                set_expanded.clone(),
+                c.downgrade(),
+                motion.downgrade(),
+            );
             expand.connect_clicked(move |_| {
                 let on = c.upgrade().is_some_and(|c| c.has_css_class("expanded"));
                 set_expanded(!on, true);
+                // If the banner dropped in under the pointer, clicking
+                // Expand moves within the card without firing `enter`
+                // again: hold it while the pointer stays inside.
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                if hold_banner_if_hovered(
+                    motion_weak.upgrade().is_some_and(|m| m.contains_pointer()),
+                    &me.pointer_in,
+                ) {
+                    me.update();
+                }
             });
         }
         {
-            // `_onNotificationHoverChanged` and `_updateState`: the
-            // pointer on a shown banner holds it and expands it. One
-            // already under the pointer as it drops in waits for the
-            // pointer to come back onto it. The pointer gone for
-            // `HIDE_TIMEOUT`, the banner goes at once.
-            let motion = gtk::EventControllerMotion::new();
             let (me, set_expanded, c_weak) =
                 (Rc::downgrade(self), set_expanded.clone(), c.downgrade());
             motion.connect_enter(move |_, _, _| {
@@ -1954,36 +1980,27 @@ impl NotifyUi {
                     let item = crate::transient::MotionBin::new(&c);
                     let (me, id, weak) = (self.clone(), n.id, item.downgrade());
                     close.connect_clicked(move |_| {
-                        // GNOME zooms the message out, then removes it.
-                        let Some(item) = weak.upgrade() else {
-                            return;
-                        };
-                        // Like add_item, animate only a list on screen: an
-                        // unmapped item gets no frames, so its zoom would never
-                        // finish and the removal (with the notice's callbacks)
-                        // would never run.
-                        if !item.is_mapped() {
-                            me.remove(&[id]);
-                            return;
+                        if let Some(item) = weak.upgrade() {
+                            me.remove_item(&item, vec![id]);
                         }
-                        item.set_can_target(false);
-                        let me = me.clone();
-                        item.animate(
-                            &crate::transient::Player::new("message"),
-                            crate::transient::MESSAGE_MS,
-                            |_, t| crate::transient::message(t, false),
-                            move || me.remove(&[id]),
-                        );
                     });
                     self.add_item(&item, !listed.contains(&n.id));
                 }
                 _ => {
+                    let (collapsed, close) = self.collapsed_group(key, &members);
                     let group = crate::group_animation::Group::new(
-                        &self.collapsed_group(key, &members),
+                        &collapsed,
                         &self.expanded_group(key, &members),
                         expanded.contains(key),
                     );
                     let item = crate::transient::MotionBin::new(&group.widget);
+                    let (me, weak) = (self.clone(), item.downgrade());
+                    let ids: Vec<u64> = members.iter().map(|n| n.id).collect();
+                    close.connect_clicked(move |_| {
+                        if let Some(item) = weak.upgrade() {
+                            me.remove_item(&item, ids.clone());
+                        }
+                    });
                     // A group is new when none of its cards were listed.
                     self.add_item(&item, members.iter().all(|n| !listed.contains(&n.id)));
                     self.group_widgets.borrow_mut().insert(key.clone(), group);
@@ -1999,6 +2016,24 @@ impl NotifyUi {
         if new {
             self.zoom_in(item);
         }
+    }
+
+    /// Zoom a list item out over [`MESSAGE_MS`] (`_removeMessage`), then
+    /// remove `ids`. Like `add_item`, animate only an item on screen: an
+    /// unmapped item gets no frames, so its zoom would never finish.
+    fn remove_item(self: &Rc<Self>, item: &crate::transient::MotionBin, ids: Vec<u64>) {
+        if !item.is_mapped() {
+            self.remove(&ids);
+            return;
+        }
+        item.set_can_target(false);
+        let me = self.clone();
+        item.animate(
+            &crate::transient::Player::new("message"),
+            crate::transient::MESSAGE_MS,
+            |_, t| crate::transient::message(t, false),
+            move || me.remove(&ids),
+        );
     }
 
     /// Zoom a new item in while the list is on screen
@@ -2305,7 +2340,11 @@ impl NotifyUi {
     /// newest card in full, the next ones peeking out below it, each
     /// inset more and darker. Clicking expands it; closing the top card
     /// closes the whole group.
-    fn collapsed_group(self: &Rc<Self>, key: &str, members: &[&Notification]) -> gtk::Button {
+    fn collapsed_group(
+        self: &Rc<Self>,
+        key: &str,
+        members: &[&Notification],
+    ) -> (gtk::Button, gtk::Button) {
         let Card {
             widget: top, close, ..
         } = card(members[0]);
@@ -2354,25 +2393,23 @@ impl NotifyUi {
             let (me, key) = (self.clone(), key.to_owned());
             group.connect_clicked(move |_| me.set_expanded(&key, true));
         }
-        let (me, ids) = (
-            self.clone(),
-            members.iter().map(|n| n.id).collect::<Vec<_>>(),
-        );
-        close.connect_clicked(move |_| me.remove(&ids));
         // The collapsed group's focus is the group itself; Delete closes
         // its top message, which closes the whole collapsed group
         // (messageList.js NotificationMessageGroup's `close` handler).
         let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(move |_, key, _, state| {
-            if closes_message(key, state) {
-                close.emit_clicked();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
+        {
+            let close = close.clone();
+            keys.connect_key_pressed(move |_, key, _, state| {
+                if closes_message(key, state) {
+                    close.emit_clicked();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
         group.add_controller(keys);
-        group
+        (group, close)
     }
 
     /// An expanded group: a header with the app name and a round
@@ -2407,9 +2444,14 @@ impl NotifyUi {
             let Card {
                 widget: c, close, ..
             } = card(n);
-            let (me, id) = (self.clone(), n.id);
-            close.connect_clicked(move |_| me.remove(&[id]));
-            group.append(&c);
+            let item = crate::transient::MotionBin::new(&c);
+            let (me, id, weak) = (self.clone(), n.id, item.downgrade());
+            close.connect_clicked(move |_| {
+                if let Some(item) = weak.upgrade() {
+                    me.remove_item(&item, vec![id]);
+                }
+            });
+            group.append(&item);
         }
         group
     }
@@ -2796,6 +2838,15 @@ mod timer_tests {
         t.expire_at(t0 + Duration::from_millis(1500));
         assert!(!t.expired(t0 + s(1), None));
         assert!(t.expired(t0 + Duration::from_millis(1500), None));
+    }
+
+    #[test]
+    fn expand_click_holds_banner_only_when_pointer_is_inside() {
+        let pointer_in = Cell::new(false);
+        assert!(!hold_banner_if_hovered(false, &pointer_in));
+        assert!(!pointer_in.get());
+        assert!(hold_banner_if_hovered(true, &pointer_in));
+        assert!(pointer_in.get());
     }
 
     #[test]

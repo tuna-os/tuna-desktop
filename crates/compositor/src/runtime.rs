@@ -67,6 +67,7 @@ mod color;
 mod display;
 mod input_capture;
 mod motion;
+mod native_keyboard_observer;
 mod orientation;
 mod osk;
 mod touch;
@@ -350,7 +351,7 @@ pub struct NestedSession {
     pub scale: f64,
     /// Shell binary to supervise. `None` selects
     /// [`resolve_shell_bin`]: `TUNA_SHELL_BIN`, then the
-    /// `tuna-shell-host` sibling of this binary, then `PATH`.
+    /// `tuna-shell-gtk` sibling of this binary, then `PATH`.
     pub shell_bin: Option<std::path::PathBuf>,
     /// Opt in to X11 compatibility: records the first X11 need at
     /// launch so the supervisor may spawn the server on demand.
@@ -588,13 +589,12 @@ impl View {
 /// session (`hardware`).
 pub const SESSION_KIND_ENV: &str = "TUNA_SESSION_KIND";
 
-/// Shell binaries in preference order: the GTK4/libadwaita shell
-/// (ADR 0006, the default), then the legacy software-drawn shell.
-pub const SHELL_BINARIES: [&str; 2] = ["tuna-shell-gtk", "tuna-shell-host"];
+/// The supervised shell binary (ADR 0006: `tuna-shell-gtk` is the only shell).
+pub const SHELL_BINARIES: [&str; 1] = ["tuna-shell-gtk"];
 
 /// Shell binary for a session: explicit config, then `TUNA_SHELL_BIN`,
-/// then the first of [`SHELL_BINARIES`] beside this binary, then on
-/// `PATH`, else the legacy name for a spawn-time lookup.
+/// then the [`SHELL_BINARIES`] sibling of this binary, then on `PATH`,
+/// else `"tuna-shell-gtk"` for a spawn-time lookup.
 pub fn resolve_shell_bin(configured: Option<&std::path::Path>) -> std::path::PathBuf {
     resolve_shell_bin_in(
         configured,
@@ -786,24 +786,19 @@ mod shell_bin_tests {
     }
 
     #[test]
-    fn gtk_shell_is_preferred_and_legacy_is_the_fallback() {
+    fn shell_resolves_sibling_then_path_then_default_name() {
         let exe = tempfile::tempdir().unwrap();
         let path = tempfile::tempdir().unwrap();
         let exe_dir = Some(exe.path().to_owned());
         let path_var = Some(path.path().as_os_str().to_owned());
         let resolve = || resolve_shell_bin_in(None, None, exe_dir.clone(), path_var.clone());
 
-        // Nothing installed: the legacy name, looked up at spawn.
-        assert_eq!(resolve(), std::path::PathBuf::from("tuna-shell-host"));
-        // Only the legacy shell on PATH.
-        touch(path.path(), "tuna-shell-host");
-        assert_eq!(resolve(), path.path().join("tuna-shell-host"));
-        // The GTK shell on PATH wins over the legacy one there.
+        // Nothing installed: the default shell name, looked up at spawn.
+        assert_eq!(resolve(), std::path::PathBuf::from("tuna-shell-gtk"));
+        // Only on PATH.
         touch(path.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), path.path().join("tuna-shell-gtk"));
-        // Siblings of the compositor win over PATH, GTK first.
-        touch(exe.path(), "tuna-shell-host");
-        assert_eq!(resolve(), exe.path().join("tuna-shell-host"));
+        // Sibling of the compositor wins over PATH.
         touch(exe.path(), "tuna-shell-gtk");
         assert_eq!(resolve(), exe.path().join("tuna-shell-gtk"));
     }
@@ -814,8 +809,8 @@ mod shell_bin_tests {
         touch(exe.path(), "tuna-shell-gtk");
         let exe_dir = Some(exe.path().to_owned());
         assert_eq!(
-            resolve_shell_bin_in(None, Some("tuna-shell-host".into()), exe_dir.clone(), None),
-            std::path::PathBuf::from("tuna-shell-host")
+            resolve_shell_bin_in(None, Some("/custom/shell".into()), exe_dir.clone(), None),
+            std::path::PathBuf::from("/custom/shell")
         );
         assert_eq!(
             resolve_shell_bin_in(
@@ -1657,6 +1652,7 @@ impl Runtime {
             state.note_output_global("tuna-0", global);
         }
         let manager = WindowManager::new(&mut state);
+        native_keyboard_observer::enable(&state);
         let tokens = std::rc::Rc::new(TokenStore::new());
         let control_path = control_socket_path(&session.socket_name)
             .ok_or_else(|| RuntimeError::Socket("XDG_RUNTIME_DIR is unset".to_owned()))?;
@@ -2857,11 +2853,11 @@ impl Runtime {
     /// closing keypress never double-acts on client UI.
     fn dispatch_manager_input(&mut self, input: ManagerInput) {
         self.client_dnd_sync();
-        let motion = matches!(input, ManagerInput::Motion { .. });
+        let drag_motion = self.is_active_dnd_motion(&input);
         self.route_manager_input(input);
         // The release or the Escape that ended a drag was routed above.
         self.client_dnd_sync();
-        if motion {
+        if drag_motion {
             self.client_dnd_motion();
         }
     }
@@ -3177,11 +3173,15 @@ impl Runtime {
                     // GNOME's corner cannot open over a fullscreen monitor.
                     // Super and Activities remain deliberate toggles; only
                     // the motion-driven corner uses this guard.
-                    let blocked = matches!(&input, ManagerInput::Motion { pos, .. }
-                        if self.manager.fullscreen_at(*pos));
+                    let pos = match input {
+                        ManagerInput::Motion { pos, .. }
+                        | ManagerInput::TouchMotion { pos, .. } => Some(pos),
+                        _ => None,
+                    };
+                    let blocked = pos.is_some_and(|pos| self.manager.fullscreen_at(pos));
                     if !blocked {
                         self.control.set_overview(true);
-                        if let ManagerInput::Motion { pos, .. } = input {
+                        if let Some(pos) = pos {
                             self.ripple_hot_corner(pos);
                         }
                     }
@@ -3668,6 +3668,28 @@ impl Runtime {
                         let origin = crate::popup::surface_origin(&s, w.geometry.loc);
                         Some([origin.x, origin.y, size.w, size.h])
                     }),
+                    // Its mapped xdg popups (GTK 4 popovers, menus), bottom to
+                    // top: each window geometry and committed buffer, in the
+                    // global space. A popover's widgets report extents in the
+                    // popover's own surface, not the window's.
+                    "popups": self.manager.surface_of(w.id).map(|s| {
+                        let origin = crate::popup::surface_origin(&s, w.geometry.loc);
+                        crate::popup::placed_popups(&s, origin, true).iter().map(|p| {
+                            let size = crate::windows::buffer_size(&p.surface);
+                            serde_json::json!({
+                                "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                                "buffer_rect": size.map(|size| [p.origin.x, p.origin.y, size.w, size.h]),
+                            })
+                        }).collect::<Vec<_>>()
+                    }).unwrap_or_default(),
+                    // Its mapped subsurfaces, global: GTK 4 draws some popovers
+                    // (Connections' address popover) in one, not an xdg popup.
+                    "subsurfaces": self.manager.surface_of(w.id).map(|s| {
+                        let origin = crate::popup::surface_origin(&s, w.geometry.loc);
+                        crate::popup::placed_subsurfaces(&s, origin).iter()
+                            .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                            .collect::<Vec<_>>()
+                    }).unwrap_or_default(),
                     // The committed ext-background-effect blur region,
                     // surface-local, as the client sent it (null: none).
                     // Blurred behind as a whole at the shell's request
@@ -3862,6 +3884,7 @@ impl Runtime {
             .workspace_slide()
             .snapshot(self.animation_clock.now());
         doc["transitions"] = self.transitions_diagnostics();
+        native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
         // GNOME Settings' display configuration (#340): modes, the
         // kernel's CRTC modes on hardware, pending confirmation.
         doc["display_config"] = self.display_config_diagnostics();
@@ -4244,7 +4267,7 @@ impl Runtime {
     /// (shell surfaces over them, and the search results, take the
     /// hover as they take a press).
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
-        let pos = self.manager.pointer_pos();
+        let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
@@ -4256,6 +4279,18 @@ impl Runtime {
             };
         }
         crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities)
+    }
+
+    fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
+        if let Some((drag_slot, _)) = self.state.client_dnd_touch() {
+            matches!(
+                input,
+                ManagerInput::TouchMotion { slot, .. }
+                    if smithay::backend::input::TouchSlot::from(Some(*slot)) == drag_slot
+            )
+        } else {
+            matches!(input, ManagerInput::Motion { .. })
+        }
     }
 
     /// The drag moved (after `input` reached the window manager).
@@ -4294,7 +4329,10 @@ impl Runtime {
                 DndAction::OpenOverview => {
                     // The Activities control is not under a fullscreen
                     // window, as the corner is not.
-                    if !self.manager.fullscreen_at(self.manager.pointer_pos()) {
+                    if !self
+                        .manager
+                        .fullscreen_at(self.manager.client_dnd_pos(&self.state))
+                    {
                         self.control.set_overview(true);
                     }
                 }
@@ -4411,6 +4449,15 @@ impl Runtime {
         let time = value["time"]
             .as_u64()
             .map_or(crate::state::system_millis() as u32, |t| t as u32);
+        let mut touch_frame = false;
+        let touch_slot = || value["slot"].as_u64().map_or(0, |s| s as u32);
+        let touch_pos = || -> Point<f64, Logical> {
+            (
+                value["x"].as_f64().unwrap_or(0.0),
+                value["y"].as_f64().unwrap_or(0.0),
+            )
+                .into()
+        };
         let input = match value["phase"].as_str() {
             Some("begin") => ManagerInput::SwipeBegin {
                 fingers: value["fingers"].as_u64().map_or(3, |f| f as u32),
@@ -4451,9 +4498,37 @@ impl Runtime {
                 },
                 time,
             },
+            Some("touch-down") => {
+                self.manager.set_touch_capability(&mut self.state, true);
+                touch_frame = true;
+                self.unzoom_touch(ManagerInput::TouchDown {
+                    slot: touch_slot(),
+                    pos: touch_pos(),
+                    time,
+                })
+            }
+            Some("touch-motion") => {
+                touch_frame = true;
+                self.unzoom_touch(ManagerInput::TouchMotion {
+                    slot: touch_slot(),
+                    pos: touch_pos(),
+                    time,
+                })
+            }
+            Some("touch-up") => {
+                touch_frame = true;
+                ManagerInput::TouchUp {
+                    slot: touch_slot(),
+                    time,
+                }
+            }
+            Some("touch-cancel") => ManagerInput::TouchCancel { time },
             _ => return,
         };
         self.on_manager_input(input);
+        if touch_frame {
+            self.on_manager_input(ManagerInput::TouchFrame { time });
+        }
     }
 
     /// Track a touchpad swipe as GNOME's swipe trackers do; returns
@@ -5263,9 +5338,14 @@ impl Runtime {
             &self.switcher_thumbnails,
         );
         elements.top.extend(
-            dnd_icon_elements(renderer, &self.state, view, self.manager.pointer_pos())
-                .into_iter()
-                .map(crate::scaled_surface::ScaledSurface::flat),
+            dnd_icon_elements(
+                renderer,
+                &self.state,
+                view,
+                self.manager.client_dnd_pos(&self.state),
+            )
+            .into_iter()
+            .map(crate::scaled_surface::ScaledSurface::flat),
         );
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
@@ -6982,6 +7062,12 @@ impl Runtime {
                 self.switch_monitor(config);
             }
         }
+        // `rotate-monitor` (XF86RotateWindows, #1536).
+        for _ in 0..outcome.rotate_monitor {
+            if !self.is_locked() {
+                self.rotate_monitor();
+            }
+        }
         // The shell's pad OSD (P-IN-05): shown on request, closed by it.
         for (pad, edition_mode) in outcome.pad_osd_requests {
             self.request_pad_osd(pad, edition_mode);
@@ -7624,25 +7710,32 @@ impl Runtime {
     }
 
     /// A page flip completed (hardware): mark what the frame drew
-    /// presented with the kernel's vblank time and sequence, and on the
-    /// primary output advance fifo barriers and commit timers (#89).
+    /// presented with the kernel's vblank time and sequence, advance fifo
+    /// barriers and commit timers on the primary output (#89), and only
+    /// then deliver the frame callbacks (`wl_surface.frame`) of the
+    /// surfaces that flipped (#1843).
     #[cfg(feature = "drm")]
     fn page_flipped(&mut self, flip: crate::drm::PageFlip) {
         use smithay::utils::Monotonic;
         let (time, flags) =
             crate::frame_timing::flip_presentation(flip.time, self.state.presentation_now());
-        if let Some(mut feedback) = flip.feedback {
-            feedback.presented::<_, Monotonic>(
+        let mut callbacks = None;
+        if let Some(mut queued) = flip.flip {
+            queued.feedback.presented::<_, Monotonic>(
                 time,
                 smithay::wayland::presentation::Refresh::fixed(flip.refresh),
                 flip.sequence,
                 flags,
             );
+            callbacks = Some(queued.callbacks);
         }
         if flip.primary {
             self.performance_trace.presented(flip.time, flip.sequence);
             let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
             self.state.refresh_cycle(&roots, time, flip.refresh);
+        }
+        if let Some(callbacks) = callbacks {
+            callbacks.send(&self.state, time);
         }
     }
 
@@ -8373,7 +8466,7 @@ impl Runtime {
                                 renderer,
                                 &self.state,
                                 view,
-                                self.manager.pointer_pos(),
+                                self.manager.client_dnd_pos(&self.state),
                             )
                             .into_iter()
                             .map(crate::scaled_surface::ScaledSurface::flat),
@@ -8735,7 +8828,6 @@ impl Runtime {
                 let mut timing_skipped = false;
                 let skip_timing = self.skip_timing_flips && !self.animation_clock.is_manual();
                 let mut owed = false;
-                let mut cursor_presented = false;
                 for (index, out) in outputs.iter_mut().enumerate() {
                     // Display-paced: one frame in flight per output; a
                     // switched-off CRTC gets none (#340). Its flip lets
@@ -8832,7 +8924,7 @@ impl Runtime {
                                 renderer,
                                 &self.state,
                                 view,
-                                self.manager.pointer_pos(),
+                                self.manager.client_dnd_pos(&self.state),
                             )
                             .into_iter()
                             .map(crate::scaled_surface::ScaledSurface::flat),
@@ -9141,6 +9233,26 @@ impl Runtime {
                         sync
                     };
                     let feedback = crate::frame_timing::take_feedback(&mine, &out.output);
+                    let mut callback_roots: Vec<_> = mine
+                        .iter()
+                        .filter(|root| !throttled.contains(root))
+                        .cloned()
+                        .collect();
+                    if index == 0 {
+                        for root in &timing_roots {
+                            if !throttled.contains(root)
+                                && !drawn_anywhere.contains(root)
+                                && !callback_roots.contains(root)
+                            {
+                                callback_roots.push(root.clone());
+                            }
+                        }
+                    }
+                    let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
+                    let queued_flip = crate::frame_timing::QueuedFlip {
+                        feedback,
+                        callbacks,
+                    };
                     if let Err(e) = out.surface.queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
@@ -9148,7 +9260,7 @@ impl Runtime {
                             output_transform,
                             (logical.w, logical.h),
                         )),
-                        feedback,
+                        queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
                         // Never reuse history after an unsubmitted partial update.
@@ -9176,7 +9288,6 @@ impl Runtime {
                             },
                         );
                     }
-                    cursor_presented |= presented_cursor.is_some();
                     out.last_frame = Some(signature);
                     let content_roots = mine.len()
                         - usize::from(lock_surface.is_some())
@@ -9187,11 +9298,6 @@ impl Runtime {
                 }
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
-                    // The cursor surface is not a window: its callback
-                    // follows the scanout that showed it.
-                    if cursor_presented {
-                        crate::cursor::Cursor::frame_done(&cursor_what, cursor_now);
-                    }
                     self.stats.frames += 1;
                     // A queued frame is no activity of its own (#503): its
                     // page flip, the clients' next commits and the running
@@ -9199,7 +9305,7 @@ impl Runtime {
                     // idles between a client's frames.
                 }
                 self.frame_owed = owed;
-                self.timing_waiting = timing_skipped && !queued;
+                self.timing_waiting = timing_skipped;
                 queued
             }
         };
@@ -9207,10 +9313,9 @@ impl Runtime {
         self.manager.update_suspended(&shown, Instant::now());
         let hidden = hidden_surfaces(&self.manager, &shown);
         let throttled = throttled_surfaces(&self.state, &hidden);
-        if queued {
-            // A pending page flip is not another rendered frame.
-            // Granting callbacks on every client dispatch here would
-            // let redraws outrun the display and keep the loop busy.
+        if queued && matches!(self.backend, Backend::Winit(_)) {
+            // Nested frames complete synchronously on `submit`; DRM frames
+            // deliver their callbacks on `page_flipped` after `presented`.
             send_frame_callbacks(&self.state, &self.manager, &throttled);
         }
         if self.timing_waiting {

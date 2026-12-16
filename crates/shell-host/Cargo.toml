@@ -13,8 +13,6 @@ tempfile = "3"
 [dependencies]
 wayland-client.workspace = true
 wayland-scanner = "=0.31.11"
-wayland-protocols = { workspace = true, features = ["client", "unstable"] }
-wayland-protocols-wlr = { workspace = true, features = ["client"] }
 wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
 tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
 tuna-output = { path = "../output", version = "0.1.0" }
@@ -27,6 +25,3 @@ jiff.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
 futures-lite = "2.6.1"
-image.workspace = true
-resvg.workspace = true
-rhai.workspace = true

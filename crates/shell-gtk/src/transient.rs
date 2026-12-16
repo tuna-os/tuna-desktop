@@ -292,7 +292,9 @@ pub struct Player {
 
 fn trace(name: &str, what: std::fmt::Arguments) {
     if std::env::var_os("TUNA_TRANSIENT_TRACE").is_some() {
-        eprintln!("tuna-shell-gtk: transient {name} {what}");
+        use std::io::Write;
+        let line = format!("tuna-shell-gtk: transient {name} {what}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
 }
 
@@ -304,6 +306,10 @@ impl Player {
         }
     }
 
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// Cancel the running animation, if any.
     pub fn stop(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
@@ -313,6 +319,8 @@ impl Player {
     /// `duration_ms` (scaled by the slow-down factor), then `done`. With
     /// animations off, or on a hidden
     /// widget (which gets no frames), `step(1.0)` and `done` run now.
+    /// Time comes from [`crate::anim_clock`], so proofs can hold or step
+    /// it with `TUNA_ANIMATION_CLOCK`.
     pub fn play(
         &self,
         widget: &impl IsA<gtk::Widget>,
@@ -334,15 +342,18 @@ impl Player {
         }
         step(0.0);
         let current = self.generation.clone();
-        let started = Cell::new(None);
+        let started = Cell::new(crate::anim_clock::manual().then(crate::anim_clock::now));
         let done = RefCell::new(Some(done));
-        widget.add_tick_callback(move |_, clock| {
+        widget.add_tick_callback(move |_, _| {
             if current.get() != generation {
                 return glib::ControlFlow::Break;
             }
-            let start = started.get().unwrap_or_else(|| clock.frame_time());
-            started.set(Some(start));
-            let elapsed_ms = (clock.frame_time() - start) as f64 / 1000.0;
+            let now = crate::anim_clock::now();
+            let start = started.get().unwrap_or_else(|| {
+                started.set(Some(now));
+                now
+            });
+            let elapsed_ms = now.saturating_sub(start).as_secs_f64() * 1000.0;
             let t = progress(elapsed_ms, duration_ms, animations());
             step(t);
             if t < 1.0 {
@@ -523,12 +534,24 @@ impl MotionBin {
     ) {
         let bin = self.downgrade();
         let motion = motion_allowed();
+        let name = player.name();
+        let traced = Cell::new(None);
         player.play(
             self,
             duration_ms,
             move |t| {
                 if let Some(bin) = bin.upgrade() {
-                    bin.set_frame(frame_at(&bin, t).gated(motion));
+                    let frame = frame_at(&bin, t).gated(motion);
+                    bin.set_frame(frame);
+                    if traced.replace(Some(frame)) != Some(frame) {
+                        trace(
+                            name,
+                            format_args!(
+                                "frame opacity={:.4} dy={:.2} scale={:.4} extent={:.4}",
+                                frame.opacity, frame.dy, frame.scale, frame.extent
+                            ),
+                        );
+                    }
                 }
             },
             done,
@@ -542,6 +565,7 @@ impl MotionBin {
 pub struct ModalFade {
     window: gtk::Window,
     player: Player,
+    hiding: Rc<Cell<bool>>,
 }
 
 impl ModalFade {
@@ -549,11 +573,13 @@ impl ModalFade {
         Self {
             window: window.clone().upcast(),
             player: Player::new("modal"),
+            hiding: Rc::new(Cell::new(false)),
         }
     }
 
     /// Present the window, fading in from wherever it stands.
     pub fn present(&self) {
+        self.hiding.set(false);
         let from = if self.window.is_visible() {
             self.window.opacity()
         } else {
@@ -563,12 +589,17 @@ impl ModalFade {
         self.window.set_opacity(from);
         self.window.present();
         let window = self.window.downgrade();
+        let traced = Cell::new(None);
         self.player.play(
             &self.window,
             MODAL_MS,
             move |t| {
                 if let Some(w) = window.upgrade() {
-                    w.set_opacity(fade(from, 1.0, t));
+                    let opacity = fade(from, 1.0, t).clamp(0.0, 1.0);
+                    w.set_opacity(opacity);
+                    if traced.replace(Some(opacity)) != Some(opacity) {
+                        trace("modal", format_args!("frame opacity={opacity:.4}"));
+                    }
                 }
             },
             || {},
@@ -577,21 +608,29 @@ impl ModalFade {
 
     /// Fade out, then hide. The dialog takes no more clicks meanwhile.
     pub fn hide(&self) {
-        if !self.window.is_visible() {
+        if !self.window.is_visible() || self.hiding.get() {
             return;
         }
+        self.hiding.set(true);
         self.window.set_can_target(false);
         let from = self.window.opacity();
         let (step, done) = (self.window.downgrade(), self.window.downgrade());
+        let hiding = self.hiding.clone();
+        let traced = Cell::new(None);
         self.player.play(
             &self.window,
             MODAL_MS,
             move |t| {
                 if let Some(w) = step.upgrade() {
-                    w.set_opacity(fade(from, 0.0, t));
+                    let opacity = fade(from, 0.0, t).clamp(0.0, 1.0);
+                    w.set_opacity(opacity);
+                    if traced.replace(Some(opacity)) != Some(opacity) {
+                        trace("modal", format_args!("frame opacity={opacity:.4}"));
+                    }
                 }
             },
             move || {
+                hiding.set(false);
                 if let Some(w) = done.upgrade() {
                     w.set_visible(false);
                     w.set_opacity(1.0);
@@ -599,6 +638,26 @@ impl ModalFade {
                 }
             },
         );
+    }
+}
+
+/// BoxPointer's translation `(dx, dy)` and scale pivot `(cx, cy)` for
+/// a popover's GTK `position` (top-arrow popovers sit below their button
+/// and drop down; bottom-arrow popovers such as OSK popups sit above
+/// their key and rise up).
+pub fn boxpointer_transform(
+    frame: Frame,
+    position: gtk::PositionType,
+    width: i32,
+    height: i32,
+) -> (f64, f64, f64, f64) {
+    let w = f64::from(width);
+    let h = f64::from(height);
+    match position {
+        gtk::PositionType::Top => (0.0, -frame.dy, w / 2.0, h),
+        gtk::PositionType::Left => (-frame.dy, 0.0, w, h / 2.0),
+        gtk::PositionType::Right => (frame.dy, 0.0, 0.0, h / 2.0),
+        _ => (0.0, frame.dy, w / 2.0, 0.0),
     }
 }
 
@@ -676,6 +735,7 @@ mod menu_imp {
         /// has already closed the menu logically when this runs. A hidden
         /// button's menu closes unanimated (`PanelMenu.Button.vfunc_hide`).
         fn unmap(&self) {
+            self.player.stop();
             let hidden = closes_unanimated(self.obj().parent().map(|b| b.is_mapped()));
             self.closed_unanimated.set(hidden);
             if hidden {
@@ -710,14 +770,22 @@ mod menu_imp {
                 self.parent_snapshot(snapshot);
                 return;
             }
-            // BoxPointer pivots about (0.5, 0) for a top arrow; the
-            // contents' 6px margin is the rise.
-            let cx = self.obj().width() as f32 / 2.0;
+            // BoxPointer pivots about the arrow edge (top centre for
+            // panel menus, bottom centre for OSK popups).
+            let (dx, dy, cx, cy) = boxpointer_transform(
+                frame,
+                self.obj().position(),
+                self.obj().width(),
+                self.obj().height(),
+            );
             let scale = frame.scale.max(0.0) as f32;
             snapshot.save();
-            snapshot.translate(&gtk::graphene::Point::new(cx, frame.dy as f32));
+            snapshot.translate(&gtk::graphene::Point::new(
+                (cx + dx) as f32,
+                (cy + dy) as f32,
+            ));
             snapshot.scale(scale, scale);
-            snapshot.translate(&gtk::graphene::Point::new(-cx, 0.0));
+            snapshot.translate(&gtk::graphene::Point::new(-cx as f32, -cy as f32));
             self.parent_snapshot(snapshot);
             snapshot.restore();
         }
@@ -759,12 +827,24 @@ impl MenuPopover {
             ),
         );
         let weak = self.downgrade();
+        let traced = Cell::new(None);
         self.imp().player.play(
             self,
             MENU_MS,
             move |t| {
                 if let Some(popover) = weak.upgrade() {
-                    popover.set_frame(menu_open(t).gated(motion));
+                    let frame = menu_open(t).gated(motion);
+                    popover.set_frame(frame);
+                    if traced.replace(Some(frame)) != Some(frame) {
+                        let (dx, dy, _, _) = boxpointer_transform(frame, popover.position(), 0, 0);
+                        trace(
+                            "menu",
+                            format_args!(
+                                "frame opacity={:.4} dx={dx:.2} dy={dy:.2} scale={:.4}",
+                                frame.opacity, frame.scale
+                            ),
+                        );
+                    }
                 }
             },
             || {},
@@ -1078,6 +1158,7 @@ impl PopupSubmenu {
         imp.animated.set(Some(animate));
         let rtl = self.direction() == gtk::TextDirection::Rtl;
         let (step_bin, arrow) = (bin.downgrade(), imp.arrow.downgrade());
+        let traced = Cell::new(None);
         let step = move |t: f64| {
             let f = popup_submenu(from, open, rtl, t);
             if let Some(bin) = step_bin.upgrade() {
@@ -1088,6 +1169,12 @@ impl PopupSubmenu {
             }
             if let Some(arrow) = arrow.upgrade() {
                 arrow.set_rotation(f.angle, SUBMENU_ARROW_PIVOT);
+            }
+            if traced.replace(Some(f)) != Some(f) {
+                trace(
+                    "popup-submenu",
+                    format_args!("frame extent={:.4} angle={:.2}", f.extent, f.angle),
+                );
             }
         };
         let done_bin = bin.downgrade();
@@ -1399,6 +1486,50 @@ mod tests {
         assert!(closes_unanimated(Some(false)));
         assert!(!closes_unanimated(Some(true)));
         assert!(!closes_unanimated(None));
+    }
+
+    #[test]
+    fn boxpointer_transform_orients_rise_and_pivot_by_arrow_side() {
+        let start = menu_open(0.0);
+        // Panel menu below the bar (arrow on top): drops from -6px, top-centre pivot.
+        assert_eq!(
+            boxpointer_transform(start, gtk::PositionType::Bottom, 200, 100),
+            (0.0, -MENU_RISE, 100.0, 0.0)
+        );
+        // OSK popup above a key (arrow on bottom): rises from +6px, bottom-centre pivot.
+        assert_eq!(
+            boxpointer_transform(start, gtk::PositionType::Top, 200, 100),
+            (0.0, MENU_RISE, 100.0, 100.0)
+        );
+        // Side-anchored popovers slide horizontally from their arrow edge.
+        assert_eq!(
+            boxpointer_transform(start, gtk::PositionType::Right, 200, 100),
+            (-MENU_RISE, 0.0, 0.0, 50.0)
+        );
+        assert_eq!(
+            boxpointer_transform(start, gtk::PositionType::Left, 200, 100),
+            (MENU_RISE, 0.0, 200.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn modal_and_lightbox_fade_over_100_ms_and_respect_motion_policy() {
+        assert_eq!(MODAL_MS, 100.0);
+        assert_eq!(fade(0.0, 1.0, 0.0), 0.0);
+        assert_eq!(fade(0.0, 1.0, 0.5), 0.75);
+        assert_eq!(fade(0.0, 1.0, 1.0), 1.0);
+        assert_eq!(fade(1.0, 0.0, 0.5), 0.25);
+        // Reduced Motion keeps fades; animations off lands them at once.
+        let reduced = derive_motion(Some(true), Some("reduce"), None);
+        assert!(reduced.allows_fades());
+        let t = progress(50.0, reduced.adjust_ms(MODAL_MS), reduced.allows_fades());
+        assert_eq!(fade(0.0, 1.0, t), 0.75);
+        let off = derive_motion(Some(false), Some("no-preference"), None);
+        assert!(!off.allows_fades());
+        assert_eq!(
+            progress(0.0, off.adjust_ms(MODAL_MS), off.allows_fades()),
+            1.0
+        );
     }
 }
 

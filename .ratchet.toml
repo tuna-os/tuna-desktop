@@ -34,7 +34,7 @@ budget = 117
 description = "#[allow(...)] / #![allow(...)] in non-test Rust"
 pattern = '#!?\[allow\('
 include = ["**/*.rs"]
-budget = 78
+budget = 63
 
 [metrics.ignored-tests]
 description = "#[ignore] tests, anywhere outside vendored trees"

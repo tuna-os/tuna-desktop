@@ -123,6 +123,10 @@ struct ManagedWindow {
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
     unplaced: bool,
+    /// The window size the client last committed (its xdg window
+    /// geometry, else its buffer): a change to a size the compositor did
+    /// not configure is the client resizing itself.
+    client_size: Option<Size<i32, Logical>>,
     /// The floating rectangle stashed in `restore` was never placed at a
     /// size of the client's own: the window became a scroll-mode column
     /// before its first commit. Back in floating it picks its own size
@@ -947,6 +951,26 @@ impl WindowManager {
     /// Last known pointer position, for position-less events (button
     /// presses) that need a location, e.g. the Activities-strip trigger.
     pub fn pointer_pos(&self) -> Point<f64, Logical> {
+        self.pointer_pos
+    }
+
+    fn touch_point_for(
+        &self,
+        slot: smithay::backend::input::TouchSlot,
+    ) -> Option<Point<f64, Logical>> {
+        let id = u32::try_from(i32::from(slot)).ok()?;
+        self.touch_points.get(&id).copied()
+    }
+
+    /// Where the active client drag is: the pointer for a pointer drag
+    /// (or when no drag runs), or the dragging finger for a touch drag.
+    pub fn client_dnd_pos(&self, state: &State) -> Point<f64, Logical> {
+        if state.client_dnd_pointer() {
+            return self.pointer_pos;
+        }
+        if let Some((slot, start)) = state.client_dnd_touch() {
+            return self.touch_point_for(slot).unwrap_or(start);
+        }
         self.pointer_pos
     }
 
@@ -2446,6 +2470,7 @@ impl WindowManager {
             window.surface.on_commit();
         }
         self.place_committed(state);
+        self.adopt_client_sizes();
         self.refresh_mosaic(state);
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
@@ -2659,6 +2684,7 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced,
+                client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
@@ -2818,6 +2844,47 @@ impl WindowManager {
         if let Some(window) = self.windows.get_mut(&id) {
             window.unplaced = false;
             window.awaits_own_size = false;
+        }
+    }
+
+    /// A placed floating window whose client resizes itself takes the
+    /// size it committed, as Mutter's `meta_window_wayland_finish_move_
+    /// resize` adopts a new client geometry: the window is what the
+    /// client drew, for hit testing, placement and the state document
+    /// alike (run 46166901130: Papers sized its window to the document it
+    /// opened, drawing 1280x1280 while its rect stayed the 600x600 it was
+    /// configured). Only a change of the committed size counts, once the
+    /// client has acked the size it was last told; an interactive resize
+    /// owns its window's size until it ends. "Last told" is the configure
+    /// sent, not the adopted geometry: comparing against the geometry
+    /// froze a window at the first size it adopted, and Papers' window
+    /// stayed a 1280x1280 rect after its client drew 600x600 again (run
+    /// 46196257385).
+    fn adopt_client_sizes(&mut self) {
+        let resizing = match self.grab {
+            Some(PointerGrab::Resize { id, .. }) => Some(id),
+            _ => None,
+        };
+        for (id, window) in &mut self.windows {
+            let WindowSurface::Wayland(toplevel) = window.surface.underlying_surface() else {
+                continue;
+            };
+            let Some(committed) = committed_size(toplevel.wl_surface()) else {
+                continue;
+            };
+            let previous = window.client_size.replace(committed);
+            if previous.is_none_or(|size| size == committed)
+                || window.unplaced
+                || window.layout != WindowLayout::Floating
+                || resizing == Some(*id)
+                || committed == window.geometry.size
+                || toplevel.current_state().size
+                    != toplevel.with_pending_state(|pending| pending.size)
+            {
+                continue;
+            }
+            window.geometry.size = committed;
+            self.pointer_scene_dirty.set(true);
         }
     }
 
@@ -3167,6 +3234,7 @@ impl WindowManager {
                 strip_column,
                 strip_height: TileHeight::AUTO,
                 unplaced: false,
+                client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
@@ -5531,6 +5599,23 @@ impl WindowManager {
                 // The window rect is its xdg geometry; the surface origin
                 // sits up-left of it by the client-side shadow.
                 let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                // A mapped subsurface whose input region holds the point
+                // takes it, as Mutter picks the topmost surface of the
+                // tree: GTK 4 draws Connections' address popover in a
+                // subsurface, and a press delivered to the toplevel
+                // instead lands outside the popover, which then closes.
+                // Subsurfaces with an empty input region (GTK's graphics
+                // offload) leave the point to the window as before.
+                if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
+                    &surface,
+                    pos,
+                    origin,
+                    smithay::desktop::WindowSurfaceType::SUBSURFACE,
+                )
+                .filter(|(under, _)| *under != surface)
+                {
+                    return Some((sub, at.to_f64()));
+                }
                 Some((surface, (origin.x as f64, origin.y as f64).into()))
             });
         (target, Some(under))
@@ -5555,37 +5640,55 @@ impl WindowManager {
         {
             return;
         }
-        if self.grab.is_some() || self.pointer_constraint_owns_motion(state) {
+        if self.grab.is_some() {
             return;
         }
-        let Some(pointer) = self.pointer.clone() else {
-            return;
-        };
-        // A client's drag-and-drop is a grab too, but its target is where
-        // the pointer is: when the overview closes under it, the window
-        // now beneath is what the drop lands on (#1189).
-        if pointer.is_grabbed() && !state.client_dnd_active() {
+        let pointer_repick = !self.pointer_constraint_owns_motion(state)
+            && self
+                .pointer
+                .as_ref()
+                .is_some_and(|pointer| !pointer.is_grabbed() || state.client_dnd_pointer());
+        let touch_drag = state.client_dnd_touch();
+        if !pointer_repick && touch_drag.is_none() {
             return;
         }
         self.pointer_scene_dirty.set(false);
         state.pointer_scene_dirty = false;
         self.pointer_scene_revision = self.model.revision();
-        let pos = self.pointer_pos;
-        let (target, _) = self.pointer_pick(state, pos);
-        if pointer.current_focus().as_ref() == target.as_ref().map(|(surface, _)| surface) {
-            return;
-        }
         let time = std::time::Duration::from(state.presentation_now()).as_millis() as u32;
-        pointer.motion(
-            state,
-            target,
-            &MotionEvent {
-                location: pos,
-                serial: SERIAL_COUNTER.next_serial(),
-                time,
-            },
-        );
-        pointer.frame(state);
+        if let Some((slot, start)) = touch_drag {
+            if let Some(touch) = self.touch.clone() {
+                let pos = self.touch_point_for(slot).unwrap_or(start);
+                let target = self.touch_target(state, pos);
+                touch.motion(
+                    state,
+                    target,
+                    &smithay::input::touch::MotionEvent {
+                        slot,
+                        location: pos,
+                        time,
+                    },
+                );
+            }
+        }
+        if pointer_repick {
+            if let Some(pointer) = self.pointer.clone() {
+                let pos = self.pointer_pos;
+                let (target, _) = self.pointer_pick(state, pos);
+                if pointer.current_focus().as_ref() != target.as_ref().map(|(surface, _)| surface) {
+                    pointer.motion(
+                        state,
+                        target,
+                        &MotionEvent {
+                            location: pos,
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time,
+                        },
+                    );
+                    pointer.frame(state);
+                }
+            }
+        }
     }
 
     /// GNOME's focus policy, as last read from its settings.
@@ -10669,9 +10772,14 @@ impl TriggerState {
         overview_open: bool,
         pointer: Point<f64, Logical>,
     ) -> TriggerAction {
-        let corner = matches!(input, ManagerInput::Motion { pos, .. }
-            if (0.0..HOT_CORNER_PX).contains(&pos.x)
-                && (0.0..HOT_CORNER_PX).contains(&pos.y));
+        let corner = match input {
+            ManagerInput::Motion { pos, .. } => Some(*pos),
+            ManagerInput::TouchMotion { pos, .. } if self.client_drag => Some(*pos),
+            _ => None,
+        }
+        .is_some_and(|pos| {
+            (0.0..HOT_CORNER_PX).contains(&pos.x) && (0.0..HOT_CORNER_PX).contains(&pos.y)
+        });
         let pointer = match *input {
             ManagerInput::TouchDown { pos, .. } => pos,
             _ => pointer,
@@ -10705,9 +10813,14 @@ impl TriggerState {
                          rect: Rectangle<i32, Logical>,
                          w: f64,
                          h: f64| { self.in_region(pos, rect, w, h) };
-        let corner = if let ManagerInput::Motion { pos, .. } = input {
+        let corner_pos = match input {
+            ManagerInput::Motion { pos, .. } => Some(*pos),
+            ManagerInput::TouchMotion { pos, .. } if self.client_drag => Some(*pos),
+            _ => None,
+        };
+        let corner = corner_pos.is_some_and(|pos| {
             outputs.clone().any(|(index, (rect, primary))| {
-                if !in_region(*pos, rect, HOT_CORNER_PX, HOT_CORNER_PX) {
+                if !in_region(pos, rect, HOT_CORNER_PX, HOT_CORNER_PX) {
                     return false;
                 }
                 // GNOME Shell 51 layout.js's exact secondary approach probes.
@@ -10726,9 +10839,7 @@ impl TriggerState {
                             && (other.to_f64().contains(beside) || other.to_f64().contains(above))
                     })
             })
-        } else {
-            false
-        };
+        });
         let strip = outputs
             .clone()
             .any(|(_, (rect, primary))| primary && self.in_activities(pointer, rect));
@@ -10871,6 +10982,14 @@ impl TriggerState {
                     TriggerAction::None
                 }
             }
+            ManagerInput::TouchMotion { .. } => {
+                if self.client_drag && !self.hot_corner_off && !overview_open && corner {
+                    self.super_armed = false;
+                    TriggerAction::Open
+                } else {
+                    TriggerAction::None
+                }
+            }
             ManagerInput::RelativeMotion { .. }
             | ManagerInput::SwipeBegin { .. }
             | ManagerInput::SwipeUpdate { .. }
@@ -10880,7 +10999,6 @@ impl TriggerState {
             | ManagerInput::PinchEnd { .. }
             | ManagerInput::HoldBegin { .. }
             | ManagerInput::HoldEnd { .. }
-            | ManagerInput::TouchMotion { .. }
             | ManagerInput::TouchUp { .. }
             | ManagerInput::TouchFrame { .. }
             | ManagerInput::TouchCancel { .. } => TriggerAction::None,
@@ -12852,6 +12970,45 @@ mod tests {
         triggers.set_client_drag(false);
         assert_eq!(
             triggers.feed(&motion(2.0, 3.0), false, pointer),
+            TriggerAction::None
+        );
+    }
+
+    #[test]
+    fn touch_motion_opens_hot_corner_only_during_client_drag() {
+        let mut triggers = TriggerState::default();
+        let touch_at = |x: f64, y: f64| ManagerInput::TouchMotion {
+            slot: 0,
+            pos: (x, y).into(),
+            time: 0,
+        };
+        let far_pointer = (600.0, 600.0).into();
+        // Plain touch motion never trips the hot corner (pressure-only or not).
+        for pressure_only in [false, true] {
+            triggers.set_pressure_only(pressure_only);
+            assert_eq!(
+                triggers.feed(&touch_at(2.0, 3.0), false, far_pointer),
+                TriggerAction::None
+            );
+        }
+        // A client drag opens it, even when pressure-only is set, and only
+        // while the overview is closed and hot corners are enabled.
+        triggers.set_client_drag(true);
+        assert_eq!(
+            triggers.feed(&touch_at(2.0, 3.0), false, far_pointer),
+            TriggerAction::Open
+        );
+        assert_eq!(
+            triggers.feed(&touch_at(2.0, 3.0), true, far_pointer),
+            TriggerAction::None
+        );
+        assert_eq!(
+            triggers.feed(&touch_at(20.0, 3.0), false, far_pointer),
+            TriggerAction::None
+        );
+        triggers.set_hot_corner(false);
+        assert_eq!(
+            triggers.feed(&touch_at(2.0, 3.0), false, far_pointer),
             TriggerAction::None
         );
     }

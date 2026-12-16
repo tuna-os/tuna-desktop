@@ -521,7 +521,12 @@
 #   G-LOCKDOWN-COMMAND-LINE Alt+F2 opens Run a Command and runs a line;
 #                  disable-command-line refuses it live; reset reopens
 #   G-LOCKDOWN-SAVE-TO-DISK disable-save-to-disk keeps the screenshot
-#                  key's shot on the clipboard and writes no file
+#                  key's shot on the clipboard and writes no file,
+#                  refuses portal org.gnome.Shell.Screenshot and
+#                  screencasts live, and restores portal Screenshot on reset
+#   G-LOCKDOWN-SHOW-PASSWORD disable-show-password hides the lock-screen
+#                  peek icon and re-masks revealed text live, then
+#                  restores the icon on reset
 #   G-ACCEL        org.gnome.Shell: an allowlisted caller grabs a media key,
 #                  the key fires AcceleratorActivated, and ShowOSD shows
 #   G-GSD-MEDIA-OWNER the distribution's real gsd-media-keys owns
@@ -622,6 +627,10 @@
 #                  hovering a thumbnail returns to the starting workspace,
 #                  the overview closing, when the drag is cancelled
 #                  (Escape) or dropped
+#   G-DND-TOUCH    real GTK touch drags open the overview from the hot corner
+#                  and Activities (250 ms toggle), activate a window preview
+#                  after 750 ms for a stationary drop, switch thumbnails, and
+#                  return to the starting workspace on drop
 #   G-DND-OVERVIEW all of the above
 #   G-SUSPEND-LOCK Suspend asks logind, and its PrepareForSleep locks
 #                  the session before sleep
@@ -650,6 +659,16 @@
 #   G-TRANSIENT-OFF with animations off the OSD, banners and panel menus
 #                  show and close at once; Reduced Motion keeps the fades
 #                  and drops the panel menu's rise (#501)
+#   G-TRANSIENT-MODAL-CLOCK modal dialogs and their lightbox fade
+#                  0->0.75->1.0 in and 1.0->0.25->0 out over 100 ms
+#                  ease-out-quad (pixels + frozen clock), keep the fade
+#                  under Reduced Motion, and appear/hide at once with
+#                  animations off (#501)
+#   G-TRANSIENT-MESSAGE-CLOCK message list items zoom in/out over 100 ms
+#                  ease-out-quad and notification groups expand/collapse
+#                  over 200 ms on the proof clock; Reduced Motion keeps
+#                  item fades and snaps group height; animations off
+#                  are instant (#501)
 #   G-TRANSIENT-SETTLE the transient animations ran over GNOME 51's
 #                  durations and settled; panel menus rose and grew; the
 #                  window menu faded in and closed over 150 ms (#501)
@@ -1154,7 +1173,10 @@ cleanup() {
         # services and bus disappear underneath them.
         wait "$COMPOSITOR_PID" 2>/dev/null || true
     fi
-    if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
+    if [ -n "$OWNED_XVFB" ]; then
+        kill "$OWNED_XVFB" 2>/dev/null || true
+        wait "$OWNED_XVFB" 2>/dev/null || true
+    fi
     if [ -n "$STUBS_PID" ]; then kill "$STUBS_PID" 2>/dev/null || true; fi
     if [ -n "$CUPS_STUB_PID" ]; then kill "$CUPS_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$WWANLOC_STUB_PID" ]; then kill "$WWANLOC_STUB_PID" 2>/dev/null || true; fi
@@ -1183,12 +1205,59 @@ trap 'exit 143' TERM
 # Drive compositor animation time (TUNA_ANIMATION_CLOCK): the first
 # write freezes it, later writes move it to that moment plus N ms, and
 # removing the file resumes real time.
+#
+# The compositor polls the clock file once per loop pass, after input
+# dispatch, so an Escape or click sent right after the write is still
+# processed on the old clock: a menu reopened at t=0 never leaves t=0
+# and the input finds no close to start (G-TRANSIENT-CLOSE-CLOCK).
+# Wait for the published state to show the new clock value before
+# returning, so the next input is processed on the new clock.
+_anim_clock_base=
 anim_clock() {
     printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
     mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
+    _anim_clock_sync "$1"
+}
+_anim_clock_sync() {
+    # $1 is the ms value just written. Bounded wait for the published
+    # clock to reach the freeze base plus $1; the base is learned from
+    # the first freeze after the file appears, and forgotten whenever
+    # the clock is real again, so the next freeze re-bases. Gives up
+    # quietly when the state is not published or the clock never lands,
+    # so a stalled compositor costs seconds, not the proof.
+    case "$1" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    [ -n "${CSTATE:-}" ] || return 0
+    [ -s "$CSTATE" ] || return 0
+    end=$(( $(date +%s) + ${TUNA_ANIM_CLOCK_SYNC_S:-10} ))
+    while [ "$(date +%s)" -le "$end" ]; do
+        if [ -s "$CSTATE" ]; then
+            manual=$(jq -r '.animation_clock_manual // false' "$CSTATE" 2>/dev/null || true)
+            if [ "$manual" = "true" ]; then
+                now=$(jq -r '.animation_clock_ms // empty' "$CSTATE" 2>/dev/null || true)
+                case "$now" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if [ -z "$_anim_clock_base" ]; then
+                            _anim_clock_base=$(( now - $1 ))
+                        fi
+                        if [ "$now" -eq $(( _anim_clock_base + $1 )) ]; then
+                            return 0
+                        fi
+                        ;;
+                esac
+            else
+                _anim_clock_base=
+            fi
+        fi
+        sleep 0.2
+    done
+    return 0
 }
 real_clock() {
     rm -f "$TUNA_ANIMATION_CLOCK"
+    _anim_clock_base=
     cstate '.animation_clock_manual | not' "real animation clock" 5
 }
 # The family's current value ($2: lift or opacity) within a hair, on the
@@ -3011,6 +3080,24 @@ portal_start() {
     PORTAL_PIDS="$PORTAL_PIDS $PORTAL_FRONTEND_PID"
     "$PY" "$ROOT/scripts/lib/tuna-portal-ready.py" org.freedesktop.portal.Desktop org.freedesktop.portal.ScreenCast "$ARTIFACTS/portal-frontend-ready.json" --pid "$PORTAL_FRONTEND_PID" ||
         fail G-PORTAL-CONSENT "frontend capabilities never became ready"
+}
+
+# Bring the genuine backend back after an identity probe took its bus
+# name. The probe (scripts/lib/tuna-service-identity-probe.c) owns
+# org.freedesktop.impl.portal.desktop.gnome with REPLACE_EXISTING, and the
+# backend portal_start launched exits on losing it. Left alone, the next
+# portal request D-Bus-activates a backend without this session's Wayland
+# environment ("exposing settings only"), which has no consent picker, so
+# G-PORTAL-LOCKED failed after the G-LOCKDOWN-SAVE-TO-DISK probes.
+portal_backend_restore() {
+    [ -n "${PORTAL_BACKEND_PID:-}" ] || return 0
+    end=$(($(date +%s) + 5))
+    while kill -0 "$PORTAL_BACKEND_PID" 2>/dev/null && [ "$(date +%s)" -le "$end" ]; do sleep 0.1; done
+    XDG_CURRENT_DESKTOP=GNOME WAYLAND_DISPLAY="$SOCKET_NAME" GDK_BACKEND=wayland GTK_A11Y=atspi XDG_SESSION_TYPE=wayland "$PORTAL_BACKEND" --replace >>"$ARTIFACTS/portal-gnome.log" 2>&1 &
+    PORTAL_BACKEND_PID=$!
+    PORTAL_PIDS="$PORTAL_PIDS $PORTAL_BACKEND_PID"
+    "$PY" "$ROOT/scripts/lib/tuna-portal-ready.py" org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.ScreenCast "$ARTIFACTS/portal-backend-restored-ready.json" --pid "$PORTAL_BACKEND_PID" ||
+        fail G-PORTAL-CONSENT "installed backend did not come back after an identity probe"
 }
 
 # G-REMOTE-ACCESS-INDICATOR (#1162 F2): a portal screen share the user

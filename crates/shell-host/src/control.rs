@@ -481,6 +481,12 @@ impl ControlClient {
         !matches!(framing::complete_frame_len(&self.read_buf), Ok(None))
     }
 
+    /// The workspaces as the compositor last described them (names
+    /// included), in its order.
+    pub fn workspace_infos(&self) -> &[WorkspaceInfo] {
+        &self.shadow_workspaces
+    }
+
     /// Session-lock display value from the latest snapshot (false before
     /// the first one). Mirrors the compositor-owned flag; the shell
     /// renders from it and never flips it.
@@ -957,6 +963,17 @@ impl ControlClient {
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::SwitchMonitor { config },
+        })?;
+        Ok(id)
+    }
+
+    /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
+    /// built-in panel to its next transform as a temporary configuration.
+    pub fn rotate_monitor(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::RotateMonitor,
         })?;
         Ok(id)
     }

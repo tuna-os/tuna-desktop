@@ -101,6 +101,8 @@ struct Client {
     background_effects: Option<u32>,
     /// What the drag-and-drop objects heard (xdg-toplevel-drag tests).
     drag: DragLog,
+    /// Order of presentation vs frame-callback events received.
+    event_order: Vec<&'static str>,
 }
 
 impl Dispatch<WlCallback, ()> for Client {
@@ -114,6 +116,7 @@ impl Dispatch<WlCallback, ()> for Client {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.frames += 1;
+            state.event_order.push("frame_done");
         }
     }
 }
@@ -215,6 +218,7 @@ impl Dispatch<WpPresentationFeedback, u32> for Client {
             } => {
                 let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
                 state.fates.insert(*tag, Fate::Presented { seq, refresh });
+                state.event_order.push("presented");
                 let sec = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
                 let flags = match flags {
                     wayland_client::WEnum::Value(kind) => kind.bits(),
@@ -745,6 +749,45 @@ fn denied_shortcut_inhibition_stays_denied_after_refocus() {
     assert!(!comp.state.shortcuts_inhibited());
     chord(&mut manager, &mut comp, PAGE_DOWN_KEYCODE);
     assert_eq!(manager.model().active_workspace(), 1);
+}
+
+#[test]
+fn shortcut_consent_outlives_the_inhibitor_its_window_replaces() {
+    // gtk-vnc drops its inhibitor on every pointer leave (vncdisplay.c
+    // leave_event → gdk_seat_ungrab) and makes a new one on enter, so the
+    // prompt mapping over the pointer replaced it at once. Mutter keeps
+    // its dialog up and applies the answer to the window.
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let seat: WlSeat = peer.bind(7);
+    let inhibit: ZwpKeyboardShortcutsInhibitManagerV1 = peer.bind(1);
+    let (surface, _) = window(&mut peer, "vm");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let first = inhibit.inhibit_shortcuts(&surface, &seat, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let request = comp.state.shortcut_consent_request().unwrap().0;
+    assert!(
+        matches!(comp.state.take_shortcut_consent_update(), Some(Some((id, _))) if id == request)
+    );
+    first.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        comp.state.take_shortcut_consent_update(),
+        None,
+        "the prompt stays up while its window lives"
+    );
+    let _second = inhibit.inhibit_shortcuts(&surface, &seat, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(comp.state.take_shortcut_consent_update(), None);
+    assert_eq!(
+        comp.state.shortcut_consent_request().map(|(id, _)| id),
+        Some(request),
+        "the replacement joins the request on screen"
+    );
+    comp.state.answer_shortcut_consent(request, true);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(peer.client.inhibitor_active, Some(true));
+    assert!(comp.state.shortcuts_inhibited());
 }
 
 #[test]
@@ -2031,6 +2074,103 @@ fn a_subsurface_feedback_is_presented_with_its_parent() {
         peer.client.fates.get(&60),
         Some(Fate::Presented { seq: 2, .. })
     ));
+}
+
+#[test]
+fn queued_flip_delivers_presentation_feedback_before_frame_done() {
+    use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+    use smithay::utils::Monotonic;
+    use smithay::wayland::presentation::Refresh;
+    use tuna_compositor::frame_timing::{
+        drawn_roots, pending_frame_work, refresh_of, take_feedback, take_frame_callbacks,
+        QueuedFlip,
+    };
+
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let presentation: WpPresentation = peer.bind(2);
+    let (surface, _toplevel) = window(&mut peer, "shell");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    peer.client.event_order.clear();
+
+    // Frame 1 committed with both presentation feedback and wl_surface.frame.
+    let _fb1 = presentation.feedback(&surface, &peer.qh(), 70);
+    surface.frame(&peer.qh(), ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+    let output = comp.state.primary_output().unwrap();
+    let drawn: Vec<_> = drawn_roots(&comp.state, &manager, false)
+        .into_iter()
+        .map(|(surface, _)| surface)
+        .collect();
+    let mut flip1 = QueuedFlip {
+        feedback: take_feedback(&drawn, &output),
+        callbacks: take_frame_callbacks(&drawn),
+    };
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(
+        peer.client.event_order.is_empty(),
+        "neither presentation nor frame callback is delivered while flip 1 is pending"
+    );
+
+    // Frame 2 committed while flip 1 is still in flight stays pending for flip 2.
+    let _fb2 = presentation.feedback(&surface, &peer.qh(), 71);
+    surface.frame(&peer.qh(), ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(peer.client.event_order.is_empty());
+    assert!(pending_frame_work(&drawn));
+
+    // Flip 1 completes: presentation feedback is emitted first, then frame.done.
+    let now = comp.state.presentation_now();
+    let refresh = refresh_of(&output);
+    flip1
+        .feedback
+        .presented::<_, Monotonic>(now, Refresh::fixed(refresh), 1, Kind::Vsync);
+    flip1.callbacks.send(&comp.state, now);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+    assert_eq!(
+        peer.client.fates.get(&70),
+        Some(&Fate::Presented {
+            seq: 1,
+            refresh: 16_666_666,
+        })
+    );
+    assert_eq!(peer.client.frames, 1);
+    assert_eq!(peer.client.event_order, ["presented", "frame_done"]);
+    assert_eq!(
+        peer.client.fates.get(&71),
+        None,
+        "in-flight flip 1 must not complete or discard frame 2"
+    );
+    assert!(pending_frame_work(&drawn));
+
+    // Flip 2 completes cleanly on the next scanout.
+    let mut flip2 = QueuedFlip {
+        feedback: take_feedback(&drawn, &output),
+        callbacks: take_frame_callbacks(&drawn),
+    };
+    let now2 = comp.state.presentation_now();
+    flip2
+        .feedback
+        .presented::<_, Monotonic>(now2, Refresh::fixed(refresh), 2, Kind::Vsync);
+    flip2.callbacks.send(&comp.state, now2);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        peer.client.fates.get(&71),
+        Some(&Fate::Presented {
+            seq: 2,
+            refresh: 16_666_666,
+        })
+    );
+    assert_eq!(peer.client.frames, 2);
+    assert_eq!(
+        peer.client.event_order,
+        ["presented", "frame_done", "presented", "frame_done"]
+    );
+    assert!(!pending_frame_work(&drawn));
 }
 
 /// linux-drm-syncobj v1 (explicit sync) against a stand-in import device:
