@@ -136,6 +136,11 @@ mod tests {
             // them through the consent prompt, so the settings tools never
             // touch them.
             "org.tuna.shell.launcher",
+            // The default coding agent and its shortcut (#1912): which
+            // agent runs, and how it opens, are the user's choice, never
+            // an agent's.
+            "org.tuna.shell",
+            "org.tuna.shell.keybindings",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
