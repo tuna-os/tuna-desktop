@@ -53,16 +53,15 @@ impl Watch {
         {
             return;
         }
-        let (interest, target) = if dir == anchor {
-            (self.interest, self.path.clone())
-        } else {
-            let next = dir
-                .strip_prefix(anchor)
-                .unwrap()
-                .components()
-                .next()
-                .unwrap();
-            (Interest::File, anchor.join(next))
+        // The nearest existing ancestor: watch the directory itself, or
+        // else the first missing component under that ancestor.
+        let next = dir
+            .strip_prefix(anchor)
+            .ok()
+            .and_then(|rest| rest.components().next());
+        let (interest, target) = match next {
+            Some(next) => (Interest::File, anchor.join(next)),
+            None => (self.interest, self.path.clone()),
         };
         let anchor = anchor.to_owned();
         self.cancel();
