@@ -23,7 +23,6 @@
 
 mod extension_settings;
 mod extensions_app_dev;
-mod extensions_dev_dir;
 mod extensions_search;
 
 use std::cell::RefCell;
