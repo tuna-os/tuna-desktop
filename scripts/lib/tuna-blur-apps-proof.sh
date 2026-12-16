@@ -14,6 +14,14 @@
 #   G-BLUR-STYLE      Blur my Shell's brightness 0.5 darkens the blurred
 #                     backdrop behind the window, and sigma 30 blurs with
 #                     radius 60, still smooth
+#   G-BLUR-PIPELINE   Blur my Shell 2's pipelines (himachal's owner's)
+#                     win over the root sigma: the top bar's dark
+#                     pipeline, dual Kawase radius 30 at brightness 0.6,
+#                     still smooth
+#   G-BLUR-OVERVIEW   the overview's backdrop is the wallpaper blurred
+#                     with the overview's pipeline (sigma 15, brightness
+#                     0.6); Blur my Shell's overview switch or Tuna's
+#                     overview key turns it back to GNOME's flat grey
 
 # Before the shell starts: Tuna's schema beside the proof's fixtures.
 blur_apps_setup() {
@@ -26,7 +34,13 @@ blur_apps_setup() {
     gsettings reset-recursively org.tuna.shell.blur
     gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
     gsettings reset-recursively org.tuna.shell.blur-my-shell
+    gsettings reset-recursively org.tuna.shell.blur-my-shell.panel
+    gsettings reset-recursively org.tuna.shell.blur-my-shell.overview
 }
+
+# Blur my Shell 2's pipelines as himachal's owner's GNOME session holds
+# them (the default dark one, a migrated radius 60 and a light one).
+BLUR_PIPELINES="{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_000000000000'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}, 'pipeline_migrated_dynamic_blur': {'name': <'Migrated dynamic blur'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_migrated_dynamic_blur'>, 'params': <{'unscaled_radius': <60>, 'brightness': <0.6>}>}>]>}, 'pipeline_default_light': {'name': <'Default (Light mode)'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_default_light_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <1>}>}>, <{'type': <'color'>, 'id': <'effect_default_light_color'>, 'params': <{'color': <(1.0, 1.0, 1.0, 0.5)>, 'blend_mode': <3>}>}>]>}}"
 
 # blur_apps_luma STEP: the mean grey inside the translucent window in the
 # frame blur_apps_steps saved for STEP.
@@ -99,6 +113,8 @@ blur_apps_gates() {
         fail G-BLUR-APPS-OFF "the translucent window is not focused, or asked for a region itself"
     jq -e "$BLUR_APP | .blur_behind == false" "$CSTATE" >/dev/null ||
         fail G-BLUR-APPS-OFF "the window is blurred behind with the shell blur off"
+    jq -e '.overview_blur == null' "$CSTATE" >/dev/null ||
+        fail G-BLUR-APPS-OFF "the overview's backdrop is blurred with the shell blur off"
     blur_apps_expect G-BLUR-APPS-OFF off sharp
     pass G-BLUR-APPS-OFF "with org.tuna.shell.blur unset nothing is blurred behind the translucent Blueshell window ($blur_apps_last)"
 
@@ -137,8 +153,48 @@ blur_apps_gates() {
     cstate "$BLUR_APP | .blur_style.radius == 60" "sigma 30 applied" ||
         fail G-BLUR-STYLE "the compositor did not blur with radius 60 for sigma 30"
     blur_apps_expect G-BLUR-STYLE sigma-30 blurred
+    pass G-BLUR-STYLE "brightness 0.5 darkens the blurred backdrop from grey $blur_apps_bright to $blur_apps_dim; sigma 30 blurs with radius 60 ($blur_apps_last)"
+
+    # Pipelines (Blur my Shell 2) win over the root sigma 30 and
+    # brightness 0.5 still set: the top bar's dark pipeline.
+    gsettings set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES"
+    cstate "$BLUR_APP | .blur_style.radius == 30 and (.blur_style.brightness * 1000 | round) == 600" "pipeline_default applied" ||
+        fail G-BLUR-PIPELINE "the compositor did not take pipeline_default's radius 30 and brightness 0.6 over sigma 30"
+    blur_apps_expect G-BLUR-PIPELINE pipeline blurred
+    # Without auto mode the bar's own pipeline: the migrated radius 60.
+    gsettings set org.tuna.shell.blur-my-shell.panel pipeline-auto-mode false
+    gsettings set org.tuna.shell.blur-my-shell.panel pipeline pipeline_migrated_dynamic_blur
+    cstate "$BLUR_APP | .blur_style.radius == 60" "the bar's own pipeline" ||
+        fail G-BLUR-PIPELINE "the bar's pipeline_migrated_dynamic_blur did not give radius 60"
+    gsettings reset-recursively org.tuna.shell.blur-my-shell.panel
+    cstate "$BLUR_APP | .blur_style.radius == 30" "auto mode again" ||
+        fail G-BLUR-PIPELINE "auto mode did not bring the dark pipeline back"
+    pass G-BLUR-PIPELINE "Blur my Shell's pipelines win over the root sigma: the bar's dark pipeline (pipeline_default) blurs with radius 30 at brightness 0.6, its own pipeline without auto mode with radius 60 ($blur_apps_last)"
+
+    cstate '.overview_blur.sigma == 15 and (.overview_blur.brightness * 1000 | round) == 600' "overview blur from its pipeline" ||
+        fail G-BLUR-OVERVIEW "the overview's backdrop did not take the overview pipeline's sigma 15 and brightness 0.6"
+    xdotool key Super_L
+    if cstate '.overview_open and .overview_progress == 1' "overview open" 10; then
+        sleep 1
+        scrot -o "$ARTIFACTS/blur-apps-overview.png" >/dev/null
+        xdotool key Super_L
+        cstate '.overview_open | not' "overview closed" 10 || xdotool key Escape
+    fi
+    gsettings set org.tuna.shell.blur-my-shell.overview blur false
+    cstate '.overview_blur == null' "Blur my Shell's overview switch off" ||
+        fail G-BLUR-OVERVIEW "Blur my Shell's overview blur=false left the backdrop blurred"
+    gsettings reset org.tuna.shell.blur-my-shell.overview blur
+    cstate '.overview_blur != null' "overview blur again" ||
+        fail G-BLUR-OVERVIEW "resetting the switch did not blur the backdrop again"
+    gsettings set org.tuna.shell.blur overview false
+    cstate '.overview_blur == null' "Tuna's overview key off" ||
+        fail G-BLUR-OVERVIEW "org.tuna.shell.blur overview=false left the backdrop blurred"
+    gsettings reset org.tuna.shell.blur overview
+    pass G-BLUR-OVERVIEW "the overview's backdrop is the wallpaper blurred with sigma 15 at brightness 0.6 (frame blur-apps-overview.png); Blur my Shell's overview switch and Tuna's overview key each turn it off live"
+
     gsettings reset-recursively org.tuna.shell.blur-my-shell
     gsettings reset org.tuna.shell.blur enabled
-    pass G-BLUR-STYLE "brightness 0.5 darkens the blurred backdrop from grey $blur_apps_bright to $blur_apps_dim; sigma 30 blurs with radius 60 ($blur_apps_last)"
+    cstate '.overview_blur == null' "blur off" ||
+        fail G-BLUR-OVERVIEW "turning the shell blur off left the overview blurred"
     kill "$blur_apps_window" "$blur_apps_stripes" 2>/dev/null || true
 }
