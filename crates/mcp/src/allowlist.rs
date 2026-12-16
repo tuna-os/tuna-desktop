@@ -136,6 +136,10 @@ mod tests {
             // them through the consent prompt, so the settings tools never
             // touch them.
             "org.tuna.shell.launcher",
+            // The default coding agent (#1912): it decides which program
+            // gets launched with prompts and crash logs, so an agent must
+            // never be able to pick itself or another one.
+            "org.tuna.shell",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
@@ -166,6 +170,8 @@ mod tests {
         // writes it (crate::extensions), never set_setting.
         assert!(!schema_allowed("org.tuna.shell.extensions"));
         assert!(!schema_allowed("org.gnome.desktop.lockdown"));
+        // The default coding agent (#1912) is the user's choice alone.
+        assert!(!schema_allowed("org.tuna.shell"));
         // Compass's list-windows consent grants (#1940): the user sets them
         // through the consent prompt, never the agent.
         assert!(!schema_allowed("org.tuna.shell.launcher"));
