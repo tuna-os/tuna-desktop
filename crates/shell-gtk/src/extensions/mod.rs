@@ -48,7 +48,7 @@ use tuna_extension::protocol::{
 };
 use tuna_extension::{supervisor, Capability};
 
-use self::registry::{Action, Registry, Settings};
+use self::registry::{Action, Registry, Settings, State};
 use crate::services;
 
 pub const SCHEMA: &str = "org.tuna.shell.extensions";
@@ -688,6 +688,11 @@ impl Host {
     /// Extensions window's button) and Details (the Extensions window at
     /// that extension, with its logs).
     fn notice(self: &Rc<Self>, id: &str, title: &str, body: &str) {
+        // About no one extension (safe mode): nothing to restart or show.
+        if id.is_empty() {
+            self.notify.post("Extensions", NOTICE_ICON, title, body);
+            return;
+        }
         let _ = tuna_extension::journal::line(
             id,
             tuna_extension::journal::WARNING,
