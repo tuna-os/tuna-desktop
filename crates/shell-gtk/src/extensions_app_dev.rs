@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-use crate::extensions_dev_dir::{self as transport, TOKEN_HEX_LEN};
+use tuna_extension::dev_dir::{self as transport, TOKEN_HEX_LEN};
 
 const USAGE: &str = "Usage: tuna-extensions dev <manifest.toml-or-binary>\n\
     Run an extension until this command exits. Rebuilds restart it; stderr is streamed here.\n\

@@ -1,8 +1,7 @@
 //! A development session is a user registration plus the CLI's stderr socket.
 //! The shell only connects out to the socket named by a private request.
 
-#[path = "../extensions_dev_dir.rs"]
-mod transport;
+use tuna_extension::dev_dir as transport;
 
 use std::cell::Cell;
 use std::ffi::OsStr;

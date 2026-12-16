@@ -1,4 +1,5 @@
-//! Session-local filesystem and wire conventions shared by the shell and CLI.
+//! `tuna-extensions dev`'s session-local filesystem and wire conventions,
+//! shared by the shell and the CLI.
 
 use std::fs::File;
 use std::io;
@@ -8,20 +9,20 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{self, Mode, OFlags};
 
-pub(super) const SUBDIR: &str = "tuna-extension-dev";
-pub(super) const TOKEN_HEX_LEN: usize = 16;
-pub(super) const REQUEST_EXT: &str = "request";
-pub(super) const SOCKET_EXT: &str = "sock";
-pub(super) const ACCEPTED: u8 = b'+';
-pub(super) const REFUSED: u8 = b'-';
-pub(super) const MAX_REFUSAL_BYTES: usize = 1024;
+pub const SUBDIR: &str = "tuna-extension-dev";
+pub const TOKEN_HEX_LEN: usize = 16;
+pub const REQUEST_EXT: &str = "request";
+pub const SOCKET_EXT: &str = "sock";
+pub const ACCEPTED: u8 = b'+';
+pub const REFUSED: u8 = b'-';
+pub const MAX_REFUSAL_BYTES: usize = 1024;
 
 const OPEN_DIR: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-pub(super) fn directory() -> io::Result<(PathBuf, File)> {
+pub fn directory() -> io::Result<(PathBuf, File)> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set"))?;
@@ -29,7 +30,7 @@ pub(super) fn directory() -> io::Result<(PathBuf, File)> {
     Ok((runtime.components().collect::<PathBuf>().join(SUBDIR), dir))
 }
 
-pub(super) fn open_directory(runtime: &Path, create: bool) -> io::Result<File> {
+pub fn open_directory(runtime: &Path, create: bool) -> io::Result<File> {
     if !runtime.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -77,11 +78,11 @@ fn check_owner(dir: &File, path: &Path) -> io::Result<()> {
 
 /// Keep `dir` open while using this path. It pins operations to the checked
 /// directory even if an ancestor is renamed, and keeps Unix socket names short.
-pub(super) fn pinned_path(dir: &File) -> PathBuf {
+pub fn pinned_path(dir: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }
 
-pub(super) fn check_peer(stream: &UnixStream) -> io::Result<()> {
+pub fn check_peer(stream: &UnixStream) -> io::Result<()> {
     if rustix::net::sockopt::socket_peercred(stream)?.uid != rustix::process::geteuid() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
