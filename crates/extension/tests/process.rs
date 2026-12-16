@@ -222,9 +222,7 @@ fn an_oversized_frame_from_a_raw_process_is_refused() {
 /// Run a probe extension to completion: its exit code.
 fn probe(id_last: &str, sandbox: &str) -> i32 {
     let id = format!("org.tuna.test.{id_last}");
-    let text = format!(
-        "id = \"{id}\"\nname = \"p\"\nexec = \"{HELLO}\"\napi = 1\n{sandbox}"
-    );
+    let text = format!("id = \"{id}\"\nname = \"p\"\nexec = \"{HELLO}\"\napi = 1\n{sandbox}");
     let m = Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap();
     let Launched { mut child, .. } = launch(&m).expect("launch");
     child.wait().unwrap().code().unwrap_or(-1)

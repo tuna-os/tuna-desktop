@@ -38,7 +38,16 @@ const RULE_NET: libc::c_int = 2;
 
 /// Directories every extension may read.
 const SYSTEM_READ: &[&str] = &[
-    "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/proc", "/sys", "/dev",
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/bin",
+    "/sbin",
+    "/etc",
+    "/opt",
+    "/proc",
+    "/sys",
+    "/dev",
     "/run/systemd",
 ];
 /// Device files an extension may write.
@@ -152,11 +161,7 @@ pub fn private_dirs(
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(rt) = lookup("XDG_RUNTIME_DIR") {
-        dirs.push(
-            PathBuf::from(rt)
-                .join("tuna/extensions")
-                .join(&manifest.id),
-        );
+        dirs.push(PathBuf::from(rt).join("tuna/extensions").join(&manifest.id));
     }
     let cache = lookup("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -169,11 +174,7 @@ pub fn private_dirs(
 
 /// Resolve the rules for `manifest`. Creates the private directories.
 /// `scoped` adds what `systemd-run` reads before it execs the extension.
-pub fn plan(
-    manifest: &Manifest,
-    lookup: &dyn Fn(&str) -> Option<OsString>,
-    scoped: bool,
-) -> Plan {
+pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>, scoped: bool) -> Plan {
     let abi = landlock_abi();
     let mut paths = Vec::new();
     let mut add = |p: &Path, write: bool| {
@@ -256,7 +257,12 @@ impl Plan {
             handled_access_net: handled_net,
         };
         let size = if self.abi >= 4 { 16usize } else { 8 };
-        let fd = sys(SYS_CREATE_RULESET, &attr as *const RulesetAttr as usize, size, 0);
+        let fd = sys(
+            SYS_CREATE_RULESET,
+            &attr as *const RulesetAttr as usize,
+            size,
+            0,
+        );
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -336,7 +342,13 @@ pub fn scope_args(manifest: &Manifest, n: u64) -> Vec<OsString> {
     let id: String = manifest
         .id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let mut args: Vec<OsString> = vec![
         "--user".into(),
@@ -372,19 +384,19 @@ mod tests {
     use super::*;
 
     fn manifest(sandbox: &str) -> Manifest {
-        let text = format!(
-            "id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\n{sandbox}"
-        );
+        let text = format!("id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\n{sandbox}");
         Manifest::parse(&text, Path::new("/t/org.t.A.toml"), true).unwrap()
     }
 
     #[test]
     fn expands_home_and_runtime() {
-        let lookup = |k: &str| -> Option<OsString> { match k {
-            "HOME" => Some("/home/u".into()),
-            "XDG_RUNTIME_DIR" => Some("/run/user/1".into()),
-            _ => None,
-        } };
+        let lookup = |k: &str| -> Option<OsString> {
+            match k {
+                "HOME" => Some("/home/u".into()),
+                "XDG_RUNTIME_DIR" => Some("/run/user/1".into()),
+                _ => None,
+            }
+        };
         assert_eq!(expand("~/x", &lookup), Some("/home/u/x".into()));
         assert_eq!(
             expand("$XDG_RUNTIME_DIR/bus", &lookup),
