@@ -1020,6 +1020,17 @@ pass G-ANIMATION-CLOCK "a proof-driven clock freezes compositor animation time a
 menu_ghost() {
     printf '(.menu_close.closing | length) == 1 and (.menu_close.closing[0] | %s)' "$1"
 }
+# The compositor draws a close from the last frame of the menu it
+# retained, and the shell plays BoxPointer.open on its own read of the
+# proof clock: a menu reopened on the frozen clock stands at opacity 0
+# (GTK draws no buffer at all) until the shell's next tick after
+# anim_clock, which waits only for the compositor's clock. An Escape or
+# click sent before that frame lands closes a menu the compositor never
+# saw, so there is nothing to draw the close from. Wait for the
+# compositor to hold the drawn menu before the input that closes it.
+menu_drawn() {
+    cstate '.menu_close.retained == 1 and (.menu_close.closing | length) == 0' "menu drawn" 10
+}
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-open.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
@@ -1028,6 +1039,8 @@ showing "$ARTIFACTS/a11y-menu-close-open.json" "Previous month" ||
 anim_clock 0
 cstate '.animation_clock_manual and (.menu_close.closing | length) == 0' "frozen clock, no close" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the clock did not freeze or a close was already running"
+menu_drawn ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the open date menu never drew a frame the compositor could close from"
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0 and .duration_ms == 150 and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1 and .motion and (.fade_only | not)')" "frozen menu close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "Escape did not start a frozen 150 ms BoxPointer close"
@@ -1049,6 +1062,8 @@ cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome 
 # the second Escape finds no close to start.
 open_calendar
 anim_clock 300
+menu_drawn ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the reopened menu never drew a frame on the proof clock"
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0')" "second frozen close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "the second Escape did not start a close"
@@ -1057,6 +1072,8 @@ cstate '(.menu_close.closing | length) == 0' "reopen drops the close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "reopening the menu left its close drawn"
 # Same again for the outside click: let the reopened menu finish opening.
 anim_clock 450
+menu_drawn ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the menu reopened for the outside click never drew a frame on the proof clock"
 # An outside click closes on the first click and still animates.
 xdotool mousemove --window "$WID" 40 $((HEIGHT - 40)) click 1
 cstate "$(menu_ghost '.elapsed_ms == 0 and .motion')" "outside-click close" 5 ||
