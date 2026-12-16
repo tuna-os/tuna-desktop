@@ -1395,12 +1395,10 @@ impl Wallpaper {
     /// progress), cached per URI, size and look like the lock's. `None`
     /// while it is being blurred, or without a picture: the overview's
     /// flat grey shows meanwhile.
-    #[allow(clippy::too_many_arguments)]
     pub fn overview_element(
         &mut self,
         renderer: &mut GlesRenderer,
-        w: i32,
-        h: i32,
+        (w, h): (i32, i32),
         geometry: Geometry,
         sigma: f32,
         brightness: f32,

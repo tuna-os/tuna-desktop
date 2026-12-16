@@ -10666,8 +10666,7 @@ fn backdrop(
     let blurred = overview_blur.and_then(|(blur, alpha)| {
         wallpaper.overview_element(
             renderer,
-            size.w,
-            size.h,
+            (size.w, size.h),
             geometry,
             blur.sigma * view.scale as f32,
             blur.brightness,
