@@ -903,4 +903,29 @@
       </description>
     </key>
   </schema>
+  <!-- Compass and other launchers (#1687, docs/design/compass-integration.md).
+       Tuna ships the grant empty; an image pre-grants its launcher. -->
+  <schema id="org.tuna.shell.launcher" path="/org/tuna/shell/launcher/">
+    <key name="list-windows-allowed-clients" type="as">
+      <default>[]</default>
+      <summary>Clients allowed to list and switch windows</summary>
+      <description>
+        Application ids (from Flatpak metadata or the systemd app scope,
+        never from the client's own claim) granted list-windows: the
+        org.tunaos.compass.Shell.Windows contract on org.gnome.Shell, which
+        lists window titles and workspaces and focuses or closes windows.
+        Removing an app id revokes it on the next call. Nothing is served
+        while locked.
+      </description>
+    </key>
+    <key name="list-windows-denied-clients" type="as">
+      <default>[]</default>
+      <summary>Clients denied window access</summary>
+      <description>
+        Application ids the user refused list-windows. Their calls are
+        refused without asking again. Any other app is refused and the
+        user is asked once.
+      </description>
+    </key>
+  </schema>
 </schemalist>
