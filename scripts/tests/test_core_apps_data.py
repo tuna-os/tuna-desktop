@@ -1,0 +1,418 @@
+"""press() control matching in the data leg: a GtkMenuButton and the toggle
+button inside it share one name and resolve to the inner toggle, the one with
+an accessible action; genuinely distinct duplicates still fail.
+Helper-validator controls only.
+"""
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
+import core_apps_data
+
+
+def node(name, role, path):
+    return {'name': name, 'role': role, 'path': list(path), 'showing': True, 'sensitive': True}
+
+
+class Desktop:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.pressed = []
+
+    def tree(self, actor):
+        return {'nodes': self.nodes}
+
+    def press(self, actor, name, role=None):
+        self.pressed.append((name, role))
+        return {'pressed': name}
+
+
+class MenuButtonProxy(unittest.TestCase):
+    def test_menu_button_and_its_toggle_press_the_toggle(self):
+        # Text Editor's header bar (runs 46166901130, 46173659269).
+        desktop = Desktop([node('Main Menu', 'button', [0, 2, 0, 1]),
+                           node('Main Menu', 'toggle button', [0, 2, 0, 1, 0])])
+        core_apps_data.press(desktop, {'id': 'org.gnome.TextEditor'}, 'Main Menu')
+        self.assertEqual(desktop.pressed, [('Main Menu', 'toggle button')])
+
+    def test_distinct_duplicates_still_fail(self):
+        desktop = Desktop([node('Main Menu', 'button', [0, 1]),
+                           node('Main Menu', 'button', [0, 2])])
+        with self.assertRaisesRegex(RuntimeError, 'not unique: 2'):
+            core_apps_data.press(desktop, {'id': 'org.gnome.TextEditor'}, 'Main Menu')
+        self.assertEqual(desktop.pressed, [])
+
+    def test_plain_lookups_keep_requiring_one_match(self):
+        tree = {'nodes': [node('Main Menu', 'button', [0, 1]),
+                          node('Main Menu', 'toggle button', [0, 1, 0])]}
+        with self.assertRaisesRegex(RuntimeError, 'not unique: 2'):
+            core_apps_data.unique(tree, lambda n: n['name'] == 'Main Menu', 'control Main Menu')
+
+
+class DialogTabFocus(unittest.TestCase):
+    """Run 46182010858: Display Line Numbers sat below the Preferences viewport."""
+
+    STOPS = [[0, 0, 1, 0], [0, 0, 1, 1], [0, 0, 1, 2, 0]]
+
+    def rig(self, dialog=True, lag=0):
+        desktop = Desktop([])
+        state = {'at': 0, 'shown': 0, 'pending': 0, 'keys': []}
+        names = ['Close', 'Font', 'Display Line Numbers']
+
+        def tree(actor):
+            # A lagging read still shows focus where it was before the Tab.
+            if state['pending']:
+                state['pending'] -= 1
+            else:
+                state['shown'] = state['at']
+            nodes = [dict(node('Text Editor', 'frame', [0]), focused=False)]
+            if dialog:
+                nodes.append(dict(node('Preferences', 'dialog', [0, 0, 1]), focused=False))
+                for index, (path, name) in enumerate(zip(self.STOPS, names)):
+                    nodes.append(dict(node(name, 'switch' if index == 2 else 'button', path),
+                                      focused=index == state['shown']))
+            else:
+                nodes.append(dict(node('Document', 'text', [0, 1]), focused=True))
+            return {'nodes': nodes}
+
+        def keys(*chord):
+            state['keys'].append(chord)
+            state['at'] = (state['at'] + 1) % len(self.STOPS)
+            state['pending'] = lag
+
+        def await_state(label, read, predicate, timeout=10):
+            for _ in range(12):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            raise TimeoutError(label)
+        desktop.tree, desktop.keys, desktop.await_state = tree, keys, await_state
+        return desktop, state
+
+    def focus(self, desktop):
+        return core_apps_data.focus_in_dialog(
+            desktop, {'id': 'org.gnome.TextEditor'}, 'Preferences', 'line-numbers',
+            lambda n: n['name'] == 'Display Line Numbers' and n['role'] == 'switch')
+
+    def test_tabs_until_the_row_has_focus(self):
+        desktop, state = self.rig()
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_a_lagging_read_never_skips_a_stop(self):
+        desktop, state = self.rig(lag=2)
+        self.focus(desktop)
+        self.assertEqual(state['keys'], [('tab',), ('tab',)])
+
+    def test_no_tab_reaches_the_window_without_the_dialog(self):
+        desktop, state = self.rig(dialog=False)
+        with self.assertRaises(TimeoutError):
+            self.focus(desktop)
+        self.assertEqual(state['keys'], [])
+
+
+class CalendarDeleteAbort(unittest.TestCase):
+    """Run 46309595052: Calendar 51 aborted 5 s after Delete, on its focus g_assert."""
+
+    MESSAGE = ('GcalMonthViewRow:ERROR:../gnome-calendar/src/gui/views/gcal-month-view-row.c:1459:'
+               + core_apps_data.CALENDAR_DELETE_ABORT)
+
+    def run_after_delete(self, record):
+        calls = []
+        class Fake:
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == 'departed':
+                    return {'original_process_departed': True}
+                return {'ready': True, 'record': record}
+            def start(self, app_id, search_name):
+                calls.append(('start', app_id))
+                return {'id': app_id, 'pid': 2}
+        actor, evidence = core_apps_data._calendar_after_delete(Fake(), {'pid': 1}, 'calendar-local')
+        return actor, evidence, calls
+
+    def record(self, **changes):
+        value = {'exe': '/usr/bin/gnome-calendar', 'signal': 6, 'app_messages': ['**', self.MESSAGE],
+                 'coredump_message': '#5 0x55 gcal_month_view_row_focus_underlying_cell (gnome-calendar + 0x5a2d2)'}
+        value.update(changes)
+        return value
+
+    def test_the_focus_abort_starts_a_fresh_calendar(self):
+        actor, evidence, calls = self.run_after_delete(self.record())
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(calls, ['departed', 'abort-record', ('start', 'org.gnome.Calendar')])
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_any_other_departure_fails(self):
+        for changes in ({'signal': 11}, {'app_messages': ['Bail out! something else']},
+                        {'exe': '/usr/bin/gnome-contacts'}):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                self.run_after_delete(self.record(**changes))
+
+    def test_empty_coredump_still_matches(self):
+        # This image's journal carries no coredump backtraces (empty
+        # coredump_message on real runs): the crashing process's own
+        # stderr assertion plus exe and SIGABRT is the whole signature.
+        actor, evidence, calls = self.run_after_delete(self.record(coredump_message=''))
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_a_calendar_that_stays_fails(self):
+        class Alive:
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+            def guest(self, domain, operation, **arguments):
+                return {'original_process_departed': False}
+        with self.assertRaises(TimeoutError):
+            core_apps_data._calendar_after_delete(Alive(), {'pid': 1}, 'calendar-local')
+
+
+class CalendarMonitorAbort(unittest.TestCase):
+    """Run 46384884068: Calendar 51 aborted on its first search after launch."""
+
+    MESSAGE = ('GcalCalendarMonitor:ERROR:../gnome-calendar/src/core/gcal-calendar-monitor.c:898:'
+               + core_apps_data.CALENDAR_MONITOR_ABORT)
+
+    def run_after_monitor_abort(self, record):
+        calls = []
+        class Fake:
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+            def guest(self, domain, operation, **arguments):
+                calls.append(operation)
+                if operation == 'departed':
+                    return {'original_process_departed': True}
+                return {'ready': True, 'record': record}
+            def start(self, app_id, search_name):
+                calls.append(('start', app_id))
+                return {'id': app_id, 'pid': 2}
+        actor, evidence = core_apps_data._calendar_after_monitor_abort(Fake(), {'pid': 1}, 'calendar-local')
+        return actor, evidence, calls
+
+    def record(self, **changes):
+        value = {'exe': '/usr/bin/gnome-calendar', 'signal': 6, 'app_messages': ['**', self.MESSAGE],
+                 'coredump_message': '#5 0x55 gcal_calendar_monitor_set_range (gnome-calendar + 0x7547c)'}
+        value.update(changes)
+        return value
+
+    def test_the_monitor_abort_starts_a_fresh_calendar(self):
+        actor, evidence, calls = self.run_after_monitor_abort(self.record())
+        self.assertEqual(actor['pid'], 2)
+        self.assertEqual(calls, ['departed', 'abort-record', ('start', 'org.gnome.Calendar')])
+        self.assertEqual(evidence['signal'], 6)
+
+    def test_any_other_departure_fails(self):
+        for changes in ({'signal': 11}, {'app_messages': ['Bail out! something else']},
+                        {'exe': '/usr/bin/gnome-contacts'},
+                        {'app_messages': ['**', CalendarDeleteAbort.MESSAGE]}):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeError):
+                self.run_after_monitor_abort(self.record(**changes))
+
+    def test_a_calendar_that_stays_fails(self):
+        class Alive:
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+            def guest(self, domain, operation, **arguments):
+                return {'original_process_departed': False}
+        with self.assertRaises(TimeoutError):
+            core_apps_data._calendar_after_monitor_abort(Alive(), {'pid': 1}, 'calendar-local')
+
+
+class GuestEdsContactsExport(unittest.TestCase):
+    """The guest's EDS contacts read against the bindings the image carries.
+
+    The guest image ships evolution-data-server 3.62, whose EBookContacts
+    has no VCardFormat: EDS 3.60 replaced it and the format argument of
+    e_vcard_to_string with VCardVersion and e_vcard_convert_to_string.
+    Run 48211350771 died on the old reference with AttributeError on its
+    first contact. The guest module cannot import the real GI stack in
+    this sandbox, so the read is driven against a stub whose surface is
+    the 3.62 one: VCardVersion present, VCardFormat absent, and
+    e_vcard_to_string taking no format argument.
+
+    The stub's VCardVersion models the real PyGObject surface for
+    digit-leading enum members: they exist only under their literal
+    names ('21', '30', '40'), reached through getattr. The '_30'
+    spelling does not exist — run 48244928597's guest raised
+    "type object 'VCardVersion' has no attribute '_30'. Did you mean:
+    '30'?" on every eds op, against a previous stub that invented the
+    '_30' attribute and so passed against the wrong model.
+    """
+
+    NONCE = 'cafef00d'
+
+    @staticmethod
+    def vcard_version_stub():
+        # The real binding's surface: digit-leading members under their
+        # literal names only, so VCardVersion._30 raises AttributeError
+        # exactly as the guest's does and getattr(..., "30") resolves.
+        return type("VCardVersion", (), {"21": 21, "30": 30, "40": 40})
+
+    @staticmethod
+    def guest_module():
+        spec = importlib.util.spec_from_file_location(
+            'core_data_guest', ROOT / 'packaging/marlin/vm-lane/core-apps/data.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def run_eds(self):
+        guest = self.guest_module()
+        nonce = self.NONCE
+        converted = []
+
+        VCardVersion = self.vcard_version_stub()
+
+        class Contact:
+            def get_const(self, field):
+                # The real PyGObject returns a raw pointer integer for
+                # these fields (run 48944140730: full_name and uid read
+                # back as 94227310085984-style addresses); a stub
+                # returning strings would pass a reader that trusts
+                # get_const, which is how this failure shipped.
+                return {1: 94227310087984, 4: 94227310085984}[field]
+
+            def to_string(self):
+                raise AssertionError('the 3.62 export takes a version, not a format')
+
+            def convert_to_string(self, version):
+                converted.append(version)
+                return ('BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Test Person\r\n'
+                        'UID:uid-1\r\nNOTE:' + nonce + '\r\nEND:VCARD\r\n')
+
+        class ContactField:
+            UID, FULL_NAME = 1, 4
+
+        ebook_contacts = types.SimpleNamespace(VCardVersion=VCardVersion, ContactField=ContactField)
+
+        class BookClient:
+            @staticmethod
+            def connect_sync(source, timeout, cancellable):
+                return BookClient()
+
+            def get_contacts_sync(self, query, cancellable):
+                return True, [Contact()]
+
+        ebook = types.SimpleNamespace(BookClient=BookClient)
+
+        class Error(Exception):
+            pass
+
+        glib = types.SimpleNamespace(Error=Error)
+        gio = types.SimpleNamespace(BusType=types.SimpleNamespace(SESSION=1),
+                                    bus_get_sync=lambda *args: object())
+        repository = types.SimpleNamespace(Gio=gio, GLib=glib, EBook=ebook,
+                                           EBookContacts=ebook_contacts)
+        gi = types.SimpleNamespace(require_version=lambda *args: None, repository=repository)
+        row = {'uid': 'system-address-book', 'enabled': True, 'backend': 'local'}
+        guest._sources = lambda kind: [(object(), row)]
+        guest._owner = lambda bus, name: {'name': name, 'available': True}
+        with mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': repository}):
+            result = guest._eds('contacts', self.NONCE, 'system-address-book')
+        return result, converted
+
+    def test_the_stub_models_the_real_vcard_version_surface(self):
+        # Pin the model itself: a stub that grows a '_30' attribute
+        # would pass the export test against a surface the guest does
+        # not have, which is how run 48244928597's failure shipped.
+        stub = self.vcard_version_stub()
+        self.assertEqual(getattr(stub, "30"), 30)
+        with self.assertRaises(AttributeError):
+            stub._30
+
+    def test_vcard_field_reads_folded_and_parameterised_lines(self):
+        guest = self.guest_module()
+        raw = ("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Native Contact\r\n"
+               " 4355102a\r\nUID;TYPE=home:pas-id-1\r\nEND:VCARD\r\n")
+        self.assertEqual(guest._vcard_field(raw, "FN"), "Native Contact4355102a")
+        self.assertEqual(guest._vcard_field(raw, "UID"), "pas-id-1")
+        self.assertIsNone(guest._vcard_field(raw, "EMAIL"))
+
+    def test_the_contacts_read_exports_each_contact_as_vcard_30(self):
+        result, converted = self.run_eds()
+        self.assertTrue(result['available'])
+        self.assertEqual(converted, [30])
+        self.assertEqual(len(result['records']), 1)
+        self.assertEqual(result['records'][0]['uid'], 'uid-1')
+        self.assertEqual(result['records'][0]['full_name'], 'Test Person')
+        self.assertIn(self.NONCE, result['records'][0]['payload'])
+
+
+class ContactsInAppImportCancel(unittest.TestCase):
+    """Runs 48944140730 and 48953847090: the installed Contacts desktop
+    file declares no MimeType and no file argument, so GIO falls back to
+    Text Editor for an exported .vcf and the default-handler import
+    premise cannot hold. Contacts imports only through its in-app Import
+    action, so the leg drives that path: menu, chooser, consent dialog
+    showing the contact's name, Cancel, and EDS unchanged."""
+
+    def test_import_goes_through_the_menu_and_chooser_not_a_default_handler(self):
+        name = "Edited Contact nonce"
+        uid = "uid-1"
+        nodes = [node("Main Menu", "button", [0, 1]),
+                 node("Import…", "menu item", [0, 2]),
+                 node("Cancel", "push button", [0, 3])]
+        calls = []
+
+        class Desktop:
+            fixture = "/fixture"
+
+            def tree(self, actor):
+                return {"nodes": nodes}
+
+            def press(self, actor, name, role=None):
+                calls.append(("press", name, role))
+
+            def choose_file(self, actor, path, cancel_first=False):
+                calls.append(("choose_file", path, cancel_first))
+                return {"chooser": "picked"}
+
+            def observe(self, label, actor):
+                return {"nodes": [node("Continue Import?", "dialog", [0, 1]),
+                                  node(name, "label", [0, 2])]}
+
+            def select(self, actor):
+                calls.append(("select",))
+
+            def guest(self, domain, operation, **kwargs):
+                calls.append(("guest", domain, operation, kwargs))
+                return {"available": True, "service": {"available": True},
+                        "registry": {"available": True},
+                        "records": [{"full_name": name, "uid": uid, "payload": "FN:" + name}]}
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                return value
+
+        desktop = Desktop()
+        result = core_apps_data._contacts_in_app_import_cancel(
+            desktop, {"id": "org.gnome.Contacts"}, "data/contacts-export.vcf",
+            "contacts", name, "system-address-book", uid)
+        self.assertEqual(result["import_path"], "in-app")
+        self.assertEqual(calls[0], ("press", "Main Menu", "button"))
+        self.assertEqual(calls[1], ("press", "Import…", "menu item"))
+        self.assertEqual(calls[2], ("choose_file", "/fixture/data/contacts-export.vcf", False))
+        self.assertEqual(calls[-2], ("select",))
+        self.assertTrue(any(call == ("press", "Cancel", "push button") for call in calls))
+        self.assertTrue(any(call[0] == "guest" and call[1:3] == ("data", "eds") for call in calls))
+
+
+if __name__ == '__main__':
+    unittest.main()

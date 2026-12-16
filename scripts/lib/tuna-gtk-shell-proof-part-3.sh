@@ -2456,6 +2456,7 @@ portal_probe() {
         TUNA_PROBE_METHOD="$2" TUNA_PROBE_ARGS="$3" LD_PRELOAD="$ARTIFACTS/identity-probe.so" \
         "$PORTAL_BACKEND" >"$ARTIFACTS/portal-probe-$1.log" 2>&1 ||
         fail G-SCREENSHOT-WINDOWS-DENY "the probe did not run inside $PORTAL_BACKEND: $(tail -3 "$ARTIFACTS/portal-probe-$1.log")"
+    portal_backend_restore
 }
 portal_probe control org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-control.png')"
 if ! { grep -q '^accepted (true, ' "$ARTIFACTS/portal-probe-control.txt" && [ -s "$ARTIFACTS/portal-probe-control.png" ]; }; then

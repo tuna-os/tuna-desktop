@@ -341,13 +341,17 @@ impl ProtocolVersion {
     /// Activities, so the compositor's Activities press follows it when an
     /// extension's menu sits ahead of it. Positional postcard peers must
     /// ship together.
-    /// `0.79` appends `SetClipboardHistoryClients` and `ClipboardConsent`
+    /// `0.79` appends `CommandKind::RotateMonitor`: Mutter's `rotate-monitor`
+    /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
+    /// transform as a temporary display configuration. Positional postcard
+    /// peers must ship together.
+    /// `0.80` appends `SetClipboardHistoryClients` and `ClipboardConsent`
     /// commands and the compositor-to-shell `ClipboardConsent` message
     /// (`org.tuna.Shell.ClipboardHistory1` client grants, #1651).
     /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 79,
+        minor: 80,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -721,14 +725,18 @@ pub enum CommandKind {
     /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
     /// Until a shell sends it the compositor uses the strip's left end.
     SetActivitiesBounds { start: u32, width: u32 },
-    /// Since 0.79: `org.tuna.shell.clipboard` `allowed-clients` and
+    /// Since 0.79: Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536):
+    /// step the built-in panel to its next transform as a temporary display
+    /// configuration. Denied while locked.
+    RotateMonitor,
+    /// Since 0.80: `org.tuna.shell.clipboard` `allowed-clients` and
     /// `denied-clients`, sent on connect and on any change (#1651). At
     /// most [`MAX_CLIP_CLIENTS`] entries each.
     SetClipboardHistoryClients {
         allowed: Vec<String>,
         denied: Vec<String>,
     },
-    /// Since 0.79: trusted shell decision for a pending
+    /// Since 0.80: trusted shell decision for a pending
     /// [`Message::ClipboardConsent`] grant prompt (#1651).
     ClipboardConsent { request: u64, allow: bool },
 }
@@ -1732,9 +1740,9 @@ pub enum Message {
         has_builtin: bool,
         current: Option<MonitorSwitchConfig>,
     },
-    /// Since 0.79: ask the shell to prompt the user for
+    /// Since 0.80: ask the shell to prompt the user for
     /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
-    /// Sent only to peers advertising minor >= 79 (#1651).
+    /// Sent only to peers advertising minor >= 80 (#1651).
     ClipboardConsent { request: Option<(u64, String)> },
 }
 
@@ -3538,11 +3546,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_78() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 78));
-        // A 0.77 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_80() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
+        // A 0.79 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5728,6 +5736,24 @@ mod input_panel_wire_tests {
         let message = Message::Command { id: 3, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
+
+    #[test]
+    fn rotate_monitor_follows_set_activities_bounds_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SetActivitiesBounds {
+                start: 40,
+                width: 90,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::RotateMonitor;
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+        let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
 }
 
 #[cfg(test)]
@@ -5813,7 +5839,7 @@ mod clipboard_consent_wire_tests {
         };
         assert_eq!(
             tag(postcard::to_slice(&clients, &mut buffer).unwrap()),
-            activities + 1
+            activities + 2
         );
         let consent_cmd = CommandKind::ClipboardConsent {
             request: 42,
@@ -5821,7 +5847,7 @@ mod clipboard_consent_wire_tests {
         };
         assert_eq!(
             tag(postcard::to_slice(&consent_cmd, &mut buffer).unwrap()),
-            activities + 2
+            activities + 3
         );
         for kind in [clients, consent_cmd] {
             let message = Message::Command { id: 9, kind };

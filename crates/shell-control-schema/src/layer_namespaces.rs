@@ -51,6 +51,8 @@ pub const SCREENSHOT_NAMESPACE: &str = "tuna-screenshot-ui";
 pub const SHORTCUT_CONSENT_NAMESPACE: &str = "tuna-shortcut-consent";
 /// GTK clipboard-history access consent surface (#1651).
 pub const CLIPBOARD_CONSENT_NAMESPACE: &str = "tuna-clipboard-consent";
+/// GTK `list-windows` grant prompt for Compass's window contract (#1687).
+pub const WINDOWS_CONSENT_NAMESPACE: &str = "tuna-windows-consent";
 /// GTK window-menu surface.
 pub const WINDOW_MENU_NAMESPACE: &str = "tuna-window-menu";
 /// GTK workspace popup surface.

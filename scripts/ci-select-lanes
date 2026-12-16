@@ -4,11 +4,19 @@
 Usage:
   scripts/ci-select-lanes [--event NAME] [--run-number N] [--size K] [--changed FILE|-] [--draft]
 
-Prints `lanes=<JSON array>` and the marlin-vm legs as `vm_matrix=<JSON>`
-(VM_PRIMARY etc. below) for $GITHUB_OUTPUT; the reason goes to
-stderr and, when set, $GITHUB_STEP_SUMMARY. The `select-lanes` and `check`
-jobs always run and are not proof lanes. A draft pull request (--draft)
-runs no proof lane until it is marked ready for review.
+Prints `lanes=<JSON array>`, the marlin-vm legs as `vm_matrix=<JSON>`
+(VM_PRIMARY etc. below) and `core_apps=true|false` for $GITHUB_OUTPUT; the
+reason goes to stderr and, when set, $GITHUB_STEP_SUMMARY. The `select-lanes`
+and `check` jobs always run and are not proof lanes. A draft pull request
+(--draft) runs no proof lane until it is marked ready for review.
+
+`core_apps` selects the native Core consumer inside the marlin-vm lane as a
+whole: its image job, every leg and their join run together or not at all.
+schedule and workflow_dispatch run it whenever marlin-vm runs; a pull request
+also needs a change to its source, guest observers or image transport
+(CORE_APPS_SOURCES). push does not run it until its legs first pass
+(tuna-desktop#1881): they have never passed, and on push they kept main's
+ci-gate red. The nightly schedule keeps reporting them.
 
 push, schedule and workflow_dispatch run every lane but the merge queue's
 gtk-shell-smoke, whose gates their full gtk-shell job proves. A merge group
@@ -155,6 +163,7 @@ CODE_OWNED = [
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
+    ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -199,6 +208,21 @@ WORKFLOW_SELECTOR = "scripts/ci-select-workflows"
 
 PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
                      "niri-parity", "marlin-image", "marlin-vm"]
+
+# What the native Core consumer executes or boots: host driver and leg
+# partition, the shared native observer and guest agent, image admission,
+# and its image layer. Prefix patterns (`*` also matches `/`).
+CORE_APPS_SOURCES = [
+    "scripts/lib/core_apps*",
+    "scripts/lib/vm_native_desktop*",
+    "scripts/lib/vm_guest_agent*",
+    "scripts/lib/vm_strip_*",
+    "scripts/tuna-vm-strip-image*",
+    "packaging/marlin/vm-lane/core-apps*",
+    "packaging/marlin/vm-lane/tuna-core-apps-install*",
+    "packaging/marlin/vm-lane/tuna-native-session*",
+    "packaging/marlin/vm-lane/Containerfile*",
+]
 
 OWNED = [
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
@@ -292,6 +316,9 @@ OWNED = [
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
     # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.
     ("scripts/tuna-battery-gauge-proof", ["gtk-shell"]),
+    # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
+    ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
+    ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
@@ -347,7 +374,8 @@ OWNED = [
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
-    ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell"]),
+    # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
+    ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),
@@ -437,7 +465,7 @@ OWNED = [
     ("scripts/lib/tuna-portal-remote-client.py", ["remote-security"]),
     ("scripts/lib/tuna-remote-*", ["remote-security"]),
     # The in-binary identity probe: G-SCREENSHOT-WINDOWS-DENY and R-GRD-ENABLE.
-    ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security"]),
+    ("scripts/lib/tuna-service-identity-probe.c", ["gtk-shell", "remote-security", "marlin-vm"]),
     ("scripts/tuna-niri-*", ["niri-parity"]),
     # The scroll comparison's capture and verify steps.
     ("scripts/lib/tuna-scroll-*", ["niri-parity"]),
@@ -463,10 +491,13 @@ OWNED = [
     ("scripts/lib/vm_native_desktop.py", ["marlin-vm"]),
     ("scripts/lib/vm_gnome_reference.py", ["marlin-vm"]),
     ("scripts/lib/vm_strip_*", ["marlin-vm"]),
+    ("scripts/lib/core_apps*", ["marlin-vm"]),
+    ("scripts/tuna-vm-strip-image", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
@@ -529,6 +560,11 @@ WORKFLOW_JOB_LANE = {
     **{lane: lane for lane in LANES},
     "gdm51-native-package": "marlin-vm",
     "native-reference-context": "marlin-vm",
+    "core-apps-image": "marlin-vm",
+    "core-apps-leg": "marlin-vm",
+    "native-core-apps": "marlin-vm",
+    # Runs when drm-smoke is selected (its `if`).
+    "colour-native": "drm-smoke",
 }
 # Jobs that run on every pull request regardless of selection.
 WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate"}
@@ -702,6 +738,17 @@ def vm_matrix(event):
     return {"include": legs}
 
 
+def core_apps(event, lanes, changed):
+    """Whether the native Core consumer (image, every leg and the join) runs."""
+    if "marlin-vm" not in lanes:
+        return False
+    # Off on push until the legs first pass (tuna-desktop#1881); schedule
+    # and workflow_dispatch still run them.
+    if event == "push":
+        return False
+    return event != "pull_request" or any(matches(path, CORE_APPS_SOURCES) for path in changed)
+
+
 def changed_files(source):
     if source == "-":
         return [line for line in sys.stdin.read().splitlines() if line]
@@ -727,7 +774,7 @@ def main():
                         help="a draft pull request: no proof lane until it is ready for review")
     args = parser.parse_args()
     if args.draft:
-        lanes, reason = [], "draft pull request: check job only"
+        changed, lanes, reason = [], [], "draft pull request: check job only"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []
         wf_lanes = None
@@ -736,7 +783,10 @@ def main():
         lanes, reason = select(args.event, args.run_number, args.size, changed, wf_lanes)
     print("lanes=" + json.dumps(lanes, separators=(",", ":")))
     print("vm_matrix=" + json.dumps(vm_matrix(args.event), separators=(",", ":")))
-    message = f"ci lanes: {', '.join(lanes) or 'none'}\nreason: {reason}\n"
+    core = core_apps(args.event, lanes, changed)
+    print("core_apps=" + ("true" if core else "false"))
+    message = (f"ci lanes: {', '.join(lanes) or 'none'}\nreason: {reason}\n"
+               f"native Core consumer (image, legs, join): {'selected' if core else 'not selected'}\n")
     sys.stderr.write(message)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

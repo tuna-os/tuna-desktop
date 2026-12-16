@@ -172,6 +172,86 @@ class DetachBulkyEntries(unittest.TestCase):
                 self.assertEqual(self.tree_files(self.root), before)
 
 
+class BoundNestedLogs(unittest.TestCase):
+    """The full-proof nested.log is unbounded per-frame grid trace; the
+    upload must stay under the maintained-media refresh's 512 MiB
+    per-member bound (main's reached 645 MB and broke the refresh)."""
+
+    BOUND = 64 * 1024 * 1024
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.tree = self.root / "artifacts"
+        self.tree.mkdir(parents=True)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write_log(self, name, size):
+        """A log with a 1 MiB head, filler middle and 1 MiB tail, so a cut
+        keeps exactly the last BOUND bytes: filler then tail."""
+        path = self.tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        head, tail = b"H" * (1024 * 1024), b"T" * (1024 * 1024)
+        chunk = b"m" * (1024 * 1024)
+        with path.open("wb") as stream:
+            stream.write(head)
+            remaining = size - len(head) - len(tail)
+            while remaining > 0:
+                step = min(len(chunk), remaining)
+                stream.write(chunk[:step])
+                remaining -= step
+            stream.write(tail)
+        return path
+
+    def test_oversized_nested_logs_keep_only_their_tail_and_name_the_cut(self):
+        top = self.write_log("nested.log", 70 * 1024 * 1024)
+        sub = self.write_log("proof/nested.log", 65 * 1024 * 1024)
+        other = self.tree / "big.bin"
+        other.write_bytes(b"x" * (70 * 1024 * 1024))
+
+        result = run("artifacts", cwd=self.root)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        for path in (top, sub):
+            kept = path.read_bytes()
+            self.assertEqual(len(kept), self.BOUND)
+            self.assertEqual(kept, b"m" * (self.BOUND - 1024 * 1024) + b"T" * (1024 * 1024))
+        self.assertEqual(other.stat().st_size, 70 * 1024 * 1024)
+        self.assertEqual(sorted((self.tree / "ci-truncated-entries.txt").read_text().splitlines()),
+                         ["nested.log\t73400320\t67108864", "proof/nested.log\t68157440\t67108864"])
+        self.assertIn("truncated artifacts/nested.log from 73400320 to 67108864 bytes", result.stdout)
+        self.assertIn("truncated artifacts/proof/nested.log from 68157440 to 67108864 bytes", result.stdout)
+
+    def test_a_log_at_the_bound_and_other_files_are_left_alone(self):
+        log = self.write_log("nested.log", self.BOUND)
+        small = self.tree / "proof/nested.log"
+        small.parent.mkdir(parents=True)
+        small.write_text("short\n")
+
+        result = run("artifacts", cwd=self.root)
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(log.stat().st_size, self.BOUND)
+        self.assertEqual(small.read_text(), "short\n")
+        self.assertFalse((self.tree / "ci-truncated-entries.txt").exists())
+
+    def test_a_second_run_is_a_noop(self):
+        self.write_log("nested.log", 70 * 1024 * 1024)
+        first = run("artifacts", cwd=self.root)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        record = (self.tree / "ci-truncated-entries.txt").read_text()
+        kept = (self.tree / "nested.log").read_bytes()
+
+        second = run("artifacts", cwd=self.root)
+
+        self.assertEqual((second.returncode, second.stdout, second.stderr), (0, "", ""))
+        self.assertEqual((self.tree / "ci-truncated-entries.txt").read_text(), record)
+        self.assertEqual((self.tree / "nested.log").read_bytes(), kept)
+
+
 class GtkShellUploadContract(unittest.TestCase):
     """#1063: the required evidence must not wait behind the executables."""
 

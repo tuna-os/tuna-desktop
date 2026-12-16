@@ -9,10 +9,9 @@ and follows [ADR 0012](adr/0012-out-of-process-panel-applet-contract.md)'s
 declarative applets. Which GNOME Shell extensions are ported, and how, is
 in [extension ports](extension-ports.md).
 
-The legacy shell's in-process Rhai scripts are described
-[below](#legacy-rhai-scripts-in-tuna-shell-host). The planning record
-that v1 implements part of is under
-[Architecture and constraints](#architecture-and-constraints).
+The planning record that v1 implements part of is under
+[Architecture and constraints](#architecture-and-constraints). The legacy
+in-process Rhai script host (`tuna-shell-host`) was retired in #1261.
 
 ## Tuna extensions (API v1)
 
@@ -258,6 +257,95 @@ single capabilities, and shows the last failure with a Restart button.
 It reads live state from the shell's `org.tuna.Shell.Extensions`
 (`List`, `Restart`, `Reload`, signal `Changed`) on the session bus.
 
+The window also changes settings (#1573). Every row is bound to the key
+the shell or the extension already watches (`g_settings_bind`), so a
+change applies at once. The window has no defaults of its own; it shows
+what each key holds.
+
+- **Extension settings.** An extension with settings has a settings
+  button next to its switch. That button opens a page built from the
+  extension's GSettings schema. The window looks the schema up in
+  `$TUNA_EXTENSION_SCHEMA_DIR`, then in `/usr/share/tuna/extensions/schemas`
+  (where ports ship upstream schemas, read in place), then in the
+  system's schemas.
+- **Built-in Features.** Tuna's replacements for GNOME Shell extensions
+  each have a switch and a settings page. A built-in whose schema or key
+  is not installed is left out.
+
+| Built-in | Switch | Settings page |
+|---|---|---|
+| Dock | `org.tuna.shell.dock enabled` | position, icon size, panel mode, all displays; always show, intellihide and its mode, autohide, fullscreen; favorites, running apps, Show Apps, trash, volumes; click and scroll actions, running indicator ([dock and blur](dock-and-blur.md#dock)) |
+| Blur | `org.tuna.shell.blur enabled` | top bar, opaque next to windows, dash and dock, Quick Settings; `blur-my-shell` sigma and brightness; app windows, all apps, blurred and never-blurred app lists ([dock and blur](dock-and-blur.md#blur)) |
+| Caffeine | `org.tuna.shell.caffeine show-toggle` | top-bar icon, announcements, time left, restore at login |
+| App Indicators | `org.tuna.shell.tray enabled` | none |
+| Fuzzy App Search | `org.tuna.shell.search fuzzy-app-search` | none |
+| Gradia Screenshots | `org.tuna.shell.screenshot gradia-integration` | none |
+| Store Pages | `org.tuna.shell.app-menu flatpak-store-pages` | none; shown once the Bazaar built-in installs its key |
+| Screen Brightness | none | `org.tuna.shell.brightness floor`; shown once the key is installed (#1664) |
+| Sound Outputs | none | each output in `available-output-names` (and any already hidden or renamed): a switch writing `excluded-output-names` and a name writing `output-names-map` |
+
+The Dock and Blur switches show Tuna's own key. A GNOME
+`enabled-extensions` list the user set that names Dash to Dock or Blur
+my Shell turns the feature on as well, and the switch does not show
+that.
+
+#### Settings pages in the manifest
+
+A manifest's `[settings]` table names the schema and lists the keys to
+show:
+
+```toml
+[settings]
+schema = "org.gnome.shell.extensions.custom-command-list"
+
+[[settings.row]]
+key = "menuoptions-setting"
+title = "Top Bar Button"
+group = "Top Bar Button"
+choices = [{ value = "0", label = "Commands" }, { value = "2", label = "Icon" }]
+
+[[settings.row]]
+widget = "command-list"
+title = "Commands"
+```
+
+| Row key | Meaning |
+|---|---|
+| `key` | The schema key; every widget except `command-list` needs one |
+| `title`, `subtitle` | Header Case title (1-64 bytes), optional sentence-case subtitle |
+| `group` | Consecutive rows with the same group share a titled group |
+| `widget` | `switch`, `combo`, `spin`, `entry`, `string-list` or `command-list`; without it the key's type decides |
+| `choices` | `{ value, label }` for an enum, a string with choices, or an integer used as one; for an enum, only its own nicks are kept |
+| `min`, `max`, `step` | Narrow a spin row inside the key's own range |
+
+By type, booleans get switch rows, enums and choices get combo rows, and
+numbers get spin rows. Strings get entry rows that write on Enter or the
+apply button. String arrays get an expander with a remove button per
+item and an add row. Tuples, dictionaries and flags have no generic
+widget. With `[settings]` but no rows, every key that can be edited is
+shown, sorted by name and titled from its summary. A manifest without
+`[settings]` gets that generic page only if a schema named after the
+extension's id is installed. Rows are capped at 64, choices at 32, and
+unknown widgets or keys make the manifest invalid
+(`crates/extension/src/manifest.rs`).
+
+`command-list` edits Custom Command Menu's `command1`…`command99`
+`(sssb)` slots (name, command, icon, shown) in `command-order`. Each
+command has its own expander: name, command and icon entries, Show in
+Menu, Move Up, Move Down, and Remove, which shows an Undo toast. The
+group's add button appends a command. A change rewrites the list into
+the first slots in menu order as one delayed apply. Slots left at their
+schema default are reset, not written. Upstream's Hello world default in
+`command1` is written blank only when the list is emptied.
+
+The shipped ports declare these pages:
+
+- Custom Command Menu: button type, text and icon, plus the command list.
+- Sync Folder: service name, port and icon.
+- BudsLink: battery level text.
+
+Each page lists only keys the port reads.
+
 ### Evidence
 
 - `cargo test -p tuna-extension`:
@@ -280,74 +368,17 @@ It reads live state from the shell's `org.tuna.Shell.Extensions`
   out and the extension is turned off. After Restart from
   `org.tuna.Shell.Extensions` it hides again, and it comes back when the
   sample is disabled. `--extensions-only` runs this gate alone.
-
-## Legacy: Rhai scripts in tuna-shell-host
-
-Small Rhai scripts can extend the shell without rebuilding it. A script
-can add a bar cell, set a dock badge and post user-visible notes.
-
-**Only the legacy `tuna-shell-host` runs them.** The host lives in
-`crates/shell-host/src/extensions.rs` and is driven from the legacy panel
-(`crates/shell-host/src/panel.rs:1781-1787`). The default GTK shell
-(`tuna-shell-gtk`, [ADR 0006](adr/0006-gtk4-libadwaita-shell.md)) loads no
-scripts. To try them, choose the legacy shell with
-`TUNA_SHELL_BIN=tuna-shell-host` ([packaging](../packaging/README.md)).
-
-### Install
-
-Copy a `.rhai` file into `$XDG_DATA_HOME/tuna-shell/extensions/`. The
-default is `~/.local/share/tuna-shell/extensions/`
-(`extension_dir()` in `extensions.rs`, `DATA_DIR_NAME` in `favorites.rs`).
-When neither `XDG_DATA_HOME` nor `HOME` is an absolute path, no scripts are
-loaded. The shell rescans the directory on its status tick, every two
-seconds, and compares file modification times. Adding, editing or
-deleting a file takes effect without a restart.
-
-### API (allowlist; nothing else is reachable)
-
-- `bar_cell(text, icon)`: contribute the strip cell (text plus an icon name
-  from the theme).
-- `on_press(id)`: declare the press action id for the cell.
-- `press(id)`: optional script function the shell calls on press.
-- `dock_badge(text)`: contribute the dock badge text.
-- `notice(text)`: record a user-visible note.
-- `print(text)`: captured into notes (never reaches stdout).
-
-### How scripts run
-
-Scripts run on the shell host's status tick with an operation budget of
-`MAX_OPS` (200,000 Rhai operations). They are kept off the paint and event
-paths. Painters read only the cached plain-data `ScriptOutput`. A press on
-the strip is queued and delivered to the script's `press` function on the
-next tick.
-
-The engine replaces the module resolver with a dummy, so `import` cannot
-read files. It silences `debug`, captures `print`, and registers only the
-functions above (`extensions.rs:100-146`). There is no filesystem, network
-or process surface. A script that fails is disabled with a visible note
-naming the reason. Failures include a parse error, a runtime error, an
-exceeded budget and a failing press handler. Fix the file and the shell
-reloads it.
-
-### Example
-
-`crates/shell-host/sample-extensions/hello_cell.rhai` is a greeting cell
-that notes its own presses.
-
-### What this host is not
-
-This is containment inside the shell process, not process isolation.
-
-- Scripts share the shell host's address space and thread. A Rhai engine
-  bug is a shell host bug.
-- The engine configures no string, array or memory limits, so a script can
-  exhaust the shell host's memory within its operation budget.
-- Any process running as the user can write to the extension directory.
-- The compositor is unaffected by all of this: the shell is a separate,
-  supervised process, and apps stay connected across a shell restart
-  ([ADR 0003](adr/0003-nested-supervision-and-recovery.md)).
-
-These limits are recorded in the [security model](security-model.md#known-limitations).
+- `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
+  mapping, range parsing, command slot packing, sound output listing, and
+  every built-in row naming a key of `org.tuna.shell.gschema.xml`) and
+  `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
+  lane, step "Prove the Extensions window's settings rows write their
+  keys"), the built-in switches, the Dock's combo, spin and switch rows,
+  Blur's brightness and app list, Caffeine's indicator, the sound output
+  switches and names, and Custom Command Menu's button type and command
+  list each write the key the shell watches, and follow outside writes.
+  `cargo test -p tuna-extension-ports --test manifests` checks that every
+  shipped `[settings]` row names a key of a shipped schema.
 
 ## Architecture and constraints
 

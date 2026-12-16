@@ -336,6 +336,8 @@ pub struct Session<'a> {
     display_change: Vec<bool>,
     /// Switch-monitor popup choices, drained by the hub.
     switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536), drained by the hub.
+    rotate_monitor: usize,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -488,6 +490,7 @@ impl<'a> Session<'a> {
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
+            rotate_monitor: 0,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -689,7 +692,7 @@ impl<'a> Session<'a> {
         if matches!(menu, Message::OskGesture { .. }) && self.peer_minor < 61 {
             return Ok(());
         }
-        if matches!(menu, Message::ClipboardConsent { .. }) && self.peer_minor < 79 {
+        if matches!(menu, Message::ClipboardConsent { .. }) && self.peer_minor < 80 {
             return Ok(());
         }
         self.conn.write_frame(menu)
@@ -1188,10 +1191,10 @@ impl<'a> Session<'a> {
                 id,
                 kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
             } => {
-                if self.peer_minor < 79 {
+                if self.peer_minor < 80 {
                     self.conn.write_frame(&Message::Error {
                         kind: ErrorKind::UnknownCommand,
-                        message: "clipboard client grants require negotiated minor 79".into(),
+                        message: "clipboard client grants require negotiated minor 80".into(),
                     })?;
                     return Ok(Handled::ErrorSent {
                         kind: ErrorKind::UnknownCommand,
@@ -1208,10 +1211,10 @@ impl<'a> Session<'a> {
                 id,
                 kind: CommandKind::ClipboardConsent { request, allow },
             } => {
-                if self.peer_minor < 79 {
+                if self.peer_minor < 80 {
                     self.conn.write_frame(&Message::Error {
                         kind: ErrorKind::UnknownCommand,
-                        message: "clipboard consent requires negotiated minor 79".into(),
+                        message: "clipboard consent requires negotiated minor 80".into(),
                     })?;
                     return Ok(Handled::ErrorSent {
                         kind: ErrorKind::UnknownCommand,
@@ -1451,6 +1454,32 @@ impl<'a> Session<'a> {
                     status: CommandStatus::Applied,
                 })?;
                 Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::RotateMonitor,
+            } => {
+                if self.peer_minor < 79 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "rotate-monitor requires negotiated minor 79".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.rotate_monitor += 1;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
             }
             Message::Command {
                 id,
@@ -2025,6 +2054,14 @@ fn apply_command(
                 );
             };
             if model.set_active_workspace(workspace) {
+                // Greppable end-to-end signal for the CI journey, as the
+                // compositor's built-in workspace keys emit: the GTK shell
+                // owns those keys in its own session, so its FocusWorkspace
+                // is the path that actually switches there.
+                eprintln!(
+                    "tuna-compositor: workspace now {}",
+                    model.active_workspace()
+                );
                 (CommandStatus::Applied, None)
             } else {
                 (
@@ -2063,6 +2100,7 @@ fn apply_command(
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
+        | CommandKind::RotateMonitor
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -2176,6 +2214,8 @@ pub struct PollOutcome {
     pub display_change: Vec<bool>,
     /// Switch-monitor choices (#1195), in order.
     pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536).
+    pub rotate_monitor: usize,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -3219,6 +3259,7 @@ impl ControlHub {
                     outcome
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
+                    outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));

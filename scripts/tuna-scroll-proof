@@ -114,7 +114,7 @@ fi
 echo "tuna-scroll-proof: display $DISPLAY geometry $(xdotool getdisplaygeometry)"
 echo "tuna-scroll-proof: building"
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" \
-    -p tuna-compositor -p tuna-shell-host
+    -p tuna-compositor -p tuna-shell-gtk
 # Where cargo put them: CI shares one build between proofs (CARGO_TARGET_DIR).
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
 
@@ -128,7 +128,7 @@ python3 -m venv "$PW_ENV"
 #
 echo "tuna-scroll-proof: starting compositor on socket $SOCKET"
 "$BIN/tuna-compositor" --socket "$SOCKET" \
-    --shell-bin "$BIN/tuna-shell-host" \
+    --shell-bin "$BIN/tuna-shell-gtk" \
     >"$LOG" 2>&1 &
 COMPOSITOR_PID=$!
 

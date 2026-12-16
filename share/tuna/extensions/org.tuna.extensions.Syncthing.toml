@@ -9,3 +9,23 @@ capabilities = ["add-quick-settings-toggle", "send-notification"]
 license = "GPL-3.0-or-later"
 url = "https://github.com/projectbluefin/bluefin-bling"
 gnome-uuid = ["syncthing-toggle@projectbluefin.io"]
+
+# The Extensions window's settings page (docs/extensions.md).
+# `start-stop-only` is the only mode ported, and `resume-when-unmetered`
+# is the port's own state, so neither is shown.
+[settings]
+schema = "org.gnome.shell.extensions.syncthing-toggle"
+
+[[settings.row]]
+key = "service-name"
+title = "Service Name"
+subtitle = "The systemd user service that runs Syncthing"
+
+[[settings.row]]
+key = "port"
+title = "Web Interface Port"
+
+[[settings.row]]
+key = "icon-name"
+title = "Icon"
+subtitle = "An icon name; empty uses the default"

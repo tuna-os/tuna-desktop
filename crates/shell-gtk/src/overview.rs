@@ -1855,10 +1855,46 @@ impl OverviewUi {
         glib::Propagation::Proceed
     }
 
+    /// Clear an active search query without holding a borrow on `ui`.
+    fn clear_search(ui: &Rc<RefCell<Self>>) {
+        let entry = {
+            let me = ui.borrow();
+            me.search_active.get().then(|| me.entry.clone())
+        };
+        if let Some(entry) = entry {
+            entry.set_text("");
+        }
+    }
+
+    /// Hide the app grid without dropping Show Apps state so search results sit
+    /// cleanly on the overview background and clearing search restores the grid.
+    fn suspend_grid_for_search(&self) {
+        self.folder_dialog.close_now();
+        self.menus.close();
+        if self.keynav.get() == Keynav::Grid {
+            self.reset_keynav();
+        }
+        self.grid_fade.stop();
+        self.grid.set_visible(false);
+        if let Some(content) = self.grid.child() {
+            content.set_opacity(1.0);
+            content.set_can_target(true);
+        }
+    }
+
     fn show_results(&self, query: &str) {
         let active = !query.trim().is_empty();
         if self.search_active.replace(active) != active {
             self.actions.set_search(active);
+        }
+        let grid_action = grid_action_for_search(
+            self.open,
+            self.apps_shown.get(),
+            self.grid.is_visible(),
+            active,
+        );
+        if grid_action == GridSearchAction::Hide {
+            self.suspend_grid_for_search();
         }
         while let Some(child) = self.results.first_child() {
             self.results.remove(&child);
@@ -1894,6 +1930,9 @@ impl OverviewUi {
         }
         self.search_providers(query);
         self.selection.refresh();
+        if grid_action == GridSearchAction::Restore {
+            self.fade_grid(true);
+        }
     }
 
     /// Ask every provider, in order; each fills its own section when it
@@ -2485,14 +2524,20 @@ impl OverviewUi {
                 // process edit too. Before the fade, which eases the
                 // grid's content.
                 if active {
+                    Self::clear_search(&ui);
                     Self::rebuild_grid(&ui);
                 }
-                let me = ui.borrow();
-                match me.swipe_settle.take() {
-                    Some(settle_ms) => me.settle_grid(active, settle_ms),
-                    None => me.fade_grid(active),
+                {
+                    let me = ui.borrow();
+                    match me.swipe_settle.take() {
+                        Some(settle_ms) => me.settle_grid(active, settle_ms),
+                        None => me.fade_grid(active),
+                    }
+                    me.actions.set_app_grid(active);
                 }
-                me.actions.set_app_grid(active);
+                if !active {
+                    Self::clear_search(&ui);
+                }
             })
         };
         let item = crate::dash_motion::DashItem::new("show-apps", &show_apps, "Show Apps");
@@ -3239,8 +3284,10 @@ impl OverviewUi {
     pub fn show_apps(ui: &Rc<RefCell<Self>>) {
         let me = ui.borrow();
         if me.open {
-            if let Some(toggle) = me.show_apps.as_ref().map(|(toggle, _)| toggle.clone()) {
-                drop(me);
+            let toggle = me.show_apps.as_ref().map(|(toggle, _)| toggle.clone());
+            drop(me);
+            Self::clear_search(ui);
+            if let Some(toggle) = toggle {
                 toggle.set_active(true);
             }
         } else {
@@ -3254,7 +3301,7 @@ impl OverviewUi {
     pub fn toggle_apps(ui: &Rc<RefCell<Self>>) {
         let showing = {
             let me = ui.borrow();
-            me.open && me.apps_shown.get()
+            me.open && me.apps_shown.get() && !me.search_active.get()
         };
         if showing {
             ui.borrow().actions.close_overview();
@@ -3313,10 +3360,16 @@ impl OverviewUi {
             Group::Apps | Group::OverviewWindows => {
                 let apps = group == Group::Apps;
                 let toggle = ui.borrow().show_apps.as_ref().map(|(t, _)| t.clone());
+                if apps {
+                    Self::clear_search(ui);
+                }
                 if let Some(toggle) = toggle {
                     if toggle.is_active() != apps {
                         toggle.set_active(apps);
                     }
+                }
+                if !apps {
+                    Self::clear_search(ui);
                 }
                 ui.borrow().reset_keynav();
                 ui.borrow().entry.grab_focus();
@@ -3358,6 +3411,9 @@ impl OverviewUi {
             return;
         }
         let Some(settle_ms) = settle_ms else {
+            if me.search_active.get() {
+                return;
+            }
             let shown = (state - 1.0).clamp(0.0, 1.0);
             // The fingers bring the grid in before Show Apps is set.
             if shown > 0.0 && me.grid.child().is_none() {
@@ -3377,7 +3433,9 @@ impl OverviewUi {
             return;
         };
         if toggle.is_active() == grid {
-            me.settle_grid(grid, settle_ms);
+            if !me.search_active.get() {
+                me.settle_grid(grid, settle_ms);
+            }
             return;
         }
         me.swipe_settle.set(Some(settle_ms));
@@ -3387,6 +3445,9 @@ impl OverviewUi {
 
     /// Fingers hold the grid `shown` of the way in (0 hidden, 1 shown).
     fn hold_grid(&self, shown: f64) {
+        if self.search_active.get() {
+            return;
+        }
         let Some(content) = self.grid.child() else {
             return;
         };
@@ -3492,6 +3553,13 @@ impl OverviewUi {
             me.entry.set_text("");
             me.results.set_visible(false);
             me.search.set_keyboard_mode(KeyboardMode::Exclusive);
+            // Ask for the content's size on every open: a layer surface
+            // keeps the 200x200 size gtk4-layer-shell first asks for
+            // until it is asked for its natural one, so without this the
+            // search bar's surface stays 200x200 and the startup
+            // animation's fall starts from the wrong place (the proof's
+            // `search not above monitor`).
+            me.search.set_default_size(1, 1);
             me.search.present();
             me.dash.present();
             me.entry.grab_focus();
@@ -3541,6 +3609,7 @@ impl OverviewUi {
             }
             me.grid_fade.stop();
             me.apps_shown.set(false);
+            me.search_active.set(false);
             me.grid.set_visible(false);
             // A tile per installed app (button, icon, label, drag and
             // hover controllers) is rebuilt whenever the grid shows, so
@@ -3576,6 +3645,12 @@ impl OverviewUi {
     fn play_startup(&self, docked: bool) {
         use crate::startup_animation as startup;
         self.stop_startup();
+        if docked {
+            // The dock's show-fade started on the desktop before this
+            // overview opened; stop it writing the dash opacity now
+            // that the startup animation owns it.
+            self.dock.cancel_fade();
+        }
         let natural = |window: &gtk::ApplicationWindow| {
             window
                 .child()
@@ -3598,7 +3673,7 @@ impl OverviewUi {
             if let Some(search) = search.upgrade() {
                 search.set_margin(Edge::Top, SEARCH_TOP_MARGIN + frame.search_y.round() as i32);
                 if let Some(child) = search.child() {
-                    child.set_opacity(frame.opacity);
+                    child.set_opacity(mapped_opacity(frame.opacity));
                 }
             }
             if let Some(dash) = dash.upgrade() {
@@ -3609,7 +3684,7 @@ impl OverviewUi {
                     );
                 }
                 if let Some(child) = dash.child() {
-                    child.set_opacity(frame.opacity);
+                    child.set_opacity(mapped_opacity(frame.opacity));
                 }
             }
         };
@@ -3620,6 +3695,25 @@ impl OverviewUi {
                 * 1000.0;
             startup::frame(elapsed, crate::motion::current(), search_from, dash_from)
         };
+        let last_traced = Cell::new(None::<(i32, i32, i32)>);
+        let trace_frame = move |frame: startup::Frame| {
+            let key = (
+                (frame.opacity * 10_000.0).round() as i32,
+                frame.search_y.round() as i32,
+                frame.dash_y.round() as i32,
+            );
+            let changed = last_traced.replace(Some(key)) != Some(key);
+            if changed {
+                crate::grid_animation::trace(
+                    "startup",
+                    format_args!(
+                        "frame opacity={:.4} search_y={:.2} dash_y={:.2}",
+                        frame.opacity, frame.search_y, frame.dash_y
+                    ),
+                );
+            }
+            changed
+        };
         let first = sample();
         apply(first);
         crate::grid_animation::trace(
@@ -3629,6 +3723,7 @@ impl OverviewUi {
                 crate::motion::current().level.as_str()
             ),
         );
+        trace_frame(first);
         if first.done {
             crate::grid_animation::trace("startup", format_args!("instant"));
             return;
@@ -3636,7 +3731,9 @@ impl OverviewUi {
         let slot = Rc::downgrade(&self.startup_tick);
         let id = self.search.add_tick_callback(move |_, _| {
             let frame = sample();
-            apply(frame);
+            if trace_frame(frame) || frame.done {
+                apply(frame);
+            }
             if !frame.done {
                 return glib::ControlFlow::Continue;
             }
@@ -5011,6 +5108,36 @@ fn fuzzy_app_search() -> bool {
     SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("fuzzy-app-search")))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridSearchAction {
+    None,
+    Hide,
+    Restore,
+}
+
+/// Whether search suspends a visible app grid or clearing search restores it.
+/// Any active query hides the grid immediately (including an in-flight fade)
+/// so grid icons never mix with or intercept search results; clearing the
+/// query while Show Apps stays active fades the grid back in.
+fn grid_action_for_search(
+    open: bool,
+    apps_shown: bool,
+    grid_visible: bool,
+    search_active: bool,
+) -> GridSearchAction {
+    if search_active {
+        if grid_visible || apps_shown {
+            GridSearchAction::Hide
+        } else {
+            GridSearchAction::None
+        }
+    } else if open && apps_shown && !grid_visible {
+        GridSearchAction::Restore
+    } else {
+        GridSearchAction::None
+    }
+}
+
 #[cfg(test)]
 mod dash_fit_tests {
     use super::{app_grid_margin, dash_fit_width, dash_icon_origin};
@@ -5047,6 +5174,50 @@ mod dash_fit_tests {
             dash_icon_origin((0, 0, 1280, 800), (1280, 76), (640.0, 8.0)),
             (640, 720)
         );
+    }
+}
+
+#[cfg(test)]
+mod search_surface_tests {
+    use super::*;
+
+    /// The startup animation sizes the search fall from the search
+    /// column's natural height (`play_startup`), while the layer
+    /// surface takes its minimum height (`set_default_size(1, 1)` on
+    /// open). The two agree only if the column's minimum height is
+    /// its natural height: a single-line entry's height is fixed, so
+    /// it is, but a theme or widget change that made them differ would
+    /// put the 0 ms frame back below the monitor (the proof's
+    /// `search not above monitor`).
+    #[test]
+    fn the_search_columns_minimum_height_is_its_natural_height() {
+        if !crate::grid_animation::gtk_zoom_tests::grid_zoom_admitted() {
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let entry = gtk::SearchEntry::new();
+        entry.set_placeholder_text(Some("Type to search"));
+        entry.set_width_request(370);
+        entry.set_halign(gtk::Align::Center);
+        let results = gtk::Box::new(gtk::Orientation::Horizontal, 30);
+        results.set_halign(gtk::Align::Center);
+        results.set_visible(false);
+        let provider_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        provider_box.set_halign(gtk::Align::Center);
+        provider_box.set_visible(false);
+        column.append(&entry);
+        column.append(&results);
+        column.append(&provider_box);
+        let (min_h, nat_h, _, _) = column.measure(gtk::Orientation::Vertical, -1);
+        assert_eq!(
+            min_h, nat_h,
+            "search column height: minimum must be natural"
+        );
+        assert!(nat_h > 0, "search column has a height");
+        let (min_w, _, _, _) = column.measure(gtk::Orientation::Horizontal, -1);
+        assert_eq!(min_w, 370, "search column width follows the entry request");
     }
 }
 
@@ -5455,3 +5626,60 @@ mod keynav_tests {
         assert_eq!(typed_text(Key::a, ModifierType::ALT_MASK), None);
     }
 }
+
+#[cfg(test)]
+mod grid_search_tests {
+    use super::{grid_action_for_search, GridSearchAction};
+
+    #[test]
+    fn typing_in_app_grid_hides_grid_and_clearing_restores_it() {
+        assert_eq!(
+            grid_action_for_search(true, true, true, true),
+            GridSearchAction::Hide
+        );
+        assert_eq!(
+            grid_action_for_search(true, true, false, true),
+            GridSearchAction::Hide
+        );
+        assert_eq!(
+            grid_action_for_search(true, true, false, false),
+            GridSearchAction::Restore
+        );
+        assert_eq!(
+            grid_action_for_search(true, true, true, false),
+            GridSearchAction::None
+        );
+    }
+
+    #[test]
+    fn mid_fade_out_grid_hides_on_search_and_stays_hidden_without_show_apps() {
+        assert_eq!(
+            grid_action_for_search(true, false, true, true),
+            GridSearchAction::Hide
+        );
+        assert_eq!(
+            grid_action_for_search(true, false, false, false),
+            GridSearchAction::None
+        );
+        assert_eq!(
+            grid_action_for_search(false, true, false, false),
+            GridSearchAction::None
+        );
+    }
+}
+
+/// The opacity the startup animation gives the search and dash content.
+/// GTK keeps a widget's opacity as an 8-bit alpha and draws nothing for a
+/// child whose alpha rounds to 0, so a window holding only that child
+/// produces no render node and never attaches a buffer: its layer surface
+/// stays unmapped at gtk4-layer-shell's 200x200 request and the startup
+/// animation never shows (the proof's `search not above monitor at 0 ms:
+/// [540, -40, 200, 200]`). Clutter still maps a transparent actor. The
+/// floor is one alpha step, reached only before the fade starts, while
+/// both surfaces are still off the monitor.
+fn mapped_opacity(opacity: f64) -> f64 {
+    opacity.max(MIN_MAPPED_OPACITY)
+}
+
+/// One 8-bit alpha step: the least opacity GTK still draws.
+const MIN_MAPPED_OPACITY: f64 = 1.0 / 255.0;

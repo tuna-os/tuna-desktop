@@ -23,7 +23,7 @@ MAX_PACKAGE = 128 * 1024 * 1024
 MAX_MEMBER = 64 * 1024 * 1024
 MAX_TAR = 512 * 1024 * 1024
 BINS = tuple(f"usr/bin/{name}" for name in (
-    "tuna-compositor", "tuna-session", "tuna-shell-host",
+    "tuna-compositor", "tuna-session",
     "tuna-shell-gtk", "tuna-ibus-bridge"))
 # The lane measures the latest trusted MAIN package unless a candidate is
 # dispatched, so this list may name only members main's package already

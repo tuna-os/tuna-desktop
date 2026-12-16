@@ -10,8 +10,8 @@
 //! readers. Compositor state arrives over the same versioned control
 //! socket the current shell uses (`TUNA_CONTROL_SOCKET`).
 //!
-//! The compositor runs one supervised shell; select this one with
-//! `TUNA_SHELL_BIN=tuna-shell-gtk` while it grows to parity.
+//! The compositor runs one supervised shell (`tuna-shell-gtk`, ADR 0006);
+//! `TUNA_SHELL_BIN` or `--shell-bin` can still override it for testing.
 
 /// Writes a complete, newline-terminated stderr record with one `write_all`
 /// (see `tuna_compositor::stderr_record`).
@@ -101,6 +101,7 @@ mod anim_clock;
 mod app_favorites;
 mod app_integration;
 mod app_menu;
+mod app_remove;
 mod audio_devices;
 mod audio_selection;
 mod audio_state;
@@ -119,6 +120,7 @@ mod cli;
 mod clipboard;
 mod clipboard_consent;
 mod close_dialog;
+mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
 mod display_change;
@@ -205,6 +207,7 @@ mod thunderbolt;
 mod transient;
 mod tray;
 mod tray_switch;
+mod updates;
 mod user_switch;
 mod wall_clock;
 mod weather;
@@ -214,6 +217,7 @@ mod wellbeing;
 mod wifi;
 mod window_attention;
 mod window_menu;
+mod windows_consent;
 mod wired;
 mod world_clocks;
 mod ws_dots;
@@ -757,6 +761,78 @@ impl overview::OverviewActions for ShellActions {
         if let Some(target) = usize::try_from(to).ok().and_then(|to| workspaces.get(to)) {
             let _ = control.focus_workspace(*target);
         }
+    }
+}
+
+/// Compass's window contract (#1687) on the shell's control session: the
+/// dock's window list, activation, close and workspace paths.
+struct CompassWindows {
+    shell: Rc<RefCell<Shell>>,
+    consent: Rc<windows_consent::Consent>,
+}
+
+impl compass_windows::Backend for CompassWindows {
+    fn locked(&self) -> bool {
+        self.shell.try_borrow().map_or(true, |shell| {
+            shell.control.as_ref().is_none_or(|c| c.locked())
+        })
+    }
+
+    fn snapshot(
+        &self,
+    ) -> (
+        Vec<compass_windows::Window>,
+        Vec<compass_windows::Workspace>,
+    ) {
+        let Ok(shell) = self.shell.try_borrow() else {
+            return (Vec::new(), Vec::new());
+        };
+        match shell.control.as_ref() {
+            Some(control) => {
+                compass_windows::from_model(control.model(), control.workspace_infos())
+            }
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    fn activate_window(&self, id: u32) {
+        if let Some(control) = self.shell.borrow_mut().control.as_mut() {
+            let _ = control.activate_window(u64::from(id));
+        }
+    }
+
+    fn close_window(&self, id: u32) {
+        let mut shell = self.shell.borrow_mut();
+        if let Some(control) = shell.control.as_mut() {
+            if control
+                .model()
+                .windows()
+                .iter()
+                .any(|w| w.id == u64::from(id))
+            {
+                let _ = control.close_window(u64::from(id));
+            }
+        }
+    }
+
+    fn activate_workspace(&self, index: usize) {
+        if let Some(control) = self.shell.borrow_mut().control.as_mut() {
+            if let Some(workspace) = control.model().workspaces().get(index).copied() {
+                let _ = control.focus_workspace(workspace);
+            }
+        }
+    }
+
+    fn grants(&self) -> (Vec<String>, Vec<String>) {
+        self.consent.clients()
+    }
+
+    fn ask(&self, app_id: &str) {
+        self.consent.ask(app_id);
+    }
+
+    fn dismiss_prompt(&self) {
+        self.consent.dismiss();
     }
 }
 
@@ -1483,6 +1559,8 @@ struct PanelIcons {
     dnd: gtk::Image,
     airplane: gtk::Image,
     caffeine: gtk::Image,
+    /// The update indicator (updates.rs).
+    updates: gtk::Image,
     volume: gtk::Image,
     power_profile: gtk::Image,
     battery: gtk::Box,
@@ -2039,6 +2117,19 @@ fn quick_settings_popover(
     // Tuna's own toggle after GNOME's.
     grid.add(&scrolling, None);
     grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
+    // The update indicator's tile: present only while updates wait, and
+    // pressing it opens the store (updates.rs).
+    let updates_tile = qs_tile(updates::ICON, updates::TITLE, None);
+    updates_tile.present(false);
+    grid.add(&updates_tile, None);
+    let updates = {
+        let popover = popover.clone();
+        updates::Updates::start(
+            icons.updates,
+            updates_tile,
+            Rc::new(move || popover.popdown()),
+        )
+    };
     // Extension toggles follow the built-in ones, as GNOME's
     // `addExternalIndicator` items do.
     {
@@ -2254,6 +2345,7 @@ fn quick_settings_popover(
     airplane.attach();
     // The toggle and its settings live for the session.
     std::mem::forget(caffeine);
+    std::mem::forget(updates);
     // Do Not Disturb drives the shell's notification store (banners
     // held back) and mirrors GNOME's show-banners key.
     let notes_settings = settings(NOTIFICATIONS_SCHEMA).filter(|notes| {
@@ -2737,6 +2829,8 @@ fn build(app: &adw::Application) {
     let panel_airplane = status_icon(rfkill::ICON, false);
     panel_airplane.update_property(&[gtk::accessible::Property::Label(rfkill::TITLE)]);
     let panel_caffeine = status_icon(caffeine::ICON_ON, false);
+    // Tuna's update indicator (#1713): shown while updates wait.
+    let panel_updates = status_icon(updates::ICON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
     let panel_power_profile = status_icon("power-profile-balanced-symbolic", false);
     let panel_battery = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2975,6 +3069,7 @@ fn build(app: &adw::Application) {
             dnd: panel_dnd,
             airplane: panel_airplane,
             caffeine: panel_caffeine,
+            updates: panel_updates,
             volume: panel_volume,
             power_profile: panel_power_profile,
             battery: panel_battery,
@@ -3576,7 +3671,10 @@ fn build(app: &adw::Application) {
             Rc::new(move || {
                 // Administrative lockdown (#357): a disabled lock
                 // screen refuses screensaver and D-Bus lock requests.
+                // gsd-media-keys turns the installed session's Super+L
+                // into this call, so it logs as the other lock paths do.
                 if !lockdown::read().entry_visibility().lock_screen {
+                    eprintln!("tuna-shell-gtk: lock refused by administrator policy");
                     return Err("lock screen disabled by administrator");
                 }
                 let mut shell = shell.borrow_mut();
@@ -3719,12 +3817,18 @@ fn build(app: &adw::Application) {
             break_queue,
         );
     }
-    let gnome_shell = shell_dbus::start(Rc::new(GnomeShellDbus {
-        osd: osd_ui.clone(),
-        monitor_labels: monitor_labels::MonitorLabels::new(app.upcast_ref()),
-        overview: overview_ui.clone(),
-        shell: shell.clone(),
-    }));
+    let gnome_shell = shell_dbus::start(
+        Rc::new(GnomeShellDbus {
+            osd: osd_ui.clone(),
+            monitor_labels: monitor_labels::MonitorLabels::new(app.upcast_ref()),
+            overview: overview_ui.clone(),
+            shell: shell.clone(),
+        }),
+        Rc::new(CompassWindows {
+            shell: shell.clone(),
+            consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+        }),
+    );
 
     // GNOME's screenshot UI (Print).
     let screenshot_ui = {
@@ -4021,6 +4125,12 @@ fn build(app: &adw::Application) {
                     Action::SwitchMonitor => {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);
+                    }
+                    Action::RotateMonitor => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let _ = control.rotate_monitor();
+                        }
                     }
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
@@ -5005,6 +5115,8 @@ fn build(app: &adw::Application) {
                         clipboard_consent.sync(request);
                     }
                 }
+                // Compass's WindowsChanged, once per batch (#1687).
+                gnome_shell.sync_compass_windows();
                 if locked {
                     display_change_dialog.close();
                 } else if let Some(secs) = display_change {
@@ -5452,6 +5564,25 @@ fn main() -> glib::ExitCode {
         cli::Invocation::Version => {
             println!("tuna-shell-gtk {}", release_version());
             return glib::ExitCode::SUCCESS;
+        }
+        // D-Bus activation of org.kde.StatusNotifierWatcher before the shell
+        // runs (share/dbus-1/services): keep item registrations until the
+        // shell takes the name over, then exit.
+        cli::Invocation::StatusNotifierWatcher => {
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+            if !tuna_shell_host::watcher::early_watcher_wanted(desktop.as_deref()) {
+                return glib::ExitCode::SUCCESS;
+            }
+            return match tuna_shell_host::watcher::serve_until_replaced(
+                None,
+                std::time::Duration::from_secs(10),
+            ) {
+                Ok(_) => glib::ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("tuna-shell-gtk: status notifier watcher: {err}");
+                    glib::ExitCode::FAILURE
+                }
+            };
         }
         cli::Invocation::Unknown(arg) => {
             eprintln!("tuna-shell-gtk: unknown option {arg:?}; see tuna-shell-gtk --help");

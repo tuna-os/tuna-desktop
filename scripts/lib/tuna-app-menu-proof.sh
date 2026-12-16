@@ -22,6 +22,18 @@
 #                   unpins; a drop anywhere else changes nothing
 #   G-FAVORITES-LIVE favorite-apps written by gsettings reaches the dash
 #                   without a restart, open or closed
+#   G-APP-MENU-FLATPAK Bazaar Companion's rows for a Flatpak app with
+#                   flatpak-store-pages on: App Details launches the
+#                   store-app-id store with appstream:<id>, and
+#                   Uninstall… asks Keep Data or Delete Data and runs
+#                   `flatpak uninstall --user -y <id> --delete-data`
+#                   (a recording flatpak stub), after which the app
+#                   leaves the grid
+#   G-UPDATES       the update indicator (org.tuna.shell.updates): with
+#                   the flatpak stub reporting two apps and a runtime, the
+#                   top bar's icon and a Quick Settings "Updates" tile
+#                   show the counts, the tile opens the store, and turning
+#                   the indicator off hides them
 #   G-FAVORITES-IMPORT the pins an older Tuna Desktop kept in
 #                   ~/.local/share/tuna-shell/favorites.json are imported
 #                   once into an unset favorite-apps when the shell starts
@@ -482,12 +494,169 @@ am_fixtures_pin() {
 # Before the shell starts, with favorite-apps left unset: the pins an
 # older Tuna Desktop kept in its own file (one twice, one without
 # ".desktop", one not installed).
+# Before the shell starts: a user Flatpak installation's exports in
+# XDG_DATA_DIRS (as flatpak's profile.d puts them), and a `flatpak` that
+# records its arguments, finds the app in --user only, and removes its
+# export on uninstall.
+am_seed_flatpak() {
+    AMF_EXPORTS="$XDG_DATA_HOME/flatpak/exports/share"
+    mkdir -p "$AMF_EXPORTS/applications" "$ARTIFACTS/bin"
+    XDG_DATA_DIRS="$AMF_EXPORTS:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export XDG_DATA_DIRS
+    cat >"$ARTIFACTS/bin/flatpak" <<STUB
+#!/bin/sh
+echo "\$*" >>"$ARTIFACTS/amf-flatpak.log"
+case "\$1 \$2" in
+"info --user") exit 0 ;;
+"remote-ls --updates") printf 'app/org.tuna.TestFlatpak/x86_64/stable\napp/org.tuna.TestOther/x86_64/stable\nruntime/org.gnome.Platform/x86_64/51\n'; exit 0 ;;
+"uninstall --user") rm -f "$AMF_EXPORTS/applications/\$4.desktop"; exit 0 ;;
+esac
+exit 1
+STUB
+    chmod +x "$ARTIFACTS/bin/flatpak"
+    cat >"$ARTIFACTS/bin/tuna-test-store" <<STUB
+#!/bin/sh
+echo "\$*" >>"$ARTIFACTS/amf-store"
+STUB
+    chmod +x "$ARTIFACTS/bin/tuna-test-store"
+}
+
 am_seed_legacy_favorites() {
     mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/tuna-shell"
     am_fixtures_pin
     printf '%s\n' '["tuna-pin-Three", "org.example.Gone.desktop", "tuna-pin-One.desktop", "tuna-pin-Three.desktop"]' \
         >"$XDG_DATA_HOME/tuna-shell/favorites.json"
     cp "$XDG_DATA_HOME/tuna-shell/favorites.json" "$ARTIFACTS/am-legacy-favorites.json"
+}
+
+app_menu_flatpak_proof() {
+    AM_GATE=G-APP-MENU-FLATPAK
+    amf_id=org.tuna.TestFlatpak
+    gsettings set org.tuna.shell.app-menu flatpak-store-pages true
+    gsettings set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
+    cat >"$XDG_DATA_HOME/applications/tuna-test-store.desktop" <<STUB
+[Desktop Entry]
+Type=Application
+Name=AAA Test Store
+Exec=$ARTIFACTS/bin/tuna-test-store %u
+MimeType=x-scheme-handler/appstream;
+NoDisplay=true
+STUB
+    cat >"$AMF_EXPORTS/applications/$amf_id.desktop" <<STUB
+[Desktop Entry]
+Type=Application
+Name=AAA Menu Flatpak
+Exec=true
+X-Flatpak=$amf_id
+STUB
+    sleep 1.5
+
+    # --- App Details launches the store with appstream:<id> ---
+    am_grid_open
+    am_dump amf-grid
+    amf_point="$(am_grid_pt "$ARTIFACTS/amf-grid.json" "AAA Menu Flatpak")" ||
+        fail G-APP-MENU-FLATPAK "the grid has no tile for the Flatpak app"
+    am_right_click "$amf_point"
+    am_wait_item amf-menu "Uninstall…" || fail G-APP-MENU-FLATPAK "the Flatpak app's menu has no Uninstall… row"
+    scrot "$ARTIFACTS/amf-menu.png" >/dev/null
+    [ "$(am_items "$ARTIFACTS/amf-menu.json")" = "New Window,Pin to Dash,App Details,Uninstall…" ] ||
+        fail G-APP-MENU-FLATPAK "the Flatpak app's rows are '$(am_items "$ARTIFACTS/amf-menu.json")'"
+    rm -f "$ARTIFACTS/amf-store"
+    am_press amf-pressed-details "App Details"
+    am_try=0
+    until [ -s "$ARTIFACTS/amf-store" ] || [ "$am_try" -gt 25 ]; do am_try=$((am_try + 1)); sleep 0.4; done
+    grep -qx "appstream:$amf_id" "$ARTIFACTS/amf-store" ||
+        fail G-APP-MENU-FLATPAK "App Details did not launch the store with appstream:$amf_id (got: $(cat "$ARTIFACTS/amf-store" 2>/dev/null))"
+    cstate '.overview_open | not' "overview closed" ||
+        fail G-APP-MENU-FLATPAK "App Details left the overview open"
+
+    # --- Uninstall…: the remove dialog, Delete Data, flatpak uninstall ---
+    rm -f "$ARTIFACTS/amf-flatpak.log"
+    am_grid_open
+    am_dump amf-grid-2
+    amf_point="$(am_grid_pt "$ARTIFACTS/amf-grid-2.json" "AAA Menu Flatpak")" ||
+        fail G-APP-MENU-FLATPAK "the grid lost the Flatpak app's tile"
+    am_right_click "$amf_point"
+    am_wait_item amf-menu-2 "Uninstall…" || fail G-APP-MENU-FLATPAK "the menu did not open again"
+    am_press amf-pressed-uninstall "Uninstall…"
+    am_try=0
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/amf-dialog.json" 20 >/dev/null &&
+        showing "$ARTIFACTS/amf-dialog.json" "Remove AAA Menu Flatpak?" || [ "$am_try" -gt 20 ]; do
+        am_try=$((am_try + 1))
+        sleep 0.5
+    done
+    for amf_name in "Remove AAA Menu Flatpak?" "Keep Data" "Delete Data" Cancel Uninstall; do
+        showing "$ARTIFACTS/amf-dialog.json" "$amf_name" ||
+            fail G-APP-MENU-FLATPAK "the remove dialog shows no '$amf_name'"
+    done
+    grep -qx "info --user $amf_id" "$ARTIFACTS/amf-flatpak.log" ||
+        fail G-APP-MENU-FLATPAK "Uninstall… did not ask flatpak info --user (log: $(cat "$ARTIFACTS/amf-flatpak.log" 2>/dev/null))"
+    # GTK 4 check boxes offer no AT-SPI action: click Delete Data with the
+    # pointer, as a person does.
+    amf_o="$(am_origin tuna-app-remove)"
+    case "$amf_o" in *null*) amf_o="0 0" ;; esac
+    amf_delete="$(jq -er --arg o "$amf_o" '
+        ($o | split(" ") | map(tonumber)) as [$ox, $oy]
+        | [.[] | select(.role == "check box" and .name == "Delete Data" and .showing)][0].bounds
+        | "\((.[0] + $ox + .[2] / 2) | floor) \((.[1] + $oy + .[3] / 2) | floor)"' "$ARTIFACTS/amf-dialog.json")" ||
+        fail G-APP-MENU-FLATPAK "the remove dialog has no Delete Data check box"
+    read -r amf_x amf_y <<EOF
+$amf_delete
+EOF
+    xdotool mousemove --window "$WID" "$amf_x" "$amf_y"
+    sleep 0.3
+    xdotool click 1
+    sleep 0.5
+    scrot "$ARTIFACTS/amf-dialog.png" >/dev/null
+    am_press amf-pressed-confirm Uninstall
+    am_try=0
+    until grep -q "^uninstall" "$ARTIFACTS/amf-flatpak.log" 2>/dev/null || [ "$am_try" -gt 25 ]; do am_try=$((am_try + 1)); sleep 0.4; done
+    grep -qx "uninstall --user -y $amf_id --delete-data" "$ARTIFACTS/amf-flatpak.log" ||
+        fail G-APP-MENU-FLATPAK "Uninstall did not run flatpak uninstall --user -y $amf_id --delete-data (log: $(cat "$ARTIFACTS/amf-flatpak.log"))"
+    sleep 2
+    am_dump amf-grid-after
+    am_grid_pt "$ARTIFACTS/amf-grid-after.json" "AAA Menu Flatpak" >/dev/null &&
+        fail G-APP-MENU-FLATPAK "the uninstalled app stayed in the grid"
+    am_overview_close
+    gsettings reset org.tuna.shell.app-menu flatpak-store-pages
+    gsettings reset org.tuna.shell.app-menu store-app-id
+    pass G-APP-MENU-FLATPAK "a Flatpak app's App Details launches the store with appstream:<id>, and Uninstall… asks Keep or Delete Data and runs flatpak uninstall, as Bazaar Companion"
+}
+
+updates_indicator_proof() {
+    AM_GATE=G-UPDATES
+    upd_label="Updates available: 2 apps, 1 runtime"
+    gsettings set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
+    gsettings set org.tuna.shell.updates enabled true
+    am_try=0
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/upd-panel.json" 20 >/dev/null &&
+        showing "$ARTIFACTS/upd-panel.json" "$upd_label" || [ "$am_try" -gt 30 ]; do
+        am_try=$((am_try + 1))
+        sleep 0.5
+    done
+    showing "$ARTIFACTS/upd-panel.json" "$upd_label" ||
+        fail G-UPDATES "the top bar shows no '$upd_label' icon"
+    grep -qx "remote-ls --updates --columns=ref" "$ARTIFACTS/amf-flatpak.log" ||
+        fail G-UPDATES "the check did not ask flatpak remote-ls --updates"
+    scrot "$ARTIFACTS/upd-panel.png" >/dev/null
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    am_dump upd-qs
+    showing "$ARTIFACTS/upd-qs.json" "Updates" || fail G-UPDATES "Quick Settings has no Updates tile"
+    scrot "$ARTIFACTS/upd-quick-settings.png" >/dev/null
+    rm -f "$ARTIFACTS/amf-store"
+    am_press upd-pressed "Updates"
+    am_try=0
+    until [ -e "$ARTIFACTS/amf-store" ] || [ "$am_try" -gt 25 ]; do am_try=$((am_try + 1)); sleep 0.4; done
+    [ -e "$ARTIFACTS/amf-store" ] || fail G-UPDATES "the Updates tile did not open the store"
+    sleep 1
+    gsettings set org.tuna.shell.updates enabled false
+    sleep 1.5
+    am_dump upd-off
+    hidden "$ARTIFACTS/upd-off.json" "$upd_label" || fail G-UPDATES "the icon stayed after the indicator was turned off"
+    gsettings reset org.tuna.shell.updates enabled
+    gsettings reset org.tuna.shell.app-menu store-app-id
+    pass G-UPDATES "the update indicator shows Flatpak updates in the top bar and Quick Settings, its tile opens the store, and it hides when turned off"
 }
 
 favorites_import_proof() {

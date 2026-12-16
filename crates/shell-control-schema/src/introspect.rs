@@ -25,3 +25,9 @@ pub const FORWARDED_INTERFACE: &str = "org.tuna.Introspect";
 pub const GET_RUNNING_APPLICATIONS_FOR: &str = "GetRunningApplicationsFor";
 /// `(caller) -> a{ta{sv}}`: GetWindows for `caller`.
 pub const GET_WINDOWS_FOR: &str = "GetWindowsFor";
+/// `(caller) -> s`: the verified application id of `caller`, a unique bus
+/// name, from its Flatpak metadata or systemd `app-*.scope` (empty when it
+/// has none). The shell's `org.tunaos.compass.Shell.Windows` relay asks
+/// before checking the caller's `list-windows` grant (#1687). Refused while
+/// locked; only the supervised shell may ask.
+pub const CALLER_APP_ID_FOR: &str = "CallerAppIdFor";

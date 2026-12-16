@@ -20,11 +20,14 @@ windows' minimize animations go to its icons.
 
 ### Turning it on
 
-Either of:
+Turn on Dock under Built-in Features in the Extensions app
+(`tuna-extensions`). Its settings button opens a page with the main
+keys below ([extensions](extensions.md#settings-and-the-extensions-window)).
+From a terminal, either of:
 
 ```sh
 gsettings set org.tuna.shell.dock enabled true
-# or, as the Extensions app leaves it in GNOME Shell:
+# or, as GNOME Shell's Extensions app leaves it:
 gsettings set org.gnome.shell enabled-extensions "['dash-to-dock@micxgx.gmail.com']"
 ```
 
@@ -51,7 +54,13 @@ dconf write /org/gnome/shell/extensions/dash-to-dock/dock-fixed true
 gsettings set org.gnome.shell.extensions.dash-to-dock dash-max-icon-size 32
 ```
 
-Every key applies live.
+Every key applies live. The Extensions app's Dock page writes these
+same keys: position, icon size (16 to 128), panel mode, all displays,
+always show, intellihide and its mode, autohide, fullscreen, the
+contents switches, the click and scroll actions and the running
+indicator. Its switch writes `enabled` only. A Dash to Dock entry in the
+user's GNOME `enabled-extensions` keeps the dock on even when that
+switch is off.
 
 | Key (Dash to Dock's) | Tuna |
 |---|---|
@@ -175,11 +184,13 @@ region themselves get it the same way.
 
 ### Turning it on
 
-Either of:
+Turn on Blur under Built-in Features in the Extensions app. Its page
+covers the parts blurred, `sigma`, `brightness` and the app lists
+below. From a terminal, either of:
 
 ```sh
 gsettings set org.tuna.shell.blur enabled true
-# or, as the Extensions app leaves it in GNOME Shell:
+# or, as GNOME Shell's Extensions app leaves it:
 gsettings set org.gnome.shell enabled-extensions "['blur-my-shell@aunetx']"
 ```
 

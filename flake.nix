@@ -51,7 +51,7 @@
           nested = pkgs.writeShellScriptBin "tuna-nested" ''
             sock="tuna-nested-$$"
             exec ${tuna-desktop}/bin/tuna-compositor --socket "$sock" \
-              --shell-bin ${tuna-desktop}/bin/tuna-shell-host "$@"
+              --shell-bin ${tuna-desktop}/bin/tuna-shell-gtk "$@"
           '';
         });
 

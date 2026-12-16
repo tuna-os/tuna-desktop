@@ -87,7 +87,7 @@ tuna-desktop/
 │   ├── ibus/                 # tuna-ibus: IBus wire values and property model (bridge, GTK panel)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity
 │   ├── shell-control-schema/ # tuna-shell-control: compositor/shell IPC protocol
-│   ├── shell-host/           # tuna-shell-host: original shell binary and shared shell logic
+│   ├── shell-host/           # tuna-shell-host: shared toolkit-free shell logic and tuna-ibus-bridge
 │   ├── shell-gtk/            # tuna-shell-gtk: GTK4/libadwaita shell (ADR 0006)
 │   ├── wallpaper/            # tuna-wallpaper: wallpaper decoding
 │   ├── wallpaper-svg/        # tuna-wallpaper-svg: bounded native stream helper
@@ -144,7 +144,7 @@ The nested compositor runs inside your current Wayland or X11 session for safe d
 ```
 
 This command:
-- Builds `tuna-compositor` and `tuna-shell-host` (debug build)
+- Builds `tuna-compositor` and `tuna-shell-gtk` (debug build)
 - Starts the compositor on a private socket (named `tuna-nested-<pid>` by default)
 - Logs output to `~/.local/state/tuna-nested/tuna-nested-<pid>/nested.log`
 - Displays the socket name and log path for reference
@@ -235,7 +235,7 @@ For deeper understanding of Tuna Desktop's design:
 ### Adding a new protocol feature
 1. Define the protocol in `crates/shell-control-schema/`
 2. Implement compositor side in `crates/compositor/`
-3. Implement shell-host side in `crates/shell-host/`
+3. Implement shell side in `crates/shell-gtk/` (and shared client/model in `crates/shell-host/` if needed)
 4. Add a protocol probe in `.spektacular/work/` if appropriate
 5. Document the change in `docs/adr/` if it's a significant choice
 

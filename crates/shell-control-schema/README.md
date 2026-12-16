@@ -167,11 +167,14 @@ before decoding.
 - Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
   width }` tells the compositor where the shell drew Activities, so its
   overview press follows the button when an extension menu sits first.
-- Clipboard history D-Bus grants (0.79):
+- Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
+  the built-in panel to its next transform as a temporary display
+  configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
+- Clipboard history D-Bus grants (0.80):
   `CommandKind::SetClipboardHistoryClients { allowed, denied }` keeps the
   compositor synced with `org.tuna.shell.clipboard` `allowed-clients` and
   `denied-clients`; `Message::ClipboardConsent { request }` asks the
-  shell to prompt for `read-clipboard-history` access (peers >=79), and
+  shell to prompt for `read-clipboard-history` access (peers >=80), and
   `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
@@ -205,8 +208,8 @@ message-agnostic, are in
 
 ## Dependents
 
-`tuna-compositor` (server side), `tuna-shell-host` (client in `control`),
-and `tuna-shell-gtk`.
+`tuna-compositor` (server side), `tuna-shell-host` (client in `control`, shared
+with `tuna-shell-gtk` and `tuna-ibus-bridge`), and `tuna-shell-gtk`.
 
 ## Docs
 
