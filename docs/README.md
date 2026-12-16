@@ -64,6 +64,8 @@ and plans under `.spektacular/` are historical records, not current state
   ends, where logs go, diagnostics.
 - [suspend-resume-hardware.md](suspend-resume-hardware.md) — the real-hardware
   suspend/resume and locked-on-resume check for the daily-driver beta.
+- [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
+  source: speech to text through a local transcription server.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
   shortcut and what Tuna Desktop does with it.

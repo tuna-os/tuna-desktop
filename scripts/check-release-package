@@ -45,6 +45,9 @@ for path in \
     usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     usr/share/gnome-control-center/keybindings/50-tuna-shell.xml \
+    usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
+    usr/share/ibus/component/tuna-dictation.xml \
+    usr/libexec/tuna-dictation-engine \
     usr/libexec/tuna-geoclue-agent-policy \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do
@@ -98,6 +101,17 @@ done
 HELPER="$DIR/usr/libexec/tuna-geoclue-agent-policy"
 [ -f "$HELPER" ] && [ ! -L "$HELPER" ] && [ -x "$HELPER" ] || fail "invalid executable tuna-geoclue-agent-policy"
 [ "$(head -n 1 "$HELPER")" = '#!/usr/bin/python3' ] || fail "tuna-geoclue-agent-policy interpreter is not the declared python3"
+# The opt-in dictation input method (#1915): ibus-daemon reads the component
+# and execs the engine it names, so both must be present and agree.
+ENGINE="$DIR/usr/libexec/tuna-dictation-engine"
+[ -f "$ENGINE" ] && [ ! -L "$ENGINE" ] && [ -x "$ENGINE" ] || fail "invalid executable tuna-dictation-engine"
+ldd "$ENGINE" >"$DIR/ldd.txt" || fail "tuna-dictation-engine ELF loader check failed"
+if grep -q 'not found' "$DIR/ldd.txt"; then fail "tuna-dictation-engine missing ELF library"; fi
+for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
+    [ -f "$DIR/$path" ] && [ ! -L "$DIR/$path" ] || fail "invalid required file $path"
+done
+grep -Fq '<exec>/usr/libexec/tuna-dictation-engine --ibus</exec>' "$DIR/usr/share/ibus/component/tuna-dictation.xml" \
+    || fail "tuna-dictation.xml does not exec the packaged engine"
 
 DEPENDS="$(dpkg-deb -f "$PKG" Depends)"
 for required in 'colord' 'gnome-color-manager' 'libgtk4-layer-shell0 (>= 1.1)' 'libgtk-4-1 (>= 4.14)' 'libadwaita-1-0 (>= 1.0)' 'libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4)' 'libpam0g' 'gsettings-desktop-schemas' 'gnome-settings-daemon-common' 'python3'; do

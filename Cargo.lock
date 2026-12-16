@@ -5977,6 +5977,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-dictation"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "rustix 1.1.6",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "tuna-ibus",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "tuna-extension"
 version = "0.1.0"
 dependencies = [

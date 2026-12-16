@@ -253,6 +253,11 @@ OWNED = [
     # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
     ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
+    # G-DICTATION-* (#1915): the dictation IBus engine on a private
+    # ibus-daemon, its libibus driver and the component file it registers.
+    ("scripts/tuna-dictation-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
     # G-OSK-* (the IBus source path included, #981; surrounding-text
