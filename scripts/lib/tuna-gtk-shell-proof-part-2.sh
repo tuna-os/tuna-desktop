@@ -1929,7 +1929,12 @@ wb_capture fade-baseline
 fade_mark="$(wc -c <"$LOG")"
 gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
     fail G-WELLBEING-PIXEL-FADE "could not set the break interval"
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 60 ||
+# The break must outlive the whole seven-step ramp: each capture takes
+# seconds of wall time in the journey lane, so the ramp runs ~90s from
+# the break firing to the last capture while the break lasts only 60s.
+# The break then ends mid-ramp, the fade switches off, and the 2000ms
+# sample reads brightness 1.0 instead of 0.6444 (setup, not tolerance).
+gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 300 ||
     fail G-WELLBEING-PIXEL-FADE "could not set the break duration"
 gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-PIXEL-FADE "could not silence the countdown OSD"
@@ -2042,7 +2047,11 @@ jq -s '[.[] | select(.label | startswith("both-gray-"))]' "$WB_CAPS_JSONL" \
 both_fade_mark="$(wc -c <"$LOG")"
 gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
     fail G-WELLBEING-PIXEL-BOTH "could not set the break interval"
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 60 ||
+# The break must outlive the whole seven-step fade ramp, as in the
+# fade-only gate: the ramp runs ~90s of wall time from the break firing
+# to the last capture, so a 60s break ends mid-ramp and the 2000ms
+# sample reads brightness 1.0 instead of 0.6444 (setup, not tolerance).
+gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 300 ||
     fail G-WELLBEING-PIXEL-BOTH "could not set the break duration"
 gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-PIXEL-BOTH "could not silence the countdown OSD"
