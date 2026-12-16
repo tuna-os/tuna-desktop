@@ -219,6 +219,11 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 - A drop lands at the boundary nearest the pointer, aiming at the middle of a
   gap (`insert_position`): a column's edge makes a new column, a window's top
   or bottom edge inside the column under the pointer joins that column.
+- A client's drag-and-drop scrolls the view at the output's side edges as
+  niri's `dnd-edge-view-scroll` does: within 30px of the edge, after a 100ms
+  delay, at up to 1500px/s, faster nearer the edge (`DND_EDGE_TRIGGER`,
+  `DND_EDGE_SPEED`; niri's trigger, delay and speed are configurable, Tuna
+  Desktop's are fixed). It does not run in the overview.
 - An xdg resize, or the GNOME modifier resize (`mouse-button-modifier` with
   the middle button, or the right one under `resize-with-right-button`) on
   the pointer's outer third of a window (niri's Mod+right-drag,
@@ -259,7 +264,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | requests keep the column's width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
-| Interactive move | window leaves the layout, 300px insert hint, right click floats, DnD edge scroll | keeps its slot, 8px bars, edge scroll only for its own move | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Interactive move | window leaves the layout, 300px insert hint, right click floats, DnD edge scroll | keeps its slot, 8px bars, edge scroll for its own move and for client DnD | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
 
 To reproduce without compiling a local GTK shell:
