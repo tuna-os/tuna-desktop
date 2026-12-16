@@ -4002,6 +4002,12 @@ tailscale_gate() {
     ts_wait button_showing "Show in Files" ||
         ts_fail "the Taildrop banner offers no Show in Files button" G-TAILSCALE-DROP
     scrot "$ARTIFACTS/03i-tailscale-taildrop.png" >/dev/null
+    # Close it: an expanded banner stays, and its "Tailscale" source label
+    # would read as the top-bar icon below.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Close" >/dev/null 2>&1 ||
+        ts_fail "could not close the Taildrop banner" G-TAILSCALE-DROP
+    ts_wait hidden "Received taildrop-proof (1).txt" ||
+        ts_fail "the Taildrop banner did not close" G-TAILSCALE-DROP
     # Turned off: both icons leave the top bar.
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
