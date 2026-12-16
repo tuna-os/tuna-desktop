@@ -1255,7 +1255,6 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    use glib::prelude::*;
     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
     use tuna_extension::protocol::Request;
     use tuna_extension::Manifest;
@@ -1317,7 +1316,9 @@ mod tests {
             "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n",
             caps.join(", ")
         );
-        Manifest::parse(&text, std::path::Path::new("/x/test.toml"), true).unwrap()
+        // The file stem must match the id, as discovery requires.
+        let path = std::path::PathBuf::from(format!("/x/{id}.toml"));
+        Manifest::parse(&text, &path, true).unwrap()
     }
 
     fn frame(request: &Request) -> Vec<u8> {
@@ -1394,7 +1395,10 @@ mod tests {
     }
 
     fn no_display() -> bool {
-        if gtk::init().is_ok() {
+        // GTK belongs to the thread that first initialized it; another
+        // test thread that got there first counts as no display here.
+        let elsewhere = gtk::is_initialized() && !gtk::is_initialized_main_thread();
+        if !elsewhere && gtk::init().is_ok() {
             return false;
         }
         assert!(
@@ -1405,11 +1409,19 @@ mod tests {
         true
     }
 
+    /// libtest runs every test on a thread of its own and GTK may only be
+    /// used from the thread that initialized it, so the widget scenarios
+    /// share one test.
     #[test]
-    fn headless_host_renders_indicator_menu_and_toggle_updates() {
+    fn headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence() {
         if no_display() {
             return;
         }
+        renders_indicator_menu_and_toggle_updates();
+        keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
+    }
+
+    fn renders_indicator_menu_and_toggle_updates() {
         let _dispatch = crate::test_dispatch_guard();
         let host = Host::headless();
         let left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1517,11 +1529,7 @@ mod tests {
         assert_eq!(children(&host.panel()), 2, "changing area rebuilds it");
     }
 
-    #[test]
-    fn headless_host_keeps_contribution_and_menu_bounds_under_a_hostile_sequence() {
-        if no_display() {
-            return;
-        }
+    fn keeps_contribution_and_menu_bounds_under_a_hostile_sequence() {
         let _dispatch = crate::test_dispatch_guard();
         let host = Host::headless();
         let added = Rc::new(Cell::new(0usize));
