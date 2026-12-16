@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tuna's agent quota meter (docs/extension-ports.md, "Agent Quota").
+     Empty endpoint: off. -->
+<schemalist>
+	<schema id="org.tuna.extensions.agent-quota"
+		path="/org/tuna/extensions/agent-quota/">
+		<key name="endpoint" type="s">
+			<default>''</default>
+			<summary>Quota server</summary>
+			<description>Base URL of a ccleft serve instance, such as http://127.0.0.1:9464. Its GET /readings is polled every minute. Empty shows nothing and fetches nothing.</description>
+		</key>
+		<key name="allow-remote" type="b">
+			<default>false</default>
+			<summary>Query another computer</summary>
+			<description>Allow an endpoint that is not this computer (not localhost or a loopback address). When true, the quota requests leave this computer.</description>
+		</key>
+	</schema>
+</schemalist>

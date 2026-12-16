@@ -5,6 +5,9 @@ use std::path::Path;
 
 use tuna_extension::Manifest;
 
+/// Tuna's own extensions in this crate: no GNOME extension to name.
+const NATIVE: &[&str] = &["org.tuna.extensions.AgentQuota"];
+
 #[test]
 fn shipped_manifests_are_valid_and_name_a_port_binary() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/tuna/extensions");
@@ -30,7 +33,7 @@ fn shipped_manifests_are_valid_and_name_a_port_binary() {
             "{bin} is not a [[bin]] of tuna-extension-ports"
         );
         assert!(
-            !m.gnome_uuids.is_empty(),
+            !m.gnome_uuids.is_empty() || NATIVE.contains(&m.id.as_str()),
             "{}: ports name their GNOME uuid",
             m.id
         );
@@ -86,5 +89,5 @@ fn settings_rows_name_shipped_keys() {
             }
         }
     }
-    assert!(with_settings >= 3);
+    assert!(with_settings >= 4);
 }
