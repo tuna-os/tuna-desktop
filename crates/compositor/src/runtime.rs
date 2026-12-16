@@ -3583,6 +3583,14 @@ impl Runtime {
         let x11_ready = self.state.xwm.is_some();
         #[cfg(not(feature = "xwayland"))]
         let x11_ready = false;
+        // Launcher placement rule (#1686): configured app ids, sorted.
+        let mut launcher_app_ids: Vec<&str> = self
+            .manager
+            .launcher_app_ids()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        launcher_app_ids.sort_unstable();
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
@@ -3664,6 +3672,23 @@ impl Runtime {
                 .collect::<Vec<_>>(),
             // Mosaic (experiment): on, arranging, and its last layout.
             "mosaic": self.manager.mosaic_summary(),
+            // Launcher placement rule (#1686): configured app ids and live launchers.
+            "launcher_app_ids": launcher_app_ids,
+            "launchers": snapshot
+                .windows
+                .iter()
+                .filter(|w| self.manager.is_launcher(w.id))
+                .filter_map(|w| {
+                    let g = self.manager.geometry(w.id)?;
+                    Some(serde_json::json!({
+                        "id": w.id,
+                        "app_id": w.app_id,
+                        "focused": w.focused,
+                        "rect": [g.loc.x, g.loc.y, g.size.w, g.size.h],
+                        "layout": format!("{:?}", self.manager.window_layout(w.id)?),
+                    }))
+                })
+                .collect::<Vec<_>>(),
             "above": snapshot
                 .windows
                 .iter()
@@ -8405,6 +8430,11 @@ impl Runtime {
                 self.active_at = now;
                 self.publish_state();
             }
+            // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
+            self.manager.set_launcher_app_ids(
+                &mut self.state,
+                raw.launcher_app_ids.as_deref().unwrap_or_default(),
+            );
             // A new look repaints at once, even with nothing else moving.
             if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
                 self.active_at = now;

@@ -130,7 +130,9 @@ impl WindowManager {
                     self.apply_layout(state, drag.id, drag.layout);
                 }
             }
-            Some(DragEnd::Dropped) if self.workspace_policy.edge_tiling => {
+            Some(DragEnd::Dropped)
+                if self.workspace_policy.edge_tiling && !self.is_launcher(drag.id) =>
+            {
                 match snap_target(self.pointer_pos, state.primary_size().w) {
                     Some(Snap::Maximize) => {
                         self.set_maximized(state, drag.id, true);

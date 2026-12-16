@@ -1941,6 +1941,7 @@ fn snapshot_message(
         } else {
             snap.windows
                 .iter()
+                .filter(|w| !w.skip_taskbar)
                 .map(|w| window_to_wire(w, mint))
                 .collect()
         },
@@ -1981,15 +1982,25 @@ fn window_to_wire(
 /// maps to `None` and only advances the cursor.
 fn state_op(change: &StateChange, mint: &dyn Fn(Option<&str>) -> String) -> Option<StateOp> {
     match change {
+        StateChange::WindowInserted { window } if window.skip_taskbar => None,
         StateChange::WindowInserted { window } => {
             Some(StateOp::WindowOpened(window_to_wire(window, mint)))
         }
-        StateChange::WindowRemoved { id } => Some(StateOp::WindowClosed { id: *id }),
+        StateChange::WindowRemoved {
+            skip_taskbar: true, ..
+        } => None,
+        StateChange::WindowRemoved { id, .. } => Some(StateOp::WindowClosed { id: *id }),
+        StateChange::WindowUpdated { window } if window.skip_taskbar => {
+            Some(StateOp::WindowClosed { id: window.id })
+        }
         StateChange::WindowUpdated { window } => {
             Some(StateOp::WindowOpened(window_to_wire(window, mint)))
         }
-        StateChange::FocusChanged { focused: Some(id) } => Some(StateOp::WindowFocused { id: *id }),
-        StateChange::FocusChanged { focused: None } | StateChange::WorkspacesChanged => None,
+        StateChange::FocusChanged {
+            focused: Some(id),
+            skip_taskbar: false,
+        } => Some(StateOp::WindowFocused { id: *id }),
+        StateChange::FocusChanged { .. } | StateChange::WorkspacesChanged => None,
         // Active is exclusive shell-side (applying active:true clears
         // the rest), so one op carries the switch.
         StateChange::ActiveWorkspaceChanged { active, .. } => {
@@ -2794,7 +2805,7 @@ impl ControlHub {
     /// ([`TOKEN_REISSUE`]), so an idle loop wakes for it (#1542). `None`
     /// with no window or no shell session: nothing holds a token then.
     pub fn token_deadline(&self, model: &StateModel) -> Option<std::time::Instant> {
-        (!self.sessions.is_empty() && model.windows().next().is_some())
+        (!self.sessions.is_empty() && model.windows().any(|w| !w.skip_taskbar))
             .then(|| self.tokens_reissued + TOKEN_REISSUE)
     }
 
