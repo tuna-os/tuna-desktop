@@ -270,6 +270,22 @@ impl Ui {
         if let Some(row) = self.rows.borrow().get(id) {
             row.set_expanded(true);
             row.grab_focus();
+            // Bring the row into view once it is laid out: focus alone
+            // does not scroll a window that is unfocused or not yet
+            // allocated (a launch from the turned-off notice's Details).
+            row.add_tick_callback(|row, _| {
+                let Some(viewport) = row
+                    .ancestor(gtk::Viewport::static_type())
+                    .and_downcast::<gtk::Viewport>()
+                else {
+                    return glib::ControlFlow::Break;
+                };
+                if row.height() == 0 || row.compute_bounds(&viewport).is_none() {
+                    return glib::ControlFlow::Continue;
+                }
+                viewport.scroll_to(row, None);
+                glib::ControlFlow::Break
+            });
         }
     }
 
@@ -497,7 +513,9 @@ fn logs_page(id: &str, name: &str) -> adw::NavigationPage {
         .editable(false)
         .cursor_visible(false)
         .monospace(true)
-        .wrap_mode(gtk::WrapMode::None)
+        // Wrapped: the reason sits after the timestamp, host and
+        // identifier, past the window's edge on an unwrapped line.
+        .wrap_mode(gtk::WrapMode::WordChar)
         .top_margin(12)
         .bottom_margin(12)
         .left_margin(12)
