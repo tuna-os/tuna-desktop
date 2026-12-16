@@ -540,8 +540,7 @@ fn logs_page(id: &str, name: &str) -> adw::NavigationPage {
 
 fn load_logs(view: &gtk::TextView, id: &str) {
     view.buffer().set_text("Reading the journal…");
-    // SAFETY: getuid cannot fail and touches no memory.
-    let argv = journal_argv(id, unsafe { libc::getuid() });
+    let argv = journal_argv(id, rustix::process::getuid().as_raw());
     let argv: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
     let process = match gio::Subprocess::newv(
         &argv,
