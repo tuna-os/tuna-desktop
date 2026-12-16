@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tuna_extension::limits::{MAX_MENU_ITEMS, MAX_TEXT};
-use tuna_extension::protocol::{Event, IndicatorArea, MenuItem, Request};
+use tuna_extension::protocol::{Event, IndicatorArea, MenuItem, NotifyAction, Request};
 use tuna_extension::sdk::Extension;
 use tuna_extension::Capability;
 
@@ -165,7 +165,41 @@ pub enum Action {
     OpenFiles(String),
     /// Share this folder as the Public share, or stop sharing (`None`).
     SharePublic(Option<PathBuf>),
+    /// Show files Taildrop saved, selected in their folder.
+    ShowReceived(Vec<PathBuf>),
     Nothing,
+}
+
+/// The id of Taildrop's notice (a new batch replaces the last one's) and
+/// its one button.
+pub const TAILDROP_NOTICE: &str = "taildrop";
+pub const SHOW_RECEIVED: &str = "show";
+
+/// The notice for a batch Taildrop saved: [`crate::taildrop::notice`]'s
+/// words, and a Show in Files button reported back as
+/// [`Event::NotificationAction`].
+pub fn received_notice(names: &[String]) -> Option<Request> {
+    let (title, body) = crate::taildrop::notice(names)?;
+    Some(Request::Notify {
+        title: clean(&title),
+        body: clean(&body),
+        icon: ICON.into(),
+        id: TAILDROP_NOTICE.into(),
+        actions: vec![NotifyAction {
+            id: SHOW_RECEIVED.into(),
+            label: "Show in Files".into(),
+        }],
+    })
+}
+
+/// What a press on one of this extension's notification buttons does:
+/// Show in Files on Taildrop's notice shows the last batch saved.
+pub fn notification_action(id: &str, action: &str, received: &[PathBuf]) -> Action {
+    if id == TAILDROP_NOTICE && action == SHOW_RECEIVED && !received.is_empty() {
+        Action::ShowReceived(received.to_vec())
+    } else {
+        Action::Nothing
+    }
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -596,6 +630,8 @@ fn setup(ext: &Extension) -> io::Result<()> {
         title: "Tailscale needs setup".into(),
         body: "Allow desktop control with `sudo tailscale set --operator=$USER`, then sign in with `tailscale up`.".into(),
         icon: ICON.into(),
+        id: String::new(),
+        actions: Vec::new(),
     })
 }
 
@@ -658,14 +694,31 @@ const TICK: Duration = Duration::from_millis(100);
 /// minute turn the extension off). Whatever way the loop ends, the
 /// bookmark goes.
 pub fn run(ext: &mut Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Arc, Mutex};
     let (jobs, job_rx) = mpsc::channel();
     let (found_tx, found) = mpsc::channel();
     {
         let (api, desktop) = (api.clone(), desktop.clone());
         std::thread::spawn(move || daemon_thread(&api, &desktop, &job_rx, &found_tx));
     }
-    let result = run_loop(ext, user, desktop, &jobs, &found);
+    // Taildrop's inbox is emptied on its own thread ([`crate::taildrop`]),
+    // which keeps the last batch's paths for its notice's button; dropping
+    // `_stop` when the loop ends stops it.
+    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let (_stop, stopped) = mpsc::channel::<()>();
+    if ext.granted(Capability::SendNotification) {
+        let sender = ext.sender();
+        let last = received.clone();
+        crate::taildrop::watch(api.socket.clone(), POLL, stopped, move |names, dir| {
+            if let Ok(mut last) = last.lock() {
+                *last = names.iter().map(|n| dir.join(n)).collect();
+            }
+            if let Some(notice) = received_notice(names) {
+                let _ = sender.send(&notice);
+            }
+        });
+    }
+    let result = run_loop(ext, user, desktop, &jobs, &found, &received);
     // Dropping the job sender ends the daemon thread after its call.
     drop(jobs);
     if let Err(e) = desktop.bookmarks.set(None) {
@@ -706,6 +759,11 @@ fn daemon_thread(
                         .flatten()
                         .map(|e| format!("Could not open the tailnet's files: {e}")),
                     Action::SharePublic(dir) => api.set_public_share(dir.as_deref()).err(),
+                    Action::ShowReceived(paths) => desktop
+                        .open_folders
+                        .then(|| files::show_items(&paths).err())
+                        .flatten()
+                        .map(|e| format!("Could not show the received files: {e}")),
                     Action::Setup | Action::Nothing => None,
                 };
                 if let Some(why) = failed {
@@ -729,6 +787,7 @@ fn run_loop(
     desktop: &Desktop,
     jobs: &std::sync::mpsc::Sender<Job>,
     found: &std::sync::mpsc::Receiver<Found>,
+    received: &std::sync::Mutex<Vec<PathBuf>>,
 ) -> io::Result<()> {
     let mut shown: Option<View> = None;
     // `Some(None)` would be "known to be absent"; start unknown, so a
@@ -744,6 +803,8 @@ fn run_loop(
                         title: "Tailscale".into(),
                         body: clean(&why),
                         icon: ICON.into(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     })?;
                     continue;
                 }
@@ -776,6 +837,16 @@ fn run_loop(
             Some(None) => continue,
             Some(Some(event)) => event,
         };
+        // A notice's button works whatever the toggle shows.
+        if let Event::NotificationAction { id, action } = &event {
+            let last = received.lock().map(|r| r.clone()).unwrap_or_default();
+            if let Action::ShowReceived(paths) = notification_action(id, action, &last) {
+                if jobs.send(Job::Act(Action::ShowReceived(paths))).is_err() {
+                    return Err(io::Error::other("the daemon thread stopped"));
+                }
+            }
+            continue;
+        }
         let Some(current) = shown.as_ref() else {
             continue;
         };

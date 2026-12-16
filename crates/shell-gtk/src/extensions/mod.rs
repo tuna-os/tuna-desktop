@@ -125,6 +125,8 @@ pub struct Host {
     system: gtk::Box,
     qs: RefCell<Option<QsHooks>>,
     notify: Rc<crate::notify::NotifyUi>,
+    /// Live keyed notifications: (extension id, key) to the center id.
+    notices: RefCell<HashMap<(String, String), u64>>,
     settings: Option<gio::Settings>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
@@ -147,6 +149,7 @@ impl Host {
             system,
             qs: RefCell::new(None),
             notify,
+            notices: RefCell::new(HashMap::new()),
             settings: crate::settings(SCHEMA),
             tx,
             bus: RefCell::new(None),
@@ -544,7 +547,13 @@ impl Host {
                 self.changed();
             }
             Ok(Outcome::Reply(event)) => self.send(id, &event),
-            Ok(Outcome::Notify { title, body, icon }) => {
+            Ok(Outcome::Notify {
+                title,
+                body,
+                icon,
+                id: key,
+                actions,
+            }) => {
                 let name = self
                     .registry
                     .borrow()
@@ -552,7 +561,44 @@ impl Host {
                     .map(|e| e.installed.manifest.name.clone())
                     .unwrap_or_else(|| id.to_owned());
                 let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
-                self.notify.post(&name, icon, &title, &body);
+                if key.is_empty() {
+                    self.notify.post(&name, icon, &title, &body);
+                    return;
+                }
+                // A resend with the same key replaces the live one.
+                let slot = (id.to_owned(), key.clone());
+                let replaces = self.notices.borrow().get(&slot).copied();
+                if let Some(old) = replaces {
+                    self.notify.drop_notification_actions(old);
+                }
+                let listed: Vec<(String, String)> = actions
+                    .iter()
+                    .map(|a| (a.id.clone(), a.label.clone()))
+                    .collect();
+                let posted = self.notify.post_with_actions(
+                    &name,
+                    icon,
+                    &title,
+                    &body,
+                    &listed,
+                    tuna_shell_host::notifications::Urgency::Normal,
+                    replaces,
+                );
+                let Some(notice) = posted else { return };
+                self.notices.borrow_mut().insert(slot, notice);
+                for action in &actions {
+                    let host = Rc::downgrade(self);
+                    let (owner, key, action) = (id.to_owned(), key.clone(), action.id.clone());
+                    self.notify.on_notification_action(
+                        notice,
+                        &action.clone(),
+                        Rc::new(move || {
+                            if let Some(host) = host.upgrade() {
+                                host.notification_action(&owner, &key, &action);
+                            }
+                        }),
+                    );
+                }
             }
             Ok(Outcome::Removed(key)) => {
                 let drawn = self
@@ -947,6 +993,17 @@ impl Host {
             .borrow()
             .get(id)
             .and_then(|c| c.session.press(key, active));
+        if let Some(event) = event {
+            self.send(id, &event);
+        }
+    }
+
+    fn notification_action(self: &Rc<Self>, id: &str, notification: &str, action: &str) {
+        let event = self
+            .conns
+            .borrow()
+            .get(id)
+            .and_then(|c| c.session.notification_action(notification, action));
         if let Some(event) = event {
             self.send(id, &event);
         }

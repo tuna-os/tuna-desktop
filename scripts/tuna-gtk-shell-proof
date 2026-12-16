@@ -748,6 +748,10 @@
 #               while connected, beside the user's own, gone once
 #               Tailscale is off and once the extension is disabled
 #               (#1907)
+#   G-TAILSCALE-DROP the same extension saves a file waiting in
+#               Taildrop's inbox to Downloads under a free name, deletes
+#               it from the inbox and posts a notification with a Show in
+#               Files button (#1908, #1909)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -3823,7 +3827,10 @@ EOF_CENTRE
 
 # The Tailscale extension's top-bar icons (docs/extension-ports.md,
 # "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
-# serving the unit tests' fixtures: connected, no exit node.
+# serving the unit tests' fixtures: connected, no exit node. G-TAILSCALE-DROP
+# (below, in the same session) leaves a file in the stand-in's Taildrop
+# inbox and checks it lands in Downloads, leaves the inbox and posts a
+# notification.
 tailscale_gate() {
     TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
     if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
@@ -3872,14 +3879,17 @@ tailscale_gate() {
     jq '.Self.CapMap = {"drive:access": null, "drive:share": null}
         | .CurrentTailnet = {"Name": "user@example.com"}' \
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" >"$TS_DIR/status.json"
-    # The user's Public folder in the artifacts (the extension reads
-    # user-dirs.dirs at start; the shell already has its own folders).
+    # The user's Public and Downloads folders in the artifacts, before the
+    # shell starts the extension (glib reads user-dirs.dirs once; the
+    # shell already has its own folders).
     TS_HOME="$ARTIFACTS/tailscale-home"
     TS_BOOKMARKS="$XDG_CONFIG_HOME/gtk-3.0/bookmarks"
     TS_USER_DIRS="$XDG_CONFIG_HOME/user-dirs.dirs"
     mkdir -p "$TS_HOME/Public" "$XDG_CONFIG_HOME/gtk-3.0"
     [ -e "$TS_USER_DIRS" ] && cp "$TS_USER_DIRS" "$TS_DIR/user-dirs.saved"
-    printf 'XDG_PUBLICSHARE_DIR="%s"\n' "$TS_HOME/Public" >"$TS_USER_DIRS"
+    TS_DOWNLOADS="$TS_DIR/Downloads"
+    mkdir -p "$TS_DOWNLOADS" "$TS_DIR/inbox"
+    printf 'XDG_PUBLICSHARE_DIR="%s"\nXDG_DOWNLOAD_DIR="%s"\n' "$TS_HOME/Public" "$TS_DOWNLOADS" >"$TS_USER_DIRS"
     # A bookmark of the user's own that must survive.
     printf 'file:///srv/mine Mine\n' >"$TS_BOOKMARKS"
     TS_LINE="dav://100.100.100.100:8080/user@example.com/ Tailnet"
@@ -3971,6 +3981,27 @@ tailscale_gate() {
         "$TS_DUMP" >/dev/null ||
         ts_fail "the exit-node icon is not after the logo"
     scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # Taildrop: a file waiting in the inbox is saved to Downloads, deleted
+    # from the inbox, and announced; a file already there is not replaced.
+    printf 'mine' >"$TS_DOWNLOADS/taildrop-proof.txt"
+    printf 'from another device' >"$TS_DIR/inbox/taildrop-proof.txt"
+    for _ in $(seq 1 40); do
+        [ -f "$TS_DOWNLOADS/taildrop-proof (1).txt" ] && break
+        sleep 0.5
+    done
+    [ "$(cat "$TS_DOWNLOADS/taildrop-proof (1).txt" 2>/dev/null)" = "from another device" ] ||
+        ts_fail "the waiting file did not land in Downloads under a free name" G-TAILSCALE-DROP
+    [ "$(cat "$TS_DOWNLOADS/taildrop-proof.txt")" = "mine" ] ||
+        ts_fail "Taildrop replaced a file already in Downloads" G-TAILSCALE-DROP
+    [ -z "$(ls -A "$TS_DIR/inbox")" ] || ts_fail "the file stayed in the inbox" G-TAILSCALE-DROP
+    [ -z "$(find "$TS_DOWNLOADS" -name '*.part')" ] || ts_fail "a .part file was left behind" G-TAILSCALE-DROP
+    ts_wait showing "Received taildrop-proof (1).txt" || ts_fail "no notification for the received file" G-TAILSCALE-DROP
+    # Its button shows once the banner is expanded, as GNOME's banners.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Expand" >/dev/null 2>&1 ||
+        ts_fail "could not expand the Taildrop banner" G-TAILSCALE-DROP
+    ts_wait button_showing "Show in Files" ||
+        ts_fail "the Taildrop banner offers no Show in Files button" G-TAILSCALE-DROP
+    scrot "$ARTIFACTS/03i-tailscale-taildrop.png" >/dev/null
     # Turned off: both icons leave the top bar.
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
@@ -3991,6 +4022,7 @@ tailscale_gate() {
     rm -f "$TS_BOOKMARKS"
     rm -rf "$TS_MANIFEST" "$TS_ICONS"
     pass G-TAILSCALE-FILES "the Tailscale extension keeps a Tailnet Taildrive bookmark for Nautilus beside the user's own while connected, and removes it once Tailscale is off and once the extension is disabled"
+    pass G-TAILSCALE-DROP "the Tailscale extension saves a file waiting in Taildrop's inbox to Downloads under a free name, deletes it from the inbox, leaves no .part file and posts a notification with a Show in Files button"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 

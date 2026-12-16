@@ -90,7 +90,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `remove {key}` | none |
-| `notify {title, body, icon}` | `send-notification` |
+| `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
 
 | Shell to extension | When |
@@ -98,6 +98,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `welcome {api, granted}` | after hello |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item}` | a menu row was chosen; only rows the extension drew are ever reported |
+| `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -171,6 +172,19 @@ and is restarted. The sample, `crates/extension/src/bin/hello.rs`
 (`tuna-extension-hello`), shows an indicator, a toggle with a menu and a
 notification.
 
+#### Notification actions
+
+`notify` takes an optional `id` (a key) and `actions: [{id, label}]`, at
+most three. Actions need an `id`; sending `notify` again with the same
+`id` replaces the live notification and its actions. The shell shows each
+action as a button and reports a press as `notification-action {id,
+action}`. Only an action the extension sent on that `id` is ever
+reported, once per press, and a dismissal or timeout reports nothing. An
+extension that sends no `actions` behaves as before, and a shell that
+predates the fields ignores them, so this is an append-only addition to
+API 1 under the same `send-notification` capability. In the Rust SDK they are
+`protocol::Event::NotificationAction` and `protocol::NotifyAction`.
+
 ### Limits and crash containment
 
 | Bound | Value |
@@ -181,6 +195,7 @@ notification.
 | Text / notification body | 256 / 1024 bytes |
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
+| Notification actions | 3 per notification; `id` and action ids are keys (64 bytes), labels are one line of text (256 bytes); actions need an `id`; the shell remembers the last 16 keyed notifications per extension |
 | Hello | within 10 s of launch |
 | Heartbeat | ping every 5 s; an unanswered ping by the next one is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |

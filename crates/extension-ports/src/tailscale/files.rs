@@ -184,6 +184,21 @@ impl LocalApi {
 /// `ShowFolders`): the extension has no display, so it asks over the
 /// session bus, which starts Nautilus with the session's environment.
 pub fn show_folder(uri: &str) -> Result<(), String> {
+    file_manager("ShowFolders", &[uri.to_owned()])
+}
+
+/// Show these files selected in their folder (`ShowItems`), as a
+/// browser's "Show in Folder" does.
+pub fn show_items(paths: &[PathBuf]) -> Result<(), String> {
+    use gio::prelude::*;
+    let uris: Vec<String> = paths
+        .iter()
+        .map(|p| gio::File::for_path(p).uri().to_string())
+        .collect();
+    file_manager("ShowItems", &uris)
+}
+
+fn file_manager(method: &str, uris: &[String]) -> Result<(), String> {
     use gio::prelude::*;
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
         .map_err(|e| e.to_string())?;
@@ -191,8 +206,8 @@ pub fn show_folder(uri: &str) -> Result<(), String> {
         Some("org.freedesktop.FileManager1"),
         "/org/freedesktop/FileManager1",
         "org.freedesktop.FileManager1",
-        "ShowFolders",
-        Some(&(vec![uri.to_owned()], String::new()).to_variant()),
+        method,
+        Some(&(uris.to_vec(), String::new()).to_variant()),
         None,
         gio::DBusCallFlags::NONE,
         10_000,
