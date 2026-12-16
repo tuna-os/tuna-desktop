@@ -1,3 +1,0 @@
-#!/bin/sh
-echo "$DISPLAY" >"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/x11-marker"
-exec xeyes

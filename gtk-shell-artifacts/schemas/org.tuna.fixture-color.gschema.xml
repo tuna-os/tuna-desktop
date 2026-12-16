@@ -1,5 +1,0 @@
-<schemalist>
-  <schema id="org.gnome.settings-daemon.plugins.color" path="/org/gnome/settings-daemon/plugins/color/">
-    <key name="night-light-enabled" type="b"><default>false</default></key>
-  </schema>
-</schemalist>

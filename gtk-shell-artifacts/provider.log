@@ -1,3 +1,0 @@
-/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-search-provider-stub.py:62: DeprecationWarning: Gio.DBusConnection.register_object is deprecated
-  conn.register_object("/org/tuna/ProbeSearch", info, method_call, None, None)
-tuna-search-provider-stub: ready

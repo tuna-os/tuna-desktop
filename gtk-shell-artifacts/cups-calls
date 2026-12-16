@@ -1,8 +1,0 @@
-1020.706 CUPS-Get-Printers
-1020.706 CUPS-Get-Printers
-1020.706 CUPS-Get-Default
-1020.708 Get-Jobs uri=ipp://tuna-proof/printers/OfficeJet-Pro
-1020.708 CUPS-Get-Default
-1020.708 Get-Jobs uri=ipp://tuna-proof/printers/LabelPrinter
-1020.708 Get-Jobs uri=ipp://tuna-proof/printers/OfficeJet-Pro
-1020.709 Get-Jobs uri=ipp://tuna-proof/printers/LabelPrinter

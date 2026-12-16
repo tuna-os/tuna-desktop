@@ -1,3 +1,0 @@
-/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-calendar-server-stub.py:84: DeprecationWarning: Gio.DBusConnection.register_object is deprecated
-  conn.register_object(PATH, NODE.interfaces[0], method_call, get_property, None)
-tuna-calendar-server-stub: ready

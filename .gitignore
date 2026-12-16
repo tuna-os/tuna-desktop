@@ -7,3 +7,7 @@
 # through a merge commit on 2026-11-26).
 __pycache__/
 *.pyc
+
+# The gtk-shell proof's default artifacts directory (scripts/tuna-gtk-shell-proof
+# without --artifacts): frames, logs and stub binaries, never source.
+/gtk-shell-artifacts/

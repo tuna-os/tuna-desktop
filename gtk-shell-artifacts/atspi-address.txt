@@ -1,1 +1,0 @@
-unix:path=/tmp/tuna-gtk-runtime.4z3l0G/at-spi/bus_99,guid=d75a23e71431543e008756ad6b221841

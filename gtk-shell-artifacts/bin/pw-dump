@@ -1,8 +1,0 @@
-#!/bin/sh
-for arg do
-    if [ "$arg" = --monitor ] || [ "$arg" = -m ]; then
-        exec "/usr/bin/python3" "/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-audio-fixture.py" "/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts"
-    fi
-done
-[ -n "" ] || exit 127
-exec "" "$@"

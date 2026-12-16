@@ -1,1 +1,0 @@
-gnome51-mutter.gschema.xml gnome51-shell-switchers.gschema.xml
