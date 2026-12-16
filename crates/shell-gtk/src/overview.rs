@@ -20,6 +20,7 @@ use tuna_shell_host::apps::AppEntry;
 
 use crate::app_favorites::AppFavorites;
 use crate::app_menu::{AppMenus, Subject};
+use crate::extensions::{self, SearchUpdate};
 use crate::live_apps::LiveApps;
 use crate::switcheroo::Switcheroo;
 
@@ -32,7 +33,7 @@ pub const MAX_RESULTS: usize = 6;
 
 /// What the overview asks the rest of the shell to do.
 pub trait OverviewActions {
-    /// CI diagnostic admission only; absent original control always withholds.
+    /// Whether the live compositor connection confirms the session is unlocked.
     fn public_navigation_unlocked(&self) -> bool {
         false
     }
@@ -916,6 +917,7 @@ pub struct OverviewUi {
     results: gtk::Box,
     /// One section per search provider with hits, in provider order.
     provider_box: gtk::Box,
+    extension_search: Rc<ExtensionSearch>,
     /// Providers on the session bus, once it connects.
     remotes: Rc<RefCell<Vec<providers::Remote>>>,
     /// `org.gnome.desktop.search-providers`, kept so its `changed`
@@ -1096,6 +1098,7 @@ impl OverviewUi {
         favorites: Rc<AppFavorites>,
         switcheroo: Rc<Switcheroo>,
         actions: Rc<dyn OverviewActions>,
+        extension_host: Rc<extensions::Host>,
     ) -> Rc<RefCell<Self>> {
         // Search: top center, below the panel.
         let search = layer_window(app, OVERVIEW_NAMESPACE, "tuna-overview-search");
@@ -1127,6 +1130,11 @@ impl OverviewUi {
         column.append(&entry);
         column.append(&results);
         column.append(&provider_box);
+        let extension_results = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        extension_results.add_css_class("overview-providers");
+        extension_results.set_halign(gtk::Align::Center);
+        extension_results.set_visible(false);
+        column.append(&extension_results);
         search.set_child(Some(&column));
 
         // Search providers: bound when the bus is up, and loaded again
@@ -1241,14 +1249,25 @@ impl OverviewUi {
         dash_dnd.accept_drops_on_row();
         let menus = AppMenus::new(actions.clone(), favorites.clone(), switcheroo);
         let selection = Rc::new(crate::search_nav::Selection::new(
-            vec![results.clone().upcast(), provider_box.clone().upcast()],
+            vec![
+                results.clone().upcast(),
+                provider_box.clone().upcast(),
+                extension_results.clone().upcast(),
+            ],
             search.clone().upcast(),
         ));
+        let extension_search = ExtensionSearch::new(
+            extension_host,
+            extension_results,
+            selection.clone(),
+            actions.clone(),
+        );
         let ui = Rc::new(RefCell::new(Self {
             search,
             entry,
             results,
             provider_box,
+            extension_search,
             remotes,
             _provider_settings: provider_settings,
             search_cancel: RefCell::new(None),
@@ -1431,6 +1450,12 @@ impl OverviewUi {
 
     fn wire(ui: &Rc<RefCell<Self>>) {
         let me = ui.borrow();
+        {
+            let extension_search = me.extension_search.clone();
+            // Invalidate on the edit, not after SearchEntry's debounce:
+            // a late reply or Enter in that gap must not use the old query.
+            me.entry.connect_changed(move |_| extension_search.clear());
+        }
         {
             let ui = ui.clone();
             me.entry.connect_search_changed(move |entry| {
@@ -1929,6 +1954,9 @@ impl OverviewUi {
             );
         }
         self.search_providers(query);
+        if self.open {
+            self.extension_search.search(query);
+        }
         self.selection.refresh();
         if grid_action == GridSearchAction::Restore {
             self.fade_grid(true);
@@ -3490,9 +3518,9 @@ impl OverviewUi {
     pub fn set_open(ui: &Rc<RefCell<Self>>, open: bool) {
         {
             let me = ui.borrow();
-            let mut slot = me.public_diagnostic.borrow_mut();
-            if let Some(diagnostic) = slot.as_mut() {
-                if !open || !me.actions.public_navigation_unlocked() {
+            if !open || !me.actions.public_navigation_unlocked() {
+                me.extension_search.clear();
+                if let Some(diagnostic) = me.public_diagnostic.borrow_mut().as_mut() {
                     diagnostic.withhold();
                 }
             }
@@ -3866,6 +3894,128 @@ impl OverviewUi {
     }
 }
 
+/// The overview's live sections for extensions. Unlike GNOME's D-Bus
+/// providers, each is removed with the connection that supplied it.
+struct ExtensionSearch {
+    host: Rc<extensions::Host>,
+    results: gtk::Box,
+    sections: RefCell<std::collections::BTreeMap<String, gtk::Box>>,
+    selection: Rc<crate::search_nav::Selection>,
+    actions: Rc<dyn OverviewActions>,
+    serial: Cell<u64>,
+    dispatched: Cell<bool>,
+}
+
+impl ExtensionSearch {
+    fn new(
+        host: Rc<extensions::Host>,
+        results: gtk::Box,
+        selection: Rc<crate::search_nav::Selection>,
+        actions: Rc<dyn OverviewActions>,
+    ) -> Rc<Self> {
+        let view = Rc::new(Self {
+            host,
+            results,
+            sections: RefCell::new(Default::default()),
+            selection,
+            actions,
+            serial: Cell::new(0),
+            dispatched: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&view);
+        view.host.on_search_update(move |owner, update| {
+            if let Some(view) = weak.upgrade() {
+                view.update(owner, update);
+            }
+        });
+        view
+    }
+
+    fn search(&self, query: &str) {
+        self.clear();
+        if query.is_empty() || !self.actions.public_navigation_unlocked() {
+            return;
+        }
+        let serial = self.serial.get().wrapping_add(1);
+        self.serial.set(serial);
+        self.dispatched.set(self.host.search(serial, query));
+    }
+
+    fn clear(&self) {
+        if !self.dispatched.replace(false) {
+            return;
+        }
+        self.host.search(self.serial.get(), "");
+        while let Some(child) = self.results.first_child() {
+            self.results.remove(&child);
+        }
+        self.sections.borrow_mut().clear();
+        self.results.set_visible(false);
+        self.selection.refresh();
+    }
+
+    fn update(self: &Rc<Self>, owner: &str, update: SearchUpdate<'_>) {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let mut sections = self.sections.borrow_mut();
+        if let Some(section) = sections.remove(owner) {
+            self.results.remove(&section);
+        } else if matches!(&update, SearchUpdate::Remove) {
+            return;
+        }
+        if let SearchUpdate::Results { name, serial, rows } = update {
+            if !rows.is_empty()
+                && self.dispatched.get()
+                && serial == self.serial.get()
+                && self.actions.public_navigation_unlocked()
+            {
+                let section = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+                section.add_css_class("provider-section");
+                let heading = gtk::Label::new(Some(name));
+                heading.set_valign(gtk::Align::Start);
+                heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                heading.set_max_width_chars(24);
+                section.append(&heading);
+                let buttons = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                for row in rows {
+                    let icon = if row.icon.is_empty() {
+                        "text-x-generic"
+                    } else {
+                        &row.icon
+                    };
+                    let button = provider_result_button(
+                        gtk::Image::from_icon_name(icon),
+                        &row.title,
+                        (!row.description.is_empty()).then_some(row.description.as_str()),
+                    );
+                    let weak = Rc::downgrade(self);
+                    let owner = owner.to_owned();
+                    button.connect_clicked(move |_| {
+                        if let Some(view) = weak.upgrade() {
+                            if view.actions.public_navigation_unlocked()
+                                && view.host.activate_result(&owner, serial, &row.id)
+                            {
+                                view.clear();
+                                view.actions.close_overview();
+                            }
+                        }
+                    });
+                    buttons.append(&button);
+                }
+                section.append(&buttons);
+                let sibling = sections
+                    .range::<str, _>((Unbounded, Excluded(owner)))
+                    .next_back()
+                    .map(|(_, section)| section);
+                self.results.insert_child_after(&section, sibling);
+                sections.insert(owner.to_owned(), section);
+            }
+        }
+        self.results.set_visible(!sections.is_empty());
+        self.selection.refresh();
+    }
+}
+
 /// One provider's results: its app on the left (opens the app on the
 /// search), result rows on the right (each opens itself).
 fn fill_section(
@@ -3895,30 +4045,11 @@ fn fill_section(
     section.append(&provider);
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for meta in metas {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let icon = match &meta.icon {
             Some(icon) => gtk::Image::from_gicon(icon),
             None => gtk::Image::from_icon_name("text-x-generic"),
         };
-        icon.set_pixel_size(32);
-        row.append(&icon);
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let title = gtk::Label::new(Some(&meta.name));
-        title.set_halign(gtk::Align::Start);
-        title.add_css_class("provider-result-name");
-        text.append(&title);
-        if let Some(desc) = &meta.description {
-            let d = gtk::Label::new(Some(desc));
-            d.set_halign(gtk::Align::Start);
-            d.add_css_class("caption");
-            d.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            d.set_max_width_chars(48);
-            text.append(&d);
-        }
-        row.append(&text);
-        let button = gtk::Button::builder().child(&row).build();
-        button.add_css_class("provider-result");
-        button.update_property(&[gtk::accessible::Property::Label(&meta.name)]);
+        let button = provider_result_button(icon, &meta.name, meta.description.as_deref());
         let (remote, terms, actions, id) = (
             remote.clone(),
             terms.to_vec(),
@@ -3932,6 +4063,32 @@ fn fill_section(
         rows.append(&button);
     }
     section.append(&rows);
+}
+
+fn provider_result_button(icon: gtk::Image, title: &str, description: Option<&str>) -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    icon.set_pixel_size(32);
+    row.append(&icon);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let label = gtk::Label::new(Some(title));
+    label.set_halign(gtk::Align::Start);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_max_width_chars(48);
+    label.add_css_class("provider-result-name");
+    text.append(&label);
+    if let Some(desc) = description {
+        let label = gtk::Label::new(Some(desc));
+        label.set_halign(gtk::Align::Start);
+        label.add_css_class("caption");
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.set_max_width_chars(48);
+        text.append(&label);
+    }
+    row.append(&text);
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("provider-result");
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
+    button
 }
 
 struct GridReflow {

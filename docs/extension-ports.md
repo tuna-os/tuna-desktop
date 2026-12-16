@@ -267,9 +267,15 @@ icon returns when the extension is off or crashes.
 Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
 Off by default, as in Dakota: turn it on in Extensions. Without
 tailscaled (no socket) it shows nothing and checks again on each poll.
-Proof `G-TAILSCALE-INDICATOR` (`scripts/tuna-gtk-shell-proof`) runs it
-in a nested session against a stand-in LocalAPI
-(`scripts/lib/tuna-tailscale-mock.py`).
+In the overview, type `ts ` followed by a device name to find online
+tailnet peers. **Open files** opens that device in Files over SFTP; the
+peer must offer SFTP and allow your login. Ordinary searches are not
+shared with Tailscale. Revoke the sensitive search permission in
+Extensions to turn off those results without turning off the toggle.
+
+Proofs `G-TAILSCALE-INDICATOR` and `G-TAILSCALE-SEARCH`
+(`scripts/tuna-gtk-shell-proof`) run it in a nested session against a
+stand-in LocalAPI (`scripts/lib/tuna-tailscale-mock.py`).
 
 <a id="valent-tuna-extension"></a>
 

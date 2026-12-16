@@ -387,6 +387,16 @@ UI classification remain required for both legs.
   Ctrl, Alt or Super, or a media, function or similar key alone. A caller
   cannot grab the keys people type with (`shell_dbus.rs`,
   `caller_may_grab`).
+- **Extension search is prefix-gated.** The shell grants `add-search-provider`
+  only to an extension declaring a fixed `search-prefix` in its manifest.
+  Extensions labels it as a sensitive permission and shows the prefix before
+  enable. In the unlocked overview, a running, granted provider receives
+  bounded terms only after the exact prefix matches, never raw keystrokes,
+  ordinary queries, or the prefix itself. The shell accepts up to three
+  validated plain-text rows for the current query and reports only user
+  activation of one of those rows. Disabling the extension, revoking the
+  grant or losing the process unregisters the provider and removes its rows.
+  See [Extensions](extensions.md#capabilities).
 - **Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
   can do to the shell (capabilities, sizes, rates, heartbeat, restart
   budget) and strips display and control variables from its environment.

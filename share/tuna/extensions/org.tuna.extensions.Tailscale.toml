@@ -8,7 +8,8 @@ api = 1
 # add-indicator: upstream's status icons among the system indicators
 # (the logo while connected, network-vpn-symbolic with an exit node; the
 # logo ships in share/tuna/extensions/icons).
-capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "supersede-tray-items"]
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "supersede-tray-items", "add-search-provider"]
+search-prefix = "ts "
 license = "GPL-3.0-or-later"
 url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#tailscale-tuna-extension"
 gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]

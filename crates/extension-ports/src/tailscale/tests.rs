@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use tuna_extension::broker::{Contribution, Outcome, Session};
+use tuna_extension::limits::MAX_SEARCH_RESULTS;
 use tuna_extension::protocol::{write_frame, FrameReader, MenuItemKind};
 use tuna_extension::Manifest;
 
@@ -35,8 +36,12 @@ fn with_prefs(edit: impl Fn(&mut Value)) -> Poll {
 }
 
 fn with_backend(state: &str) -> Poll {
+    with_status(|status| status["BackendState"] = json!(state))
+}
+
+fn with_status(edit: impl FnOnce(&mut Value)) -> Poll {
     let mut status: Value = serde_json::from_str(STATUS).unwrap();
-    status["BackendState"] = json!(state);
+    edit(&mut status);
     Poll::Ok {
         status,
         prefs: serde_json::from_str(PREFS).unwrap(),
@@ -403,6 +408,119 @@ fn mullvad_is_one_row_per_country_and_the_suggestion_leads() {
     );
 }
 
+#[test]
+fn search_matches_all_terms_across_host_and_dns_labels() {
+    let mut search = search::Provider::default();
+    let poll = with_status(|status| {
+        status["Peer"]["nodekey:01"]["DNSName"] = json!("nas.example.ts.net.");
+    });
+    assert_eq!(
+        search.refresh(poll, true),
+        Some(Request::SetSearchProvider { active: true })
+    );
+    let rows = search.results(&["HOME".into(), "nas".into()]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Open files on homeserver");
+    assert!(search.results(&["example".into()]).is_empty());
+    assert!(search.results(&[" ".into()]).is_empty());
+}
+
+#[test]
+fn search_is_bounded_and_ordered_by_label_then_stable_id() {
+    let mut search = search::Provider::default();
+    let poll = with_status(|status| {
+        status["Peer"] = json!({
+            "nodekey:01": {"ID":"nFour", "HostName":"node-z", "Online":true, "TailscaleIPs":["100.64.0.4"]},
+            "nodekey:02": {"ID":"nTwo", "HostName":"node-a", "Online":true, "TailscaleIPs":["100.64.0.2"]},
+            "nodekey:03": {"ID":"nThree", "HostName":"node-b", "Online":true, "TailscaleIPs":["100.64.0.3"]},
+            "nodekey:04": {"ID":"nOne", "HostName":"node-a", "Online":true, "TailscaleIPs":["100.64.0.1"]}
+        });
+    });
+    search.refresh(poll, true).unwrap();
+    let rows = search.results(&["node".into()]);
+    assert_eq!(rows.len(), MAX_SEARCH_RESULTS);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["peer:nOne", "peer:nTwo", "peer:nThree"]
+    );
+    assert!(search.target("peer:nFour").is_none());
+}
+
+#[test]
+fn search_excludes_unavailable_and_invalid_peers() {
+    let mut search = search::Provider::default();
+    let poll = with_status(|status| {
+        status["Peer"] = json!({
+            "nodekey:01": {"ID":"nGood", "DNSName":"node-good.example.ts.net.", "Online":true, "TailscaleIPs":["invalid", "fd7a:115c:a1e0::2"]},
+            "nodekey:02": {"ID":"nOffline", "HostName":"node-offline", "Online":false, "TailscaleIPs":["100.64.0.2"]},
+            "nodekey:03": {"ID":"nUnknown", "HostName":"node-unknown", "TailscaleIPs":["100.64.0.3"]},
+            "nodekey:04": {"ID":"nMissing", "HostName":"node-missing", "Online":true},
+            "nodekey:05": {"ID":"nInvalid", "HostName":"node-invalid", "Online":true, "TailscaleIPs":["localhost", "100.64.0.5/path", "127.0.0.1", "10.0.0.5", "::1", "100.100.100.100", "fd7a:115c:a1e0::53"]},
+            "nodekey:06": {"ID":"n/Invalid", "HostName":"node-bad-id", "Online":true, "TailscaleIPs":["100.64.0.6"]},
+            "nodekey:07": {"ID":"nTagged", "HostName":"node-tagged", "Online":true, "TailscaleIPs":["100.64.0.7"], "Tags":["tag:mullvad-exit-node"]},
+            "nodekey:08": {"ID":"nMullvad", "DNSName":"node-vpn.MULLVAD.ts.net.", "Online":true, "TailscaleIPs":["100.64.0.8"]},
+            "nodekey:09": {"ID":"nBadLabel", "HostName":"node-\u{202e}bogus", "Online":true, "TailscaleIPs":["100.64.0.9"]}
+        });
+    });
+    search.refresh(poll, true).unwrap();
+    let rows = search.results(&["node".into()]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Open files on node-good");
+    assert_eq!(
+        search::folder_uri(search.target(&rows[0].id).unwrap()),
+        "sftp://[fd7a:115c:a1e0::2]/"
+    );
+}
+
+#[test]
+fn activation_only_uses_an_offered_address_still_valid_in_the_latest_poll() {
+    let mut search = search::Provider::default();
+    let query = ["home".into()];
+    let id = "peer:nHome000000CNTRL";
+    assert_eq!(search.refresh(poll(), false), None);
+    assert!(search.results(&query).is_empty());
+
+    search.refresh(poll(), true).unwrap();
+    assert!(search.target(id).is_none());
+    let rows = search.results(&query);
+    assert_eq!(rows[0].id, id);
+    assert_eq!(
+        search::folder_uri(search.target(id).unwrap()),
+        "sftp://100.64.0.2/"
+    );
+
+    let dual_stack = with_status(|status| {
+        status["Peer"]["nodekey:01"]["TailscaleIPs"] = json!(["fd7a:115c:a1e0::2", "100.64.0.2"]);
+    });
+    assert_eq!(search.refresh(dual_stack, true), None);
+    assert_eq!(
+        search::folder_uri(search.target(id).unwrap()),
+        "sftp://100.64.0.2/"
+    );
+
+    let changed = with_status(|status| {
+        status["Peer"]["nodekey:01"]["TailscaleIPs"] = json!(["100.64.0.10"]);
+    });
+    assert_eq!(search.refresh(changed, true), None);
+    assert!(search.target(id).is_none());
+    assert_eq!(search.results(&query)[0].id, id);
+    assert_eq!(
+        search::folder_uri(search.target(id).unwrap()),
+        "sftp://100.64.0.10/"
+    );
+
+    search.results(&["nothing".into()]);
+    assert!(search.target(id).is_none());
+    search.results(&query);
+    let offline = with_status(|status| status["Peer"]["nodekey:01"]["Online"] = json!(false));
+    assert_eq!(search.refresh(offline, true), None);
+    assert!(search.target(id).is_none());
+    assert_eq!(
+        search.refresh(with_backend("Stopped"), true),
+        Some(Request::SetSearchProvider { active: false })
+    );
+}
+
 fn manifest() -> Manifest {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../share/tuna/extensions/org.tuna.extensions.Tailscale.toml");
@@ -541,7 +659,17 @@ fn loop_publishes_patches_and_republishes() {
     assert_eq!(next(), Outcome::Upsert("toggle".into()));
     // Connected without an exit node: the logo alone in the top bar.
     assert_eq!(next(), Outcome::Upsert(LOGO_KEY.into()));
+    assert_eq!(next(), Outcome::SearchProviderChanged);
     drop(next);
+    let query = s.search(1, "ts home").unwrap();
+    write_frame(&mut out, &query).unwrap();
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    let Ok(Outcome::SearchResults { serial: 1, rows }) = s.handle_frame(&frame, Instant::now())
+    else {
+        panic!("expected Tailscale search results");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Open files on homeserver");
     match s.contribution(LOGO_KEY) {
         Some(Contribution::Indicator { icon, area, .. }) => {
             assert_eq!(icon, LOGO_ICON);
@@ -575,6 +703,12 @@ fn loop_publishes_patches_and_republishes() {
         s.handle_frame(&frame, Instant::now()),
         Ok(Outcome::Removed(LOGO_KEY.into()))
     );
+    let frame = frames.read_frame(&mut &shell).unwrap().unwrap();
+    assert_eq!(
+        s.handle_frame(&frame, Instant::now()),
+        Ok(Outcome::SearchProviderChanged)
+    );
+    assert!(s.search(2, "ts home").is_none());
     assert_eq!(
         patches.lock().unwrap().as_slice(),
         [json!({"WantRunning": false, "WantRunningSet": true})]

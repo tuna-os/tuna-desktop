@@ -92,7 +92,7 @@
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
 #   --extensions-only runs desktop readiness, G-EXTENSIONS and the
-#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
+#   extension ports' gates (including the Tailscale indicator and search) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -742,6 +742,10 @@
 #               while connected, the exit-node icon after it while one
 #               is in use, both gone once Tailscale is off, as
 #               tailscale-gnome-qs shows them (docs/extension-ports.md)
+#   G-TAILSCALE-SEARCH only a lowercase `ts ` query shows matching peers;
+#               changing the query, revoking search or disabling the
+#               extension removes its row; activation reaches a mock file
+#               manager, not a real SFTP server (P-EX-10)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -3871,7 +3875,7 @@ tailscale_gate() {
         TS_BIN=/usr/libexec/tuna-extensions/tuna-ext-tailscale
     fi
     if [ "$GRID_CANCEL_ONLY" = 1 ]; then
-        echo "tuna-gtk-shell-proof: G-TAILSCALE-INDICATOR skipped in the grid comparison slice"
+        echo "tuna-gtk-shell-proof: Tailscale gates skipped in the grid comparison slice"
         return 0
     fi
     [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
@@ -3915,6 +3919,8 @@ tailscale_gate() {
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
     "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
     TS_PID=$!
+    TS_FM_PID=""
+    TS_REVOKED=""
     ts_cleanup_sock() {
         if [ -n "$TS_SOCK_DIR" ]; then
             rm -rf "$TS_SOCK_DIR"
@@ -3928,10 +3934,17 @@ tailscale_gate() {
         # The top bar as it failed, before the extension goes.
         scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
+        if [ -n "$TS_FM_PID" ]; then
+            kill "$TS_FM_PID" 2>/dev/null || true
+        fi
         ts_cleanup_sock
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
-        fail G-TAILSCALE-INDICATOR "$1"
+        if [ -n "$TS_REVOKED" ]; then
+            gsettings set org.tuna.shell.extensions revoked-capabilities "$TS_REVOKED" || true
+        fi
+        fail "${2:-G-TAILSCALE-INDICATOR}" "$1"
     }
+    ts_search_fail() { ts_fail "$1" G-TAILSCALE-SEARCH; }
     for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
     grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
     if [ "$INSTALLED_PACKAGE" != 1 ]; then
@@ -3981,12 +3994,141 @@ tailscale_gate() {
     # Back on, then the extension disabled: the icon goes with it.
     jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
+
+    TS_ROW="Open files on homeserver"
+    TS_DUMP="$ARTIFACTS/a11y-tailscale-search.json"
+    ts_query() {
+        xdotool key ctrl+a
+        xdotool type --delay 40 "$1"
+        cstate '.overview_open and .overview_search and .overview_motion.search == 1' "Tailscale search view" ||
+            ts_search_fail "overview search did not settle for '$1'"
+    }
+    ts_retry_query() {
+        # Make a fresh input change even though the pre-restart text is
+        # already `ts homeserver`; provider registration is not a query.
+        xdotool key ctrl+a BackSpace
+        cstate '.overview_open and (.overview_search | not)' "cleared search" ||
+            ts_search_fail "could not clear the previous query"
+        ts_query "ts homeserver"
+    }
+    ts_no_row() {
+        # Give an incorrectly dispatched query time to produce a result.
+        for _ in $(seq 1 3); do
+            sleep 0.5
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 ||
+                ts_search_fail "search accessibility dump failed"
+            showing "$TS_DUMP" "Search" || ts_search_fail "search entry disappeared"
+            hidden "$TS_DUMP" "$TS_ROW" || ts_search_fail "$1"
+        done
+        cstate '.overview_open and .overview_search' "Tailscale search still active" ||
+            ts_search_fail "the query was cleared instead of removing the peer row"
+    }
+
+    xdotool key Super_L
+    cstate '.overview_open and .overview_progress == 1' "Tailscale overview" ||
+        ts_search_fail "overview did not open"
+    ts_query "homeserver"
+    ts_no_row "the peer appeared for an ordinary query"
+    ts_query "TS homeserver"
+    ts_no_row "the peer appeared for an uppercase prefix"
+    ts_query "ts homeserver"
+    ts_wait showing "$TS_ROW" || ts_search_fail "the prefixed query did not show the peer"
+    cp "$TS_DUMP" "$ARTIFACTS/a11y-tailscale-search-match.json"
+    ts_query "ts homeserver-missing"
+    ts_wait hidden "$TS_ROW" || ts_search_fail "the previous peer row stayed for a new query"
+    ts_no_row "the previous query's peer row returned for a nonmatching query"
+    ts_query "ts homeserver"
+    ts_wait showing "$TS_ROW" || ts_search_fail "the matching peer row did not return"
+    ts_query "homeserver"
+    ts_wait hidden "$TS_ROW" || ts_search_fail "the peer row stayed after removing the prefix"
+    ts_no_row "the previous peer row returned without the prefix"
+    ts_query "ts homeserver"
+    ts_wait showing "$TS_ROW" || ts_search_fail "the matching peer row did not return"
+
+    TS_REVOKED="$(gsettings get org.tuna.shell.extensions revoked-capabilities)"
+    gsettings set org.tuna.shell.extensions revoked-capabilities \
+        "{'org.tuna.extensions.Tailscale': ['add-search-provider']}"
+    ts_wait hidden "$TS_ROW" || ts_search_fail "the peer row stayed after revoking search"
+    ts_no_row "the peer row returned after revoking search"
+    cp "$TS_DUMP" "$ARTIFACTS/a11y-tailscale-search-revoked.json"
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ts_wait hidden "Tailscale" || ts_search_fail "the port did not stop before restoring the grant"
+    gsettings set org.tuna.shell.extensions revoked-capabilities "$TS_REVOKED"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
+    ts_wait showing "Tailscale" || ts_search_fail "the port did not start with the restored grant"
+    ts_retry_query
+    ts_wait showing "$TS_ROW" || ts_search_fail "the peer row did not return after restoring the grant"
+
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ts_wait hidden "$TS_ROW" || ts_search_fail "the peer row stayed after disabling the extension"
+    ts_no_row "the peer row returned with the extension disabled"
+    cp "$TS_DUMP" "$ARTIFACTS/a11y-tailscale-search-disabled.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
-    kill "$TS_PID" 2>/dev/null || true
+    pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
+
+    # Own the file-manager name on the private bus before pressing the row.
+    # This object records the URI and never opens a window or connection.
+    TS_ACTIVATION="$TS_DIR/activation"
+    rm -f "$TS_DIR/file-manager-ready" "$TS_ACTIVATION"
+    "$PY" - "$TS_DIR" >"$ARTIFACTS/tailscale-file-manager.out" 2>&1 <<'PYTHON' &
+import sys
+from pathlib import Path
+from gi.repository import Gio, GLib
+
+directory = Path(sys.argv[1])
+name = "org.freedesktop.FileManager1"
+info = Gio.DBusNodeInfo.new_for_xml(f"""
+<node><interface name="{name}">
+  <method name="ShowFolders">
+    <arg type="as" direction="in"/><arg type="s" direction="in"/>
+  </method>
+</interface></node>
+""").interfaces[0]
+
+
+def show_folders(conn, sender, path, iface, method, params, invocation):
+    uris, _ = params.unpack()
+    (directory / "activation").write_text("\n".join(uris) + "\n")
+    invocation.return_value(None)
+
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.register_object("/org/freedesktop/FileManager1", info, show_folders, None, None)
+reply = bus.call_sync(
+    "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+    "RequestName", GLib.Variant("(su)", (name, 4)), GLib.VariantType.new("(u)"),
+    Gio.DBusCallFlags.NONE, 5000, None,
+)
+if reply.unpack() != (1,):
+    sys.exit("The private file-manager bus name is already owned")
+(directory / "file-manager-ready").touch()
+GLib.MainLoop().run()
+PYTHON
+    TS_FM_PID=$!
+    for _ in $(seq 1 20); do
+        [ ! -f "$TS_DIR/file-manager-ready" ] || break
+        sleep 0.25
+    done
+    [ -f "$TS_DIR/file-manager-ready" ] || ts_search_fail "the mock file manager did not acquire its bus name"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
+    ts_wait showing "Tailscale" || ts_search_fail "the port did not start for activation"
+    ts_retry_query
+    ts_wait showing "$TS_ROW" || ts_search_fail "the peer row did not return after enabling the extension"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "$TS_ROW" ||
+        ts_search_fail "could not press the peer result"
+    for _ in $(seq 1 20); do
+        [ ! -s "$TS_ACTIVATION" ] || break
+        sleep 0.25
+    done
+    [ "$(cat "$TS_ACTIVATION" 2>/dev/null)" = "sftp://100.64.0.2/" ] ||
+        ts_search_fail "activation did not hand exactly the synthetic peer URI to the mock file manager"
+    cstate '.overview_open | not' "overview closed after Tailscale activation" ||
+        ts_search_fail "the overview stayed open after activating the peer row"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    kill "$TS_FM_PID" "$TS_PID" 2>/dev/null || true
     ts_cleanup_sock
     rm -rf "$TS_MANIFEST" "$TS_ICONS"
-    pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
+    pass G-TAILSCALE-SEARCH "only a matching lowercase ts query lists the peer; a new query, grant revocation or extension disable removes it; activation sends its SFTP URI to the mock file manager"
 }
 
 if [ "$EXTENSIONS_ONLY" = 1 ]; then

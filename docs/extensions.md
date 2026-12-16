@@ -43,7 +43,8 @@ name = "Tailscale"
 description = "Connect, disconnect and choose an exit node"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-tailscale"
 api = 1
-capabilities = ["add-quick-settings-toggle", "send-notification", "supersede-tray-items"]
+capabilities = ["add-quick-settings-toggle", "send-notification", "supersede-tray-items", "add-search-provider"]
+search-prefix = "ts "
 license = "GPL-3.0-or-later"
 gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]
 
@@ -60,21 +61,31 @@ replaces, for [settings migration](#settings-and-the-extensions-window).
 
 ### Capabilities
 
-Everything else is denied. No capability reaches input, the clipboard,
+Everything else is denied. No capability reaches raw input, the clipboard,
 pixels, window contents, the compositor, the shell control socket or
-capture.
+capture. Extensions do not receive general overview search.
 
 | Capability | What it allows |
 |---|---|
 | `add-indicator` | An icon in the top bar: its own button, with an optional label and tooltip, that reports presses, or a status icon among the system indicators |
 | `add-panel-menu` | A top-bar button that opens a menu of declarative rows |
 | `add-quick-settings-toggle` | A Quick Settings toggle, optionally with a menu of rows |
+| `add-search-provider` | **Sensitive.** Show overview results and receive only the terms after the extension's fixed `search-prefix` |
 | `send-notification` | Shell notifications, rate-limited |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
 that has been revoked is refused, and the extension keeps running.
+
+`add-search-provider` requires a manifest `search-prefix`: an ASCII token
+starting with a letter or digit, with only letters, digits, `-` and `_`,
+followed by one space (24 bytes total at most). It matches case-sensitively
+at the start of the query. An enabled extension can register one provider;
+only nonempty terms after the prefix are sent. Disabling the extension,
+revoking the permission or losing the process removes the provider and its
+visible results. The Extensions window shows the prefix and marks the
+permission sensitive before enabling.
 
 ### Protocol
 
@@ -89,6 +100,8 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
 | `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
+| `set-search-provider {active}` | `add-search-provider` |
+| `search-results {serial, rows}` | `add-search-provider`; one reply to the current `search` |
 | `remove {key}` | none |
 | `notify {title, body, icon}` | `send-notification` |
 | `pong {serial}` | none |
@@ -98,6 +111,8 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `welcome {api, granted}` | after hello |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item}` | a menu row was chosen; only rows the extension drew are ever reported |
+| `search {serial, terms}` | a settled overview query matches the provider's prefix; only terms after the prefix are sent |
+| `activate-result {id}` | the user activates a row from the current response |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -110,6 +125,11 @@ position, box)` does (a position past the end appends; the left box
 starts with Activities and the center box with the clock). Without it the
 menu sits with the other extension items left of the tray. A changed
 placement moves the menu.
+
+A search result row has an opaque `id`, a plain-text `title`, an optional
+`description`, and an optional icon theme name `icon`. A newer edit or
+closing the overview discards the previous response and its activation
+targets. The shell ignores late or unsolicited replies.
 Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
 `radio`, `header` or `separator`), plus `checked` and `sensitive`.
 Icons are themed icon names only, never paths or URIs. Text is plain
@@ -178,6 +198,7 @@ notification.
 | Frame size | 64 KiB, or the connection closes |
 | Contributions per extension | 8 |
 | Menu rows | 32 |
+| Search results / search suffix | 3 rows per reply / 256 bytes |
 | Text / notification body | 256 / 1024 bytes |
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |

@@ -20,6 +20,7 @@
    "ID": "nHome000000CNTRL",
    "HostName": "homeserver",
    "DNSName": "homeserver.example.ts.net.",
+   "TailscaleIPs": ["100.64.0.2"],
    "OS": "linux",
    "Online": true,
    "ExitNode": false,

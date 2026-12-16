@@ -3541,6 +3541,7 @@ fn build(app: &adw::Application) {
         favorites,
         switcheroo::Switcheroo::new(),
         Rc::new(ShellActions(shell.clone())),
+        extension_host.clone(),
     );
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
     let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);

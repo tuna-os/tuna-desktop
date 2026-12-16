@@ -7,9 +7,10 @@
 //! violation; one for a declared but revoked capability is refused
 //! with [`crate::protocol::Event::Denied`].
 //!
-//! No capability reaches input, the clipboard, pixels, window
+//! No capability reaches raw input, the clipboard, pixels, window
 //! contents, the compositor, the shell control socket or capture.
-//! Those are not in this list, so no manifest can name them.
+//! Search providers receive only terms after their fixed manifest
+//! prefix has matched.
 
 use std::fmt;
 use std::str::FromStr;
@@ -32,15 +33,19 @@ pub enum Capability {
     /// Hide StatusNotifier tray items the manifest names while the
     /// extension runs (it replaces them with a better control).
     SupersedeTrayItems,
+    /// Receive search terms only under the fixed manifest prefix and
+    /// offer results in overview search.
+    AddSearchProvider,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 5] = [
+    pub const ALL: [Capability; 6] = [
         Capability::AddIndicator,
         Capability::AddPanelMenu,
         Capability::AddQuickSettingsToggle,
         Capability::SendNotification,
         Capability::SupersedeTrayItems,
+        Capability::AddSearchProvider,
     ];
 
     /// The manifest and settings spelling.
@@ -51,6 +56,7 @@ impl Capability {
             Capability::AddQuickSettingsToggle => "add-quick-settings-toggle",
             Capability::SendNotification => "send-notification",
             Capability::SupersedeTrayItems => "supersede-tray-items",
+            Capability::AddSearchProvider => "add-search-provider",
         }
     }
 
@@ -63,6 +69,7 @@ impl Capability {
             Capability::AddQuickSettingsToggle => "Add a toggle to Quick Settings",
             Capability::SendNotification => "Send notifications",
             Capability::SupersedeTrayItems => "Hide the tray icons it replaces",
+            Capability::AddSearchProvider => "Add a provider to overview search",
         }
     }
 }

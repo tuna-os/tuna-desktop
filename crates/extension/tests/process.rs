@@ -99,11 +99,15 @@ impl Drop for Harness {
     }
 }
 
-const ALL: [Capability; 5] = Capability::ALL;
+const SAMPLE_CAPS: [Capability; 3] = [
+    Capability::AddIndicator,
+    Capability::AddQuickSettingsToggle,
+    Capability::SendNotification,
+];
 
 #[test]
 fn sample_runs_reacts_and_exits_on_shutdown() {
-    let mut h = Harness::start("Hello", &ALL);
+    let mut h = Harness::start("Hello", &SAMPLE_CAPS);
     let (seen, fault) = h.run(Duration::from_millis(800), Duration::from_secs(60));
     assert_eq!(fault, None, "{seen:?}");
     assert!(seen.contains(&Outcome::Upsert("cell".into())));
@@ -140,7 +144,7 @@ fn sample_runs_reacts_and_exits_on_shutdown() {
 
 #[test]
 fn heartbeat_is_answered_by_a_healthy_extension() {
-    let mut h = Harness::start("Hello", &ALL);
+    let mut h = Harness::start("Hello", &SAMPLE_CAPS);
     let (_, fault) = h.run(Duration::from_millis(1500), Duration::from_millis(200));
     assert_eq!(fault, None, "a live extension keeps up with 5 pings/s");
 }
@@ -161,7 +165,7 @@ fn hang_misses_the_heartbeat() {
 
 #[test]
 fn spoofed_identity_is_refused() {
-    let mut h = Harness::start("Spoof", &ALL);
+    let mut h = Harness::start("Spoof", &SAMPLE_CAPS);
     let (_, fault) = h.run(Duration::from_secs(5), Duration::from_secs(60));
     assert_eq!(
         fault,

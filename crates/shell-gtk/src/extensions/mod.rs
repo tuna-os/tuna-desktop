@@ -36,7 +36,8 @@ use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::discovery::{self, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
+    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox,
+    PanelPlacement, SearchResult,
 };
 use tuna_extension::{supervisor, Capability};
 
@@ -68,6 +69,18 @@ pub struct QsHooks {
     pub add: Rc<AddTile>,
     pub remove: Rc<dyn Fn(&gtk::Widget)>,
 }
+
+/// A change to one extension's overview search section.
+pub(super) enum SearchUpdate<'a> {
+    Remove,
+    Results {
+        name: &'a str,
+        serial: u64,
+        rows: Vec<SearchResult>,
+    },
+}
+
+type SearchListener = dyn Fn(&str, SearchUpdate<'_>);
 
 /// From the reader threads.
 enum Msg {
@@ -124,6 +137,7 @@ pub struct Host {
     /// Quick Settings indicators, among the system indicators.
     system: gtk::Box,
     qs: RefCell<Option<QsHooks>>,
+    search_listener: RefCell<Option<Box<SearchListener>>>,
     notify: Rc<crate::notify::NotifyUi>,
     settings: Option<gio::Settings>,
     tx: async_channel::Sender<Msg>,
@@ -146,6 +160,7 @@ impl Host {
             boxes: RefCell::new(None),
             system,
             qs: RefCell::new(None),
+            search_listener: RefCell::new(None),
             notify,
             settings: crate::settings(SCHEMA),
             tx,
@@ -461,6 +476,9 @@ impl Host {
             }
         };
         let Some(mut conn) = conn else { return };
+        if conn.session.search_provider_active() {
+            self.update_search(id, SearchUpdate::Remove);
+        }
         for (_, drawn) in std::mem::take(&mut conn.drawn) {
             self.undraw(drawn);
         }
@@ -510,6 +528,50 @@ impl Host {
         }
     }
 
+    pub(super) fn on_search_update(&self, listener: impl Fn(&str, SearchUpdate<'_>) + 'static) {
+        *self.search_listener.borrow_mut() = Some(Box::new(listener));
+    }
+
+    fn update_search(&self, id: &str, update: SearchUpdate<'_>) {
+        if let Some(listener) = self.search_listener.borrow().as_ref() {
+            listener(id, update);
+        }
+    }
+
+    /// A new overview query, or the empty string to invalidate outstanding
+    /// results. Each connection's broker applies its own prefix and grant.
+    pub(super) fn search(self: &Rc<Self>, serial: u64, query: &str) -> bool {
+        let events: Vec<_> = self
+            .conns
+            .borrow_mut()
+            .iter_mut()
+            .filter_map(|(id, c)| {
+                c.session
+                    .search(serial, query)
+                    .map(|event| (id.clone(), event))
+            })
+            .collect();
+        let dispatched = !events.is_empty();
+        for (id, event) in events {
+            self.send(&id, &event);
+        }
+        dispatched
+    }
+
+    pub(super) fn activate_result(self: &Rc<Self>, owner: &str, serial: u64, id: &str) -> bool {
+        let event = self
+            .conns
+            .borrow_mut()
+            .get_mut(owner)
+            .and_then(|c| c.session.activate_result(serial, id));
+        if let Some(event) = event {
+            self.send(owner, &event);
+            true
+        } else {
+            false
+        }
+    }
+
     fn heartbeat(self: &Rc<Self>) {
         let pings: Vec<(String, u64, Result<Event, Fault>)> = self
             .conns
@@ -544,6 +606,19 @@ impl Host {
                 self.changed();
             }
             Ok(Outcome::Reply(event)) => self.send(id, &event),
+            Ok(Outcome::SearchProviderChanged) => self.update_search(id, SearchUpdate::Remove),
+            Ok(Outcome::SearchResults { serial, rows }) => {
+                if let Some(entry) = self.registry.borrow().entry(id) {
+                    self.update_search(
+                        id,
+                        SearchUpdate::Results {
+                            name: &entry.installed.manifest.name,
+                            serial,
+                            rows,
+                        },
+                    );
+                }
+            }
             Ok(Outcome::Notify { title, body, icon }) => {
                 let name = self
                     .registry
@@ -987,6 +1062,7 @@ impl Host {
                     "url": m.url,
                     "path": e.installed.path,
                     "origin": if e.installed.origin == Origin::System { "system" } else { "user" },
+                    "search-prefix": m.search_prefix,
                     "enabled": e.enabled,
                     "state": e.state.name(),
                     "error": match &e.state { State::Failed(why) => Some(why.clone()), _ => e.last_error.clone() },

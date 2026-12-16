@@ -45,6 +45,8 @@ use crate::API_VERSION;
 pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 /// Most tray rules one manifest may carry.
 pub const MAX_TRAY_RULES: usize = 8;
+/// Longest search prefix, including its trailing ASCII space.
+const MAX_SEARCH_PREFIX: usize = 24;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -57,6 +59,8 @@ struct Raw {
     api: u32,
     #[serde(default)]
     capabilities: Vec<String>,
+    #[serde(default)]
+    search_prefix: Option<String>,
     #[serde(default)]
     license: String,
     #[serde(default)]
@@ -81,6 +85,9 @@ pub struct Manifest {
     pub api: u32,
     /// Declared capabilities: the most it can ever be granted.
     pub capabilities: BTreeSet<Capability>,
+    /// Literal prefix, including its trailing ASCII space. Present
+    /// exactly when `add-search-provider` is declared.
+    pub search_prefix: Option<String>,
     pub license: String,
     pub url: String,
     /// GNOME Shell extension uuids this one replaces: enabling any of
@@ -283,6 +290,19 @@ impl Manifest {
         for name in &raw.capabilities {
             capabilities.insert(name.parse::<Capability>()?);
         }
+        match (
+            capabilities.contains(&Capability::AddSearchProvider),
+            raw.search_prefix.as_deref(),
+        ) {
+            (true, None) => return Err("add-search-provider needs search-prefix".into()),
+            (false, Some(_)) => return Err("search-prefix needs add-search-provider".into()),
+            (true, Some(prefix)) if !valid_search_prefix(prefix) => {
+                return Err(format!(
+                    "search-prefix must be an ASCII alphanumeric token (with optional hyphens or underscores after the first character), followed by one space, at most {MAX_SEARCH_PREFIX} bytes total"
+                ));
+            }
+            _ => {}
+        }
         if raw.supersedes_tray_item.len() > MAX_TRAY_RULES {
             return Err(format!(
                 "more than {MAX_TRAY_RULES} supersedes-tray-item rules"
@@ -306,6 +326,7 @@ impl Manifest {
             exec,
             api: raw.api,
             capabilities,
+            search_prefix: raw.search_prefix,
             license: raw.license,
             url: raw.url,
             gnome_uuids: raw.gnome_uuid,
@@ -313,6 +334,15 @@ impl Manifest {
             settings: raw.settings,
         })
     }
+}
+
+fn valid_search_prefix(prefix: &str) -> bool {
+    prefix.len() <= MAX_SEARCH_PREFIX
+        && prefix.strip_suffix(' ').is_some_and(|token| {
+            let mut bytes = token.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+                && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }
 
 fn resolve_exec(exec: &str, manifest: &Path, system: bool) -> Result<PathBuf, String> {
@@ -414,6 +444,52 @@ process = "tailscale"
         assert!(Manifest::parse(&bad, &path(), true)
             .unwrap_err()
             .contains("supersede-tray-items"));
+    }
+
+    #[test]
+    fn search_provider_requires_a_fixed_prefix() {
+        let with = GOOD.replace(
+            "\"add-quick-settings-toggle\"",
+            "\"add-search-provider\", \"add-quick-settings-toggle\"",
+        );
+        assert!(Manifest::parse(&with, &path(), true)
+            .unwrap_err()
+            .contains("search-prefix"));
+        assert!(
+            Manifest::parse(&format!("search-prefix = 'ts '\n{GOOD}"), &path(), true)
+                .unwrap_err()
+                .contains("add-search-provider")
+        );
+
+        for prefix in ["ts ", "2_A-b ", &format!("{} ", "a".repeat(23))] {
+            let text = format!("search-prefix = '{prefix}'\n{with}");
+            assert_eq!(
+                Manifest::parse(&text, &path(), true)
+                    .unwrap()
+                    .search_prefix
+                    .as_deref(),
+                Some(prefix)
+            );
+        }
+        for prefix in [
+            "",
+            " ",
+            "ts",
+            "ts  ",
+            " ts ",
+            "t s ",
+            "ts\t",
+            "-ts ",
+            "_ts ",
+            "ts. ",
+            "tś ",
+            "ts\u{a0}",
+            &format!("{} ", "a".repeat(24)),
+        ] {
+            let text = format!("search-prefix = '{prefix}'\n{with}");
+            let err = Manifest::parse(&text, &path(), true).unwrap_err();
+            assert!(err.contains("search-prefix must be"), "{prefix:?}: {err}");
+        }
     }
 
     #[test]

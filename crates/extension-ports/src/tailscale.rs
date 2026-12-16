@@ -35,6 +35,8 @@ use tuna_extension::Capability;
 
 use crate::http;
 
+mod search;
+
 pub const ID: &str = "org.tuna.extensions.Tailscale";
 pub const SOCKET: &str = "/run/tailscale/tailscaled.sock";
 /// Ohio's setup app: authorizes the user as operator, then logs in.
@@ -148,6 +150,10 @@ fn text(v: &Value, key: &str) -> String {
 
 fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn connected(status: &Value, prefs: &Value) -> bool {
+    flag(prefs, "WantRunning") && status["BackendState"].as_str() == Some("Running")
 }
 
 /// Bounded plain text for a label.
@@ -294,7 +300,7 @@ pub fn view(poll: &Poll, user: &str) -> Option<View> {
     let backend = text(status, "BackendState");
     let unauthorized = text(prefs, "OperatorUser") != user;
     let (label, needs_setup) = state(&backend, unauthorized);
-    let active = flag(prefs, "WantRunning") && backend == "Running";
+    let active = connected(status, prefs);
     let exit = text(prefs, "ExitNodeID");
     Some(build(
         label,
@@ -514,12 +520,14 @@ fn publish_icons(ext: &Extension, old: Icons, new: Icons) -> io::Result<()> {
 /// the top-bar icons when they change, act on input and re-poll at once.
 pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
     let mut shown: Option<View> = None;
+    let mut search = search::Provider::default();
     let mut force = false;
     let mut next = Instant::now();
     loop {
         let now = Instant::now();
         if now >= next {
-            let view = view(&api.poll(), user);
+            let poll = api.poll();
+            let view = view(&poll, user);
             match (&view, &shown) {
                 (Some(v), Some(old)) if v.request == old.request && !force => {}
                 (Some(v), _) => ext.send(&v.request)?,
@@ -528,6 +536,10 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
             }
             let icons = |v: &Option<View>| v.as_ref().map(|v| v.icons).unwrap_or_default();
             publish_icons(ext, icons(&shown), icons(&view))?;
+            if let Some(request) = search.refresh(poll, ext.granted(Capability::AddSearchProvider))
+            {
+                ext.send(&request)?;
+            }
             shown = view;
             force = false;
             next = now + POLL;
@@ -537,6 +549,29 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
             Some(None) => continue,
             Some(Some(event)) => event,
         };
+        match event {
+            Event::Search { serial, terms } if search.active() => {
+                ext.send(&Request::SearchResults {
+                    serial,
+                    rows: search.results(&terms),
+                })?;
+                continue;
+            }
+            Event::ActivateResult { id } => {
+                if let Some(ip) = search.target(&id) {
+                    if search::open_folder(ip).is_err() && ext.granted(Capability::SendNotification)
+                    {
+                        ext.send(&Request::Notify {
+                            title: "Could not open Tailscale files".into(),
+                            body: "Check that the peer is running SSH/SFTP and that your file manager supports SFTP.".into(),
+                            icon: LOGO_ICON.into(),
+                        })?;
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
         let Some(current) = shown.as_ref() else {
             continue;
         };

@@ -17,7 +17,7 @@ use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
     decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, PanelPlacement,
-    Request,
+    Request, SearchResult,
 };
 use crate::API_VERSION;
 
@@ -91,6 +91,13 @@ pub enum Outcome {
     },
     /// Send this event back (a refusal).
     Reply(Event),
+    /// Register or unregister according to [`Session::search_provider_active`].
+    SearchProviderChanged,
+    /// Replace this provider's displayed rows for the current query.
+    SearchResults {
+        serial: u64,
+        rows: Vec<SearchResult>,
+    },
 }
 
 /// Why the connection is closed.
@@ -165,6 +172,12 @@ impl Bucket {
     }
 }
 
+#[derive(Debug)]
+enum SearchState {
+    Pending(u64),
+    Ready { serial: u64, ids: Vec<String> },
+}
+
 /// One extension's connection, from hello to close.
 #[derive(Debug)]
 pub struct Session {
@@ -177,6 +190,9 @@ pub struct Session {
     notify: Bucket,
     ping_serial: u64,
     awaiting_pong: Option<u64>,
+    search_prefix: Option<String>,
+    search_provider_active: bool,
+    search_state: Option<SearchState>,
 }
 
 impl Session {
@@ -195,6 +211,9 @@ impl Session {
             notify: Bucket::new(NOTIFY_BURST, 1.0 / NOTIFY_EVERY_SECONDS, now),
             ping_serial: 0,
             awaiting_pong: None,
+            search_prefix: manifest.search_prefix.clone(),
+            search_provider_active: false,
+            search_state: None,
         }
     }
 
@@ -210,6 +229,48 @@ impl Session {
     /// items now.
     pub fn supersedes_tray(&self) -> bool {
         self.welcomed && self.granted.contains(&Capability::SupersedeTrayItems)
+    }
+
+    /// Whether this connection has registered its search provider.
+    pub fn search_provider_active(&self) -> bool {
+        self.search_provider_active
+    }
+
+    /// Replace the current query (use an empty query on close). The shell
+    /// supplies a fresh serial for each query, including nonmatches.
+    pub fn search(&mut self, serial: u64, query: &str) -> Option<Event> {
+        self.search_state = None;
+        if !self.search_provider_active {
+            return None;
+        }
+        let suffix = query.strip_prefix(self.search_prefix.as_deref()?)?;
+        if suffix.len() > MAX_SEARCH_SUFFIX {
+            return None;
+        }
+        let terms: Vec<String> = suffix.split_whitespace().map(str::to_owned).collect();
+        if terms.is_empty() {
+            return None;
+        }
+        self.search_state = Some(SearchState::Pending(serial));
+        Some(Event::Search { serial, terms })
+    }
+
+    /// Report only a validated result of the current query, at most once.
+    pub fn activate_result(&mut self, serial: u64, id: &str) -> Option<Event> {
+        let Some(SearchState::Ready {
+            serial: current,
+            ids,
+        }) = &mut self.search_state
+        else {
+            return None;
+        };
+        if serial != *current {
+            return None;
+        }
+        let index = ids.iter().position(|candidate| candidate == id)?;
+        let id = ids.swap_remove(index);
+        self.search_state = None;
+        Some(Event::ActivateResult { id })
     }
 
     pub fn contributions(&self) -> &BTreeMap<String, Contribution> {
@@ -274,6 +335,32 @@ impl Session {
                     self.awaiting_pong = None;
                 }
                 Ok(Outcome::Nothing)
+            }
+            Request::SetSearchProvider { active } => {
+                if self.search_provider_active == active {
+                    return Ok(Outcome::Nothing);
+                }
+                self.search_provider_active = active;
+                if !active {
+                    self.search_state = None;
+                }
+                Ok(Outcome::SearchProviderChanged)
+            }
+            Request::SearchResults { serial, rows } => {
+                if !matches!(
+                    self.search_state,
+                    Some(SearchState::Pending(current)) if current == serial
+                ) {
+                    return Ok(Outcome::Nothing);
+                }
+                if let Err(why) = check_search_results(&rows) {
+                    return Ok(deny(kind, &why));
+                }
+                self.search_state = (!rows.is_empty()).then(|| SearchState::Ready {
+                    serial,
+                    ids: rows.iter().map(|row| row.id.clone()).collect(),
+                });
+                Ok(Outcome::SearchResults { serial, rows })
             }
             Request::Remove { key } => Ok(if self.contributions.remove(&key).is_some() {
                 Outcome::Removed(key)
@@ -367,9 +454,15 @@ impl Session {
     }
 
     /// Revoke `cap` mid-session: returns the keys whose contributions
-    /// must disappear now. Later requests for it are refused.
+    /// must disappear now. Revoking search also unregisters its provider.
+    /// Later requests for the capability are refused.
     pub fn revoke(&mut self, cap: Capability) -> Vec<String> {
         self.granted.remove(&cap);
+        if cap == Capability::AddSearchProvider {
+            self.search_provider_active = false;
+            self.search_state = None;
+            return Vec::new();
+        }
         let gone: Vec<String> = self
             .contributions
             .iter()
@@ -511,6 +604,27 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
             check_items(items)
         }
     }
+}
+
+fn check_search_results(rows: &[SearchResult]) -> Result<(), String> {
+    if rows.len() > MAX_SEARCH_RESULTS {
+        return Err(format!("more than {MAX_SEARCH_RESULTS} search results"));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        if !limits::valid_key(&row.id) {
+            return Err("search result ids must be valid keys".into());
+        }
+        if rows[..index].iter().any(|other| other.id == row.id) {
+            return Err("search result ids must be unique".into());
+        }
+        if row.title.is_empty() {
+            return Err("a search result needs a title".into());
+        }
+        check_text(&row.title)?;
+        check_text(&row.description)?;
+        check_icon(&row.icon, false)?;
+    }
+    Ok(())
 }
 
 fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String> {

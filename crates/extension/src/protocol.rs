@@ -160,6 +160,19 @@ pub enum IndicatorArea {
     Panel,
 }
 
+/// One declarative overview search result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResult {
+    /// Provider-local id; echoed if the user chooses this result.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Optional themed icon name; never a path or URI.
+    #[serde(default)]
+    pub icon: String,
+}
+
 /// Extension to shell. Each contribution has a `key` chosen by the
 /// extension; sending the same kind with the same key again updates
 /// it in place.
@@ -222,6 +235,15 @@ pub enum Request {
     },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
+    /// Register or unregister the single manifest-prefixed provider.
+    /// Needs [`Capability::AddSearchProvider`].
+    SetSearchProvider { active: bool },
+    /// Reply to [`Event::Search`] with its serial, at most once per query.
+    /// Needs [`Capability::AddSearchProvider`].
+    SearchResults {
+        serial: u64,
+        rows: Vec<SearchResult>,
+    },
 }
 
 impl Request {
@@ -232,6 +254,9 @@ impl Request {
             Request::SetPanelMenu { .. } => Some(Capability::AddPanelMenu),
             Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
             Request::Notify { .. } => Some(Capability::SendNotification),
+            Request::SetSearchProvider { .. } | Request::SearchResults { .. } => {
+                Some(Capability::AddSearchProvider)
+            }
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -246,6 +271,8 @@ impl Request {
             Request::Remove { .. } => "remove",
             Request::Notify { .. } => "notify",
             Request::Pong { .. } => "pong",
+            Request::SetSearchProvider { .. } => "set-search-provider",
+            Request::SearchResults { .. } => "search-results",
         }
     }
 }
@@ -271,6 +298,10 @@ pub enum Event {
     Denied { request: String, reason: String },
     /// The extension is being disabled: exit promptly.
     Shutdown,
+    /// Terms after the manifest prefix matched, never the full query.
+    Search { serial: u64, terms: Vec<String> },
+    /// The user chose a result of the current search.
+    ActivateResult { id: String },
 }
 
 /// Write one frame.
@@ -381,7 +412,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-const KNOWN_REQUESTS: [&str; 7] = [
+const KNOWN_REQUESTS: [&str; 9] = [
     "hello",
     "set-indicator",
     "set-panel-menu",
@@ -389,6 +420,8 @@ const KNOWN_REQUESTS: [&str; 7] = [
     "remove",
     "notify",
     "pong",
+    "set-search-provider",
+    "search-results",
 ];
 
 /// Decode an event frame (the SDK side).
@@ -544,6 +577,47 @@ mod tests {
             ),
             Err(DecodeError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn search_messages_use_v1_wire_types() {
+        let register = br#"{"type":"set-search-provider","active":true}"#;
+        assert_eq!(
+            decode_request(register).unwrap(),
+            Request::SetSearchProvider { active: true }
+        );
+        let results = br#"{"type":"search-results","serial":42,"rows":[{"id":"laptop","title":"Laptop","description":"Online","icon":"computer-symbolic"}]}"#;
+        assert_eq!(
+            decode_request(results).unwrap(),
+            Request::SearchResults {
+                serial: 42,
+                rows: vec![SearchResult {
+                    id: "laptop".into(),
+                    title: "Laptop".into(),
+                    description: "Online".into(),
+                    icon: "computer-symbolic".into(),
+                }],
+            }
+        );
+
+        for (event, json) in [
+            (
+                Event::Search {
+                    serial: 42,
+                    terms: vec!["my".into(), "laptop".into()],
+                },
+                r#"{"type":"search","serial":42,"terms":["my","laptop"]}"#,
+            ),
+            (
+                Event::ActivateResult {
+                    id: "laptop".into(),
+                },
+                r#"{"type":"activate-result","id":"laptop"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&event).unwrap(), json);
+            assert_eq!(decode_event(json.as_bytes()).unwrap(), event);
+        }
     }
 
     #[test]

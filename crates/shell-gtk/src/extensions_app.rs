@@ -77,6 +77,7 @@ fn list(bus: Option<&gio::DBusConnection>) -> Vec<serde_json::Value> {
                 "license": m.license,
                 "url": m.url,
                 "state": "unknown",
+                "search-prefix": m.search_prefix,
                 "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
                     "name": c.as_str(),
                     "description": c.describe(),
@@ -190,6 +191,15 @@ impl Ui {
                 format!("{subtitle}\n{status}")
             };
         }
+        let prefix = item.get("search-prefix").and_then(|v| v.as_str());
+        if let Some(prefix) = prefix {
+            if !subtitle.is_empty() {
+                subtitle.push('\n');
+            }
+            subtitle.push_str(&format!(
+                "Sensitive permission: read overview searches starting with “{prefix}”"
+            ));
+        }
         let row = adw::ExpanderRow::builder()
             .title(text(item, "name"))
             .subtitle(&subtitle)
@@ -277,8 +287,17 @@ impl Ui {
             .unwrap_or_default();
         for cap in caps {
             let name = text(&cap, "name").to_owned();
+            let search_permission;
+            let description = if let Some(prefix) =
+                prefix.filter(|_| name == tuna_extension::Capability::AddSearchProvider.as_str())
+            {
+                search_permission = format!("Sensitive: read search terms after “{prefix}”");
+                &search_permission
+            } else {
+                text(&cap, "description")
+            };
             let (cap_row, cap_switch) = switch_row(
-                text(&cap, "description"),
+                description,
                 &name,
                 !cap.get("revoked")
                     .and_then(|r| r.as_bool())

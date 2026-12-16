@@ -9,14 +9,19 @@ use super::*;
 use crate::protocol::write_frame;
 
 fn manifest(caps: &[Capability]) -> Manifest {
-    let caps: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
-    let rules = if caps.iter().any(|c| c.contains("supersede")) {
+    let prefix = if caps.contains(&Capability::AddSearchProvider) {
+        "search-prefix = \"ts \"\n"
+    } else {
+        ""
+    };
+    let rules = if caps.contains(&Capability::SupersedeTrayItems) {
         "\n[[supersedes-tray-item]]\nid = \"tailscale\"\n"
     } else {
         ""
     };
+    let caps: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
     let text = format!(
-        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{rules}",
+        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n{prefix}{rules}",
         caps.join(", ")
     );
     Manifest::parse(&text, Path::new("/x/org.example.Test.toml"), true).unwrap()
@@ -97,6 +102,10 @@ fn each_request_succeeds_only_with_its_capability() {
             },
             Capability::SendNotification,
         ),
+        (
+            Request::SetSearchProvider { active: true },
+            Capability::AddSearchProvider,
+        ),
     ];
     for (request, needed) in &requests {
         for held in Capability::ALL {
@@ -104,7 +113,12 @@ fn each_request_succeeds_only_with_its_capability() {
             let outcome = s.handle_frame(&frame(request), now);
             if held == *needed {
                 assert!(
-                    matches!(outcome, Ok(Outcome::Upsert(_) | Outcome::Notify { .. })),
+                    matches!(
+                        outcome,
+                        Ok(Outcome::Upsert(_)
+                            | Outcome::Notify { .. }
+                            | Outcome::SearchProviderChanged)
+                    ),
                     "{needed} with {held}: {outcome:?}"
                 );
             } else {
@@ -168,6 +182,271 @@ fn tray_superseding_needs_welcome_and_grant() {
     assert!(s.supersedes_tray());
     s.revoke(Capability::SupersedeTrayItems);
     assert!(!s.supersedes_tray(), "revoked");
+}
+
+// --- Search providers -----------------------------------------------------
+
+fn set_search(s: &mut Session, now: Instant, active: bool) -> Result<Outcome, Fault> {
+    s.handle_frame(&frame(&Request::SetSearchProvider { active }), now)
+}
+
+fn search_rows(
+    s: &mut Session,
+    now: Instant,
+    serial: u64,
+    rows: Vec<SearchResult>,
+) -> Result<Outcome, Fault> {
+    s.handle_frame(&frame(&Request::SearchResults { serial, rows }), now)
+}
+
+fn row(id: &str) -> SearchResult {
+    SearchResult {
+        id: id.into(),
+        title: "Laptop".into(),
+        description: "Online".into(),
+        icon: "computer-symbolic".into(),
+    }
+}
+
+fn search_session() -> (Session, Instant) {
+    let (mut s, now) = session(&[Capability::AddSearchProvider]);
+    assert_eq!(
+        set_search(&mut s, now, true),
+        Ok(Outcome::SearchProviderChanged)
+    );
+    (s, now)
+}
+
+#[test]
+fn search_provider_needs_hello_grant_and_registration() {
+    let cap = Capability::AddSearchProvider;
+    let now = Instant::now();
+    let m = manifest(&[cap]);
+    let mut s = Session::new(&m, &BTreeSet::new(), now);
+    assert!(s.search(1, "ts laptop").is_none());
+    assert_eq!(
+        set_search(&mut s, now, true),
+        Err(Fault::NotHello("set-search-provider"))
+    );
+
+    let (mut s, now) = session(&[]);
+    assert_eq!(
+        search_rows(&mut s, now, 1, vec![row("laptop")]),
+        Err(Fault::Undeclared(cap))
+    );
+
+    let mut s = Session::new(&m, &[cap].into(), now);
+    s.handle_frame(&hello(), now).unwrap();
+    assert!(is_denied(&set_search(&mut s, now, true)));
+    assert!(!s.search_provider_active());
+    assert!(s.search(1, "ts laptop").is_none());
+
+    let (mut s, now) = session(&[cap]);
+    assert!(s.search(1, "ts laptop").is_none());
+    assert_eq!(
+        search_rows(&mut s, now, 1, vec![row("laptop")]),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(
+        set_search(&mut s, now, true),
+        Ok(Outcome::SearchProviderChanged)
+    );
+    assert!(s.search_provider_active());
+    assert_eq!(set_search(&mut s, now, true), Ok(Outcome::Nothing));
+}
+
+#[test]
+fn search_only_delivers_bounded_terms_after_an_exact_prefix() {
+    let (mut s, _) = search_session();
+    let full_suffix = "é".repeat(MAX_SEARCH_SUFFIX / 2);
+    let too_long = format!("{full_suffix}x");
+    for (serial, query) in [
+        "",
+        "laptop ts other",
+        " ts laptop",
+        "tsx laptop",
+        "TS laptop",
+        "ts\tlaptop",
+        "ts\u{a0}laptop",
+        "ts",
+        "ts ",
+        "ts   \t",
+        &format!("ts {too_long}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(s.search(serial as u64, query), None, "{query:?}");
+    }
+    assert_eq!(
+        s.search(100, "ts My   Büro\u{a0}PC"),
+        Some(Event::Search {
+            serial: 100,
+            terms: vec!["My".into(), "Büro".into(), "PC".into()],
+        })
+    );
+    assert_eq!(
+        s.search(101, &format!("ts {full_suffix}")),
+        Some(Event::Search {
+            serial: 101,
+            terms: vec![full_suffix],
+        })
+    );
+}
+
+#[test]
+fn only_one_reply_to_the_latest_query_is_visible_or_activatable() {
+    let (mut s, now) = search_session();
+    assert_eq!(
+        search_rows(&mut s, now, 10, vec![row("laptop")]),
+        Ok(Outcome::Nothing)
+    );
+    s.search(11, "ts lap").unwrap();
+    s.search(12, "ts laptop").unwrap();
+    assert_eq!(
+        search_rows(&mut s, now, 11, vec![row("old")]),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(
+        search_rows(&mut s, now, 12, vec![row("laptop")]),
+        Ok(Outcome::SearchResults {
+            serial: 12,
+            rows: vec![row("laptop")],
+        })
+    );
+    assert_eq!(
+        search_rows(&mut s, now, 12, vec![row("unsolicited")]),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(s.activate_result(11, "laptop"), None);
+    assert_eq!(s.activate_result(12, "unsolicited"), None);
+    assert_eq!(
+        s.activate_result(12, "laptop"),
+        Some(Event::ActivateResult {
+            id: "laptop".into()
+        })
+    );
+    assert_eq!(s.activate_result(12, "laptop"), None);
+
+    s.search(13, "ts no matches").unwrap();
+    assert_eq!(
+        search_rows(&mut s, now, 13, vec![]),
+        Ok(Outcome::SearchResults {
+            serial: 13,
+            rows: vec![],
+        })
+    );
+    assert_eq!(
+        search_rows(&mut s, now, 13, vec![row("laptop")]),
+        Ok(Outcome::Nothing)
+    );
+}
+
+#[test]
+fn nonmatching_query_and_close_clear_pending_or_visible_results() {
+    let (mut s, now) = search_session();
+    s.search(1, "ts laptop").unwrap();
+    assert_eq!(s.search(2, "other query"), None);
+    assert_eq!(
+        search_rows(&mut s, now, 1, vec![row("laptop")]),
+        Ok(Outcome::Nothing)
+    );
+
+    s.search(3, "ts laptop").unwrap();
+    search_rows(&mut s, now, 3, vec![row("laptop")]).unwrap();
+    assert_eq!(s.search(4, ""), None);
+    assert_eq!(s.activate_result(3, "laptop"), None);
+}
+
+#[test]
+fn unregister_and_revoke_clear_pending_or_visible_results() {
+    for revoke in [false, true] {
+        for answered in [false, true] {
+            let (mut s, now) = search_session();
+            s.search(1, "ts laptop").unwrap();
+            if answered {
+                search_rows(&mut s, now, 1, vec![row("laptop")]).unwrap();
+            }
+
+            if revoke {
+                s.revoke(Capability::AddSearchProvider);
+            } else {
+                assert_eq!(
+                    set_search(&mut s, now, false),
+                    Ok(Outcome::SearchProviderChanged)
+                );
+            }
+            assert!(!s.search_provider_active());
+            assert_eq!(s.activate_result(1, "laptop"), None);
+            let late = search_rows(&mut s, now, 1, vec![row("laptop")]);
+            assert_eq!(s.search(2, "ts laptop"), None);
+            if revoke {
+                assert!(is_denied(&late));
+                assert!(is_denied(&set_search(&mut s, now, true)));
+            } else {
+                assert_eq!(late, Ok(Outcome::Nothing));
+                assert_eq!(
+                    set_search(&mut s, now, true),
+                    Ok(Outcome::SearchProviderChanged)
+                );
+                assert_eq!(
+                    search_rows(&mut s, now, 1, vec![row("laptop")]),
+                    Ok(Outcome::Nothing)
+                );
+                assert_eq!(s.activate_result(1, "laptop"), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_search_rows_never_become_visible_or_activatable() {
+    let (mut s, now) = search_session();
+    s.search(1, "ts laptop").unwrap();
+    for bad in [
+        vec![row("")],
+        vec![row(&"i".repeat(MAX_KEY + 1))],
+        vec![row("a/b")],
+        vec![row("laptop"), row("laptop")],
+        (0..=MAX_SEARCH_RESULTS)
+            .map(|i| row(&i.to_string()))
+            .collect(),
+        vec![SearchResult {
+            title: String::new(),
+            ..row("laptop")
+        }],
+        vec![SearchResult {
+            title: "x".repeat(MAX_TEXT + 1),
+            ..row("laptop")
+        }],
+        vec![SearchResult {
+            description: "x".repeat(MAX_TEXT + 1),
+            ..row("laptop")
+        }],
+        vec![SearchResult {
+            description: "\u{202e}Online".into(),
+            ..row("laptop")
+        }],
+        vec![SearchResult {
+            icon: "file:///tmp/icon.png".into(),
+            ..row("laptop")
+        }],
+        vec![SearchResult {
+            icon: "i".repeat(MAX_ICON + 1),
+            ..row("laptop")
+        }],
+    ] {
+        assert!(is_denied(&search_rows(&mut s, now, 1, bad)));
+        assert_eq!(s.activate_result(1, "laptop"), None);
+    }
+
+    let rows = (0..MAX_SEARCH_RESULTS)
+        .map(|i| row(&i.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        search_rows(&mut s, now, 1, rows.clone()),
+        Ok(Outcome::SearchResults { serial: 1, rows })
+    );
 }
 
 // --- Handshake and spoofing -------------------------------------------------
@@ -255,7 +534,7 @@ fn malformed_frames_are_fatal() {
 #[test]
 fn unknown_request_types_from_newer_extensions_are_refused_not_fatal() {
     let (mut s, now) = session(&[]);
-    let outcome = s.handle_frame(br#"{"type":"set-search-provider","key":"x"}"#, now);
+    let outcome = s.handle_frame(br#"{"type":"set-workspace-summary","key":"x"}"#, now);
     assert!(is_denied(&outcome));
 }
 

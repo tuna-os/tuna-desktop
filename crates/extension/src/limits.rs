@@ -18,6 +18,10 @@ pub const MAX_ICON: usize = 128;
 pub const MAX_CONTRIBUTIONS: usize = 8;
 /// Items in one menu.
 pub const MAX_MENU_ITEMS: usize = 32;
+/// Results from one provider for one query.
+pub const MAX_SEARCH_RESULTS: usize = 3;
+/// Bytes of query suffix eligible to be delivered to a provider.
+pub const MAX_SEARCH_SUFFIX: usize = 256;
 /// Sustained requests per second before the extension is cut off.
 pub const RATE_PER_SECOND: f64 = 50.0;
 /// Burst of requests allowed on top of the sustained rate.
