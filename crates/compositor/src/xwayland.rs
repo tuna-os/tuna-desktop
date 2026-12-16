@@ -582,6 +582,25 @@ pub fn on_xwayland_event(
                     if let Err(error) = xwm.release_xsettings_selection() {
                         eprintln!("tuna-compositor: xwayland: XSETTINGS not released: {error}");
                     }
+                    let (clipboard_mimes, primary_mimes) = {
+                        let state = runtime.state_mut();
+                        (
+                            state.wayland_clipboard_mimes.clone(),
+                            state.wayland_primary_mimes.clone(),
+                        )
+                    };
+                    if let Some(mimes) = clipboard_mimes {
+                        let _ = xwm.new_selection(
+                            smithay::wayland::selection::SelectionTarget::Clipboard,
+                            Some(mimes),
+                        );
+                    }
+                    if let Some(mimes) = primary_mimes {
+                        let _ = xwm.new_selection(
+                            smithay::wayland::selection::SelectionTarget::Primary,
+                            Some(mimes),
+                        );
+                    }
                     runtime.state_mut().xwm = Some(xwm);
                     runtime.set_x11_display(display_number);
                     crate::session_services::x11_display_ready(display_number);
@@ -607,6 +626,7 @@ pub fn on_xwayland_event(
 
 #[cfg(feature = "xwayland")]
 mod handlers {
+    use smithay::wayland::selection::SelectionTarget;
     use smithay::wayland::xwayland_shell::XWaylandShellHandler;
     use smithay::xwayland::xwm::{Reorder, X11Surface, X11Window, XwmHandler, XwmId};
     use smithay::xwayland::X11Wm;
@@ -659,6 +679,107 @@ mod handlers {
         surface: &X11Surface,
     ) {
         state.xwayland_surface_associated(wl_surface, surface);
+    }
+
+    pub(super) fn selection_access_allowed(state: &State) -> bool {
+        !state.protocols.shortcut_locked
+    }
+
+    pub(super) fn on_x11_send_selection(
+        state: &mut State,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+    ) {
+        use crate::clipboard_manager::CompositorSelection;
+        use smithay::wayland::selection::data_device::{
+            current_data_device_selection_userdata, request_data_device_client_selection,
+        };
+        use smithay::wayland::selection::primary_selection::request_primary_client_selection;
+        match selection {
+            SelectionTarget::Clipboard => {
+                let current = current_data_device_selection_userdata(&state.seat).map(|data| *data);
+                match current {
+                    Some(CompositorSelection::History(id)) => {
+                        state.serve_clipboard_history(id, &mime_type, fd);
+                    }
+                    Some(CompositorSelection::Retained(generation)) => {
+                        state.clipboard_manager.serve(generation, &mime_type, fd);
+                    }
+                    Some(CompositorSelection::Remote(session_id)) => {
+                        state.remote_clipboard.transfer(session_id, &mime_type, fd);
+                    }
+                    Some(CompositorSelection::X11) => {}
+                    None => {
+                        let _ = request_data_device_client_selection(&state.seat, mime_type, fd);
+                    }
+                }
+            }
+            SelectionTarget::Primary => {
+                let _ = request_primary_client_selection(&state.seat, mime_type, fd);
+            }
+        }
+    }
+
+    pub(super) fn on_x11_new_selection(
+        state: &mut State,
+        selection: SelectionTarget,
+        mime_types: Vec<String>,
+    ) {
+        use crate::clipboard_manager::CompositorSelection;
+        use smithay::wayland::selection::data_device::set_data_device_selection;
+        use smithay::wayland::selection::primary_selection::set_primary_selection;
+        match selection {
+            SelectionTarget::Clipboard => {
+                state.wayland_clipboard_mimes = None;
+                state.clipboard_manager.forget();
+                state.clipboard_history.remote_selection();
+                state.remote_clipboard.client_selection(Some(mime_types.clone()));
+                set_data_device_selection(
+                    &state.dh,
+                    &state.seat,
+                    mime_types,
+                    CompositorSelection::X11,
+                );
+            }
+            SelectionTarget::Primary => {
+                state.wayland_primary_mimes = None;
+                set_primary_selection(
+                    &state.dh,
+                    &state.seat,
+                    mime_types,
+                    CompositorSelection::X11,
+                );
+            }
+        }
+    }
+
+    pub(super) fn on_x11_cleared_selection(state: &mut State, selection: SelectionTarget) {
+        use crate::clipboard_manager::CompositorSelection;
+        use smithay::wayland::selection::data_device::{
+            clear_data_device_selection, current_data_device_selection_userdata,
+        };
+        use smithay::wayland::selection::primary_selection::{
+            clear_primary_selection, current_primary_selection_userdata,
+        };
+        match selection {
+            SelectionTarget::Clipboard => {
+                if current_data_device_selection_userdata(&state.seat).map(|data| *data)
+                    == Some(CompositorSelection::X11)
+                {
+                    clear_data_device_selection(&state.dh, &state.seat);
+                    state.remote_clipboard.client_selection(None);
+                    state.clipboard_history.cleared();
+                }
+            }
+            SelectionTarget::Primary => {
+                if current_primary_selection_userdata(&state.seat).map(|data| *data)
+                    == Some(CompositorSelection::X11)
+                {
+                    clear_primary_selection(&state.dh, &state.seat);
+                }
+            }
+        }
     }
 
     /// The running X11 window manager, or a panic naming the broken
@@ -881,6 +1002,37 @@ mod handlers {
 
                 fn bell(&mut self, _xwm: XwmId, window: Option<X11Window>, time: u32) {
                     push($state(self), X11ManagerEvent::Bell { window, time });
+                }
+
+                fn allow_selection_access(
+                    &mut self,
+                    _xwm: XwmId,
+                    _selection: SelectionTarget,
+                ) -> bool {
+                    selection_access_allowed($state(self))
+                }
+
+                fn send_selection(
+                    &mut self,
+                    _xwm: XwmId,
+                    selection: SelectionTarget,
+                    mime_type: String,
+                    fd: std::os::fd::OwnedFd,
+                ) {
+                    on_x11_send_selection($state(self), selection, mime_type, fd);
+                }
+
+                fn new_selection(
+                    &mut self,
+                    _xwm: XwmId,
+                    selection: SelectionTarget,
+                    mime_types: Vec<String>,
+                ) {
+                    on_x11_new_selection($state(self), selection, mime_types);
+                }
+
+                fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+                    on_x11_cleared_selection($state(self), selection);
                 }
             }
         };
@@ -1533,5 +1685,96 @@ mod frame_tests {
         assert!(!addresses_window(other, client, Some(frame)));
         // A window without a frame answers to its own id alone.
         assert!(!addresses_window(frame, client, None));
+    }
+}
+
+#[cfg(all(test, feature = "xwayland"))]
+mod selection_tests {
+    use super::handlers::{
+        on_x11_cleared_selection, on_x11_new_selection, on_x11_send_selection,
+        selection_access_allowed,
+    };
+    use crate::clipboard_manager::CompositorSelection;
+    use crate::State;
+    use smithay::reexports::wayland_server::Display;
+    use smithay::wayland::selection::data_device::{
+        current_data_device_selection_userdata, set_data_device_selection,
+    };
+    use smithay::wayland::selection::primary_selection::current_primary_selection_userdata;
+    use smithay::wayland::selection::{SelectionHandler, SelectionTarget};
+
+    #[test]
+    fn x11_selection_bridges_clipboard_and_clears_on_disconnect() {
+        let display: Display<State> = Display::new().unwrap();
+        let mut state = State::new(&display.handle());
+
+        assert!(selection_access_allowed(&state));
+        state.protocols.shortcut_locked = true;
+        assert!(!selection_access_allowed(&state));
+        state.protocols.shortcut_locked = false;
+
+        // X11 client takes Clipboard and Primary selections.
+        on_x11_new_selection(
+            &mut state,
+            SelectionTarget::Clipboard,
+            vec!["text/plain;charset=utf-8".to_owned()],
+        );
+        on_x11_new_selection(
+            &mut state,
+            SelectionTarget::Primary,
+            vec!["text/plain;charset=utf-8".to_owned()],
+        );
+        assert_eq!(
+            current_data_device_selection_userdata(&state.seat).map(|d| *d),
+            Some(CompositorSelection::X11)
+        );
+        assert_eq!(
+            current_primary_selection_userdata(&state.seat).map(|d| *d),
+            Some(CompositorSelection::X11)
+        );
+
+        // Wayland client paste queues onto pending_x11_selection_requests.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let seat = state.seat.clone();
+        SelectionHandler::send_selection(
+            &mut state,
+            SelectionTarget::Clipboard,
+            "text/plain;charset=utf-8".to_owned(),
+            writer.into(),
+            seat,
+            &CompositorSelection::X11,
+        );
+        assert_eq!(state.pending_x11_selection_requests.len(), 1);
+        assert_eq!(state.pending_x11_selection_requests[0].0, SelectionTarget::Clipboard);
+
+        // X11 disconnect clears X11-owned selections and pending requests.
+        state.clear_x11_selection();
+        assert!(state.pending_x11_selection_requests.is_empty());
+        assert_eq!(current_data_device_selection_userdata(&state.seat).map(|d| *d), None);
+        assert_eq!(current_primary_selection_userdata(&state.seat).map(|d| *d), None);
+
+        // Clearing X11 selection never wipes a non-X11 selection.
+        set_data_device_selection(
+            &state.dh,
+            &state.seat,
+            vec!["text/plain;charset=utf-8".to_owned()],
+            CompositorSelection::Retained(42),
+        );
+        on_x11_cleared_selection(&mut state, SelectionTarget::Clipboard);
+        assert_eq!(
+            current_data_device_selection_userdata(&state.seat).map(|d| *d),
+            Some(CompositorSelection::Retained(42))
+        );
+
+        // X11 reading a retained selection serves the retained bytes.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        on_x11_send_selection(
+            &mut state,
+            SelectionTarget::Clipboard,
+            "text/plain;charset=utf-8".to_owned(),
+            writer.into(),
+        );
     }
 }

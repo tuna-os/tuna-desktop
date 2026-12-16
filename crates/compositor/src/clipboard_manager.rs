@@ -98,6 +98,8 @@ pub enum CompositorSelection {
     Retained(u64),
     /// A clipboard history entry the user picked again; its id (#1556).
     History(u64),
+    /// An X11 client's selection relayed from Xwayland.
+    X11,
 }
 
 /// A finished copy of one client selection.
@@ -366,7 +368,7 @@ impl crate::State {
         if !std::mem::take(&mut manager.owner_gone) {
             return;
         }
-        match manager.finished() {
+        let x11_sync = match manager.finished() {
             Some(saved) => {
                 let mime_types = vec![saved.mime_type.clone()];
                 let generation = saved.generation;
@@ -377,7 +379,8 @@ impl crate::State {
                     mime_types.clone(),
                     CompositorSelection::Retained(generation),
                 );
-                self.remote_clipboard.client_selection(Some(mime_types));
+                self.remote_clipboard.client_selection(Some(mime_types.clone()));
+                Some(Some(mime_types))
             }
             None => {
                 if died {
@@ -386,8 +389,18 @@ impl crate::State {
                 }
                 self.remote_clipboard.client_selection(None);
                 self.clipboard_history.cleared();
+                died.then_some(None)
             }
+        };
+        #[cfg(feature = "xwayland")]
+        if let Some(mimes) = x11_sync {
+            self.notify_x11_selection(
+                smithay::wayland::selection::SelectionTarget::Clipboard,
+                mimes,
+            );
         }
+        #[cfg(not(feature = "xwayland"))]
+        let _ = x11_sync;
     }
 }
 

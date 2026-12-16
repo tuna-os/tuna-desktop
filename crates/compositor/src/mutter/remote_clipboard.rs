@@ -694,13 +694,23 @@ impl crate::State {
                 set_data_device_selection(
                     &self.dh,
                     &self.seat,
-                    mime_types,
+                    mime_types.clone(),
                     CompositorSelection::Remote(session_id),
-                )
+                );
+                #[cfg(feature = "xwayland")]
+                self.notify_x11_selection(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    Some(mime_types),
+                );
             }
             Effect::Clear => {
                 clear_data_device_selection(&self.dh, &self.seat);
                 self.clipboard_history.cleared();
+                #[cfg(feature = "xwayland")]
+                self.notify_x11_selection(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    None,
+                );
             }
             Effect::Read {
                 mime_type,
@@ -708,6 +718,25 @@ impl crate::State {
                 reply,
             } => {
                 let current = current_data_device_selection_userdata(&self.seat).map(|data| *data);
+                if let Some(CompositorSelection::X11) = current {
+                    #[cfg(feature = "xwayland")]
+                    {
+                        self.pending_x11_selection_requests.push((
+                            smithay::wayland::selection::SelectionTarget::Clipboard,
+                            mime_type,
+                            fd,
+                        ));
+                        let _ = reply.send(Ok(()));
+                    }
+                    #[cfg(not(feature = "xwayland"))]
+                    {
+                        let _ = (mime_type, fd);
+                        let _ = reply.send(Err(fdo::Error::Failed(
+                            "No selection owner available".into(),
+                        )));
+                    }
+                    return;
+                }
                 if let Some(CompositorSelection::History(id)) = current {
                     // A clipboard history entry the user picked: serve it.
                     let result = if self.serve_clipboard_history(id, &mime_type, fd) {

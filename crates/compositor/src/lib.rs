@@ -404,6 +404,21 @@ pub struct State {
     /// (xwayland feature only; kept alive for the global).
     #[cfg(feature = "xwayland")]
     pub(crate) xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
+    /// Wayland selection reads targeting an X11 selection owner, drained
+    /// onto `Runtime::loop_handle` (`X11Wm::send_selection`).
+    #[cfg(feature = "xwayland")]
+    pub(crate) pending_x11_selection_requests: Vec<(
+        smithay::wayland::selection::SelectionTarget,
+        String,
+        std::os::fd::OwnedFd,
+    )>,
+    /// Last Wayland clipboard mime types synced to X11, replayed if
+    /// XWayland starts or restarts while a Wayland selection is active.
+    #[cfg(feature = "xwayland")]
+    pub(crate) wayland_clipboard_mimes: Option<Vec<String>>,
+    /// Last Wayland primary selection mime types synced to X11.
+    #[cfg(feature = "xwayland")]
+    pub(crate) wayland_primary_mimes: Option<Vec<String>>,
 }
 
 /// Per-client data: the compositor state slice each client sees.
@@ -943,6 +958,53 @@ impl State {
     pub(crate) fn take_x11_events(&mut self) -> Vec<crate::xwayland::X11ManagerEvent> {
         std::mem::take(&mut self.x11_events)
     }
+
+    /// Forward a Wayland or compositor-owned selection change to X11
+    /// (`X11Wm::new_selection`) and remember it across XWayland startup.
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn notify_x11_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        mime_types: Option<Vec<String>>,
+    ) {
+        match ty {
+            smithay::wayland::selection::SelectionTarget::Clipboard => {
+                self.wayland_clipboard_mimes = mime_types.clone();
+            }
+            smithay::wayland::selection::SelectionTarget::Primary => {
+                self.wayland_primary_mimes = mime_types.clone();
+            }
+        }
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(error) = xwm.new_selection(ty, mime_types) {
+                eprintln!("tuna-compositor: xwayland: new_selection failed: {error}");
+            }
+        }
+    }
+
+    /// Clear any Wayland selection backed by X11 when XWayland disconnects.
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn clear_x11_selection(&mut self) {
+        use smithay::wayland::selection::data_device::{
+            clear_data_device_selection, current_data_device_selection_userdata,
+        };
+        use smithay::wayland::selection::primary_selection::{
+            clear_primary_selection, current_primary_selection_userdata,
+        };
+        self.pending_x11_selection_requests.clear();
+        if current_data_device_selection_userdata(&self.seat).map(|data| *data)
+            == Some(clipboard_manager::CompositorSelection::X11)
+        {
+            clear_data_device_selection(&self.dh, &self.seat);
+            self.remote_clipboard.client_selection(None);
+            self.clipboard_history.cleared();
+        }
+        if current_primary_selection_userdata(&self.seat).map(|data| *data)
+            == Some(clipboard_manager::CompositorSelection::X11)
+        {
+            clear_primary_selection(&self.dh, &self.seat);
+        }
+    }
 }
 
 impl CompositorHandler for State {
@@ -1067,11 +1129,13 @@ impl SelectionHandler for State {
                     .client_selection(generation, Some(&offered));
             }
         }
+        #[cfg(feature = "xwayland")]
+        self.notify_x11_selection(ty, source.as_ref().map(|s| s.mime_types()));
     }
 
     /// A client pastes a remote session's selection (mutter's
-    /// `meta_selection_source_remote_read_async`) or the retained copy
-    /// (`meta_selection_source_memory_read_async`).
+    /// `meta_selection_source_remote_read_async`), the retained copy
+    /// (`meta_selection_source_memory_read_async`), or an X11 selection.
     fn send_selection(
         &mut self,
         ty: smithay::wayland::selection::SelectionTarget,
@@ -1080,6 +1144,11 @@ impl SelectionHandler for State {
         _seat: Seat<Self>,
         user_data: &clipboard_manager::CompositorSelection,
     ) {
+        if matches!(*user_data, clipboard_manager::CompositorSelection::X11) {
+            #[cfg(feature = "xwayland")]
+            self.pending_x11_selection_requests.push((ty, mime_type, fd));
+            return;
+        }
         if ty != smithay::wayland::selection::SelectionTarget::Clipboard {
             return;
         }
@@ -1093,6 +1162,7 @@ impl SelectionHandler for State {
             clipboard_manager::CompositorSelection::History(id) => {
                 self.serve_clipboard_history(id, &mime_type, fd);
             }
+            clipboard_manager::CompositorSelection::X11 => {}
         }
     }
 }
@@ -1596,6 +1666,12 @@ impl State {
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<State>(
                 dh,
             ),
+            #[cfg(feature = "xwayland")]
+            pending_x11_selection_requests: Vec::new(),
+            #[cfg(feature = "xwayland")]
+            wayland_clipboard_mimes: None,
+            #[cfg(feature = "xwayland")]
+            wayland_primary_mimes: None,
         }
     }
 

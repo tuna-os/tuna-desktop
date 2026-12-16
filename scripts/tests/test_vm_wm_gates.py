@@ -1,26 +1,32 @@
 """Harness logic of the installed window-manager gates (V-WINDOW-MENU,
-V-X11-INPUT-FOCUS, V-X11-ICONIC, V-X11-RESTART, V-X11-CLEANUP;
-scripts/lib/vm_wm_gates.py).
+V-X11-CLIPBOARD, V-X11-INPUT-FOCUS, V-X11-RESIZE, V-X11-DIALOGS,
+V-X11-CAPTURE, V-X11-ICONIC, V-X11-RESTART, V-WORKSPACES-FIXED,
+V-X11-CLEANUP; scripts/lib/vm_wm_gates.py).
 
 The checkers are tested against observations of the behaviour each gate
 proves and of the behaviour before it existed (X input focus left at
-PointerRoot, WM_STATE never set to IconicState, no Xwayland restart, no
-window menu, X socket and lock left behind). The four lifecycle gates then
-run end to end against a simulated session, once as Tuna Desktop behaves
-and once per old behaviour: each old behaviour fails its own gate and
-leaves the others passing (the window menu also serves V-X11-ICONIC's Hide
-step). The guest's Xlib client and reader run against a real X server
-(Xvfb) when one is installed.
+PointerRoot, no X11 <-> Wayland clipboard bridge, X11 resize ignored,
+X11 transient dialog not parented/centred, blank X11 capture, WM_STATE
+never set to IconicState, no Xwayland restart, no window menu, X socket
+and lock left behind). The lifecycle gates then run end to end against a
+simulated session, once as Tuna Desktop behaves and once per old
+behaviour: each old behaviour fails its own gate(s) and leaves the
+others passing. The guest's PNG decoder is tested directly and its Xlib
+client and reader run against a real X server (Xvfb) when installed.
 """
 import contextlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -157,6 +163,81 @@ class X11(unittest.TestCase):
         # No XIM helper before: none is required after.
         self.assertEqual(wm.restart_problems({**before, "xim": []}, self.observed([600], native), 77), [])
 
+    def test_clipboard_resize_dialogs_and_capture_checkers(self):
+        self.assertEqual(wm.x11_clipboard_problems("a", "b", "a", "b"), [])
+        self.assertEqual(len(wm.x11_clipboard_problems(None, "x", "a", "b")), 2)
+
+        self.assertEqual(wm.x11_resize_problems([40, 60, 480, 338], [40, 60, 540, 338],
+                                                {"width": 480, "height": 300}, {"width": 540, "height": 300}, (60, 0)), [])
+        self.assertTrue(wm.x11_resize_problems([40, 60, 480, 338], [40, 60, 480, 338],
+                                               {"width": 480, "height": 300}, {"width": 480, "height": 300}, (60, 0)))
+        self.assertTrue(wm.x11_resize_problems([40, 60, 480, 338], [40, 60, 540, 338],
+                                               {"width": 480, "height": 300}, {"width": 480, "height": 300}, (60, 0)))
+
+        parent = {"id": 20, "rect": [40, 60, 480, 338], "x11_window_id": 100}
+        dialog = {"id": 21, "rect": [150, 130, 260, 198], "x11_window_id": 101, "parent_window_id": 20}
+        self.assertEqual(wm.x11_dialog_problems({"stacking": [20, 21], "focused": 21}, parent, dialog, {"focus": 101}), [])
+        self.assertTrue(wm.x11_dialog_problems({"stacking": [21, 20], "focused": 21}, parent, dialog, {"focus": 101}))
+        self.assertTrue(wm.x11_dialog_problems({"stacking": [20, 21], "focused": 21},
+                                               parent, {**dialog, "parent_window_id": None}, {"focus": 101}))
+        self.assertTrue(wm.x11_dialog_problems({"stacking": [20, 21], "focused": 21},
+                                               parent, {**dialog, "rect": [0, 0, 260, 198]}, {"focus": 101}))
+
+        self.assertEqual(wm.x11_capture_problems({"width": 480, "height": 338, "center_rgb": [40, 100, 160]},
+                                                 [40, 60, 480, 338]), [])
+        self.assertTrue(wm.x11_capture_problems({"width": 480, "height": 338, "center_rgb": [0, 0, 0]},
+                                                [40, 60, 480, 338]))
+        self.assertTrue(wm.x11_capture_problems({"width": 200, "height": 200, "center_rgb": [40, 100, 160]},
+                                                [40, 60, 480, 338]))
+
+    def test_guest_png_decoder_handles_rgb_rgba_and_all_filters(self):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_wm_gates_guest", str(GUEST))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        guest = importlib.util.module_from_spec(spec)
+        loader.exec_module(guest)
+
+        def chunk(tag, data):
+            return struct.pack(">I4s", len(data), tag) + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+        def make_png(w, h, rgba):
+            color_type = 6 if rgba else 2
+            bpp = 4 if rgba else 3
+            pixel = bytes([40, 100, 160, 255] if rgba else [40, 100, 160])
+            row = pixel * w
+            raw = bytearray()
+            for y in range(h):
+                ftype = y % 5
+                raw.append(ftype)
+                if ftype == 0:
+                    raw.extend(row)
+                elif ftype == 1:
+                    raw.extend(row[:bpp] + bytes(bpp * (w - 1)))
+                elif ftype == 2:
+                    raw.extend(bytes(len(row)) if y > 0 else row)
+                elif ftype == 3:
+                    prev = row if y > 0 else bytes(len(row))
+                    for i in range(len(row)):
+                        left = row[i - bpp] if i >= bpp else 0
+                        raw.append((row[i] - ((left + prev[i]) >> 1)) & 0xFF)
+                else:
+                    prev = row if y > 0 else bytes(len(row))
+                    for i in range(len(row)):
+                        a = row[i - bpp] if i >= bpp else 0
+                        b = prev[i]
+                        c = prev[i - bpp] if i >= bpp else 0
+                        p = a + b - c
+                        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                        pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                        raw.append((row[i] - pr) & 0xFF)
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, color_type, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
+
+        for rgba in (False, True):
+            decoded = guest.decode_png(make_png(12, 10, rgba))
+            self.assertEqual(decoded, {"width": 12, "height": 10, "center_rgb": [40, 100, 160]})
+        with self.assertRaises(ValueError):
+            guest.decode_png(b"not-a-png")
+
 
 class Cleanup(unittest.TestCase):
     RUNNING = ["/tmp/.X11-unix/X2", "/tmp/.X2-lock"]
@@ -211,6 +292,10 @@ class Session:
         self.overview = False
         self.menu = None  # (window id, x, y)
         self.x11 = {}  # role -> fixture
+        self.clip = {}  # role -> fixture
+        self.clipboard_owner = None  # (role, text)
+        self.screenshots = {}  # filename -> shot dict
+        self.drag_from = None
         self.xwayland, self.next_pid, self.next_id = [], 900, 20
         self.ready = True
         self.gtk_alive = False
@@ -231,11 +316,11 @@ class Session:
         layers = [BAR] + ([{"namespace": wm.MENU_NAMESPACE, "rect": LAYER}] if self.menu else [])
         windows = [{**{k: v for k, v in w.items() if k != "unbuffered"},
                     "buffer_rect": None if w.get("unbuffered") else w["rect"]} for w in self.windows]
-        return {"windows": windows, "focused": self.focused,
+        return {"windows": windows, "focused": self.focused, "stacking": [w["id"] for w in self.windows],
                 "minimized": sorted(self.minimized), "above": sorted(self.above), "outputs": [PRIMARY],
                 "layers": layers, "overview_open": self.overview, "overview_progress": 1 if self.overview else 0,
                 "previews": previews, "x11_ready": self.ready, "x11_display": ":0", "locked": False,
-                "workspaces": self.slots, "active_workspace": self.active,
+                "workspaces": self.slots, "active_workspace": self.active, "pointer_position": list(self.pointer),
                 "multitasking": {"dynamic_workspaces": self.settings["dynamic-workspaces"] == "true",
                                  "num_workspaces": int(self.settings["num-workspaces"])}}
 
@@ -246,6 +331,13 @@ class Session:
         self.focused = ident
         if ident is not None:
             self.mru = [ident] + [i for i in self.mru if i != ident]
+            for role, f in self.clip.items():
+                f["active"] = f["ident"] == ident
+            if self.old != "no x11 dialog":
+                children = [w for w in self.windows if w.get("parent_window_id") == ident]
+                for child in children:
+                    self.windows.remove(child)
+                    self.windows.append(child)
 
     def minimize(self, ident):
         self.minimized.add(ident)
@@ -263,9 +355,23 @@ class Session:
         self.windows.append({"id": ident, "workspace": 0, "x11_window_id": None, **window})
         self.focus(ident)
 
+    def close_x11(self, role):
+        fixture = self.x11.get(role)
+        if fixture and fixture["alive"]:
+            fixture["alive"] = False
+            self.windows = [w for w in self.windows if w["id"] != fixture["ident"]]
+            if fixture["ident"] in self.mru:
+                self.mru.remove(fixture["ident"])
+            self.focus(self.mru[0] if self.mru else None)
+
     def act(self, ident, row):
         window = self.window(ident)
-        if row == "Hide":
+        if row == "Take Screenshot":
+            name = f"Screenshot From 2026-12-14 00-00-{len(self.screenshots):02d}.png"
+            rgb = [0, 0, 0] if self.old == "blank x11 capture" else [40, 100, 160]
+            self.screenshots[name] = {"filename": name, "width": window["rect"][2],
+                                      "height": window["rect"][3], "center_rgb": rgb}
+        elif row == "Hide":
             self.minimize(ident)
         elif row == "Maximize":
             window["restore"], window["rect"] = window["rect"], self.area()
@@ -338,11 +444,49 @@ class Session:
             self.move_focused(self.slots[0])
         elif names == ("alt", "spc"):
             self.open_menu(self.focused, *self.pointer)
-        elif names == ("x",):
+        elif names == ("alt", "f4"):
+            for role, f in list(self.x11.items()):
+                if f["alive"] and f["ident"] == self.focused:
+                    self.close_x11(role)
+                    break
+        elif names == ("c",):
+            for role, f in self.clip.items():
+                if f["alive"] and f["ident"] == self.focused:
+                    f["copied"] = f"tuna-clip-{role}-{f['nonce']}"
+                    self.clipboard_owner = (role, f["copied"])
+        elif names == ("v",):
+            for role, f in self.clip.items():
+                if f["alive"] and f["ident"] == self.focused:
+                    if self.clipboard_owner is not None:
+                        src_role, text = self.clipboard_owner
+                        if self.old == "no x11 clipboard" and src_role != role:
+                            continue
+                        f["pasted"] = text
+        elif len(names) == 1 and len(names[0]) == 1:
             target = self.x_focus()
             for fixture in self.x11.values():
                 if fixture["alive"] and fixture["xid"] == target:
                     fixture["keys"] += 1
+
+    def resize_drag_end(self, x, y):
+        if self.drag_from is None:
+            return
+        sx, sy = self.drag_from
+        self.drag_from = None
+        if self.old == "no x11 resize":
+            return
+        dx = x - sx
+        for fixture in self.x11.values():
+            if not fixture["alive"]:
+                continue
+            win = self.window(fixture["ident"])
+            rx, ry, rw, rh = win["rect"]
+            if rx + rw <= sx <= rx + rw + 10 and ry <= sy <= ry + rh:
+                win["rect"] = [rx, ry, rw + dx, rh]
+                bx, by, bw, bh = win["x11_buffer_rect"]
+                win["x11_buffer_rect"] = [bx, by, bw + dx, bh]
+                fixture["width"] += dx
+                return
 
     def apply_settings(self):
         """Mutter's workspace manager: fixed slots when dynamic is off (and
@@ -376,7 +520,8 @@ class Session:
         fixture = self.x11[role]
         hidden = fixture["ident"] in self.minimized and self.old != "never iconic"
         return {"focus": self.x_focus(), "wm_state": "Iconic" if hidden else "Normal",
-                "net_wm_state": ["_NET_WM_STATE_HIDDEN"] if hidden else [], "x_errors": 0}
+                "net_wm_state": ["_NET_WM_STATE_HIDDEN"] if hidden else [],
+                "width": fixture["width"], "height": fixture["height"], "x_errors": 0}
 
 
 class Agent:
@@ -436,12 +581,72 @@ class Agent:
                 s.next_pid += 1
             ident, xid = s.next_id, 0x200001 + s.next_id
             s.next_id += 1
-            s.x11[args[0]] = {"xid": xid, "ident": ident, "keys": 0, "alive": True, "display": ":0"}
-            s.map(ident, app_id="TunaVmWm", x11_window_id=xid, rect=[500, 300, 480, 300])
+            parent_xid = int(args[2]) if len(args) > 2 else None
+            w, h = (260, 160) if args[0] == "dialog" else (480, 300)
+            frame_top = 38
+            parent_id = None
+            rx, ry = 500, 300
+            if parent_xid is not None and s.old != "no x11 dialog":
+                parent_f = next(f for f in s.x11.values() if f["xid"] == parent_xid)
+                parent_id = parent_f["ident"]
+                px, py, pw, ph = s.window(parent_id)["rect"]
+                rx = px + (pw - w) // 2
+                ry = py + (ph - (h + frame_top)) // 2
+            s.x11[args[0]] = {"xid": xid, "ident": ident, "keys": 0, "alive": True, "display": ":0",
+                              "width": w, "height": h}
+            s.map(ident, app_id="TunaVmWm", x11_window_id=xid, x11_framed=True,
+                  x11_frame_extents=[0, 0, frame_top, 0],
+                  x11_buffer_rect=[rx - 10, ry - 10, w + 20, h + frame_top + 20],
+                  parent_window_id=parent_id, rect=[rx, ry, w, h + frame_top])
             return {"fixture": dict(s.x11[args[0]]), "window": dict(s.window(ident)), "scene": s.scene()}
+        if action == "wm-x11-stop":
+            s.close_x11(args[0])
+            return {"confirmed": True, "scene": s.scene()}
         if action == "wm-x11-iconify":
             s.minimize(s.x11[args[0]]["ident"])
             return {"sent": True}
+        if action == "wm-x11-resize":
+            f = s.x11[args[0]]
+            nw, nh = int(args[2]), int(args[3])
+            if s.old != "no x11 resize":
+                win = s.window(f["ident"])
+                rx, ry, _, _ = win["rect"]
+                win["rect"] = [rx, ry, nw, nh + 38]
+                win["x11_buffer_rect"] = [rx - 10, ry - 10, nw + 20, nh + 58]
+                f["width"], f["height"] = nw, nh
+            return {"resized": True, "x_errors": 0}
+        if action == "wm-clipboard-start":
+            role, key = args[0], args[1]
+            ident = s.next_id
+            s.next_id += 1
+            app_id = f"org.tuna.VmWmClip.n{key}.{role}"
+            s.clip[role] = {"role": role, "nonce": key, "ident": ident, "app_id": app_id,
+                            "alive": True, "active": False, "copied": None, "pasted": None}
+            rx = 80 if role == "clip_x11" else 600
+            s.map(ident, app_id=app_id, x11_window_id=(0x300000 + ident if role == "clip_x11" else None),
+                  rect=[rx, 120, 420, 298])
+            return {"fixture": dict(s.clip[role]), "window": dict(s.window(ident)), "scene": s.scene()}
+        if action == "wm-clipboard-state":
+            return {"fixtures": {r: dict(f) for r, f in s.clip.items()}, "scene": s.scene()}
+        if action == "wm-clipboard-stop":
+            for role, f in list(s.clip.items()):
+                f["alive"] = False
+                s.windows = [w for w in s.windows if w["id"] != f["ident"]]
+                if f["ident"] in s.mru:
+                    s.mru.remove(f["ident"])
+            s.clip.clear()
+            s.focus(s.mru[0] if s.mru else None)
+            return {"confirmed": True, "scene": s.scene()}
+        if action == "wm-x11-screenshots":
+            sub = args[0]
+            if sub == "list":
+                return {"files": sorted(s.screenshots)}
+            if sub == "read":
+                return dict(s.screenshots[args[1]])
+            if sub == "remove":
+                s.screenshots.pop(args[1], None)
+                return {"removed": args[1]}
+            raise AssertionError(f"unknown screenshots action {sub}")
         if action == "wm-x11-kill-server":
             killed = s.xwayland[0]
             for fixture in s.x11.values():
@@ -471,9 +676,16 @@ class Qmp:
 
     def cmd(self, command, **arguments):
         if command == "input-send-event":
-            axes = {e["data"]["axis"]: e["data"]["value"] for e in arguments["events"] if e["type"] == "abs"}
+            events = arguments["events"]
+            axes = {e["data"]["axis"]: e["data"]["value"] for e in events if e["type"] == "abs"}
             if axes:
                 self.s.pointer = (round(axes["x"] * 1280 / 32767), round(axes["y"] * 800 / 32767))
+            for e in events:
+                if e["type"] == "btn":
+                    if e["data"]["down"]:
+                        self.s.drag_from = self.s.pointer
+                    else:
+                        self.s.resize_drag_end(*self.s.pointer)
 
 
 class Clock:
@@ -524,15 +736,23 @@ class Run(unittest.TestCase):
     def test_each_old_behaviour_fails_its_own_gate(self):
         expected = {
             # X input focus left at PointerRoot (before G-X11-INPUT-FOCUS).
-            "pointer root": {"V-X11-INPUT-FOCUS"},
+            "pointer root": {"V-X11-INPUT-FOCUS", "V-X11-DIALOGS"},
+            # No X11 <-> Wayland clipboard bridge.
+            "no x11 clipboard": {"V-X11-CLIPBOARD"},
+            # X11 resize ignored.
+            "no x11 resize": {"V-X11-RESIZE"},
+            # X11 transient dialog not parented/centred/stacked.
+            "no x11 dialog": {"V-X11-DIALOGS"},
+            # X11 window capture shows blank pixels.
+            "blank x11 capture": {"V-X11-CAPTURE"},
             # WM_STATE never set (before #1078, G-X11-ICONIC).
             "never iconic": {"V-X11-ICONIC"},
             # Xwayland's loss is final (before G-X11-RESTART).
             "no restart": {"V-X11-RESTART"},
             # Multitasking keys never reach the compositor (before #654).
             "ignores settings": {"V-WORKSPACES-FIXED"},
-            # No window menu: V-X11-ICONIC's Hide step uses it too.
-            "no window menu": {"V-WINDOW-MENU", "V-X11-ICONIC"},
+            # No window menu: V-X11-CAPTURE and V-X11-ICONIC's Hide step use it too.
+            "no window menu": {"V-WINDOW-MENU", "V-X11-CAPTURE", "V-X11-ICONIC"},
         }
         for old, failing in expected.items():
             with self.subTest(old):

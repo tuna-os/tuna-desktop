@@ -3328,6 +3328,23 @@ impl Runtime {
         self.loop_handle.clone()
     }
 
+    #[cfg(feature = "xwayland")]
+    fn drain_x11_selection_requests(&mut self) {
+        let requests = std::mem::take(&mut self.state.pending_x11_selection_requests);
+        if requests.is_empty() {
+            return;
+        }
+        let loop_handle = self.loop_handle.clone();
+        let Some(xwm) = self.state.xwm.as_mut() else {
+            return;
+        };
+        for (ty, mime_type, fd) in requests {
+            if let Err(error) = xwm.send_selection(ty, mime_type, fd, loop_handle.clone()) {
+                eprintln!("tuna-compositor: xwayland: send_selection failed: {error}");
+            }
+        }
+    }
+
     /// Put the listener of every security context committed since the
     /// last call on the loop (wp_security_context_v1, #1046): a client
     /// it accepts joins the display inside that context, so no
@@ -6016,6 +6033,8 @@ impl Runtime {
             crate::mutter::ToLoop::RemoteClipboard(request) => {
                 let locked = self.is_locked();
                 self.state.remote_clipboard_request(request, locked);
+                #[cfg(feature = "xwayland")]
+                self.drain_x11_selection_requests();
             }
             crate::mutter::ToLoop::RemoteKeymap { reply } => {
                 let keymap = self
@@ -6904,6 +6923,8 @@ impl Runtime {
         self.state.clipboard_history.set_locked(locked);
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        #[cfg(feature = "xwayland")]
+        self.drain_x11_selection_requests();
         // Entries past their age go; the shell hears of any change.
         self.state.clipboard_history.expire(Instant::now());
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
@@ -7515,6 +7536,7 @@ impl Runtime {
                 self.pending_x11_client = None;
                 if self.state.xwm.take().is_some() {
                     crate::session_services::x11_display_closed();
+                    self.state.clear_x11_selection();
                 }
                 if let Some(ime) = &mut self.ime {
                     ime.set_ready_x11_display(None);

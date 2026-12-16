@@ -566,7 +566,12 @@ impl crate::State {
                     mime_types.clone(),
                     crate::clipboard_manager::CompositorSelection::History(id),
                 );
-                self.remote_clipboard.client_selection(Some(mime_types));
+                self.remote_clipboard.client_selection(Some(mime_types.clone()));
+                #[cfg(feature = "xwayland")]
+                self.notify_x11_selection(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    Some(mime_types),
+                );
                 eprintln!("tuna-compositor: clipboard history entry {id} is the clipboard");
             }
             A::Remove { id } => self.clipboard_history.remove(id),
@@ -576,6 +581,11 @@ impl crate::State {
                 clear_data_device_selection(&self.dh, &self.seat);
                 self.remote_clipboard.client_selection(None);
                 self.clipboard_history.cleared();
+                #[cfg(feature = "xwayland")]
+                self.notify_x11_selection(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    None,
+                );
             }
             A::Reveal { id } => self.clipboard_history.reveal(id),
         }
