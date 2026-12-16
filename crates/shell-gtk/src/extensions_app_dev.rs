@@ -4,15 +4,18 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::os::unix::{
     fs::symlink,
     net::{UnixListener, UnixStream},
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::extensions_dev_dir::{self as transport, TOKEN_HEX_LEN};
 
@@ -121,41 +124,50 @@ impl Drop for Registration {
     }
 }
 
-/// Block exit signals only while we own filesystem entries. Polling the
-/// signal fd interrupts the initial wait without leaking those entries;
-/// restoring the mask then lets the pending signal take its normal action.
+/// Catch exit signals only while we own filesystem entries. A caught
+/// signal wakes the initial wait without leaking those entries; once they
+/// are gone (this is dropped after the registration), it takes its
+/// normal action.
 struct StartupSignals {
-    fd: OwnedFd,
-    saved: libc::sigset_t,
+    wake: UnixStream,
+    caught: Arc<AtomicUsize>,
+    ids: Vec<signal_hook::SigId>,
+    /// Set once startup is over: from then on each signal takes its
+    /// default action, as signal-hook never uninstalls its handler.
+    done: Arc<AtomicBool>,
 }
 
 impl StartupSignals {
     fn new() -> io::Result<Self> {
-        // SAFETY: both masks are initialized writable values. signalfd returns
-        // a fresh fd on success, and pthread_sigmask changes only this thread.
-        unsafe {
-            let mut set = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGINT);
-            libc::sigaddset(&mut set, libc::SIGTERM);
-            libc::sigaddset(&mut set, libc::SIGHUP);
-            let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
-            if fd == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            let fd = OwnedFd::from_raw_fd(fd);
-            let mut saved = std::mem::zeroed();
-            let status = libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut saved);
-            if status != 0 {
-                return Err(io::Error::from_raw_os_error(status));
-            }
-            Ok(Self { fd, saved })
+        let (wake, notify) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
+        notify.set_nonblocking(true)?;
+        let caught = Arc::new(AtomicUsize::new(0));
+        let mut signals = Self {
+            wake,
+            caught,
+            ids: Vec::new(),
+            done: Arc::new(AtomicBool::new(false)),
+        };
+        for signal in [SIGINT, SIGTERM, SIGHUP] {
+            // Kept for the process's life: the default action, once done.
+            signal_hook::flag::register_conditional_default(signal, Arc::clone(&signals.done))?;
+            // Recorded before the wake-up, so a woken wait sees which.
+            let id = signal_hook::flag::register_usize(
+                signal,
+                Arc::clone(&signals.caught),
+                signal as usize,
+            )?;
+            signals.ids.push(id);
+            let id = signal_hook::low_level::pipe::register(signal, notify.try_clone()?)?;
+            signals.ids.push(id);
         }
+        Ok(signals)
     }
 
     fn wait_for(&self, fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
         let mut fds = [
-            PollFd::new(&self.fd, PollFlags::IN),
+            PollFd::new(&self.wake, PollFlags::IN),
             PollFd::new(fd, PollFlags::IN),
         ];
         loop {
@@ -184,8 +196,15 @@ impl StartupSignals {
 
 impl Drop for StartupSignals {
     fn drop(&mut self) {
-        // SAFETY: saved is the mask recorded for this thread in new().
-        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.saved, std::ptr::null_mut()) };
+        // Default actions first, so no signal falls between the two.
+        self.done.store(true, Ordering::SeqCst);
+        for id in self.ids.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+        let signal = self.caught.load(Ordering::SeqCst);
+        if signal != 0 {
+            let _ = signal_hook::low_level::emulate_default_handler(signal as i32);
+        }
     }
 }
 
