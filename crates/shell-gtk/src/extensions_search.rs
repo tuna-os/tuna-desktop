@@ -203,7 +203,12 @@ mod tests {
     use std::path::Path;
 
     fn manifest(text: &str) -> Manifest {
-        Manifest::parse(text, Path::new("/x/org.tuna.extensions.Tailscale.toml"), true).unwrap()
+        Manifest::parse(
+            text,
+            Path::new("/x/org.tuna.extensions.Tailscale.toml"),
+            true,
+        )
+        .unwrap()
     }
 
     fn tailscale() -> Manifest {
