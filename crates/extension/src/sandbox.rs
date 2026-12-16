@@ -14,6 +14,7 @@
 
 use std::ffi::{CString, OsString};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -90,18 +91,16 @@ impl Status {
     }
 }
 
+/// One raw syscall; the only `unsafe` in the sandbox. Pointer
+/// arguments are passed as addresses and must outlive the call.
+fn sys(nr: libc::c_long, a: usize, b: usize, c: usize) -> libc::c_long {
+    // SAFETY: callers pass an address of a live value or a plain integer.
+    unsafe { libc::syscall(nr, a, b, c) }
+}
+
 /// The Landlock ABI the kernel speaks, 0 when absent or disabled.
 pub fn landlock_abi() -> u32 {
-    // SAFETY: a version query takes no pointer.
-    let v = unsafe {
-        libc::syscall(
-            SYS_CREATE_RULESET,
-            std::ptr::null::<libc::c_void>(),
-            0usize,
-            CREATE_VERSION,
-        )
-    };
-    u32::try_from(v).unwrap_or(0)
+    u32::try_from(sys(SYS_CREATE_RULESET, 0, 0, CREATE_VERSION as usize)).unwrap_or(0)
 }
 
 fn fs_handled(abi: u32) -> u64 {
@@ -257,66 +256,44 @@ impl Plan {
             handled_access_net: handled_net,
         };
         let size = if self.abi >= 4 { 16usize } else { 8 };
-        // SAFETY: `attr` outlives the call and `size` is within it.
-        let fd = unsafe {
-            libc::syscall(
-                SYS_CREATE_RULESET,
-                &attr as *const RulesetAttr,
-                size,
-                0u32,
-            )
-        };
+        let fd = sys(SYS_CREATE_RULESET, &attr as *const RulesetAttr as usize, size, 0);
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let ruleset = fd as libc::c_int;
-        let result = self.fill_and_restrict(ruleset, handled_fs);
-        // SAFETY: closing the descriptor we just created.
-        unsafe { libc::close(ruleset) };
+        let result = self.fill_and_restrict(fd as i32, handled_fs);
+        sys(libc::SYS_close, fd as usize, 0, 0);
         result
     }
 
-    fn fill_and_restrict(&self, ruleset: libc::c_int, handled_fs: u64) -> io::Result<()> {
+    fn fill_and_restrict(&self, ruleset: i32, handled_fs: u64) -> io::Result<()> {
         let read = (FS_EXECUTE | FS_READ_FILE | FS_READ_DIR) & handled_fs;
         let file_ok = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV;
         for rule in &self.paths {
-            // SAFETY: a valid NUL-terminated path.
-            let fd = unsafe {
-                libc::open(
-                    rule.path.as_ptr(),
-                    libc::O_PATH | libc::O_CLOEXEC,
-                )
-            };
-            if fd < 0 {
+            let Ok(fd) = rustix::fs::open(
+                rule.path.as_c_str(),
+                rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            ) else {
                 continue; // absent paths grant nothing
-            }
+            };
             let mut access = if rule.write { handled_fs } else { read };
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            // SAFETY: `fd` is open and `st` is writable.
-            if unsafe { libc::fstat(fd, &mut st) } == 0
-                && (st.st_mode & libc::S_IFMT) != libc::S_IFDIR
-            {
-                access &= file_ok;
+            if let Ok(st) = rustix::fs::fstat(&fd) {
+                if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                    access &= file_ok;
+                }
             }
             let beneath = PathBeneath {
                 allowed_access: access,
-                parent_fd: fd,
+                parent_fd: fd.as_raw_fd(),
             };
-            // SAFETY: `beneath` is a valid rule for RULE_PATH.
-            let r = unsafe {
-                libc::syscall(
-                    SYS_ADD_RULE,
-                    ruleset,
-                    RULE_PATH,
-                    &beneath as *const PathBeneath,
-                    0u32,
-                )
-            };
-            let err = io::Error::last_os_error();
-            // SAFETY: closing our own descriptor.
-            unsafe { libc::close(fd) };
+            let r = sys(
+                SYS_ADD_RULE,
+                ruleset as usize,
+                RULE_PATH as usize,
+                &beneath as *const PathBeneath as usize,
+            );
             if r < 0 {
-                return Err(err);
+                return Err(io::Error::last_os_error());
             }
         }
         if self.abi >= 4 {
@@ -325,23 +302,22 @@ impl Plan {
                     allowed_access: NET_CONNECT_TCP,
                     port: u64::from(*port),
                 };
-                // SAFETY: `rule` is a valid rule for RULE_NET.
-                let r = unsafe {
-                    libc::syscall(SYS_ADD_RULE, ruleset, RULE_NET, &rule as *const NetPort, 0u32)
-                };
+                let r = sys(
+                    SYS_ADD_RULE,
+                    ruleset as usize,
+                    RULE_NET as usize,
+                    &rule as *const NetPort as usize,
+                );
                 if r < 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
         }
-        // SAFETY: plain prctl/syscall calls with no pointers.
-        unsafe {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::syscall(SYS_RESTRICT_SELF, ruleset, 0u32) != 0 {
-                return Err(io::Error::last_os_error());
-            }
+        if sys(libc::SYS_prctl, libc::PR_SET_NO_NEW_PRIVS as usize, 1, 0) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if sys(SYS_RESTRICT_SELF, ruleset as usize, 0, 0) != 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }

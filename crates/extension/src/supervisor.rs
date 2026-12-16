@@ -167,13 +167,6 @@ fn start_proxy(
     command
         .args(sandbox::dbus_proxy_args(manifest, &bus, &socket))
         .stdin(Stdio::null());
-    // SAFETY: only an async-signal-safe prctl between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
     let guard = ProxyGuard(command.spawn()?);
     let deadline = Instant::now() + Duration::from_secs(2);
     while !socket.exists() {
