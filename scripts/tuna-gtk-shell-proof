@@ -3665,7 +3665,14 @@ valent_gate() {
     mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/tuna/extensions"
     printf '[Desktop Entry]\nType=Application\nName=Valent\nExec=true\nNoDisplay=true\n' \
         >"$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
-    sed "s|^exec = .*|exec = \"$VALENT_BIN\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
+    valent_schemas="$ARTIFACTS/valent-schemas"
+    mkdir -p "$valent_schemas"
+    cp "$ROOT/share/tuna/extensions/schemas/org.tuna.extensions.valent.gschema.xml" "$valent_schemas/"
+    glib-compile-schemas "$valent_schemas"
+    printf '#!/bin/sh\nexport TUNA_EXTENSION_SCHEMA_DIR="%s" GSETTINGS_BACKEND="%s"\nexec "%s"\n' \
+        "$valent_schemas" "$GSETTINGS_BACKEND" "$VALENT_BIN" >"$valent_schemas/wrapper"
+    chmod +x "$valent_schemas/wrapper"
+    sed "s|^exec = .*|exec = \"$valent_schemas/wrapper\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
     gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
     # Open Quick Settings, then the tile's menu.
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -3714,6 +3721,21 @@ valent_gate() {
     valent_press "Pair New Device…" "app window main"
     valent_press "Valent Settings" "app preferences"
     # The tile itself stops the service, and the tile says so.
+    # Device indicators, off until asked for, as GSConnect's are.
+    valent_indicator() {
+        jq -e 'any(.[]; .name == "Pixel 8" and .showing and (.role == "push button" or .role == "button" or .role == "toggle button"))' \
+            "$VALENT_DUMP" >/dev/null
+    }
+    GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators true
+    valent_seen=0
+    for _ in $(seq 1 30); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
+        valent_indicator && { valent_seen=1; break; }
+        sleep 0.5
+    done
+    [ "$valent_seen" = 1 ] || valent_fail "no top bar indicator for the connected device once switched on"
+    GSETTINGS_SCHEMA_DIR="$valent_schemas" gsettings set org.tuna.extensions.valent show-indicators false
+    sleep 1
     valent_press "Valent" "app quit"
     for _ in $(seq 1 20); do
         "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 >/dev/null 2>&1
@@ -3778,6 +3800,10 @@ command_menu_gate() {
     cmd_set command1 "('Terminal', 'true', 'utilities-terminal-symbolic', true)"
     cmd_set command2 "('Update System', 'true', 'software-update-available-symbolic', true)"
     cmd_set command3 "('Documentation', 'true', 'help-browser-symbolic', true)"
+    cmd_set command4 "('Developer Tools', '', 'applications-engineering-symbolic', true)"
+    cmd_set command5 "('*System Monitor', 'true', '', true)"
+    cmd_set command6 "('*Containers', 'true', '', true)"
+    cmd_set command7 "('Show Apps', '##showapplications', 'view-app-grid-symbolic', true)"
     gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.CommandMenu']"
     for _ in $(seq 1 30); do
         cmd_dump
@@ -3803,9 +3829,24 @@ EOF_CENTRE
         sleep 0.5
     done
     showing "$CMD_DUMP" "Terminal" || cmd_fail "a press on the command menu did not open it"
-    extension_shot org.tuna.extensions.CommandMenu menu left
     jq -e '.overview_open | not' "$CSTATE" >/dev/null || cmd_fail "a press on the command menu toggled the overview"
+    # The starred entries are a submenu that opens in place.
+    hidden "$CMD_DUMP" "System Monitor" || cmd_fail "the submenu was open before it was asked for"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$CMD_DUMP" 20 --press "Developer Tools" >/dev/null 2>&1
+    for _ in $(seq 1 10); do
+        cmd_dump
+        showing "$CMD_DUMP" "Containers" && break
+        sleep 0.5
+    done
+    showing "$CMD_DUMP" "Containers" || cmd_fail "the Developer Tools submenu did not open"
+    extension_shot org.tuna.extensions.CommandMenu menu left
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$CMD_DUMP" 20 --press "Show Apps" >/dev/null 2>&1
+    cstate '.overview_open' "the app grid" || cmd_fail "Show Apps did not open the app grid"
     xdotool key Escape
+    sleep 0.5
+    cstate '.overview_open | not' "the app grid closed" || xdotool key Escape
+    cstate '(.overview_open | not) and .overview_progress == 0' "the app grid gone" ||
+        cmd_fail "the app grid did not close"
     sleep 0.5
     read -r cx cy <<EOF_CENTRE
 $(cmd_centre Activities)
@@ -3886,7 +3927,12 @@ tailscale_gate() {
     mkdir -p "$TS_DIR" "$XDG_DATA_HOME/tuna/extensions"
     # Taildrive granted, on a named tailnet (G-TAILSCALE-FILES).
     jq '.Self.CapMap = {"drive:access": null, "drive:share": null}
-        | .CurrentTailnet = {"Name": "user@example.com"}' \
+        | .CurrentTailnet = {"Name": "user@example.com"}
+        | .Peer += ([["DE", "Germany", "Berlin"], ["DE", "Germany", "Frankfurt"], ["JP", "Japan", "Tokyo"],
+                ["SE", "Sweden", "Gothenburg"], ["SE", "Sweden", "Stockholm"], ["GB", "UK", "London"]]
+            | map({key: ("nodekey:" + .[2]), value: {ID: ("n" + .[2] + "CNTRL"), HostName: ((.[0] | ascii_downcase) + "-wg-001"),
+                Online: true, ExitNodeOption: true, Tags: ["tag:mullvad-exit-node"],
+                Location: {Country: .[1], CountryCode: .[0], City: .[2], Priority: 100}}}) | from_entries)' \
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" >"$TS_DIR/status.json"
     # The user's Public and Downloads folders in the artifacts, before the
     # shell starts the extension (glib reads user-dirs.dirs once; the
@@ -3905,6 +3951,9 @@ tailscale_gate() {
     # This session's user is the operator, so the toggle is live.
     jq --arg u "$(id -un)" '.OperatorUser = $u' \
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
+    printf '%s' '[{"ID": "ab12", "Name": "user@example.com", "NetworkProfile": {"DomainName": "example.ts.net"}},
+        {"ID": "cd34", "Name": "user@work.example", "NetworkProfile": {"DomainName": "work.ts.net"}}]' >"$TS_DIR/profiles.json"
+    printf 'ab12' >"$TS_DIR/profile"
     "$PY" "$ROOT/scripts/lib/tuna-tailscale-mock.py" "$TS_SOCK" "$TS_DIR" >"$ARTIFACTS/tailscale-mock.out" 2>&1 &
     TS_PID=$!
     ts_cleanup_sock() {
@@ -3999,6 +4048,37 @@ tailscale_gate() {
         # A long menu scrolls: the picture shows its end, where the files rows are.
         xdotool mousemove --window "$WID" $((WIDTH - 208)) $((HEIGHT - 110)) click --repeat 20 5
         extension_shot org.tuna.extensions.Tailscale menu right 800
+        # Mullvad by country and city, then the devices and the profiles.
+        ts_press() {
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "$1" >/dev/null 2>&1
+        }
+        ts_open() {
+            ts_press "$1"
+            ts_wait showing "$2" || ts_fail "\"$1\" did not open onto \"$2\"" G-TAILSCALE-MENU
+        }
+        ts_until() {
+            for _ in $(seq 1 20); do
+                grep -q "$1" "$2" 2>/dev/null && return 0
+                sleep 0.5
+            done
+            return 1
+        }
+        ts_open "Mullvad" "Sweden"
+        ts_open "Sweden" "Stockholm"
+        # From the top, down until the tree fills the picture.
+        xdotool mousemove --window "$WID" $((WIDTH - 208)) $((HEIGHT - 110)) click --repeat 30 4
+        xdotool click --repeat 4 5
+        extension_shot org.tuna.extensions.Tailscale mullvad right 800
+        ts_press "Stockholm" || ts_fail "Stockholm has no row to choose" G-TAILSCALE-MENU
+        ts_until '"ExitNodeID": "nStockholmCNTRL"' "$TS_DIR/patches.log" ||
+            ts_fail "choosing a city did not set its server as the exit node" G-TAILSCALE-MENU
+        ts_open "Profiles" "user@work.example"
+        ts_press "user@work.example, work.ts.net" ||
+            ts_fail "the second profile has no row to choose" G-TAILSCALE-MENU
+        ts_until cd34 "$TS_DIR/profile" || ts_fail "choosing a profile did not switch to it" G-TAILSCALE-MENU
+        ts_open "Devices" "homeserver"
+        pass G-TAILSCALE-MENU "Mullvad is a tree by country and city whose city sets the exit node; profiles switch; devices are listed"
+        jq '.ExitNodeID = "nHome000000CNTRL"' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
         xdotool key Escape
         sleep 0.5
         xdotool key Escape

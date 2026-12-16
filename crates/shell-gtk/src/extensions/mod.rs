@@ -36,7 +36,8 @@ use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::discovery::{self, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
+    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox,
+    PanelPlacement, PowerStyle,
 };
 use tuna_extension::{supervisor, Capability};
 
@@ -67,6 +68,27 @@ pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
 pub struct QsHooks {
     pub add: Rc<AddTile>,
     pub remove: Rc<dyn Fn(&gtk::Widget)>,
+    /// Colour the power button, or restore it.
+    pub power_style: Rc<dyn Fn(Option<PowerStyle>)>,
+}
+
+/// Colour `button` as `style` asks; `None` restores it. The colour is
+/// not the only signal: the description says it to a screen reader.
+pub fn style_power(button: &gtk::Button, style: Option<PowerStyle>) {
+    button.remove_css_class("tuna-power-warning");
+    button.remove_css_class("tuna-power-error");
+    let description = match style {
+        Some(PowerStyle::Warning) => {
+            button.add_css_class("tuna-power-warning");
+            "Restart pending"
+        }
+        Some(PowerStyle::Error) => {
+            button.add_css_class("tuna-power-error");
+            "Restart overdue"
+        }
+        None => "",
+    };
+    button.update_property(&[gtk::accessible::Property::Description(description)]);
 }
 
 /// From the reader threads.
@@ -95,6 +117,8 @@ enum Drawn {
     },
     /// An icon among the system indicators, in the extension's box.
     Status { image: gtk::Image },
+    /// The power button's colour.
+    Power,
 }
 
 /// One live connection.
@@ -127,7 +151,12 @@ pub struct Host {
     notify: Rc<crate::notify::NotifyUi>,
     /// Live keyed notifications: (extension id, key) to the center id.
     notices: RefCell<HashMap<(String, String), u64>>,
+    /// Submenus the user has open: (extension, key, row), kept across
+    /// refills.
+    open_submenus: RefCell<BTreeSet<(String, String, String)>>,
     settings: Option<gio::Settings>,
+    /// Opens the app grid, once the overview exists.
+    show_applications: RefCell<Option<Rc<dyn Fn()>>>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
 }
@@ -150,7 +179,9 @@ impl Host {
             qs: RefCell::new(None),
             notify,
             notices: RefCell::new(HashMap::new()),
+            open_submenus: RefCell::new(BTreeSet::new()),
             settings: crate::settings(SCHEMA),
+            show_applications: RefCell::new(None),
             tx,
             bus: RefCell::new(None),
         });
@@ -226,6 +257,11 @@ impl Host {
             child = ext.next_sibling();
         }
         self.system.set_visible(any);
+    }
+
+    /// How a menu row's `show_applications` opens the app grid.
+    pub fn set_show_applications(&self, show: impl Fn() + 'static) {
+        *self.show_applications.borrow_mut() = Some(Rc::new(show));
     }
 
     pub fn attach_quick_settings(&self, hooks: QsHooks) {
@@ -632,6 +668,11 @@ impl Host {
                     (qs.remove)(&tile.outer);
                 }
             }
+            Drawn::Power => {
+                if let Some(qs) = self.qs.borrow().as_ref() {
+                    (qs.power_style)(None);
+                }
+            }
             Drawn::Status { image } => {
                 if let Some(status) = image.parent().and_downcast::<gtk::Box>() {
                     status.remove(&image);
@@ -882,6 +923,10 @@ impl Host {
                     title,
                 })
             }
+            Contribution::PowerStyle { style } => {
+                (self.qs.borrow().as_ref()?.power_style)(Some(style));
+                Some(Drawn::Power)
+            }
         }
     }
 
@@ -898,93 +943,23 @@ impl Host {
         while let Some(child) = list.first_child() {
             list.remove(&child);
         }
-        for item in items {
-            match item.kind {
-                MenuItemKind::Separator => {
-                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-                    separator.add_css_class(if qs_menu.is_some() {
-                        "qs-menu-separator"
-                    } else {
-                        "popup-separator-menu-item-separator"
-                    });
-                    list.append(&separator);
-                }
-                MenuItemKind::Header => {
-                    let label = gtk::Label::new(Some(&item.label));
-                    label.set_xalign(0.0);
-                    label.add_css_class("dim-label");
-                    label.add_css_class("tuna-extension-menu-header");
-                    list.append(&label);
-                }
-                MenuItemKind::Action | MenuItemKind::Check | MenuItemKind::Radio => {
-                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    if !item.icon.is_empty() {
-                        let icon = gtk::Image::from_icon_name(&item.icon);
-                        icon.add_css_class("popup-menu-icon");
-                        row.append(&icon);
-                    }
-                    let label = gtk::Label::new(Some(&item.label));
-                    label.set_xalign(0.0);
-                    label.set_hexpand(true);
-                    row.append(&label);
-                    if !item.detail_icon.is_empty() {
-                        let icon = gtk::Image::from_icon_name(&item.detail_icon);
-                        icon.add_css_class("popup-menu-icon");
-                        row.append(&icon);
-                    }
-                    if !item.detail.is_empty() {
-                        let detail = gtk::Label::new(Some(&item.detail));
-                        detail.add_css_class("dim-label");
-                        row.append(&detail);
-                    }
-                    if item.kind != MenuItemKind::Action {
-                        let ornament = gtk::Image::from_icon_name(match item.kind {
-                            MenuItemKind::Radio => "ornament-dot-checked-symbolic",
-                            _ => "ornament-check-symbolic",
-                        });
-                        ornament.add_css_class("popup-menu-ornament");
-                        ornament.set_visible(item.checked);
-                        row.append(&ornament);
-                    }
-                    let button = gtk::Button::builder().child(&row).build();
-                    button.add_css_class(if qs_menu.is_some() {
-                        "qs-menu-item"
-                    } else {
-                        "popup-menu-item"
-                    });
-                    button.set_sensitive(item.sensitive);
-                    let name = if item.detail.is_empty() {
-                        item.label.clone()
-                    } else {
-                        format!("{}, {}", item.label, item.detail)
-                    };
-                    button.update_property(&[gtk::accessible::Property::Label(&name)]);
-                    if item.kind != MenuItemKind::Action {
-                        button.update_state(&[gtk::accessible::State::Checked(if item.checked {
-                            gtk::AccessibleTristate::True
-                        } else {
-                            gtk::AccessibleTristate::False
-                        })]);
-                    }
-                    let (weak, owner, k, row_id) = (
-                        Rc::downgrade(self),
-                        id.to_owned(),
-                        key.to_owned(),
-                        item.id.clone(),
-                    );
-                    let popover = popover.cloned();
-                    button.connect_clicked(move |_| {
-                        if let Some(popover) = popover.as_ref() {
-                            popover.popdown();
-                        }
-                        if let Some(host) = weak.upgrade() {
-                            host.menu_item(&owner, &k, &row_id);
-                        }
-                    });
-                    list.append(&button);
-                }
-            }
-        }
+        let menu = Menu {
+            host: self,
+            id,
+            key,
+            popover,
+            class: if qs_menu.is_some() {
+                "qs-menu-item"
+            } else {
+                "popup-menu-item"
+            },
+            separator: if qs_menu.is_some() {
+                "qs-menu-separator"
+            } else {
+                "popup-separator-menu-item-separator"
+            },
+        };
+        menu.fill(list, items, "");
     }
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
@@ -1009,12 +984,30 @@ impl Host {
         }
     }
 
-    fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str) {
-        let event = self
-            .conns
-            .borrow()
-            .get(id)
-            .and_then(|c| c.session.menu_item(key, item));
+    /// The user chose a row (`value` is a slider's). What the row asks
+    /// of the shell (copy, app grid) happens here, on their action only.
+    fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str, value: Option<u8>) {
+        let (event, copy, apps) = {
+            let conns = self.conns.borrow();
+            let Some(conn) = conns.get(id) else { return };
+            let row = conn.session.row(key, item);
+            (
+                conn.session.menu_item(key, item, value),
+                row.map(|r| r.copy.clone()).unwrap_or_default(),
+                row.is_some_and(|r| r.show_applications),
+            )
+        };
+        if !copy.is_empty() {
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.clipboard().set_text(&copy);
+            }
+        }
+        if apps {
+            let show = self.show_applications.borrow().clone();
+            if let Some(show) = show {
+                show();
+            }
+        }
         if let Some(event) = event {
             self.send(id, &event);
         }
@@ -1136,6 +1129,292 @@ fn encode(event: &Event) -> Vec<u8> {
     // Events are small and shell-built: they always fit a frame.
     let _ = tuna_extension::protocol::write_frame(&mut frame, event);
     frame
+}
+
+/// One menu being filled.
+#[derive(Clone, Copy)]
+struct Menu<'a> {
+    host: &'a Rc<Host>,
+    id: &'a str,
+    key: &'a str,
+    popover: Option<&'a gtk::Popover>,
+    class: &'static str,
+    separator: &'static str,
+}
+
+impl Menu<'_> {
+    /// Append the rows whose submenu is `parent` to `list`.
+    fn fill(&self, list: &gtk::Box, items: &[MenuItem], parent: &str) {
+        let mut rows = items.iter().filter(|i| i.parent == parent).peekable();
+        while let Some(item) = rows.next() {
+            match item.kind {
+                MenuItemKind::Separator => {
+                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    separator.add_css_class(self.separator);
+                    list.append(&separator);
+                }
+                MenuItemKind::Header => {
+                    let label = gtk::Label::new(Some(&item.label));
+                    label.set_xalign(0.0);
+                    label.add_css_class("dim-label");
+                    label.add_css_class("tuna-extension-menu-header");
+                    list.append(&label);
+                }
+                MenuItemKind::Action | MenuItemKind::Check | MenuItemKind::Radio => {
+                    list.append(&self.row(item));
+                }
+                MenuItemKind::Submenu => self.submenu(list, items, item),
+                MenuItemKind::Slider => list.append(&self.slider(item)),
+                MenuItemKind::Segment => {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    row.add_css_class("linked");
+                    row.add_css_class("tuna-extension-segments");
+                    row.set_halign(gtk::Align::Center);
+                    row.append(&self.segment(item));
+                    while let Some(next) = rows.next_if(|i| i.kind == MenuItemKind::Segment) {
+                        row.append(&self.segment(next));
+                    }
+                    list.append(&row);
+                }
+                MenuItemKind::Gauge => {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+                    row.add_css_class("tuna-extension-gauges");
+                    row.set_halign(gtk::Align::Center);
+                    row.append(&gauge(item));
+                    while let Some(next) = rows.next_if(|i| i.kind == MenuItemKind::Gauge) {
+                        row.append(&gauge(next));
+                    }
+                    list.append(&row);
+                }
+            }
+        }
+    }
+
+    fn choose(&self, item: &MenuItem) -> impl Fn() + 'static {
+        let (weak, id, key, row) = (
+            Rc::downgrade(self.host),
+            self.id.to_owned(),
+            self.key.to_owned(),
+            item.id.clone(),
+        );
+        let popover = self.popover.cloned();
+        move || {
+            if let Some(popover) = popover.as_ref() {
+                popover.popdown();
+            }
+            if let Some(host) = weak.upgrade() {
+                host.menu_item(&id, &key, &row, None);
+            }
+        }
+    }
+
+    fn row(&self, item: &MenuItem) -> gtk::Button {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if !item.icon.is_empty() {
+            let icon = gtk::Image::from_icon_name(&item.icon);
+            icon.add_css_class("popup-menu-icon");
+            row.append(&icon);
+        }
+        let label = gtk::Label::new(Some(&item.label));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+        if !item.detail_icon.is_empty() {
+            let icon = gtk::Image::from_icon_name(&item.detail_icon);
+            icon.add_css_class("popup-menu-icon");
+            row.append(&icon);
+        }
+        if !item.detail.is_empty() {
+            let detail = gtk::Label::new(Some(&item.detail));
+            detail.add_css_class("dim-label");
+            row.append(&detail);
+        }
+        if matches!(item.kind, MenuItemKind::Check | MenuItemKind::Radio) {
+            let ornament = gtk::Image::from_icon_name(match item.kind {
+                MenuItemKind::Radio => "ornament-dot-checked-symbolic",
+                _ => "ornament-check-symbolic",
+            });
+            ornament.add_css_class("popup-menu-ornament");
+            ornament.set_visible(item.checked);
+            row.append(&ornament);
+        }
+        let button = gtk::Button::builder().child(&row).build();
+        button.add_css_class(self.class);
+        button.set_sensitive(item.sensitive);
+        let name = if item.detail.is_empty() {
+            item.label.clone()
+        } else {
+            format!("{}, {}", item.label, item.detail)
+        };
+        button.update_property(&[gtk::accessible::Property::Label(&name)]);
+        if matches!(item.kind, MenuItemKind::Check | MenuItemKind::Radio) {
+            button.update_state(&[gtk::accessible::State::Checked(if item.checked {
+                gtk::AccessibleTristate::True
+            } else {
+                gtk::AccessibleTristate::False
+            })]);
+        }
+        let choose = self.choose(item);
+        button.connect_clicked(move |_| choose());
+        button
+    }
+
+    /// A row that opens in place, as GNOME's `PopupSubMenuMenuItem`.
+    fn submenu(&self, list: &gtk::Box, items: &[MenuItem], item: &MenuItem) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if !item.icon.is_empty() {
+            let icon = gtk::Image::from_icon_name(&item.icon);
+            icon.add_css_class("popup-menu-icon");
+            row.append(&icon);
+        }
+        let label = gtk::Label::new(Some(&item.label));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+        // The row chooses nothing: it only opens.
+        let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
+        row.append(&arrow);
+        let button = gtk::Button::builder().child(&row).build();
+        button.add_css_class(self.class);
+        button.set_sensitive(item.sensitive);
+        button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        children.add_css_class("tuna-extension-submenu");
+        self.fill(&children, items, &item.id);
+        let slot = (self.id.to_owned(), self.key.to_owned(), item.id.clone());
+        let show = {
+            let (arrow, children, button) = (arrow.clone(), children.clone(), button.clone());
+            move |open: bool| {
+                children.set_visible(open);
+                arrow.set_icon_name(Some(if open {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }));
+                button.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+            }
+        };
+        show(self.host.open_submenus.borrow().contains(&slot));
+        let host = Rc::downgrade(self.host);
+        button.connect_clicked(move |_| {
+            let Some(host) = host.upgrade() else { return };
+            let open = !host.open_submenus.borrow().contains(&slot);
+            if open {
+                host.open_submenus.borrow_mut().insert(slot.clone());
+            } else {
+                host.open_submenus.borrow_mut().remove(&slot);
+            }
+            show(open);
+        });
+        list.append(&button);
+        list.append(&children);
+    }
+
+    fn slider(&self, item: &MenuItem) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.add_css_class(self.class);
+        if !item.icon.is_empty() {
+            row.append(&gtk::Image::from_icon_name(&item.icon));
+        }
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        scale.set_value(f64::from(item.value));
+        scale.set_hexpand(true);
+        scale.set_width_request(180);
+        scale.set_sensitive(item.sensitive);
+        scale.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        // Report where it came to rest, not every step of a drag.
+        let pending: Rc<std::cell::Cell<Option<u8>>> = Rc::default();
+        let (weak, id, key, row_id) = (
+            Rc::downgrade(self.host),
+            self.id.to_owned(),
+            self.key.to_owned(),
+            item.id.clone(),
+        );
+        scale.connect_value_changed(move |scale| {
+            let value = scale.value().round().clamp(0.0, 100.0) as u8;
+            if pending.replace(Some(value)).is_some() {
+                return;
+            }
+            let (pending, weak) = (pending.clone(), weak.clone());
+            let (id, key, row_id) = (id.clone(), key.clone(), row_id.clone());
+            glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                if let (Some(value), Some(host)) = (pending.take(), weak.upgrade()) {
+                    host.menu_item(&id, &key, &row_id, Some(value));
+                }
+            });
+        });
+        row.append(&scale);
+        row
+    }
+
+    fn segment(&self, item: &MenuItem) -> gtk::ToggleButton {
+        let button = gtk::ToggleButton::new();
+        if item.icon.is_empty() {
+            button.set_label(&item.label);
+        } else {
+            button.set_icon_name(&item.icon);
+            button.set_tooltip_text(Some(&item.label));
+        }
+        button.set_active(item.checked);
+        button.set_sensitive(item.sensitive);
+        button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        // Unlike a row, a segment leaves the menu open (BudsLink's noise
+        // control), so the result shows.
+        let choose = Menu {
+            popover: None,
+            ..*self
+        }
+        .choose(item);
+        button.connect_clicked(move |_| choose());
+        button
+    }
+}
+
+/// A battery's ring: `value` percent of a circle, its icon inside and the
+/// level under it.
+fn gauge(item: &MenuItem) -> gtk::Box {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(48);
+    area.set_content_height(48);
+    let level = f64::from(item.value) / 100.0;
+    area.set_draw_func(move |area, cr, width, height| {
+        let (x, y) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let radius = x.min(y) - 3.0;
+        let fg = area.color();
+        let (r, g, b) = (
+            f64::from(fg.red()),
+            f64::from(fg.green()),
+            f64::from(fg.blue()),
+        );
+        cr.set_line_width(4.0);
+        cr.set_source_rgba(r, g, b, 0.25);
+        cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        let start = -std::f64::consts::FRAC_PI_2;
+        // Upstream BudsLink's: green, amber from 20% down.
+        let (r, g, b) = if level > 0.20 {
+            (0.20, 0.82, 0.48)
+        } else {
+            (0.90, 0.65, 0.04)
+        };
+        cr.set_source_rgb(r, g, b);
+        cr.arc(x, y, radius, start, start + level * std::f64::consts::TAU);
+        let _ = cr.stroke();
+    });
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&area));
+    if !item.icon.is_empty() {
+        overlay.add_overlay(&gtk::Image::from_icon_name(&item.icon));
+    }
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    column.append(&overlay);
+    column.append(&gtk::Label::new(Some(&item.detail)));
+    column.set_accessible_role(gtk::AccessibleRole::Group);
+    column.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{}, {}",
+        item.label, item.detail
+    ))]);
+    column
 }
 
 /// Which of `children` existing children a widget added at `position`

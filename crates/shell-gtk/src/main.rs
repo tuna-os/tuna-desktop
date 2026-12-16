@@ -1549,6 +1549,8 @@ fn quick_settings_popover(
         .build();
     let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
     let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
+    // Extensions colour it (power-status-color's restart alert).
+    let power_button = power.clone();
     top.append(&power_item);
     top.append(&laptop_spacer);
     top.append(&screenshot);
@@ -2057,9 +2059,11 @@ fn quick_settings_popover(
     // `addExternalIndicator` items do.
     {
         let (add, remove) = (grid.clone(), grid.clone());
+        let power = power_button.clone();
         extension_host.attach_quick_settings(extensions::QsHooks {
             add: Rc::new(move |tile, menu| add.add(tile, menu)),
             remove: Rc::new(move |outer| remove.remove(outer)),
+            power_style: Rc::new(move |style| extensions::style_power(&power, style)),
         });
     }
     // While a toggle menu is open GNOME dims everything else in the
@@ -3468,6 +3472,10 @@ fn build(app: &adw::Application) {
         switcheroo::Switcheroo::new(),
         Rc::new(ShellActions(shell.clone())),
     );
+    {
+        let overview = overview_ui.clone();
+        extension_host.set_show_applications(move || overview::OverviewUi::show_apps(&overview));
+    }
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
     let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());

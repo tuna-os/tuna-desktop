@@ -40,6 +40,9 @@ PROPERTIES = {
         "toggle1Button1Name": "Off",
         "toggle1Button2Name": "Noise Cancellation",
         "toggle1Button3Name": "Transparency",
+        "optionsBox1": ["slider", "check-button"],
+        "box1SliderTitle": "Ambient Level",
+        "box1CheckButton": ["Conversation Awareness"],
         "showSettingsButton": True,
     }),
     "State": json.dumps({
@@ -47,6 +50,7 @@ PROPERTIES = {
         "battery1Level": 80, "battery1Status": "discharging",
         "battery2Level": 85, "battery2Status": "discharging",
         "toggle1Visible": True, "toggle1State": 2,
+        "optionsBoxVisible": 1, "box1SliderValue": 60, "box1CheckButton1State": 1,
     }),
 }
 

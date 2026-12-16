@@ -2436,3 +2436,24 @@ window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
   border-radius: 8px;
   box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
 }
+
+/* Extensions' menu widgets (docs/extensions.md). */
+.tuna-extension-segments button {
+  min-height: 34px;
+  min-width: 48px;
+}
+.tuna-extension-gauges {
+  padding: 6px 0;
+}
+.tuna-extension-submenu {
+  margin-left: 18px;
+}
+/* power-status-color's colours: a restart pending, then overdue. */
+.tuna-qs .qs-round.tuna-power-warning {
+  background-color: #f6d32d;
+  color: #241f31;
+}
+.tuna-qs .qs-round.tuna-power-error {
+  background-color: #e01b24;
+  color: #ffffff;
+}

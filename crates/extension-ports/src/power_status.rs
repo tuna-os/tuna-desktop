@@ -2,9 +2,9 @@
 //! Tuna extension (docs/extension-ports.md).
 //!
 //! Written from a description of the upstream behaviour, which declares
-//! no licence; no upstream code is used. Upstream recolours the Quick
-//! Settings power button. API v1 cannot restyle shell widgets, so this
-//! port shows a top-bar menu instead, and only while a restart is due:
+//! no licence; no upstream code is used. As upstream, it colours the
+//! Quick Settings power button, yellow or red, while a restart is due;
+//! it also shows a top-bar menu that says why:
 //!
 //! - **overdue**: the system has been up 30 days or more (wins);
 //! - **pending**: an update waits for a restart: `/run/reboot-required`
@@ -16,11 +16,13 @@
 
 use std::path::Path;
 
-use tuna_extension::protocol::{MenuItem, Request};
+use tuna_extension::protocol::{MenuItem, PowerStyle, Request};
 
 pub const ID: &str = "org.tuna.extensions.PowerStatus";
 pub const KEY: &str = "status";
 pub const RESTART: &str = "restart";
+/// The power button colour's contribution key.
+pub const POWER_KEY: &str = "power";
 /// Uptime from which a restart is recommended.
 pub const OVERDUE_DAYS: u64 = 30;
 /// Files whose presence means an update waits for a restart.
@@ -68,6 +70,20 @@ pub fn decide(uptime_seconds: f64, pending_file: bool, bootc_staged: bool) -> St
     }
 }
 
+/// The power button's colour for `status`: yellow while an update waits,
+/// red once a restart is overdue; `None` means leave it alone.
+pub fn power_style(status: Status) -> Option<Request> {
+    let style = match status {
+        Status::Fine => return None,
+        Status::Pending => PowerStyle::Warning,
+        Status::Overdue { .. } => PowerStyle::Error,
+    };
+    Some(Request::SetPowerStyle {
+        key: POWER_KEY.to_owned(),
+        style,
+    })
+}
+
 /// The request that shows `status`: `None` means remove the menu.
 pub fn request(status: Status) -> Option<Request> {
     let (icon, tooltip) = match status {
@@ -76,7 +92,6 @@ pub fn request(status: Status) -> Option<Request> {
             "system-reboot-symbolic",
             "Restart to finish updating".to_owned(),
         ),
-        // Upstream marks this red; a warning icon carries the urgency.
         Status::Overdue { days } => (
             "dialog-warning-symbolic",
             format!("Restart recommended: up {days} days"),
@@ -170,7 +185,12 @@ mod tests {
             id: ID.into(),
         };
         session.handle_frame(&frame(&hello), now).unwrap();
+        assert!(power_style(Status::Fine).is_none());
         for status in [Status::Pending, Status::Overdue { days: 99 }] {
+            assert_eq!(
+                session.handle_frame(&frame(&power_style(status).unwrap()), now),
+                Ok(tuna_extension::broker::Outcome::Upsert(POWER_KEY.into()))
+            );
             assert_eq!(
                 session.handle_frame(&frame(&request(status).unwrap()), now),
                 Ok(tuna_extension::broker::Outcome::Upsert(KEY.into()))

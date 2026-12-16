@@ -5,6 +5,9 @@ Serves what Tuna's Tailscale extension reads (docs/extension-ports.md,
 "Tailscale"): GET /localapi/v0/status and /localapi/v0/prefs answer the
 current contents of DIR/status.json and DIR/prefs.json, read on every
 request, so a test changes the daemon's state by rewriting those files.
+GET /localapi/v0/profiles/ answers DIR/profiles.json and
+…/profiles/current the one DIR/profile names (404 without them); POST
+…/profiles/<id> writes that id to DIR/profile.
 GET /localapi/v0/suggest-exit-node is 404 (none, as tailscaled before
 1.66). PATCH /localapi/v0/prefs merges the body's preferences (without
 their `…Set` keys) into DIR/prefs.json, as tailscaled does, and appends
@@ -73,6 +76,20 @@ class Handler(socketserver.StreamRequestHandler):
             status, reply = 200, read("status.json")
         elif method == "GET" and path == "/localapi/v0/prefs":
             status, reply = 200, read("prefs.json")
+        elif method == "GET" and path in ("/localapi/v0/profiles/", "/localapi/v0/profiles/current"):
+            try:
+                profiles = json.loads(read("profiles.json"))
+                current = read("profile").strip()
+                if not path.endswith("current"):
+                    status, reply = 200, json.dumps(profiles)
+                else:
+                    status, reply = 200, json.dumps(next(p for p in profiles if p["ID"] == current))
+            except (FileNotFoundError, StopIteration):
+                pass
+        elif method == "POST" and path.startswith("/localapi/v0/profiles/"):
+            with open(os.path.join(DIR, "profile"), "w", encoding="utf-8") as f:
+                f.write(path.rsplit("/", 1)[1])
+            status = 204
         elif method == "PATCH" and path == "/localapi/v0/prefs":
             patch = json.loads(body or b"{}")
             prefs = json.loads(read("prefs.json"))

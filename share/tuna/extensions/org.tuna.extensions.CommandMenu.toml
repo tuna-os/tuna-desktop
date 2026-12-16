@@ -45,4 +45,4 @@ title = "Commands"
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]
 file = "org.tuna.extensions.CommandMenu/menu.png"
-caption = "Your own commands in a top bar menu"
+caption = "Your own commands and submenus in a top bar menu"

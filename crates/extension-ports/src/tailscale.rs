@@ -33,8 +33,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tuna_extension::limits::{MAX_MENU_ITEMS, MAX_TEXT};
-use tuna_extension::protocol::{Event, IndicatorArea, MenuItem, NotifyAction, Request};
+#[cfg(doc)]
+use tuna_extension::limits::MAX_MENU_ITEMS;
+use tuna_extension::limits::MAX_TEXT;
+use tuna_extension::protocol::{
+    Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction, Request,
+};
 use tuna_extension::sdk::Extension;
 use tuna_extension::Capability;
 
@@ -61,20 +65,31 @@ pub const LOGO_KEY: &str = "indicator";
 pub const EXIT_NODE_KEY: &str = "indicator-exit-node";
 const HOST: &str = "local-tailscaled.sock";
 const MULLVAD_TAG: &str = "tag:mullvad-exit-node";
+/// The Mullvad submenu's row; countries are `mullvad:<code>` inside it
+/// and their cities `city:<node id>` inside those.
+const MULLVAD_ID: &str = "mullvad";
+const DEVICES_ID: &str = "devices";
+const PROFILES_ID: &str = "profiles";
 
 /// The switches in the menu: label and LocalAPI preference.
-pub const PREFS: [(&str, &str); 4] = [
+pub const PREFS: [(&str, &str); 5] = [
     ("Accept Routes", "RouteAll"),
     ("Accept DNS", "CorpDNS"),
     ("Allow LAN Access", "ExitNodeAllowLANAccess"),
     ("Shields Up", "ShieldsUp"),
+    ("SSH Server", "RunSSH"),
 ];
 
-/// Rows besides exit nodes and files: header, None, More, separator,
-/// the four switches, separator, setup.
-const FIXED_ROWS: usize = 10;
-/// Exit nodes listed before "More in Tailscale…", with no files rows.
-pub const MAX_EXIT_NODES: usize = MAX_MENU_ITEMS - FIXED_ROWS;
+/// How many rows each list may take. With the fixed rows they stay
+/// within [`MAX_MENU_ITEMS`]; what is left out is counted in the menu.
+///
+/// Exit nodes listed directly: the current one, the suggestion and the
+/// tailnet's own.
+pub const MAX_EXIT_NODES: usize = 30;
+/// Mullvad's countries and cities together (it has about 140).
+pub const MAX_MULLVAD_ROWS: usize = 150;
+pub const MAX_DEVICES: usize = 40;
+pub const MAX_PROFILES: usize = 8;
 
 /// One poll of the daemon.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +103,8 @@ pub enum Poll {
         prefs: Value,
         /// `suggest-exit-node`'s pick (an ID), empty when none.
         suggested: String,
+        /// `{"all": […], "current": {…}}` from `profiles/`, or null.
+        profiles: Value,
     },
 }
 
@@ -161,6 +178,8 @@ pub struct FilesInput {
 pub enum Action {
     Patch(Value),
     Setup,
+    /// Switch to this login profile.
+    SwitchProfile(String),
     /// Open this Taildrive folder in the file manager.
     OpenFiles(String),
     /// Share this folder as the Public share, or stop sharing (`None`).
@@ -267,83 +286,243 @@ fn is_mullvad(peer: &Value) -> bool {
         .is_some_and(|t| t.iter().any(|t| t.as_str() == Some(MULLVAD_TAG)))
 }
 
-/// Exit-node rows: the current one first, then the daemon's suggestion,
-/// then the tailnet's own nodes by name, then one located (Mullvad) node
-/// per country (its highest-priority server) by country; offline nodes
-/// only when current. Capped at [`MAX_EXIT_NODES`]; the second value
-/// counts the rest. A tailnet can offer hundreds of Mullvad servers, so
-/// one per country keeps the menu a choice of place.
+fn peers(status: &Value) -> impl Iterator<Item = &Value> {
+    status
+        .get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|p| p.values())
+}
+
+fn location(peer: &Value, key: &str) -> String {
+    peer.get("Location")
+        .map(|l| text(l, key))
+        .unwrap_or_default()
+}
+
+fn priority(peer: &Value) -> i64 {
+    peer.get("Location")
+        .and_then(|l| l.get("Priority"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// A node whose ID fits a row id.
+fn node_id(peer: &Value) -> Option<String> {
+    let id = text(peer, "ID");
+    tuna_extension::limits::valid_key(&format!("exit:{id}")).then_some(id)
+}
+
+/// The exit nodes listed directly: the current one first, then the
+/// daemon's suggestion, then the tailnet's own nodes by name; offline
+/// nodes only when current. Capped at [`MAX_EXIT_NODES`]; the second
+/// value counts the rest. Mullvad's other servers are in
+/// [`mullvad_rows`].
 pub fn exit_nodes(
     status: &Value,
     current: &str,
     suggested: &str,
 ) -> (Vec<(String, String)>, usize) {
-    exit_nodes_upto(status, current, suggested, MAX_EXIT_NODES)
-}
-
-/// [`exit_nodes`], listing at most `max`.
-pub fn exit_nodes_upto(
-    status: &Value,
-    current: &str,
-    suggested: &str,
-    max: usize,
-) -> (Vec<(String, String)>, usize) {
-    let priority = |p: &Value| {
-        p.get("Location")
-            .and_then(|l| l.get("Priority"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-    };
-    let mut candidates: Vec<&Value> = status
-        .get("Peer")
-        .and_then(Value::as_object)
-        .map(|peers| {
-            peers
-                .values()
-                .filter(|p| flag(p, "ExitNodeOption"))
-                .collect()
+    // (rank, label, id)
+    let mut nodes: Vec<(u8, String, String)> = peers(status)
+        .filter(|p| flag(p, "ExitNodeOption"))
+        .filter_map(|p| {
+            let id = node_id(p)?;
+            let rank = if id == current {
+                0
+            } else if !flag(p, "Online") {
+                return None;
+            } else if id == suggested {
+                1
+            } else if !is_mullvad(p) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, peer_label(p), id))
         })
-        .unwrap_or_default();
-    // Highest priority first, so each country keeps its best server.
-    candidates.sort_by_key(|p| (std::cmp::Reverse(priority(p)), text(p, "HostName")));
-    let mut countries = std::collections::BTreeSet::new();
-    // (rank, sort key, label, id)
-    let mut nodes: Vec<(u8, String, String, String)> = Vec::new();
-    for p in candidates {
-        let id = text(p, "ID");
-        if !tuna_extension::limits::valid_key(&format!("exit:{id}")) {
-            continue;
-        }
-        let label = peer_label(p);
-        let country = p
-            .get("Location")
-            .map(|l| text(l, "Country"))
-            .unwrap_or_default();
-        let (rank, sort) = if id == current {
-            (0, String::new())
-        } else if !flag(p, "Online") {
-            continue;
-        } else if id == suggested {
-            (1, String::new())
-        } else if !is_mullvad(p) {
-            (2, label.clone())
-        } else if countries.insert(country.clone()) {
-            (3, country)
-        } else {
-            continue;
-        };
-        nodes.push((rank, sort, label, id));
-    }
+        .collect();
     nodes.sort();
-    let more = nodes.len().saturating_sub(max);
-    nodes.truncate(max);
+    let more = nodes.len().saturating_sub(MAX_EXIT_NODES);
+    nodes.truncate(MAX_EXIT_NODES);
     (
         nodes
             .into_iter()
-            .map(|(_, _, label, id)| (id, label))
+            .map(|(_, label, id)| (id, label))
             .collect(),
         more,
     )
+}
+
+/// Mullvad's exit nodes as Tailscale's own apps show them: a Mullvad
+/// submenu of countries, each a submenu of cities. A city's row is the
+/// current node if it is there, else its highest-priority online server,
+/// so a tailnet's hundreds of servers stay a choice of place. Empty
+/// without Mullvad; the second value counts countries left out.
+pub fn mullvad_rows(status: &Value, current: &str) -> (Vec<MenuItem>, usize) {
+    use std::cmp::Reverse;
+    use std::collections::BTreeMap;
+    // country → (code, city → best node)
+    type Cities<'a> = BTreeMap<String, &'a Value>;
+    let mut countries: BTreeMap<String, (String, Cities)> = BTreeMap::new();
+    let score = |p: &Value| {
+        (
+            text(p, "ID") == current,
+            priority(p),
+            Reverse(text(p, "HostName")),
+        )
+    };
+    for p in peers(status) {
+        if !is_mullvad(p) || !flag(p, "ExitNodeOption") || node_id(p).is_none() {
+            continue;
+        }
+        if !flag(p, "Online") && text(p, "ID") != current {
+            continue;
+        }
+        let country = clean(&location(p, "Country"));
+        let city = clean(&location(p, "City"));
+        if country.is_empty() || city.is_empty() {
+            continue;
+        }
+        let entry = countries
+            .entry(country)
+            .or_insert_with(|| (location(p, "CountryCode"), BTreeMap::new()));
+        let best = entry.1.entry(city).or_insert(p);
+        if score(p) > score(best) {
+            *best = p;
+        }
+    }
+    let mut rows = Vec::new();
+    let mut selected = String::new();
+    let mut left_out = 0;
+    for (n, (country, (code, cities))) in countries.into_iter().enumerate() {
+        if rows.len() + 1 + cities.len() > MAX_MULLVAD_ROWS {
+            left_out += 1;
+            continue;
+        }
+        let mut id = format!("{MULLVAD_ID}:{code}");
+        // A missing or repeated code falls back to the position.
+        if !tuna_extension::limits::valid_key(&id)
+            || code.is_empty()
+            || rows.iter().any(|r: &MenuItem| r.id == id)
+        {
+            id = format!("{MULLVAD_ID}:n{n}");
+        }
+        let mut row = MenuItem::submenu(&id, &country).inside(MULLVAD_ID);
+        let mut below = Vec::new();
+        for (city, p) in cities {
+            let here = text(p, "ID") == current;
+            let mut item = MenuItem::check(&format!("city:{}", text(p, "ID")), &city, here);
+            if here {
+                selected = country.clone();
+                row.detail = city.clone();
+                item.detail = clean(&text(p, "HostName"));
+            }
+            below.push(item.inside(&id));
+        }
+        rows.push(row);
+        rows.extend(below);
+    }
+    if !rows.is_empty() {
+        let mut top = MenuItem::submenu(MULLVAD_ID, "Mullvad").with_icon(EXIT_NODE_ICON);
+        top.detail = selected;
+        rows.insert(0, top);
+    }
+    (rows, left_out)
+}
+
+/// The tailnet's own devices by name (upstream's "Nodes"); choosing one
+/// copies its address.
+pub fn device_rows(status: &Value) -> Vec<MenuItem> {
+    let mut devices: Vec<(String, &Value)> = peers(status)
+        .filter(|p| !is_mullvad(p))
+        .filter_map(|p| {
+            node_id(p)?;
+            // MagicDNS's name, which is unique in the tailnet.
+            let dns = text(p, "DNSName");
+            let name = clean(dns.split('.').next().unwrap_or_default());
+            let name = if name.is_empty() { peer_label(p) } else { name };
+            Some((name, p))
+        })
+        .collect();
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    devices.sort_by_key(|(name, p)| (name.clone(), text(p, "ID")));
+    let more = devices.len().saturating_sub(MAX_DEVICES);
+    devices.truncate(MAX_DEVICES);
+    let mut rows = vec![MenuItem::submenu(DEVICES_ID, "Devices").with_icon("computer-symbolic")];
+    for (name, p) in devices {
+        let icon = if !flag(p, "Online") {
+            "network-offline-symbolic"
+        } else if matches!(text(p, "OS").as_str(), "android" | "iOS") {
+            "phone-symbolic"
+        } else {
+            "computer-symbolic"
+        };
+        let ip = p
+            .get("TailscaleIPs")
+            .and_then(|a| a.get(0))
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_default();
+        let mut item = MenuItem::action(&format!("device:{}", text(p, "ID")), &name)
+            .with_icon(icon)
+            .inside(DEVICES_ID);
+        if ip.is_empty() {
+            item = item.insensitive();
+        }
+        item.detail = ip.clone();
+        item.copy = ip;
+        rows.push(item);
+    }
+    if more > 0 {
+        rows.push(
+            MenuItem::action("devices:more", &format!("{more} more devices"))
+                .insensitive()
+                .inside(DEVICES_ID),
+        );
+    }
+    rows
+}
+
+/// Login profiles (accounts), the current one checked.
+pub fn profile_rows(profiles: &Value) -> Vec<MenuItem> {
+    let current = profiles
+        .get("current")
+        .map(|c| text(c, "ID"))
+        .unwrap_or_default();
+    let rows: Vec<MenuItem> = profiles
+        .get("all")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = text(p, "ID");
+            let row = format!("profile:{id}");
+            if !tuna_extension::limits::valid_key(&row) {
+                return None;
+            }
+            let mut item =
+                MenuItem::check(&row, &clean(&text(p, "Name")), id == current).inside(PROFILES_ID);
+            item.detail = p
+                .get("NetworkProfile")
+                .map(|n| clean(&text(n, "DomainName")))
+                .unwrap_or_default();
+            Some(item)
+        })
+        .take(MAX_PROFILES)
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    let mut top = MenuItem::submenu(PROFILES_ID, "Profiles").with_icon("system-users-symbolic");
+    top.detail = rows
+        .iter()
+        .find(|r| r.checked)
+        .map(|r| r.label.clone())
+        .unwrap_or_default();
+    std::iter::once(top).chain(rows).collect()
 }
 
 /// The toggle for one poll; `None` hides it (no tailscaled here).
@@ -353,7 +532,7 @@ pub fn view(poll: &Poll, user: &str) -> Option<View> {
 
 /// [`view`] with the files rows.
 pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
-    let (status, prefs, suggested) = match poll {
+    let (status, prefs, suggested, profiles) = match poll {
         Poll::Missing => return None,
         Poll::Error(_) => {
             return Some(build(
@@ -363,6 +542,7 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
                 &Value::Null,
                 &Value::Null,
                 "",
+                &Value::Null,
                 files,
             ))
         }
@@ -370,16 +550,26 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
             status,
             prefs,
             suggested,
-        } => (status, prefs, suggested.as_str()),
+            profiles,
+        } => (status, prefs, suggested.as_str(), profiles),
     };
     let backend = text(status, "BackendState");
     let unauthorized = text(prefs, "OperatorUser") != user;
     let (label, needs_setup) = state(&backend, unauthorized);
     let active = flag(prefs, "WantRunning") && backend == "Running";
-    let view = build(label, active, needs_setup, status, prefs, suggested, files);
-    Some(view)
+    Some(build(
+        label,
+        active,
+        needs_setup,
+        status,
+        prefs,
+        suggested,
+        profiles,
+        files,
+    ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     label: &str,
     active: bool,
@@ -387,6 +577,7 @@ fn build(
     status: &Value,
     prefs: &Value,
     suggested: &str,
+    profiles: &Value,
     files: &FilesInput,
 ) -> View {
     let exit = text(prefs, "ExitNodeID");
@@ -405,16 +596,11 @@ fn build(
         PublicRow::Hidden
     };
     let files_rows = usize::from(bookmark.is_some()) + usize::from(public != PublicRow::Hidden);
-    let (nodes, more) = exit_nodes_upto(
-        status,
-        exit,
-        suggested,
-        MAX_EXIT_NODES - files_rows - usize::from(files_rows > 0),
-    );
-    let exit_name = nodes
-        .iter()
-        .find(|(id, _)| id == exit)
-        .map(|(_, name)| name.clone());
+    let (nodes, more) = exit_nodes(status, exit, suggested);
+    let (mullvad, countries_left_out) = mullvad_rows(status, exit);
+    let exit_name = peers(status)
+        .find(|p| !exit.is_empty() && text(p, "ID") == exit)
+        .map(peer_label);
     let subtitle = match exit_name {
         Some(name) if active && !needs_setup => name,
         _ => label.to_owned(),
@@ -435,13 +621,41 @@ fn build(
             MenuItem::action("more", &format!("{more} more in the Tailscale CLI")).insensitive(),
         );
     }
+    items.extend(mullvad.into_iter().map(|row| match row.kind {
+        // The tree opens whatever the state; only choosing is gated.
+        MenuItemKind::Submenu => row,
+        _ => gate(row),
+    }));
+    if countries_left_out > 0 {
+        items.push(
+            MenuItem::action(
+                "mullvad:more",
+                &format!("{countries_left_out} more countries in the Tailscale CLI"),
+            )
+            .insensitive()
+            .inside(MULLVAD_ID),
+        );
+    }
     items.push(MenuItem::separator());
+    let devices = device_rows(status);
+    if !devices.is_empty() {
+        items.extend(devices);
+        items.push(MenuItem::separator());
+    }
     let mut values = Vec::new();
     for (name, key) in PREFS {
         let on = flag(prefs, key);
         values.push((key.to_owned(), on));
         items.push(gate(MenuItem::check(&format!("pref:{key}"), name, on)));
     }
+    items.extend(
+        profile_rows(profiles)
+            .into_iter()
+            .map(|row| match row.kind {
+                MenuItemKind::Submenu => row,
+                _ => gate(row),
+            }),
+    );
     items.push(MenuItem::separator());
     if bookmark.is_some() {
         items.push(
@@ -519,7 +733,13 @@ pub fn menu_action(view: &View, item: &str) -> Action {
     if item == "exit:none" {
         return Action::Patch(json!({"ExitNodeID": "", "ExitNodeIDSet": true}));
     }
-    if let Some(id) = item.strip_prefix("exit:") {
+    if let Some(id) = item.strip_prefix("profile:") {
+        return Action::SwitchProfile(id.to_owned());
+    }
+    if let Some(id) = item
+        .strip_prefix("exit:")
+        .or_else(|| item.strip_prefix("city:"))
+    {
         // Choosing the current exit node again turns it off (upstream).
         let next = if id == view.exit_node { "" } else { id };
         return Action::Patch(json!({"ExitNodeID": next, "ExitNodeIDSet": true}));
@@ -597,8 +817,33 @@ impl LocalApi {
                     .get("/localapi/v0/suggest-exit-node")
                     .map(|v| text(&v, "ID"))
                     .unwrap_or_default(),
+                profiles: self.profiles(),
             },
             Err(e) => Poll::Error(e),
+        }
+    }
+
+    /// The login profiles; a failure just means no Profiles menu.
+    fn profiles(&self) -> Value {
+        match (
+            self.get("/localapi/v0/profiles/"),
+            self.get("/localapi/v0/profiles/current"),
+        ) {
+            (Ok(all), Ok(current)) => json!({"all": all, "current": current}),
+            _ => Value::Null,
+        }
+    }
+
+    /// `POST /localapi/v0/profiles/<id>`.
+    pub fn switch_profile(&self, id: &str) -> Result<(), String> {
+        // The id is a path segment: nothing that could leave it.
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("not a profile id".into());
+        }
+        match self.call("POST", &format!("/localapi/v0/profiles/{id}"), None) {
+            Ok(r) if r.ok() => Ok(()),
+            Ok(r) => Err(format!("Switching profiles failed (HTTP {}).", r.status)),
+            Err(e) => Err(format!("Tailscale is unavailable: {e}")),
         }
     }
 
@@ -753,6 +998,7 @@ fn daemon_thread(
             Ok(Job::Act(action)) => {
                 let failed = match action {
                     Action::Patch(body) => api.patch(&body).err(),
+                    Action::SwitchProfile(id) => api.switch_profile(&id).err(),
                     Action::OpenFiles(uri) => desktop
                         .open_folders
                         .then(|| files::show_folder(&uri).err())
@@ -852,7 +1098,7 @@ fn run_loop(
         };
         let action = match &event {
             Event::Activate { key, active } if key == KEY => toggle_action(current, *active),
-            Event::MenuItem { key, item } if key == KEY => menu_action(current, item),
+            Event::MenuItem { key, item, .. } if key == KEY => menu_action(current, item),
             _ => Action::Nothing,
         };
         match action {

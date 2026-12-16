@@ -127,7 +127,7 @@ budslink_gate() {
         fail G-EXT-BUDSLINK "no BudsLink menu button for the connected earbuds"
     }
     port_press "Pixel Buds Pro 80%"
-    port_wait "Noise Cancellation" || {
+    port_wait "Noise Cancellation" && port_wait "Ambient Level" && port_wait "Left, Left 80%" || {
         kill "$bl_pid" 2>/dev/null || true
         port_stop
         fail G-EXT-BUDSLINK "the earbuds' menu did not open with its rows"
@@ -160,6 +160,17 @@ power_status_gate() {
         fail G-EXT-POWER-STATUS "the menu has no Restart row"
     }
     extension_shot org.tuna.extensions.PowerStatus menu right
+    # Quick Settings' power button is coloured too.
+    xdotool key Escape
+    sleep 0.5
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    port_wait "Power Off Menu"
+    jq -e 'any(.[]; .name == "Power Off Menu" and .showing and (.description | startswith("Restart")))' \
+        "$port_dir/a11y.json" >/dev/null || {
+        port_stop
+        fail G-EXT-POWER-STATUS "the power button is not marked for the restart"
+    }
+    extension_shot org.tuna.extensions.PowerStatus power-button right
     port_stop
-    pass G-EXT-POWER-STATUS "a staged update puts the restart menu in the top bar"
+    pass G-EXT-POWER-STATUS "a staged update colours the power button and puts the restart menu in the top bar"
 }

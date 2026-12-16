@@ -8,7 +8,8 @@ api = 1
 # add-indicator: upstream's status icons among the system indicators
 # (the logo while connected, network-vpn-symbolic with an exit node; the
 # logo ships in share/tuna/extensions/icons).
-capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "supersede-tray-items"]
+# set-clipboard: choosing a device under Devices copies its address.
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification", "set-clipboard", "supersede-tray-items"]
 license = "GPL-3.0-or-later"
 url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#tailscale-tuna-extension"
 gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]
@@ -22,7 +23,11 @@ process = "tailscale"
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]
 file = "org.tuna.extensions.Tailscale/menu.png"
-caption = "Exit nodes, Taildrive files and Public folder sharing in Quick Settings"
+caption = "Exit nodes, devices, preferences, profiles and tailnet files in Quick Settings"
+
+[[screenshot]]
+file = "org.tuna.extensions.Tailscale/mullvad.png"
+caption = "Mullvad exit nodes by country and city"
 
 [[screenshot]]
 file = "org.tuna.extensions.Tailscale/taildrop.png"
