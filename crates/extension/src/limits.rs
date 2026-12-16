@@ -12,6 +12,11 @@ pub const MAX_KEY: usize = 64;
 pub const MAX_TEXT: usize = 256;
 /// Notification bodies.
 pub const MAX_BODY: usize = 1024;
+/// Actions on one notification.
+pub const MAX_NOTIFY_ACTIONS: usize = 3;
+/// Keyed notifications with actions the broker remembers per extension;
+/// the oldest is forgotten first.
+pub const MAX_NOTIFY_KEYS: usize = 16;
 /// Themed icon names.
 pub const MAX_ICON: usize = 128;
 /// Live contributions (indicators, menus and toggles together).
