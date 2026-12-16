@@ -139,13 +139,29 @@ pub fn snap(
     current: f64,
     projected: f64,
 ) -> Option<(f64, usize)> {
-    let last = columns.len().checked_sub(1)?;
+    let slots: Vec<(f64, f64)> = columns
+        .iter()
+        .map(|(start, width)| (*start, start + width + 2.0 * gap - view_w))
+        .collect();
+    snap_slots(&slots, max, current, projected)
+}
+
+/// [`snap`] over precomputed `(left_snap, right_snap)` offset pairs per
+/// column, so fullscreen and maximized columns use their own edge-to-edge
+/// snapping points alongside normal columns.
+pub fn snap_slots(
+    slots: &[(f64, f64)],
+    max: f64,
+    current: f64,
+    projected: f64,
+) -> Option<(f64, usize)> {
+    let last = slots.len().checked_sub(1)?;
     let max = max.max(0.0);
-    // The column's left edge a gap from the view's, or its right edge a
-    // gap from the view's right; never past the strip's own ends.
+    // Each column's left or right alignment snap, clamped within the
+    // strip's own ends.
     let mut snaps = vec![(0.0, 0), (max, last)];
-    for (index, (start, width)) in columns.iter().enumerate() {
-        for view in [*start, start + width + 2.0 * gap - view_w] {
+    for (index, (left, right)) in slots.iter().enumerate() {
+        for view in [*left, *right] {
             if 0.0 < view && view < max {
                 snaps.push((view, index));
             }
@@ -158,15 +174,15 @@ pub fn snap(
         .min_by(|a, b| (a.0 - projected).abs().total_cmp(&(b.0 - projected).abs()))?;
     // Focus the furthest column wholly shown, toward the swipe.
     if projected >= current {
-        for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
-            if target + view_w < start + width + 2.0 * gap {
+        for (index, (_, right)) in slots.iter().enumerate().skip(column + 1) {
+            if target < *right {
                 break;
             }
             column = index;
         }
     } else {
         for index in (0..column).rev() {
-            if columns[index].0 < target {
+            if slots[index].0 < target {
                 break;
             }
             column = index;
@@ -297,5 +313,17 @@ mod tests {
             snap(&COLUMNS, GAP, VIEW, MAX, current, projected),
             Some((MAX, 2))
         );
+    }
+
+    #[test]
+    fn snap_slots_snaps_to_fullscreen_and_maximized_columns() {
+        // Column 0: normal 616px (left=0, right=-632), Column 1: fullscreen
+        // 1280px at x=648 (left=648, right=648), Column 2: normal 616px at
+        // x=1944 (left=1928, right=1296).
+        let slots = [(0.0, -632.0), (648.0, 648.0), (1928.0, 1296.0)];
+        let max = 1296.0;
+        assert_eq!(snap_slots(&slots, max, 100.0, 620.0), Some((648.0, 1)));
+        assert_eq!(snap_slots(&slots, max, 700.0, 1290.0), Some((1296.0, 2)));
+        assert_eq!(snap_slots(&slots, max, 500.0, 50.0), Some((0.0, 0)));
     }
 }

@@ -625,18 +625,28 @@ pub fn topmost_layer_entry_at(
     x: i32,
     y: i32,
 ) -> Option<(WlSurface, (i32, i32), Layer)> {
+    topmost_layer_entry_at_visible(state, x, y, |_, _| true)
+}
+
+/// [`topmost_layer_entry_at`] skipping surfaces where `visible(surface, rect)`
+/// returns false (such as a top bar hidden under a fullscreen window).
+pub fn topmost_layer_entry_at_visible(
+    state: &State,
+    x: i32,
+    y: i32,
+    mut visible: impl FnMut(&WlSurface, Rectangle<i32, Logical>) -> bool,
+) -> Option<(WlSurface, (i32, i32), Layer)> {
     let placed = layer_layout(state);
     let rects: Vec<(i32, i32, i32, i32)> = placed
         .iter()
         .map(|(surface, (ox, oy), _)| {
-            let (w, h) = placed_size(state, surface)
-                .map(|size| (size.w, size.h))
-                .unwrap_or((0, 0));
+            let size = placed_size(state, surface).unwrap_or_default();
+            let rect = Rectangle::new((*ox, *oy).into(), size);
             // A surface takes no input outside its wl_surface input
             // region (no region: all of it), so a click-through overlay
             // such as the overview's preview chrome passes presses on.
-            if accepts_input(surface, (x - ox, y - oy)) {
-                (*ox, *oy, w, h)
+            if visible(surface, rect) && accepts_input(surface, (x - ox, y - oy)) {
+                (*ox, *oy, size.w, size.h)
             } else {
                 (*ox, *oy, 0, 0)
             }
@@ -781,6 +791,13 @@ impl State {
             &record.surface == surface
                 && record.namespace == tuna_shell_control::GTK_PANEL_NAMESPACE
         })
+    }
+
+    /// Whether `surface` is any top bar (shell panel or initial-setup bar).
+    pub fn is_top_bar(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces
+            .iter()
+            .any(|record| &record.surface == surface && is_top_bar_namespace(&record.namespace))
     }
 
     /// Whether `surface` holds the GTK window switcher's app icons, drawn

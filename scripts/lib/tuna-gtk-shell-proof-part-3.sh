@@ -1402,25 +1402,60 @@ sleep 1
 probe_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$probe_x" -eq $((scroll_parent_x + scroll_parent_w + 16)) ] || fail G-SCROLL-COLUMNS "new column not right of focus"
 strip_whole "new column whole" || fail G-SCROLL-COLUMNS "new column outside view"
-# Tuna Desktop's current policy keeps these client requests in the strip. This
-# differs from niri fullscreen and is recorded explicitly in docs/niri-parity.md.
-scroll_request() {
+# In scroll mode, client fullscreen/maximize requests and Super+Shift+F /
+# Super+Up/Down follow niri's fullscreen-window and maximize-window-to-edges
+# while keeping the column's strip width to restore, and edge tiling
+# retains strip membership.
+scrot "$ARTIFACTS/scroll-before-fs.png" >/dev/null
+scroll_request_rect() {
     printf '{"generation":%s,"request":"%s"}\n' "$1" "$2" >"$SCROLL_REQUESTS"
     end=$(($(date +%s) + 5))
     until [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
     [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || fail G-SCROLL-LAYOUTS "client request not acknowledged"
-    sleep 0.3
-    strip_whole "$2 kept a column" || fail G-SCROLL-LAYOUTS "$2 escaped the strip"
-    cstate '.focused_rect[2] == 616' "request kept width" || fail G-SCROLL-LAYOUTS "$2 changed the preset"
+    cstate "$3" "$2 rect" || fail G-SCROLL-LAYOUTS "$2 did not reach expected geometry"
 }
-scroll_request 1 fullscreen
-scroll_request 2 unfullscreen
-scroll_request 3 maximize
-scroll_request 4 unmaximize
+scroll_request_rect 1 fullscreen '.focused_rect == [0, 0, '"$WIDTH"', '"$HEIGHT"']'
+cstate '.focused_rect[2] == '"$WIDTH"' and (.strip_view - .strip_offset | fabs) < 0.1' "fullscreen settled" ||
+    fail G-SCROLL-LAYOUTS "fullscreen did not settle in strip view"
+scrot "$ARTIFACTS/scroll-fullscreen.png" >/dev/null
+"$PY" - "$ARTIFACTS/scroll-before-fs.png" "$ARTIFACTS/scroll-fullscreen.png" <<'PYTOPBAR' ||
+from PIL import Image, ImageChops
+import sys
+before, fs = (Image.open(p).convert("RGB") for p in sys.argv[1:3])
+box = (150, 4, 300, 28)
+diff = ImageChops.difference(before.crop(box), fs.crop(box)).convert("L")
+peak = max(diff.getdata())
+print(f"scroll fullscreen top-bar region peak diff {peak}")
+raise SystemExit(0 if peak >= 30 else 1)
+PYTOPBAR
+    fail G-SCROLL-LAYOUTS "top bar remained visible over fullscreen column"
+scroll_request_rect 2 unfullscreen '.focused_rect[2] == 616'
+strip_whole "unfullscreen restored column" || fail G-SCROLL-LAYOUTS "unfullscreen did not restore strip column"
+
+xdotool key super+shift+f
+cstate '.focused_rect == [0, 0, '"$WIDTH"', '"$HEIGHT"']' "Super+Shift+F fullscreen" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not fullscreen column"
+xdotool key super+shift+f
+cstate '.focused_rect[2] == 616' "Super+Shift+F restore" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore strip column"
+strip_whole "Super+Shift+F restored column" || fail G-SCROLL-LAYOUTS "Super+Shift+F left strip"
+
+scroll_request_rect 3 maximize '.focused_rect == [0, 32, '"$WIDTH"', '"$((HEIGHT - 32))"']'
+scroll_request_rect 4 unmaximize '.focused_rect[2] == 616'
+strip_whole "unmaximize restored column" || fail G-SCROLL-LAYOUTS "unmaximize did not restore strip column"
+
+xdotool key super+Up
+cstate '.focused_rect == [0, 32, '"$WIDTH"', '"$((HEIGHT - 32))"']' "Super+Up maximize to edges" ||
+    fail G-SCROLL-LAYOUTS "Super+Up did not maximize column to edges"
+xdotool key super+Down
+cstate '.focused_rect[2] == 616' "Super+Down restore" ||
+    fail G-SCROLL-LAYOUTS "Super+Down did not restore strip column"
+strip_whole "Super+Down restored column" || fail G-SCROLL-LAYOUTS "Super+Down left strip"
+
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 drag $((fx + 200)) 70 2 100
 strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
-pass G-SCROLL-LAYOUTS "fullscreen, maximize and edge tiling requests retain Tuna Desktop's strip membership"
+pass G-SCROLL-LAYOUTS "scroll mode supports fullscreen and maximize-to-edges columns, restores widths, hides the top panel, and keeps edge-drag strip membership"
 xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"

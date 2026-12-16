@@ -450,12 +450,13 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
         false,
     ),
+    ("Toggle fullscreen", "<Super><Shift>f", true),
     ("Focus the column on the left", "<Super>Left", true),
     ("Focus the column on the right", "<Super>Right", true),
     ("Move the column left", "<Super><Shift>Left", true),

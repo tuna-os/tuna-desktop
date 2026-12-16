@@ -773,6 +773,10 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-LAYOUTS client fullscreen/maximize and Super+Shift+F / Super+Up/Down
+#                    enter niri fullscreen-window and maximize-window-to-edges
+#                    in the strip, hide the top bar over fullscreen, restore
+#                    widths on exit, and keep edge-drag strip membership (#1670)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field

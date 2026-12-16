@@ -4105,29 +4105,49 @@ fn leaving_scroll_raises_focus_and_reentering_keeps_columns() {
 }
 
 #[test]
-fn scroll_maximize_joins_strip_as_column() {
+fn scroll_maximize_fills_work_area_and_restores_column() {
     let mut f = layout_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
     sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
-    f.client_b.configure_sizes.clear();
-    f.client_b.configure_states.clear();
-
-    // Maximizing mid-scroll joins as a same-height column: Strip
-    // layout, full work height, 16px-gap column width — never the
-    // 1280x768 work area.
-    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
-    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
     assert_eq!((col.loc.x, col.loc.y), (648, 48));
     assert_eq!((col.size.w, col.size.h), (616, 736));
-    // Un-maximizing mid-scroll stays a column too.
+    f.client_b.configure_sizes.clear();
+    f.client_b.configure_states.clear();
+
+    // Maximizing in scroll mode follows niri's maximize-window-to-edges:
+    // the window fills the work area edge-to-edge and advertises Maximized.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Maximized)
+    );
+    let max_rect = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((max_rect.loc.x, max_rect.loc.y), (0, 32));
+    assert_eq!((max_rect.size.w, max_rect.size.h), (1280, 768));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1280, 768))
+    });
+    let states = f
+        .client_b
+        .configure_states
+        .last()
+        .expect("maximized configure must advertise state");
+    assert!(
+        has_state(states, 1),
+        "scroll maximize-to-edges omitted Maximized: {states:?}"
+    );
+
+    // Un-maximizing returns the column to its exact previous strip slot
+    // without the Maximized state.
+    f.client_b.configure_sizes.clear();
+    f.client_b.configure_states.clear();
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
     assert!(!f.manager.set_maximized(&mut f.comp.state, 999, true));
 
-    // The column size is advertised with no Maximized state.
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
         c.configure_sizes.last() == Some(&(616, 736))
     });
@@ -4138,33 +4158,62 @@ fn scroll_maximize_joins_strip_as_column() {
         .expect("strip configure must advertise state");
     assert!(
         !has_state(states, 1),
-        "scroll column advertised Maximized: {states:?}"
+        "restored scroll column still advertised Maximized: {states:?}"
     );
 }
 
 #[test]
-fn scroll_fullscreen_joins_strip_as_column() {
+fn scroll_fullscreen_fills_output_and_restores_column() {
     let mut f = layout_windows();
+    f.manager.set_motion_allowed(false);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
     sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
-    f.client_b.configure_sizes.clear();
-    f.client_b.configure_states.clear();
-
-    // Fullscreen mid-scroll joins as a same-height column instead of
-    // covering the 1280x800 output.
-    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
-    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
     assert_eq!((col.loc.x, col.loc.y), (648, 48));
     assert_eq!((col.size.w, col.size.h), (616, 736));
-    // Un-fullscreen mid-scroll stays a column too.
+    f.client_b.configure_sizes.clear();
+    f.client_b.configure_states.clear();
+
+    // Fullscreen in scroll mode covers the whole output and advertises
+    // Fullscreen while keeping strip ordering.
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Fullscreen)
+    );
+    let fs_rect = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((fs_rect.loc.x, fs_rect.loc.y), (0, 0));
+    assert_eq!((fs_rect.size.w, fs_rect.size.h), (1280, 800));
+    assert!(f
+        .manager
+        .fullscreen_overlaps(Rectangle::new((0, 0).into(), (1280, 32).into())));
+    assert_eq!(f.manager.fullscreen_at((100.0, 10.0).into()), Some(f.id_b));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1280, 800))
+    });
+    let states = f
+        .client_b
+        .configure_states
+        .last()
+        .expect("fullscreen configure must advertise state");
+    assert!(
+        has_state(states, 2),
+        "scroll fullscreen omitted Fullscreen: {states:?}"
+    );
+
+    // Un-fullscreen returns the column to its exact strip geometry.
+    f.client_b.configure_sizes.clear();
+    f.client_b.configure_states.clear();
     assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
+    assert!(!f
+        .manager
+        .fullscreen_overlaps(Rectangle::new((0, 0).into(), (1280, 32).into())));
     assert!(!f.manager.set_fullscreen(&mut f.comp.state, 999, true));
 
-    // The column size is advertised with no Fullscreen state.
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
         c.configure_sizes.last() == Some(&(616, 736))
     });
@@ -4175,7 +4224,7 @@ fn scroll_fullscreen_joins_strip_as_column() {
         .expect("strip configure must advertise state");
     assert!(
         !has_state(states, 2),
-        "scroll column advertised Fullscreen: {states:?}"
+        "restored scroll column still advertised Fullscreen: {states:?}"
     );
 }
 
@@ -4250,25 +4299,35 @@ fn scroll_map_lands_directly_in_strip() {
 }
 
 #[test]
-fn scroll_client_requests_join_as_columns() {
+fn scroll_client_requests_maximize_to_edges_and_fullscreen() {
     let mut f = layout_windows();
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
     sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let col = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((col.loc.x, col.loc.y), (648, 48));
+    assert_eq!((col.size.w, col.size.h), (616, 736));
     f.client_b.configure_sizes.clear();
     f.client_b.configure_states.clear();
 
-    // Client maximize/unmaximize/fullscreen requests drain through the
-    // same setters, so every direction resolves to a column.
+    // Client maximize/unmaximize/fullscreen/unfullscreen requests fill
+    // work area or output with their xdg state, and restore the strip.
     f.client_b.toplevel.as_ref().unwrap().set_maximized();
     f.queue_b.flush().unwrap();
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
-    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    let col = f.manager.geometry(f.id_b).unwrap();
-    assert_eq!((col.loc.x, col.loc.y), (648, 48));
-    assert_eq!((col.size.w, col.size.h), (616, 736));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Maximized)
+    );
+    let max_rect = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((max_rect.loc.x, max_rect.loc.y), (0, 32));
+    assert_eq!((max_rect.size.w, max_rect.size.h), (1280, 768));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1280, 768))
+    });
+    assert!(has_state(f.client_b.configure_states.last().unwrap(), 1));
 
     f.client_b.toplevel.as_ref().unwrap().unset_maximized();
     f.queue_b.flush().unwrap();
@@ -4285,19 +4344,29 @@ fn scroll_client_requests_join_as_columns() {
     f.queue_b.flush().unwrap();
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Fullscreen)
+    );
+    let fs_rect = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((fs_rect.loc.x, fs_rect.loc.y), (0, 0));
+    assert_eq!((fs_rect.size.w, fs_rect.size.h), (1280, 800));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1280, 800))
+    });
+    assert!(has_state(f.client_b.configure_states.last().unwrap(), 2));
+
+    f.client_b.toplevel.as_ref().unwrap().unset_fullscreen();
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
-
-    // The column size is advertised with no managed xdg state.
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
-        !c.configure_sizes.is_empty()
+        c.configure_sizes.last() == Some(&(616, 736))
     });
-    for states in &f.client_b.configure_states {
-        assert!(
-            !has_state(states, 1) && !has_state(states, 2),
-            "scroll column advertised a managed state: {states:?}"
-        );
-    }
+    let states = f.client_b.configure_states.last().unwrap();
+    assert!(!has_state(states, 1) && !has_state(states, 2));
 }
 
 #[test]
@@ -7253,6 +7322,222 @@ fn gnome_mode_forwards_super_f_and_super_c() {
     assert_eq!(rects3(&f), before);
     assert!(f.client_a.keys.contains(&(F_KEYCODE, true)));
     assert!(f.client_a.keys.contains(&(C_KEYCODE, true)));
+}
+
+#[test]
+fn super_shift_f_toggles_fullscreen_and_restores_column_width_in_scroll_mode() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    let width_before = f.manager.geometry(f.id_b).unwrap().size.w;
+    assert_eq!(width_before, 821);
+    sync_three(&mut f);
+    clear_three(&mut f);
+
+    // Super+Shift+F enters fullscreen over the output without sending F
+    // to the client, while neighbor columns remain in the strip.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Fullscreen)
+    );
+    let fs_rect = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((fs_rect.loc.x, fs_rect.loc.y), (0, 0));
+    assert_eq!((fs_rect.size.w, fs_rect.size.h), (1280, 800));
+    let top_bar = Rectangle::new((0, 0).into(), (1280, 32).into());
+    assert!(f.manager.fullscreen_overlaps(top_bar));
+    assert_eq!(f.manager.window_layout(f.id_a), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.window_layout(f.id_c), Some(WindowLayout::Strip));
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
+
+    // Scrolling to another column moves the fullscreen window off-screen so
+    // the top bar is visible again, and scrolling back hides it again.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert!(!f.manager.fullscreen_overlaps(top_bar));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert!(f.manager.fullscreen_overlaps(top_bar));
+
+    // Pressing Super+Shift+F again restores the pre-fullscreen preset.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, width_before);
+    assert!(!f.manager.fullscreen_overlaps(top_bar));
+}
+
+#[test]
+fn gnome_mode_forwards_super_shift_f() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let before = rects3(&f);
+    clear_three(&mut f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+    sync_three(&mut f);
+    assert_eq!(rects3(&f), before);
+    assert!(f.client_a.keys.contains(&(F_KEYCODE, true)));
+}
+
+#[test]
+fn scroll_maximize_and_fullscreen_preserve_widths_and_floating_restore() {
+    use tuna_shell_control::WindowAction;
+
+    let mut f = layout_windows();
+    let float_b = f.manager.geometry(f.id_b).unwrap();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+
+    let press_chord = |f: &mut Fixture, keys: &[u32]| {
+        for key in keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+    };
+
+    // Super+F sets full-width column (1248px); Super+Up maximizes to
+    // edges (1280x768) and Super+Down restores full-width 1248px.
+    press_chord(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 1248);
+    press_chord(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_UP_KEYCODE]);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Maximized)
+    );
+    assert_eq!(
+        f.manager.geometry(f.id_b).unwrap(),
+        Rectangle::new((0, 32).into(), (1280, 768).into())
+    );
+    press_chord(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 1248);
+
+    // ToggleMaximize and ToggleFullscreen also round-trip and leaving
+    // scroll while maximized keeps Maximized in GNOME while still
+    // keeping the original pre-scroll floating rectangle to restore.
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleFullscreen));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Fullscreen)
+    );
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleFullscreen));
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 1248);
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleMaximize));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Maximized)
+    );
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Maximized)
+    );
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::Unmaximize));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), float_b);
+}
+
+#[test]
+fn fullscreen_hides_top_bar_from_pointer_hit_testing() {
+    use tuna_shell_control::GTK_PANEL_NAMESPACE;
+
+    let mut f = layout_windows();
+    let (conn_p, mut queue_p, mut panel, surface_p, layer_p) = shell_layer(
+        &mut f.comp,
+        GTK_PANEL_NAMESPACE,
+        KeyboardInteractivity::None,
+    );
+    layer_p.set_size(0, 32);
+    surface_p.commit();
+    sync_client(&mut f.comp, &conn_p, &mut queue_p, &mut panel);
+
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+
+    let click_panel_spot = |f: &mut Fixture| {
+        f.manager
+            .pointer_motion(&mut f.comp.state, (100.0, 10.0).into(), 10);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 12);
+    };
+
+    // With no fullscreen window overlapping the panel, clicks hit the panel.
+    panel.pointer_buttons.clear();
+    f.client_b.pointer_buttons.clear();
+    click_panel_spot(&mut f);
+    pump(&mut f.comp, &mut queue_p, &mut panel, |c| {
+        c.pointer_buttons.len() >= 2
+    });
+    assert_eq!(panel.pointer_buttons.len(), 2);
+    assert!(f.client_b.pointer_buttons.is_empty());
+
+    // Entering fullscreen hides the top bar so pointer events hit the
+    // fullscreen window underneath instead of the panel.
+    panel.pointer_buttons.clear();
+    f.client_b.pointer_buttons.clear();
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    f.manager.step_strip_view(0.0);
+    assert!(f
+        .manager
+        .fullscreen_overlaps(Rectangle::new((0, 0).into(), (1280, 32).into())));
+    click_panel_spot(&mut f);
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.pointer_buttons.len() >= 2
+    });
+    sync_client(&mut f.comp, &conn_p, &mut queue_p, &mut panel);
+    assert_eq!(f.client_b.pointer_buttons.len(), 2);
+    assert!(panel.pointer_buttons.is_empty());
+
+    // Opening the overview unhides the top bar for clicks again.
+    panel.pointer_buttons.clear();
+    f.client_b.pointer_buttons.clear();
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_strip_view(0.0);
+    click_panel_spot(&mut f);
+    pump(&mut f.comp, &mut queue_p, &mut panel, |c| {
+        c.pointer_buttons.len() >= 2
+    });
+    assert_eq!(panel.pointer_buttons.len(), 2);
+
+    // Closing overview and unfullscreening restores normal panel hit testing.
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
+    f.manager.step_strip_view(0.0);
+    panel.pointer_buttons.clear();
+    f.client_b.pointer_buttons.clear();
+    click_panel_spot(&mut f);
+    pump(&mut f.comp, &mut queue_p, &mut panel, |c| {
+        c.pointer_buttons.len() >= 2
+    });
+    assert_eq!(panel.pointer_buttons.len(), 2);
+    assert!(f.client_b.pointer_buttons.is_empty());
 }
 
 #[test]

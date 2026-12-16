@@ -423,14 +423,34 @@ enum StripInsert {
     Tile { column: usize, tile: usize },
 }
 
-/// One laid-out strip column: its id, screen x (view offset applied),
-/// width, and each member's y and height.
+/// How a strip column sizes itself (niri `SizingMode`): a normal column
+/// with its [`ColumnWidth`] and gaps, maximized to the work-area edges,
+/// or fullscreen over the whole output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnMode {
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+
+/// One strip column's slot and alignment snaps in strip coordinates.
+#[derive(Debug, Clone, Copy)]
+struct StripSlot {
+    mode: ColumnMode,
+    /// Left edge of the column in screen coordinates when `strip_offset == 0`.
+    base_x: i32,
+    width: i32,
+    /// Smallest and largest `strip_offset` that keeps this column aligned.
+    left_snap: i32,
+    right_snap: i32,
+}
+
+/// One laid-out strip column: its id and each member's target rectangle
+/// in screen coordinates.
 #[derive(Debug, Clone, PartialEq)]
 struct StripColumnLayout {
     column: u64,
-    x: i32,
-    width: i32,
-    tiles: Vec<(u64, i32, i32)>,
+    tiles: Vec<(u64, Rectangle<i32, Logical>)>,
 }
 
 /// xdg_toplevel ResizeEdge bits.
@@ -2081,12 +2101,21 @@ impl WindowManager {
         (requested.0.clamp(x.0, x.1), requested.1.clamp(y.0, y.1))
     }
 
+    fn is_strip_window(&self, id: u64) -> bool {
+        self.mode == SessionMode::Scroll
+            && !self.scroll_dialogs.contains(&id)
+            && matches!(
+                self.window_layout(id),
+                Some(WindowLayout::Strip | WindowLayout::Maximized | WindowLayout::Fullscreen)
+            )
+    }
+
     fn strip_shifted(
         &self,
         id: u64,
         mut geometry: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
-        if self.mode == SessionMode::Scroll && self.window_layout(id) == Some(WindowLayout::Strip) {
+        if self.is_strip_window(id) {
             if let Some(animation) = self.column_animations.get(&id) {
                 geometry = animation.value();
                 geometry.loc.x = geometry
@@ -2132,7 +2161,20 @@ impl WindowManager {
             self.windows
                 .get(id)
                 .is_some_and(|window| window.layout == WindowLayout::Fullscreen)
-                && geometry.to_f64().contains(pos)
+                && self.shifted(*id, *geometry).to_f64().contains(pos)
+        })
+    }
+
+    /// Whether any visible fullscreen window covers/overlaps `rect`
+    /// (such as the top bar on its output). Hidden or minimized windows
+    /// and fullscreen windows scrolled off-screen or on another
+    /// workspace do not hide the panel.
+    pub fn fullscreen_overlaps(&self, rect: Rectangle<i32, Logical>) -> bool {
+        self.visible_entries().iter().any(|(id, _, geometry)| {
+            self.windows
+                .get(id)
+                .is_some_and(|window| window.layout == WindowLayout::Fullscreen)
+                && self.shifted(*id, *geometry).overlaps(rect)
         })
     }
 
@@ -2550,7 +2592,11 @@ impl WindowManager {
         if self.scroll_attached(id) {
             self.scroll_dialogs.insert(id);
         } else if self.mode == SessionMode::Scroll {
-            self.apply_layout(state, id, WindowLayout::Strip);
+            let layout = match self.window_layout(id) {
+                Some(layout @ (WindowLayout::Maximized | WindowLayout::Fullscreen)) => layout,
+                _ => WindowLayout::Strip,
+            };
+            self.apply_strip_window_layout(state, id, layout);
         }
         // Minimized windows, and windows restored to another workspace,
         // map without focus (Mutter focuses only what it shows).
@@ -4282,13 +4328,20 @@ impl WindowManager {
     fn presentation_order(&self) -> Vec<u64> {
         let mut order = self.stacking.clone();
         if self.mode == SessionMode::Scroll {
-            // Floating dialogs stay above every column. A dragged column
-            // rises with its dialogs, preserving their relative order.
+            // Floating dialogs stay above every column; a fullscreen or
+            // maximized window sits above any normal siblings in its
+            // column. A dragged column rises with its dialogs,
+            // preserving their relative order.
             let dragged = self.grab.and_then(Self::strip_grab_owner);
             order.sort_by_key(|id| {
+                let elevated = matches!(
+                    self.window_layout(*id),
+                    Some(WindowLayout::Maximized | WindowLayout::Fullscreen)
+                );
                 (
                     dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
                     self.scroll_dialogs.contains(id),
+                    elevated,
                 )
             });
         }
@@ -5115,6 +5168,17 @@ impl WindowManager {
         Some((id, rect))
     }
 
+    /// Whether `surface` at `rect` is a top bar currently hidden by a
+    /// visible fullscreen window covering it (outside the overview).
+    pub fn top_bar_hidden(
+        &self,
+        state: &State,
+        surface: &WlSurface,
+        rect: Rectangle<i32, Logical>,
+    ) -> bool {
+        !self.overview_open && state.is_top_bar(surface) && self.fullscreen_overlaps(rect)
+    }
+
     /// Every visible popup placed in the global space, bottom to top:
     /// window popups in stacking order, then layer-surface popups (the
     /// layers they hang off paint above windows).
@@ -5128,6 +5192,11 @@ impl WindowManager {
             }
         }
         for (surface, (x, y), _) in crate::layer::layer_layout(state) {
+            if let Some(size) = crate::layer::placed_size(state, &surface) {
+                if self.top_bar_hidden(state, &surface, Rectangle::new((x, y).into(), size)) {
+                    continue;
+                }
+            }
             out.extend(crate::popup::placed_popups(&surface, (x, y).into(), false));
         }
         out
@@ -5220,8 +5289,12 @@ impl WindowManager {
         state: &State,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<i32, Logical>, Chrome)> {
-        let layer =
-            crate::layer::topmost_layer_entry_at(state, pos.x.floor() as i32, pos.y.floor() as i32);
+        let layer = crate::layer::topmost_layer_entry_at_visible(
+            state,
+            pos.x.floor() as i32,
+            pos.y.floor() as i32,
+            |surface, rect| !self.top_bar_hidden(state, surface, rect),
+        );
         #[cfg(feature = "xwayland")]
         if !matches!(layer, Some((_, _, Layer::Overlay))) {
             if let Some((surface, origin)) = self.x11_unmanaged_at(pos) {
@@ -7588,6 +7661,13 @@ impl WindowManager {
         work_area_within(w, h, state.primary_reserved())
     }
 
+    /// Primary output rectangle matching [`work_area`](Self::work_area)'s
+    /// coordinate origin.
+    fn primary_output_area(state: &State) -> Rectangle<i32, Logical> {
+        let primary = state.primary_size();
+        Rectangle::from_size((primary.w.max(0), primary.h.max(0)).into())
+    }
+
     /// One work-area half for tiled windows.
     fn tile_area(state: &State, side: TileSide) -> Rectangle<i32, Logical> {
         half_of(Self::work_area(state), side)
@@ -7875,17 +7955,85 @@ impl WindowManager {
             })
     }
 
-    /// Total strip extent (columns plus inner gaps) for clamping.
-    fn strip_total(&self, columns: &[(u64, Vec<u64>)], work_w: i32) -> i32 {
-        if columns.is_empty() {
-            0
+    /// Sizing mode of a strip column: fullscreen if any window in it is
+    /// fullscreen, else maximized if any is maximized, else normal.
+    fn strip_column_mode(&self, members: &[u64]) -> ColumnMode {
+        if members
+            .iter()
+            .any(|id| self.window_layout(*id) == Some(WindowLayout::Fullscreen))
+        {
+            ColumnMode::Fullscreen
+        } else if members
+            .iter()
+            .any(|id| self.window_layout(*id) == Some(WindowLayout::Maximized))
+        {
+            ColumnMode::Maximized
         } else {
-            columns
-                .iter()
-                .map(|(_, members)| self.strip_column_pixels(members, work_w) + Self::STRIP_GAP)
-                .sum::<i32>()
-                - Self::STRIP_GAP
+            ColumnMode::Normal
         }
+    }
+
+    /// Base strip positions, widths, alignment snaps and max scroll offset
+    /// for `columns`, shared by layout, focus following, swipe snapping
+    /// and edge scroll clamping.
+    fn strip_slots_in(
+        &self,
+        work: Rectangle<i32, Logical>,
+        output: Rectangle<i32, Logical>,
+        columns: &[(u64, Vec<u64>)],
+    ) -> (Vec<StripSlot>, i32) {
+        let mut slots = Vec::with_capacity(columns.len());
+        let mut prev_right = None;
+        let mut prev_normal = false;
+        for (_, members) in columns {
+            let mode = self.strip_column_mode(members);
+            let width = match mode {
+                ColumnMode::Normal => self.strip_column_pixels(members, work.size.w),
+                ColumnMode::Maximized => work.size.w.max(1),
+                ColumnMode::Fullscreen => output.size.w.max(1),
+            };
+            let min_x = match mode {
+                ColumnMode::Normal => work.loc.x + Self::STRIP_GAP,
+                ColumnMode::Maximized => work.loc.x,
+                ColumnMode::Fullscreen => output.loc.x,
+            };
+            let base_x = match prev_right {
+                None => min_x,
+                Some(right) => {
+                    let gap = if prev_normal || mode == ColumnMode::Normal {
+                        Self::STRIP_GAP
+                    } else {
+                        0
+                    };
+                    right.saturating_add(gap).max(min_x)
+                }
+            };
+            let (left_snap, right_snap) = match mode {
+                ColumnMode::Normal => (
+                    base_x - (work.loc.x + Self::STRIP_GAP),
+                    base_x + width + Self::STRIP_GAP - (work.loc.x + work.size.w),
+                ),
+                ColumnMode::Maximized => (
+                    base_x - work.loc.x,
+                    base_x + width - (work.loc.x + work.size.w),
+                ),
+                ColumnMode::Fullscreen => (
+                    base_x - output.loc.x,
+                    base_x + width - (output.loc.x + output.size.w),
+                ),
+            };
+            slots.push(StripSlot {
+                mode,
+                base_x,
+                width,
+                left_snap,
+                right_snap,
+            });
+            prev_right = Some(base_x.saturating_add(width));
+            prev_normal = mode == ColumnMode::Normal;
+        }
+        let max_offset = slots.iter().map(|s| s.right_snap).max().unwrap_or(0).max(0);
+        (slots, max_offset)
     }
 
     fn strip_column_layout_offset(&self, id: u64) -> i32 {
@@ -7909,15 +8057,17 @@ impl WindowManager {
 
     /// Lay out `workspace`'s strip in screen coordinates: columns with
     /// gaps between them and at the strip's ends (niri gaps-twice
-    /// formula), the view offset applied; each column's windows stacked
-    /// top to bottom with gaps, sharing the work area's height. Columns
-    /// past the right edge overflow; the strip never squeezes.
+    /// formula) or edge-to-edge for maximized/fullscreen columns, the
+    /// view offset applied. Columns past the right edge overflow; the
+    /// strip never squeezes.
     fn strip_layout(&self, state: &State, workspace: u32) -> Vec<StripColumnLayout> {
         let work = Self::work_area(state);
+        let output = Self::primary_output_area(state);
         let columns = self.strip_columns_on(workspace);
         let Some(first) = columns.first().and_then(|(_, members)| members.first()) else {
             return Vec::new();
         };
+        let (slots, max_offset) = self.strip_slots_in(work, output, &columns);
         // The view offset belongs to the active workspace. Another
         // workspace's strip is laid out at the view it shows when it
         // becomes active (#1674), not at the active workspace's offset:
@@ -7925,30 +8075,39 @@ impl WindowManager {
         let offset = if workspace == self.model.active_workspace() {
             self.strip_column_layout_offset(*first)
         } else {
-            self.strip_resting_offset(state, workspace)
+            self.strip_resting_offset_in(&columns, &slots, max_offset)
         };
-        let mut x = work.loc.x + Self::STRIP_GAP - offset;
         let mut out = Vec::with_capacity(columns.len());
-        for (column, members) in columns {
-            let width = self.strip_column_pixels(&members, work.size.w);
+        for ((column, members), slot) in columns.into_iter().zip(slots) {
+            let x = slot.base_x - offset;
+            let normal_w = if slot.mode == ColumnMode::Normal {
+                slot.width
+            } else {
+                self.strip_column_pixels(&members, work.size.w)
+            };
             let heights = self.strip_tile_heights(&members, work.size.h);
             let mut y = work.loc.y + Self::STRIP_GAP;
             let tiles = members
                 .into_iter()
                 .zip(heights)
                 .map(|(id, h)| {
-                    let tile = (id, y, h);
+                    let normal_y = y;
                     y = y.saturating_add(h).saturating_add(Self::STRIP_GAP);
-                    tile
+                    let rect = match self.window_layout(id) {
+                        Some(WindowLayout::Fullscreen) => Rectangle::new(
+                            (x, output.loc.y).into(),
+                            (output.size.w.max(1), output.size.h.max(1)).into(),
+                        ),
+                        Some(WindowLayout::Maximized) => Rectangle::new(
+                            (x, work.loc.y).into(),
+                            (work.size.w.max(1), work.size.h.max(1)).into(),
+                        ),
+                        _ => Rectangle::new((x, normal_y).into(), (normal_w, h.max(1)).into()),
+                    };
+                    (id, rect)
                 })
                 .collect();
-            out.push(StripColumnLayout {
-                column,
-                x,
-                width,
-                tiles,
-            });
-            x = x.saturating_add(width).saturating_add(Self::STRIP_GAP);
+            out.push(StripColumnLayout { column, tiles });
         }
         out
     }
@@ -7957,55 +8116,61 @@ impl WindowManager {
     /// workspace and `follow_focus` has scrolled to its most recently
     /// focused column from the strip's start (#1674): the first column
     /// when nothing on it was focused.
-    fn strip_resting_offset(&self, state: &State, workspace: u32) -> i32 {
-        let work = Self::work_area(state);
-        let columns = self.strip_columns_on(workspace);
+    fn strip_resting_offset_in(
+        &self,
+        columns: &[(u64, Vec<u64>)],
+        slots: &[StripSlot],
+        max_offset: i32,
+    ) -> i32 {
         let focused = self
             .focus_history
             .iter()
             .copied()
             .find(|id| columns.iter().any(|(_, members)| members.contains(id)));
-        let total = self.strip_total(&columns, work.size.w) + 2 * Self::STRIP_GAP;
-        let max = (total - work.size.w).max(0);
         let Some(focused) = focused else { return 0 };
-        let mut start = 0;
-        for (_, members) in &columns {
-            let width = self.strip_column_pixels(members, work.size.w);
+        for ((_, members), slot) in columns.iter().zip(slots) {
             if members.contains(&focused) {
-                // `follow_focus` from offset 0: scroll just far enough
-                // to show the column whole.
-                let right = start + width + 2 * Self::STRIP_GAP - work.size.w;
-                return right.clamp(0, max);
+                return slot.right_snap.clamp(0, max_offset);
             }
-            start += width + Self::STRIP_GAP;
         }
         0
     }
 
-    /// One strip window's rectangle: its column's x and width, its own
-    /// y and height inside the column.
-    fn strip_column_area(&self, state: &State, id: u64) -> Rectangle<i32, Logical> {
+    /// One strip window's target rectangle in screen coordinates.
+    fn strip_column_area_for(
+        &self,
+        state: &State,
+        id: u64,
+        layout: WindowLayout,
+    ) -> Rectangle<i32, Logical> {
         let work = Self::work_area(state);
+        let output = Self::primary_output_area(state);
         let workspace = self
             .model
             .window(id)
             .map(|entry| entry.workspace)
             .unwrap_or_else(|| self.model.active_workspace());
         for column in self.strip_layout(state, workspace) {
-            if let Some((_, y, h)) = column.tiles.iter().find(|(tile, _, _)| *tile == id) {
-                return Rectangle {
-                    loc: (column.x, *y).into(),
-                    size: (column.width, (*h).max(1)).into(),
-                };
+            if let Some((_, rect)) = column.tiles.iter().find(|(tile, _)| *tile == id) {
+                return *rect;
             }
         }
-        Rectangle {
-            loc: (work.loc.x + Self::STRIP_GAP, work.loc.y + Self::STRIP_GAP).into(),
-            size: (
-                Self::strip_width(work.size.w, Self::strip_proportion(ColumnWidth::default())),
-                (work.size.h - 2 * Self::STRIP_GAP).max(1),
-            )
-                .into(),
+        match layout {
+            WindowLayout::Fullscreen => Rectangle::new(
+                output.loc,
+                (output.size.w.max(1), output.size.h.max(1)).into(),
+            ),
+            WindowLayout::Maximized => {
+                Rectangle::new(work.loc, (work.size.w.max(1), work.size.h.max(1)).into())
+            }
+            _ => Rectangle {
+                loc: (work.loc.x + Self::STRIP_GAP, work.loc.y + Self::STRIP_GAP).into(),
+                size: (
+                    Self::strip_width(work.size.w, Self::strip_proportion(ColumnWidth::default())),
+                    (work.size.h - 2 * Self::STRIP_GAP).max(1),
+                )
+                    .into(),
+            },
         }
     }
 
@@ -8013,14 +8178,14 @@ impl WindowManager {
     /// less the view.
     fn strip_max_offset(&self, state: &State) -> f64 {
         let work = Self::work_area(state);
-        let total =
-            self.strip_total(&self.strip_active_columns(), work.size.w) + 2 * Self::STRIP_GAP;
-        (total - work.size.w).max(0) as f64
+        let output = Self::primary_output_area(state);
+        let columns = self.strip_active_columns();
+        f64::from(self.strip_slots_in(work, output, &columns).1)
     }
 
     /// niri's default view motion (`center-focused-column "never"`):
     /// scroll the least that shows the focused column whole, a gap from
-    /// the edge it was beyond.
+    /// the edge it was beyond (or edge-to-edge for maximized/fullscreen).
     fn follow_focus(&mut self, state: &mut State) {
         // Direct manipulation owns the view even if a new modal focus
         // target appears during this same family drag.
@@ -8035,27 +8200,25 @@ impl WindowManager {
         };
         let focused = self.strip_anchor(focused);
         let work = Self::work_area(state);
-        let mut start = 0;
-        let mut width = None;
-        for (_, members) in self.strip_active_columns() {
-            let w = self.strip_column_pixels(&members, work.size.w);
-            if members.contains(&focused) {
-                width = Some(w);
-                break;
-            }
-            start += w + Self::STRIP_GAP;
-        }
-        let Some(width) = width else { return };
-        // Column `start` sits at gap + start - offset in the view.
-        let left = f64::from(start);
-        let right = f64::from(start + width + 2 * Self::STRIP_GAP - work.size.w);
+        let output = Self::primary_output_area(state);
+        let columns = self.strip_active_columns();
+        let (slots, max_offset) = self.strip_slots_in(work, output, &columns);
+        let Some(slot) = columns
+            .iter()
+            .zip(slots)
+            .find_map(|((_, members), slot)| members.contains(&focused).then_some(slot))
+        else {
+            return;
+        };
+        let left = f64::from(slot.left_snap);
+        let right = f64::from(slot.right_snap);
         let mut offset = self.strip_offset;
         if offset > left {
             offset = left;
         } else if offset < right {
             offset = right;
         }
-        self.strip_offset = offset.clamp(0.0, self.strip_max_offset(state));
+        self.strip_offset = offset.clamp(0.0, f64::from(max_offset));
     }
 
     /// Current strip view offset target (scroll mode): where the view
@@ -8108,12 +8271,16 @@ impl WindowManager {
     }
 
     /// The focused strip window and where its column is now, in strip
-    /// coordinates; `None` when nothing in the strip holds the focus.
+    /// coordinates; `None` when nothing in the strip holds the focus or
+    /// when the focused window is maximized/fullscreen to the edges.
     fn selection_target(&self) -> Option<(u64, Rectangle<i32, Logical>)> {
         if self.mode != SessionMode::Scroll {
             return None;
         }
         let id = self.model.focused()?;
+        if self.window_layout(id) != Some(WindowLayout::Strip) {
+            return None;
+        }
         Some((id, self.column_animations.get(&id)?.value()))
     }
 
@@ -8201,19 +8368,8 @@ impl WindowManager {
     }
 
     fn strip_edge_max(&self, work: Rectangle<i32, Logical>) -> f64 {
-        let extent = self
-            .strip_active_columns()
-            .into_iter()
-            .fold(0i64, |extent, (_, members)| {
-                extent
-                    .saturating_add(i64::from(self.strip_column_pixels(&members, work.size.w)))
-                    .saturating_add(i64::from(Self::STRIP_GAP))
-            });
-        // One interior gap per column and one additional end gap.
-        (extent
-            .saturating_add(i64::from(Self::STRIP_GAP))
-            .saturating_sub(i64::from(work.size.w)))
-        .max(0) as f64
+        let columns = self.strip_active_columns();
+        f64::from(self.strip_slots_in(work, work, &columns).1)
     }
 
     fn strip_pointer_edge_pressure(&self) -> f64 {
@@ -8348,7 +8504,7 @@ impl WindowManager {
         let columns: Vec<_> = self
             .visible_entries()
             .into_iter()
-            .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
+            .filter(|(id, _, _)| self.is_strip_window(*id))
             .map(|(id, _, mut rect)| {
                 rect.loc.x += self.strip_offset.round() as i32;
                 (id, rect)
@@ -8469,28 +8625,18 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
-        let work_w = Self::work_area(state).size.w;
-        let max = self.strip_max_offset(state);
-        let (current, projected, velocity) = gesture.release(time, max);
+        let work = Self::work_area(state);
+        let output = Self::primary_output_area(state);
         let columns = self.strip_active_columns();
-        let mut start = 0;
-        let spans: Vec<(f64, f64)> = columns
+        let (slots, max_i32) = self.strip_slots_in(work, output, &columns);
+        let max = f64::from(max_i32);
+        let (current, projected, velocity) = gesture.release(time, max);
+        let snaps: Vec<(f64, f64)> = slots
             .iter()
-            .map(|(_, members)| {
-                let width = self.strip_column_pixels(members, work_w);
-                let span = (f64::from(start), f64::from(width));
-                start += width + Self::STRIP_GAP;
-                span
-            })
+            .map(|slot| (f64::from(slot.left_snap), f64::from(slot.right_snap)))
             .collect();
-        let Some((target, index)) = crate::strip_swipe::snap(
-            &spans,
-            f64::from(Self::STRIP_GAP),
-            f64::from(work_w),
-            max,
-            current,
-            projected,
-        ) else {
+        let Some((target, index)) = crate::strip_swipe::snap_slots(&snaps, max, current, projected)
+        else {
             return;
         };
         let members = &columns[index].1;
@@ -8577,18 +8723,27 @@ impl WindowManager {
 
     /// Super+F (niri `maximize-column`): the focused column takes the
     /// work area's full width, gaps kept, or goes back to the width it
-    /// had. False with no focused strip column.
+    /// had. Leaves a maximized-to-edges column back into normal strip
+    /// sizing; fullscreen columns keep fullscreen. False with no focused
+    /// strip column.
     fn toggle_full_width(&mut self, state: &mut State) -> bool {
         self.cancel_strip_pointer(state);
-        let Some((focused, ..)) = self.strip_focus_columns() else {
+        let Some((focused, ..)) = self.strip_focus_any_columns() else {
             return false;
         };
+        if self.window_layout(focused) == Some(WindowLayout::Fullscreen) {
+            return true;
+        }
         let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
             return false;
         };
+        let was_maximized = self.window_layout(focused) == Some(WindowLayout::Maximized);
         let mut width = self.strip_column_width(focused);
-        width.full = !width.full;
+        width.full = if was_maximized { true } else { !width.full };
         self.strip_widths.insert(column, width);
+        if was_maximized {
+            return self.apply_strip_window_layout(state, focused, WindowLayout::Strip);
+        }
         self.follow_focus(state);
         self.relayout_strip(state);
         true
@@ -8600,40 +8755,40 @@ impl WindowManager {
     /// strip column.
     fn center_focused_column(&mut self, state: &mut State) -> bool {
         self.cancel_strip_pointer(state);
-        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
+        let Some((_, _, columns, index, _)) = self.strip_focus_any_columns() else {
             return false;
         };
-        let work_w = Self::work_area(state).size.w;
-        let start: i32 = columns[..index]
-            .iter()
-            .map(|(_, members)| self.strip_column_pixels(members, work_w) + Self::STRIP_GAP)
-            .sum();
-        let width = self.strip_column_pixels(&columns[index].1, work_w);
-        // Column `start` is drawn at gap + start - offset.
-        let centered = f64::from(Self::STRIP_GAP + start) - f64::from(work_w - width) / 2.0;
-        self.strip_offset = centered.clamp(0.0, self.strip_max_offset(state));
+        let work = Self::work_area(state);
+        let output = Self::primary_output_area(state);
+        let (slots, max_offset) = self.strip_slots_in(work, output, &columns);
+        let slot = slots[index];
+        let centered = match slot.mode {
+            ColumnMode::Normal => {
+                f64::from(slot.base_x - work.loc.x) - f64::from(work.size.w - slot.width) / 2.0
+            }
+            ColumnMode::Maximized | ColumnMode::Fullscreen => f64::from(slot.left_snap),
+        };
+        self.strip_offset = centered.clamp(0.0, f64::from(max_offset));
         self.relayout_strip(state);
         true
     }
 
     /// Step the focused column through the width presets (positive
-    /// cycles forward, negative backward, wrapping). Only strip
-    /// columns participate; other layouts and gnome mode are
-    /// untouched. False with no focused strip column.
+    /// cycles forward, negative backward, wrapping). Leaves a
+    /// maximized-to-edges column into normal strip sizing; fullscreen
+    /// and gnome mode are untouched. False with no focused strip column.
     fn cycle_preset(&mut self, state: &mut State, direction: i32) -> bool {
         self.cancel_strip_pointer(state);
-        let Some(focused) = self.model.focused() else {
+        let Some((focused, ..)) = self.strip_focus_any_columns() else {
             return false;
         };
-        let focused = self.strip_anchor(focused);
-        if self.mode != SessionMode::Scroll
-            || self.window_layout(focused) != Some(WindowLayout::Strip)
-        {
-            return false;
+        if self.window_layout(focused) == Some(WindowLayout::Fullscreen) {
+            return true;
         }
         let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
             return false;
         };
+        let was_maximized = self.window_layout(focused) == Some(WindowLayout::Maximized);
         let current = self.strip_column_width(focused);
         let next = if current.fixed.is_some() || current.full {
             let work_w = Self::work_area(state).size.w;
@@ -8666,21 +8821,24 @@ impl WindowManager {
                 full: false,
             },
         );
+        if was_maximized {
+            return self.apply_strip_window_layout(state, focused, WindowLayout::Strip);
+        }
         self.follow_focus(state);
         self.relayout_strip(state);
         true
     }
 
     /// The focused strip window with its workspace, that workspace's
-    /// columns and its own column and tile index, when strip column
-    /// commands may act on it.
+    /// columns and its own column and tile index, for any strip sizing
+    /// mode (normal, maximized or fullscreen).
     #[allow(clippy::type_complexity)]
-    fn strip_focus_columns(&self) -> Option<(u64, u32, Vec<(u64, Vec<u64>)>, usize, usize)> {
+    fn strip_focus_any_columns(&self) -> Option<(u64, u32, Vec<(u64, Vec<u64>)>, usize, usize)> {
         if self.mode != SessionMode::Scroll {
             return None;
         }
         let focused = self.strip_anchor(self.model.focused()?);
-        if self.window_layout(focused) != Some(WindowLayout::Strip) {
+        if !self.is_strip_window(focused) {
             return None;
         }
         let workspace = self.model.window(focused)?.workspace;
@@ -8690,6 +8848,14 @@ impl WindowManager {
         let columns = self.strip_columns_on(workspace);
         let (column, tile) = Self::strip_locate(&columns, focused)?;
         Some((focused, workspace, columns, column, tile))
+    }
+
+    /// [`strip_focus_any_columns`] restricted to normal strip columns
+    /// (excluding maximized-to-edges and fullscreen columns).
+    #[allow(clippy::type_complexity)]
+    fn strip_focus_columns(&self) -> Option<(u64, u32, Vec<(u64, Vec<u64>)>, usize, usize)> {
+        let found = self.strip_focus_any_columns()?;
+        (self.window_layout(found.0) == Some(WindowLayout::Strip)).then_some(found)
     }
 
     /// Rewrite `workspace`'s strip as `columns` (id, members top to
@@ -8800,7 +8966,9 @@ impl WindowManager {
                     None => return true,
                 }
             };
-            if target >= columns.len() {
+            if target >= columns.len()
+                || self.strip_column_mode(&columns[target].1) != ColumnMode::Normal
+            {
                 return true;
             }
             columns.remove(column);
@@ -8826,7 +8994,9 @@ impl WindowManager {
         let Some((_, workspace, mut columns, column, _)) = self.strip_focus_columns() else {
             return false;
         };
-        if column + 1 >= columns.len() {
+        if column + 1 >= columns.len()
+            || self.strip_column_mode(&columns[column + 1].1) != ColumnMode::Normal
+        {
             return true;
         }
         let moved = columns[column + 1].1.remove(0);
@@ -8972,6 +9142,10 @@ impl WindowManager {
     /// The view offset clamps to the new overflow first so a shrink
     /// never strands blank space at the strip end.
     fn relayout_strip(&mut self, state: &mut State) {
+        self.relayout_strip_with(state, None);
+    }
+
+    fn relayout_strip_with(&mut self, state: &mut State, forced: Option<u64>) {
         self.strip_offset = self.strip_offset.clamp(0.0, self.strip_max_offset(state));
         let dragged = self
             .grab
@@ -8979,8 +9153,10 @@ impl WindowManager {
             .and_then(|owner| Some((owner.id, self.geometry(owner.id)?.loc)));
         let ids: Vec<u64> = self.windows.keys().copied().collect();
         for id in ids {
-            if self.window_layout(id) == Some(WindowLayout::Strip) {
-                self.apply_layout_with(state, id, WindowLayout::Strip, true);
+            if self.is_strip_window(id) {
+                if let Some(layout) = self.window_layout(id) {
+                    self.apply_layout_with(state, id, layout, forced != Some(id));
+                }
             }
         }
         // A dragged window's dialogs move exactly as its slot does.
@@ -9069,8 +9245,16 @@ impl WindowManager {
         } else {
             let ids: Vec<u64> = self.windows.keys().copied().collect();
             for id in ids {
-                if self.window_layout(id) == Some(WindowLayout::Strip) {
-                    self.restore_window(id);
+                match self.window_layout(id) {
+                    Some(WindowLayout::Strip) => {
+                        self.restore_window(id);
+                    }
+                    Some(layout @ (WindowLayout::Maximized | WindowLayout::Fullscreen))
+                        if !self.scroll_dialogs.contains(&id) =>
+                    {
+                        self.apply_layout(state, id, layout);
+                    }
+                    _ => {}
                 }
             }
             let work = Self::work_area(state);
@@ -9127,17 +9311,23 @@ impl WindowManager {
     }
 
     /// Maximize a window into the work area, stashing its floating
-    /// geometry for restore. Idempotent; false for unknown ids.
+    /// geometry for restore. In scroll mode, maximizes the column to
+    /// the work-area edges (`maximize-window-to-edges`) and unmaximizing
+    /// restores its strip width. Idempotent; false for unknown ids.
     pub fn set_maximized(&mut self, state: &mut State, id: u64, maximized: bool) -> bool {
-        // Forced strip membership: in scroll mode both directions
-        // resolve to a column (un-maximizing mid-scroll stays a
-        // column); the stashed floating geometry survives underneath
-        // for the toggle back.
         if self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
             && !self.scroll_attached(id)
         {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            self.cancel_strip_pointer(state);
+            let target = if maximized {
+                WindowLayout::Maximized
+            } else if self.window_layout(id) == Some(WindowLayout::Fullscreen) {
+                WindowLayout::Fullscreen
+            } else {
+                WindowLayout::Strip
+            };
+            return self.apply_strip_window_layout(state, id, target);
         }
         if maximized {
             self.apply_layout(state, id, WindowLayout::Maximized)
@@ -9147,22 +9337,59 @@ impl WindowManager {
     }
 
     /// Cover the window's output (the one its floating rectangle is on)
-    /// with it, stashing its floating geometry. Idempotent; false for
-    /// unknown ids.
+    /// with it, stashing its floating geometry. In scroll mode,
+    /// fullscreens the column over the whole output and unfullscreening
+    /// restores its strip width. Idempotent; false for unknown ids.
     pub fn set_fullscreen(&mut self, state: &mut State, id: u64, fullscreen: bool) -> bool {
-        // Forced strip membership, like maximize: fullscreen changes
-        // mid-scroll stay columns instead of covering the screen.
         if self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
             && !self.scroll_attached(id)
         {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            self.cancel_strip_pointer(state);
+            let target = if fullscreen {
+                WindowLayout::Fullscreen
+            } else if self.window_layout(id) == Some(WindowLayout::Maximized) {
+                WindowLayout::Maximized
+            } else {
+                WindowLayout::Strip
+            };
+            return self.apply_strip_window_layout(state, id, target);
         }
         if fullscreen {
             self.apply_layout(state, id, WindowLayout::Fullscreen)
         } else {
             self.restore_window(id)
         }
+    }
+
+    /// Transition a strip window between normal (`Strip`), `Maximized`
+    /// (edge-to-edge work area) and `Fullscreen` (whole output),
+    /// re-laying out the strip so its column takes or releases its
+    /// edge-to-edge slot and restores its previous width on return.
+    fn apply_strip_window_layout(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        layout: WindowLayout,
+    ) -> bool {
+        let Some(old_layout) = self.window_layout(id) else {
+            return false;
+        };
+        let unplaced_floating = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating);
+        self.settle(id);
+        if let Some(window) = self.windows.get_mut(&id) {
+            if window.layout == WindowLayout::Floating {
+                window.restore = Some(window.geometry);
+                window.restore_unplaced = unplaced_floating;
+            }
+            window.layout = layout;
+        }
+        self.follow_focus(state);
+        self.relayout_strip_with(state, (old_layout != layout).then_some(id));
+        true
     }
 
     /// Fullscreen a window on the output `xdg_toplevel.set_fullscreen`
@@ -9281,19 +9508,27 @@ impl WindowManager {
             .windows
             .get(&id)
             .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
-            && layout == WindowLayout::Strip;
+            && (layout == WindowLayout::Strip
+                || (self.mode == SessionMode::Scroll && !self.scroll_attached(id)));
         self.settle(id);
         // No output, no work area to fit: the window keeps its geometry
         // and takes the layout, fitted once an output returns
         // (reapply_derived_layouts), as Mutter's constraints need a
         // logical monitor (`meta_window_update_for_monitors_changed`).
         let unplugged = state.outputs.is_empty() && layout != WindowLayout::Floating;
+        let strip_member = self.mode == SessionMode::Scroll
+            && !self.scroll_attached(id)
+            && matches!(
+                layout,
+                WindowLayout::Strip | WindowLayout::Maximized | WindowLayout::Fullscreen
+            );
         let area = match layout {
             WindowLayout::Floating => return self.restore_window(id),
             _ if unplugged => match self.windows.get(&id) {
                 Some(window) => window.geometry,
                 None => return false,
             },
+            _ if strip_member => self.strip_column_area_for(state, id, layout),
             // The window's own monitor, as mutter maximizes and tiles
             // in `meta_window_get_work_area_current_monitor`.
             WindowLayout::Maximized => self
@@ -9308,7 +9543,7 @@ impl WindowManager {
                 Some(window) => Self::fullscreen_area(state, floating_rect(window)),
                 None => return false,
             },
-            WindowLayout::Strip => self.strip_column_area(state, id),
+            WindowLayout::Strip => self.strip_column_area_for(state, id, WindowLayout::Strip),
         };
         let Some(window) = self.windows.get_mut(&id) else {
             return false;
@@ -9496,6 +9731,9 @@ impl WindowManager {
             return 0;
         }
         self.cancel_strip_pointer(state);
+        if self.mode == SessionMode::Scroll {
+            self.follow_focus(state);
+        }
         let mut ids: Vec<u64> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         let mut applied = 0;
@@ -11456,6 +11694,21 @@ impl WindowManager {
             }
         } else if pressed
             && self.super_held
+            && self.shift_held
+            && !self.ctrl_held
+            && !self.alt_held
+            && self.mode == SessionMode::Scroll
+            && keycode == F_KEYCODE
+        {
+            // niri's Mod+Shift+F `fullscreen-window`: GNOME 51 binds neither
+            // `<Super><Shift>f` nor `toggle-fullscreen` by default.
+            if let Some(focused) = self.model.focused() {
+                let target = self.strip_anchor(focused);
+                let fullscreen = self.is_fullscreen(target);
+                self.set_fullscreen(state, target, !fullscreen);
+            }
+        } else if pressed
+            && self.super_held
             && self.mode == SessionMode::Scroll
             && matches!(
                 keycode,
@@ -11501,7 +11754,11 @@ impl WindowManager {
         } else if pressed
             && self.super_held
             && Self::is_arrow(keycode)
-            && (builtin || self.mode == SessionMode::Scroll)
+            && (builtin
+                || (self.mode == SessionMode::Scroll
+                    && (keycode == ARROW_LEFT_KEYCODE
+                        || keycode == ARROW_RIGHT_KEYCODE
+                        || self.strip_column_shared())))
         {
             if self.mode == SessionMode::Scroll
                 && (keycode == ARROW_LEFT_KEYCODE || keycode == ARROW_RIGHT_KEYCODE)
@@ -11519,8 +11776,7 @@ impl WindowManager {
             } else if self.mode == SessionMode::Scroll && self.strip_column_shared() {
                 // Up/Down inside a shared column (niri `focus-window-up/down`,
                 // Shift: `move-window-up/down`). A lone window keeps their
-                // gnome meaning below, which forced membership turns back
-                // into its column.
+                // gnome meaning below (maximize / unmaximize in strip).
                 let delta = if keycode == ARROW_UP_KEYCODE { -1 } else { 1 };
                 if self.shift_held {
                     self.move_in_column(state, delta);
@@ -11533,10 +11789,8 @@ impl WindowManager {
                         self.set_maximized(state, id, true);
                     }
                     ARROW_DOWN_KEYCODE => {
-                        // Forced strip membership: Down never restores
-                        // floating mid-scroll; re-resolve the column.
                         if self.mode == SessionMode::Scroll && !self.scroll_attached(id) {
-                            self.apply_layout(state, id, WindowLayout::Strip);
+                            self.set_maximized(state, id, false);
                         } else {
                             self.restore_window(id);
                         }
@@ -11563,7 +11817,7 @@ impl WindowManager {
         )
     }
 
-    /// Whether the focused strip window shares its column.
+    /// Whether the focused strip window shares a normal column.
     fn strip_column_shared(&self) -> bool {
         self.strip_focus_columns()
             .is_some_and(|(_, _, columns, column, _)| columns[column].1.len() > 1)

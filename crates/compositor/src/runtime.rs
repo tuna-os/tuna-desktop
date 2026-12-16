@@ -10159,6 +10159,7 @@ fn niri_ring_elements(
     let Some(rect) = manager
         .model()
         .focused()
+        .filter(|id| manager.window_layout(*id) == Some(crate::windows::WindowLayout::Strip))
         .and_then(|id| manager.render_geometry(id))
     else {
         return Vec::new();
@@ -10498,6 +10499,14 @@ fn scene_elements(
         // The window switcher's app icons go over its window images
         // (`switcher_elements`), not in their layer.
         if state.is_switcher_icons(&surface) {
+            continue;
+        }
+        // Hide the top bar while a fullscreen window covers it, as GNOME does.
+        if state.is_top_bar(&surface)
+            && crate::layer::placed_size(state, &surface).is_some_and(|size| {
+                manager.fullscreen_overlaps(Rectangle::new((x, y).into(), size))
+            })
+        {
             continue;
         }
         tree(renderer, &mut elements, &surface, (x, y).into(), 1.0, 1.0);
