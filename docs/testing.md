@@ -258,6 +258,7 @@ settings local builds need (`just` lists the recipes):
 | `just proof <name> [args]` | `scripts/tuna-<name> --artifacts <tmp>`, e.g. `just proof gtk-shell-proof` |
 | `just ci-artifacts <run> [name]` | downloads a CI run's artifacts and prints the directory |
 | `just clean` / `just gc` | deletes this worktree's target / frees disk (below) |
+| `just dev-box [--name N] [--replace]` | builds [`packaging/dev/Containerfile`](../packaging/dev/Containerfile) (Fedora 44 with the build and proof dependencies) and creates the `tuna-dev` distrobox from it; run recipes inside with `distrobox enter tuna-dev -- just …` |
 | `just disk-guard [--watch [s]]` | frees disk now, or keeps checking every `s` seconds (below) |
 
 The real-client native DnD regressions in
