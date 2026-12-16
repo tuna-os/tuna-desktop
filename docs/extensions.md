@@ -194,8 +194,43 @@ spent, the shell posts a notification saying which extension was turned
 off and why. The extension stays off until the next login, or until
 Restart in the Extensions window.
 
-The extension's I/O runs on its own threads. The shell never waits on
-an extension. Reads apply back-pressure to the extension, and writes go
+### The broker process
+
+The extensions are owned by `tuna-extension-broker`, not by the shell
+(#1902). It discovers manifests, launches each enabled extension, runs
+its session (capabilities, quotas, heartbeat) and spends its restart
+budget. The shell (`tuna-shell-gtk`) is a client: it connects to the
+broker's socket (`$XDG_RUNTIME_DIR/tuna-extension-broker.sock`, mode
+0600), sends the user's settings, presses and menu choices, and draws
+what the broker reports. A shell restart, from a crash or ADR 0003's
+recovery, therefore restarts no extension (their pids stay the same).
+
+- **Snapshot, then deltas.** On every connect the broker sends `reset`,
+  each live contribution, the tray rules, the Extensions window's list
+  and `synced`; after that, only changes. The shell sends its settings
+  again on connect; unchanged settings change nothing.
+- **Who starts it.** The shell starts the broker when nothing listens,
+  as its own process group, so it outlives the shell. While no shell
+  is connected the broker checks the compositor's Wayland socket lock
+  (`$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY.lock`, which the compositor holds
+  for the whole session) every 5 s. When the lock is free the session is
+  over, and the broker stops its extensions and exits at once. A shell
+  restart keeps the lock held, so it gets the full two minutes, after
+  which the broker gives up as well. A finished session leaves nothing
+  behind.
+- **Broker crash.** The shell starts it again on the extension restart
+  budget (3 within 60 s). Meanwhile, and after the budget is spent,
+  what was drawn stays on screen insensitive, and the Extensions window
+  lists every extension as failed ("the extension service is
+  unavailable") rather than waiting. Reload or Restart in the window
+  tries again with a fresh budget.
+- **Wire.** The link uses the extension protocol's framing (4-byte
+  length, JSON, 64 KiB). Its messages are `Command` (shell to broker)
+  and `Update` (broker to shell) in `crates/extension/src/link.rs`. It
+  is not part of the extension API: extensions never see the socket.
+
+The extension's I/O runs on its own threads. The broker never waits on
+an extension, and the shell never waits on the broker. Reads apply back-pressure to the extension, and writes go
 through a bounded queue.
 
 ### Process environment

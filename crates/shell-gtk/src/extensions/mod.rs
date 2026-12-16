@@ -1,46 +1,52 @@
-//! The extension host: out-of-process Tuna extensions (API v1,
-//! `crates/extension`, docs/extensions.md).
+//! The extension host: the shell's half of out-of-process Tuna
+//! extensions (API v1, `crates/extension`, docs/extensions.md).
 //!
-//! The shell discovers manifests, launches each enabled extension as
-//! its own process with a socket pair on its standard input, and
-//! renders what it asks for from bounded declarative data: panel
-//! indicators and menus, Quick Settings toggles, notifications. Every
-//! request passes the extension's [`Session`] (capabilities, quotas,
-//! rates) first. Reading and writing happen on per-extension threads,
-//! so a slow or hostile extension never blocks the shell's main loop: a
-//! full outgoing queue or a missed heartbeat disconnects it.
+//! The extensions themselves are owned by `tuna-extension-broker`, a
+//! separate process (#1902): it discovers manifests, launches each
+//! enabled extension with a socket pair on its standard input, runs the
+//! sessions (capabilities, quotas, heartbeat) and the restart budget.
+//! The shell connects to it over a Unix socket ([`tuna_extension::link`]),
+//! sends the user's settings and presses, and draws what it reports from
+//! bounded declarative data: panel indicators and menus, Quick Settings
+//! toggles, notifications. A shell restart (a crash, or ADR 0003's
+//! recovery) therefore restarts no extension: the new shell reconnects
+//! and the broker replays what is running as a snapshot.
 //!
-//! Lifecycle decisions live in [`registry`] (pure, tested): settings
-//! changes, the restart budget, the crash notice, and the tray items
-//! superseded while an extension runs.
+//! While the broker is away (it crashed and is being restarted) what was
+//! drawn stays on screen insensitive. The shell restarts the broker
+//! within a finite budget; when that is spent the Extensions window
+//! shows them unavailable instead of waiting.
 //!
 //! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
 //! `disable-user-extensions`, `revoked-capabilities`). The Extensions
 //! window (`tuna-extensions`) reads state over
-//! `org.tuna.Shell.Extensions` on the session bus.
+//! `org.tuna.Shell.Extensions` on the session bus, served by the shell
+//! from the broker's last report.
 
-pub mod registry;
-
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
-use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
-use tuna_extension::discovery::{self, Origin};
-use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
+use tuna_extension::broker::Contribution;
+use tuna_extension::discovery;
+use tuna_extension::limits::MAX_QUEUED_EVENTS;
+use tuna_extension::link::{self, Command, Update};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
+    write_frame, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox,
+    PanelPlacement,
 };
-use tuna_extension::{supervisor, Capability};
+use tuna_extension::registry::{self, Settings};
+use tuna_extension::supervisor::{Decision, RestartBudget};
+use tuna_extension::Capability;
 
-use self::registry::{Action, Registry, Settings, State};
 use crate::services;
 
 pub const SCHEMA: &str = "org.tuna.shell.extensions";
@@ -69,10 +75,15 @@ pub struct QsHooks {
     pub remove: Rc<dyn Fn(&gtk::Widget)>,
 }
 
-/// From the reader threads.
+/// From the link thread.
 enum Msg {
-    Frame(String, u64, Vec<u8>),
-    Closed(String, u64, String),
+    /// Connected: commands go through this queue.
+    Up(mpsc::SyncSender<Vec<u8>>),
+    Update(Box<Update>),
+    /// The connection ended.
+    Down,
+    /// The broker could not be started again within the budget.
+    Unavailable,
 }
 
 /// What is drawn for one contribution.
@@ -97,12 +108,8 @@ enum Drawn {
     Status { image: gtk::Image },
 }
 
-/// One live connection.
+/// What one extension has drawn.
 struct Conn {
-    generation: u64,
-    session: Session,
-    child: Option<Child>,
-    out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
     /// Its system indicators, GNOME's one `SystemIndicator` per
     /// extension: made at its first, kept while it runs.
@@ -117,7 +124,6 @@ struct PanelBoxes {
 }
 
 pub struct Host {
-    registry: RefCell<Registry>,
     conns: RefCell<HashMap<String, Conn>>,
     panel: gtk::Box,
     boxes: RefCell<Option<PanelBoxes>>,
@@ -127,6 +133,15 @@ pub struct Host {
     notify: Rc<crate::notify::NotifyUi>,
     settings: Option<gio::Settings>,
     tx: async_channel::Sender<Msg>,
+    rx: RefCell<Option<async_channel::Receiver<Msg>>>,
+    /// Commands for the broker; `None` while it is not connected.
+    out: RefCell<Option<mpsc::SyncSender<Vec<u8>>>>,
+    /// What the broker last said the Extensions window lists.
+    state_json: RefCell<String>,
+    /// The broker is gone and not coming back this session.
+    unavailable: Cell<bool>,
+    /// Set by a manual Reload: lets the link try again after giving up.
+    retry: Arc<AtomicBool>,
     bus: RefCell<Option<gio::DBusConnection>>,
 }
 
@@ -139,8 +154,7 @@ impl Host {
         system.add_css_class("tuna-extension-system-indicators");
         system.set_visible(false);
         let (tx, rx) = async_channel::bounded::<Msg>(1024);
-        let host = Rc::new(Self {
-            registry: RefCell::new(Registry::default()),
+        Rc::new(Self {
             conns: RefCell::new(HashMap::new()),
             panel,
             boxes: RefCell::new(None),
@@ -149,21 +163,13 @@ impl Host {
             notify,
             settings: crate::settings(SCHEMA),
             tx,
+            rx: RefCell::new(Some(rx)),
+            out: RefCell::new(None),
+            state_json: RefCell::new("[]".into()),
+            unavailable: Cell::new(false),
+            retry: Arc::new(AtomicBool::new(false)),
             bus: RefCell::new(None),
-        });
-        let weak = Rc::downgrade(&host);
-        glib::spawn_future_local(async move {
-            while let Ok(msg) = rx.recv().await {
-                let Some(host) = weak.upgrade() else { break };
-                match msg {
-                    Msg::Frame(id, generation, frame) => host.frame(&id, generation, &frame),
-                    Msg::Closed(id, generation, why) => {
-                        host.fault(&id, generation, Fault::Exited(why))
-                    }
-                }
-            }
-        });
-        host
+        })
     }
 
     /// The box of extension indicators and menus for the top bar.
@@ -229,7 +235,8 @@ impl Host {
         *self.qs.borrow_mut() = Some(hooks);
     }
 
-    /// Scan, start what is enabled, and follow the settings.
+    /// Follow the settings, connect to the broker (starting it when it
+    /// is not running) and serve the Extensions window's interface.
     pub fn start(self: &Rc<Self>) {
         // Icons extensions ship (`tuna/extensions/icons` in each data
         // dir, a hicolor tree): searched after the theme's own, so they
@@ -244,20 +251,22 @@ impl Host {
             let weak = Rc::downgrade(self);
             settings.connect_changed(None, move |_, _| {
                 if let Some(host) = weak.upgrade() {
-                    host.reload();
+                    host.configure();
                 }
             });
         }
         self.migrate_gnome_once();
-        self.reload();
         self.serve_dbus();
+        let Some(rx) = self.rx.borrow_mut().take() else {
+            return;
+        };
+        spawn_link(self.tx.clone(), self.retry.clone());
         let weak = Rc::downgrade(self);
-        glib::timeout_add_seconds_local(HEARTBEAT_SECONDS as u32, move || {
-            let Some(host) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            host.heartbeat();
-            glib::ControlFlow::Continue
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                let Some(host) = weak.upgrade() else { break };
+                host.message(msg);
+            }
         });
     }
 
@@ -287,18 +296,146 @@ impl Host {
         }
     }
 
-    /// Rescan manifests and re-apply settings.
+    /// Send the user's settings to the broker. The same settings change
+    /// nothing there, so this is also how a new shell introduces itself.
+    fn configure(&self) {
+        let settings = self.read_settings();
+        self.command(&Command::Configure {
+            enabled: settings.enabled.into_iter().collect(),
+            disable_user_extensions: settings.disable_user_extensions,
+            revoked: settings
+                .revoked
+                .into_iter()
+                .map(|(id, caps)| (id, caps.iter().map(|c| c.as_str().to_owned()).collect()))
+                .collect(),
+        });
+    }
+
+    /// Ask the broker to rescan manifests. After the broker was given up
+    /// on, also lets the link try to start it again.
     pub fn reload(self: &Rc<Self>) {
-        let found = discovery::discover(&discovery::default_dirs());
-        for (path, why) in &found.problems {
-            eprintln!("tuna-shell-gtk: extension {}: {why}", path.display());
+        self.retry.store(true, Ordering::Relaxed);
+        self.command(&Command::Reload);
+    }
+
+    /// Queue a command for the broker. Dropped while it is away: the
+    /// settings are sent again on connect, and what is drawn is
+    /// insensitive, so nothing can be pressed meanwhile.
+    fn command(&self, command: &Command) {
+        let mut frame = Vec::new();
+        if write_frame(&mut frame, command).is_err() {
+            return;
         }
-        let actions = self
-            .registry
-            .borrow_mut()
-            .reconcile(found, self.read_settings());
-        self.run(actions);
-        self.changed();
+        if let Some(out) = self.out.borrow().as_ref() {
+            let _ = out.try_send(frame);
+        }
+    }
+
+    fn message(self: &Rc<Self>, msg: Msg) {
+        match msg {
+            Msg::Up(out) => {
+                *self.out.borrow_mut() = Some(out);
+                self.unavailable.set(false);
+                self.configure();
+            }
+            Msg::Update(update) => self.update(*update),
+            Msg::Down => {
+                *self.out.borrow_mut() = None;
+                self.set_drawn_sensitive(false);
+                self.changed();
+            }
+            Msg::Unavailable => {
+                *self.out.borrow_mut() = None;
+                self.unavailable.set(true);
+                self.set_drawn_sensitive(false);
+                self.notify.post(
+                    "Extensions",
+                    NOTICE_ICON,
+                    "Extensions are unavailable",
+                    "The extension service stopped and could not be started again. \
+                     Extensions stay off until you log in again or reload them.",
+                );
+                self.changed();
+            }
+        }
+    }
+
+    /// Draw last-known contributions insensitive while the broker is
+    /// away, so nothing is offered that cannot be delivered.
+    fn set_drawn_sensitive(&self, sensitive: bool) {
+        for conn in self.conns.borrow().values() {
+            for drawn in conn.drawn.values() {
+                match drawn {
+                    Drawn::Panel { widget, .. } => widget.set_sensitive(sensitive),
+                    Drawn::Toggle { tile, .. } => tile.outer.set_sensitive(sensitive),
+                    Drawn::Status { image } => image.set_sensitive(sensitive),
+                }
+            }
+        }
+    }
+
+    /// What the broker reported.
+    fn update(self: &Rc<Self>, update: Update) {
+        match update {
+            Update::Reset => {
+                let all: Vec<Conn> = self.conns.borrow_mut().drain().map(|(_, c)| c).collect();
+                for conn in all {
+                    self.undraw_conn(conn);
+                }
+                self.relayout();
+            }
+            Update::Upsert {
+                id,
+                key,
+                contribution,
+            } => self.draw(&id, &key, contribution),
+            Update::Removed { id, key } => {
+                let drawn = self
+                    .conns
+                    .borrow_mut()
+                    .get_mut(&id)
+                    .and_then(|c| c.drawn.remove(&key));
+                if let Some(drawn) = drawn {
+                    self.undraw(drawn);
+                }
+                self.relayout();
+            }
+            Update::Gone { id } => {
+                let conn = self.conns.borrow_mut().remove(&id);
+                if let Some(conn) = conn {
+                    self.undraw_conn(conn);
+                }
+                self.relayout();
+            }
+            Update::Notify {
+                name,
+                title,
+                body,
+                icon,
+            } => {
+                let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
+                self.notify.post(&name, icon, &title, &body);
+            }
+            Update::Notice { title, body } => {
+                self.notify.post("Extensions", NOTICE_ICON, &title, &body);
+            }
+            Update::TrayRules { rules } => crate::tray::set_superseding(rules),
+            Update::State { json } => {
+                *self.state_json.borrow_mut() = json;
+                self.changed();
+            }
+            Update::Synced => self.set_drawn_sensitive(true),
+        }
+    }
+
+    /// Remove everything one extension drew.
+    fn undraw_conn(&self, mut conn: Conn) {
+        for (_, drawn) in std::mem::take(&mut conn.drawn) {
+            self.undraw(drawn);
+        }
+        if let Some(status) = conn.status.take() {
+            self.system.remove(&status);
+        }
     }
 
     /// Carry GNOME Shell's `enabled-extensions` over once
@@ -362,211 +499,8 @@ impl Host {
                 _ => String::new(),
             };
             let (read, default) = out.split_once("#\n").unwrap_or((out.as_str(), ""));
-            apply(registry::user_gnome_list(read, default));
+            apply(user_gnome_list(read, default));
         });
-    }
-
-    fn run(self: &Rc<Self>, actions: Vec<Action>) {
-        for action in actions {
-            match action {
-                Action::Launch { id, generation } => self.launch(&id, generation),
-                Action::Stop { id, generation } => self.stop(&id, generation),
-                Action::RestartAfter {
-                    id,
-                    generation,
-                    delay,
-                } => {
-                    let weak = Rc::downgrade(self);
-                    glib::timeout_add_local_once(delay, move || {
-                        if let Some(host) = weak.upgrade() {
-                            let actions = host.registry.borrow_mut().restart_due(&id, generation);
-                            host.run(actions);
-                            host.changed();
-                        }
-                    });
-                }
-                Action::Notice { title, body } => {
-                    self.notify.post("Extensions", NOTICE_ICON, &title, &body);
-                }
-                Action::TrayRules(rules) => crate::tray::set_superseding(rules),
-            }
-        }
-    }
-
-    fn launch(self: &Rc<Self>, id: &str, generation: u64) {
-        let Some(entry) = self.registry.borrow().entry(id).cloned() else {
-            return;
-        };
-        let manifest = &entry.installed.manifest;
-        let revoked = self.registry.borrow().revoked(id);
-        let launched = match supervisor::launch(manifest) {
-            Ok(launched) => launched,
-            Err(e) => {
-                let id = id.to_owned();
-                let weak = Rc::downgrade(self);
-                // Report on the next turn, as a crash would be.
-                glib::idle_add_local_once(move || {
-                    if let Some(host) = weak.upgrade() {
-                        host.fault(
-                            &id,
-                            generation,
-                            Fault::Exited(format!("could not start: {e}")),
-                        );
-                    }
-                });
-                return;
-            }
-        };
-        let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_EVENTS);
-        match launched.socket.try_clone() {
-            Ok(writer) => spawn_writer(writer, out_rx),
-            Err(e) => eprintln!("tuna-shell-gtk: extension {id}: {e}"),
-        }
-        spawn_reader(launched.socket, id.to_owned(), generation, self.tx.clone());
-        self.conns.borrow_mut().insert(
-            id.to_owned(),
-            Conn {
-                generation,
-                session: Session::new(manifest, &revoked, Instant::now()),
-                child: Some(launched.child),
-                out: out_tx,
-                drawn: BTreeMap::new(),
-                status: None,
-            },
-        );
-        let weak = Rc::downgrade(self);
-        let id = id.to_owned();
-        glib::timeout_add_seconds_local_once(HELLO_TIMEOUT_SECONDS as u32, move || {
-            let Some(host) = weak.upgrade() else { return };
-            let waiting = host
-                .conns
-                .borrow()
-                .get(&id)
-                .is_some_and(|c| c.generation == generation && !c.session.welcomed());
-            if waiting {
-                host.fault(&id, generation, Fault::HelloTimeout);
-            }
-        });
-        self.changed();
-    }
-
-    /// Close a connection: remove what it drew, ask it to stop, and end
-    /// the process off the main loop.
-    fn stop(&self, id: &str, generation: u64) {
-        let conn = {
-            let mut conns = self.conns.borrow_mut();
-            match conns.get(id) {
-                Some(c) if c.generation == generation => conns.remove(id),
-                _ => None,
-            }
-        };
-        let Some(mut conn) = conn else { return };
-        for (_, drawn) in std::mem::take(&mut conn.drawn) {
-            self.undraw(drawn);
-        }
-        if let Some(status) = conn.status.take() {
-            self.system.remove(&status);
-        }
-        self.relayout();
-        let _ = conn.out.try_send(encode(&Event::Shutdown));
-        drop(conn.out);
-        if let Some(mut child) = conn.child.take() {
-            std::thread::spawn(move || {
-                // A grace period to exit on Shutdown, then SIGKILL.
-                for _ in 0..20 {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-            });
-        }
-    }
-
-    fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
-        eprintln!("tuna-shell-gtk: extension {id} {fault}");
-        let actions = self
-            .registry
-            .borrow_mut()
-            .failed(id, generation, &fault, Instant::now());
-        self.run(actions);
-        self.changed();
-    }
-
-    fn send(self: &Rc<Self>, id: &str, event: &Event) {
-        let result = {
-            let conns = self.conns.borrow();
-            let Some(conn) = conns.get(id) else { return };
-            (conn.generation, conn.out.try_send(encode(event)))
-        };
-        if let (generation, Err(mpsc::TrySendError::Full(_))) = result {
-            self.fault(
-                id,
-                generation,
-                Fault::Exited("stopped reading its events".into()),
-            );
-        }
-    }
-
-    fn heartbeat(self: &Rc<Self>) {
-        let pings: Vec<(String, u64, Result<Event, Fault>)> = self
-            .conns
-            .borrow_mut()
-            .iter_mut()
-            .filter(|(_, c)| c.session.welcomed())
-            .map(|(id, c)| (id.clone(), c.generation, c.session.ping()))
-            .collect();
-        for (id, generation, ping) in pings {
-            match ping {
-                Ok(event) => self.send(&id, &event),
-                Err(fault) => self.fault(&id, generation, fault),
-            }
-        }
-    }
-
-    fn frame(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8]) {
-        let outcome = {
-            let mut conns = self.conns.borrow_mut();
-            let Some(conn) = conns.get_mut(id).filter(|c| c.generation == generation) else {
-                return;
-            };
-            conn.session.handle_frame(frame, Instant::now())
-        };
-        match outcome {
-            Err(fault) => self.fault(id, generation, fault),
-            Ok(Outcome::Nothing) => {}
-            Ok(Outcome::Welcome(event)) => {
-                self.send(id, &event);
-                let actions = self.registry.borrow_mut().welcomed(id, generation);
-                self.run(actions);
-                self.changed();
-            }
-            Ok(Outcome::Reply(event)) => self.send(id, &event),
-            Ok(Outcome::Notify { title, body, icon }) => {
-                let name = self
-                    .registry
-                    .borrow()
-                    .entry(id)
-                    .map(|e| e.installed.manifest.name.clone())
-                    .unwrap_or_else(|| id.to_owned());
-                let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
-                self.notify.post(&name, icon, &title, &body);
-            }
-            Ok(Outcome::Removed(key)) => {
-                let drawn = self
-                    .conns
-                    .borrow_mut()
-                    .get_mut(id)
-                    .and_then(|c| c.drawn.remove(&key));
-                if let Some(drawn) = drawn {
-                    self.undraw(drawn);
-                }
-                self.relayout();
-            }
-            Ok(Outcome::Upsert(key)) => self.draw(id, &key),
-        }
     }
 
     fn undraw(&self, drawn: Drawn) {
@@ -595,16 +529,14 @@ impl Host {
     }
 
     /// Draw or update the contribution `key` of `id`.
-    fn draw(self: &Rc<Self>, id: &str, key: &str) {
-        let (contribution, old) = {
+    fn draw(self: &Rc<Self>, id: &str, key: &str, contribution: Contribution) {
+        let old = {
             let mut conns = self.conns.borrow_mut();
-            let Some(conn) = conns.get_mut(id) else {
-                return;
-            };
-            let Some(c) = conn.session.contribution(key).cloned() else {
-                return;
-            };
-            (c, conn.drawn.remove(key))
+            let conn = conns.entry(id.to_owned()).or_insert_with(|| Conn {
+                drawn: BTreeMap::new(),
+                status: None,
+            });
+            conn.drawn.remove(key)
         };
         let drawn = match (contribution, old) {
             (
@@ -942,69 +874,41 @@ impl Host {
     }
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
-        let event = self
-            .conns
-            .borrow()
-            .get(id)
-            .and_then(|c| c.session.press(key, active));
-        if let Some(event) = event {
-            self.send(id, &event);
-        }
+        self.command(&Command::Press {
+            id: id.to_owned(),
+            key: key.to_owned(),
+            active,
+        });
     }
 
     fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str) {
-        let event = self
-            .conns
-            .borrow()
-            .get(id)
-            .and_then(|c| c.session.menu_item(key, item));
-        if let Some(event) = event {
-            self.send(id, &event);
-        }
+        self.command(&Command::MenuItem {
+            id: id.to_owned(),
+            key: key.to_owned(),
+            item: item.to_owned(),
+        });
     }
 
     // --- org.tuna.Shell.Extensions ------------------------------------
 
-    /// The state the Extensions window lists.
+    /// The state the Extensions window lists: the broker's last report,
+    /// every extension marked failed once the broker is given up on.
     pub fn list_json(&self) -> String {
-        let registry = self.registry.borrow();
-        let conns = self.conns.borrow();
-        let mut list: Vec<serde_json::Value> = registry
-            .entries()
-            .values()
-            .map(|e| {
-                let m = &e.installed.manifest;
-                let granted: Vec<&str> = conns
-                    .get(&m.id)
-                    .map(|c| c.session.granted().iter().map(|c| c.as_str()).collect())
-                    .unwrap_or_default();
-                let revoked = registry.revoked(&m.id);
-                serde_json::json!({
-                    "id": m.id,
-                    "name": m.name,
-                    "description": m.description,
-                    "license": m.license,
-                    "url": m.url,
-                    "path": e.installed.path,
-                    "origin": if e.installed.origin == Origin::System { "system" } else { "user" },
-                    "enabled": e.enabled,
-                    "state": e.state.name(),
-                    "error": match &e.state { State::Failed(why) => Some(why.clone()), _ => e.last_error.clone() },
-                    "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
-                        "name": c.as_str(),
-                        "description": c.describe(),
-                        "revoked": revoked.contains(c),
-                    })).collect::<Vec<_>>(),
-                    "granted": granted,
-                })
-            })
-            .collect();
-        for (path, why) in registry.problems() {
-            list.push(serde_json::json!({
-                "path": path,
-                "state": "invalid",
-                "error": why,
-            }));
+        let json = self.state_json.borrow().clone();
+        if !self.unavailable.get() {
+            return json;
+        }
+        let Ok(mut list) = serde_json::from_str::<Vec<serde_json::Value>>(&json) else {
+            return json;
+        };
+        for e in &mut list {
+            if let Some(o) = e.as_object_mut() {
+                o.insert("state".into(), "failed".into());
+                o.insert(
+                    "error".into(),
+                    "the extension service is unavailable".into(),
+                );
+            }
         }
         serde_json::Value::Array(list).to_string()
     }
@@ -1048,9 +952,8 @@ impl Host {
                             }
                             "Restart" => {
                                 let id = params.child_value(0).str().unwrap_or("").to_owned();
-                                let actions = host.registry.borrow_mut().manual_restart(&id);
-                                host.run(actions);
-                                host.changed();
+                                host.retry.store(true, Ordering::Relaxed);
+                                host.command(&Command::Restart { id });
                                 invocation.return_value(None);
                             }
                             "Reload" => {
@@ -1072,13 +975,6 @@ impl Host {
             |_, _| eprintln!("tuna-shell-gtk: {BUS_NAME} is owned elsewhere"),
         );
     }
-}
-
-fn encode(event: &Event) -> Vec<u8> {
-    let mut frame = Vec::new();
-    // Events are small and shell-built: they always fit a frame.
-    let _ = tuna_extension::protocol::write_frame(&mut frame, event);
-    frame
 }
 
 /// Which of `children` existing children a widget added at `position`
@@ -1147,46 +1043,139 @@ fn set_panel(
     }
 }
 
-/// Read frames and hand them to the main loop. Back-pressure: a full
-/// channel blocks this thread, never the shell.
-fn spawn_reader(socket: UnixStream, id: String, generation: u64, tx: async_channel::Sender<Msg>) {
-    let spawned = std::thread::Builder::new()
-        .name("tuna-ext-read".into())
-        .spawn(move || {
-            let mut frames = FrameReader::new();
-            let mut socket = socket;
-            loop {
-                let why = match frames.read_frame(&mut socket) {
-                    Ok(Some(frame)) => {
-                        if tx
-                            .send_blocking(Msg::Frame(id.clone(), generation, frame))
-                            .is_err()
-                        {
-                            return;
-                        }
-                        continue;
-                    }
-                    Ok(None) => continue,
-                    Err(FrameError::Closed) => "exited".to_string(),
-                    Err(e @ FrameError::TooLarge(_)) => e.to_string(),
-                    Err(FrameError::Io(e)) => e.to_string(),
-                };
-                let _ = tx.send_blocking(Msg::Closed(id, generation, why));
-                return;
-            }
-        });
-    if let Err(e) = spawned {
-        eprintln!("tuna-shell-gtk: extension reader: {e}");
+/// How long a started broker has to bind its socket.
+const START_WAIT: Duration = Duration::from_secs(3);
+
+/// The broker binary: a sibling of this one, else `PATH`.
+fn broker_bin() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(link::BROKER_BIN)))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| link::BROKER_BIN.into())
+}
+
+/// Connect to the broker, starting it when nothing listens. The broker
+/// is detached (its own process group) and outlives this shell.
+fn connect_or_start(
+    path: &std::path::Path,
+    started: &mut Option<Child>,
+) -> std::io::Result<UnixStream> {
+    if let Ok(stream) = UnixStream::connect(path) {
+        return Ok(stream);
+    }
+    // Reap a broker this shell started earlier that has since died.
+    if let Some(mut old) = started.take() {
+        let _ = old.try_wait();
+    }
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new(broker_bin())
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    *started = Some(child);
+    let begin = Instant::now();
+    loop {
+        match UnixStream::connect(path) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if begin.elapsed() >= START_WAIT => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
     }
 }
 
-/// Write queued frames. Ends when the queue closes (stop) or the
-/// extension stops reading.
+/// Keep a connection to the broker: read its updates for the main loop,
+/// start it again when it goes, and give up after the restart budget
+/// (the one ADR 0012 gives an extension) so the shell shows extensions
+/// unavailable rather than waiting. A manual reload tries again with a
+/// fresh budget.
+fn spawn_link(tx: async_channel::Sender<Msg>, retry: Arc<AtomicBool>) {
+    let spawned = std::thread::Builder::new()
+        .name("tuna-ext-link".into())
+        .spawn(move || {
+            let Some(path) = link::socket_path() else {
+                let _ = tx.send_blocking(Msg::Unavailable);
+                return;
+            };
+            let mut budget = RestartBudget::new();
+            let mut started: Option<Child> = None;
+            loop {
+                match connect_or_start(&path, &mut started) {
+                    Ok(stream) => {
+                        if !run_link(stream, &tx) {
+                            return;
+                        }
+                    }
+                    Err(e) => eprintln!("tuna-shell-gtk: extension broker: {e}"),
+                }
+                if tx.send_blocking(Msg::Down).is_err() {
+                    return;
+                }
+                match budget.failed(Instant::now()) {
+                    Decision::RestartAfter(delay) => std::thread::sleep(delay),
+                    Decision::Disable => {
+                        if tx.send_blocking(Msg::Unavailable).is_err() {
+                            return;
+                        }
+                        while !retry.swap(false, Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(500));
+                            if tx.is_closed() {
+                                return;
+                            }
+                        }
+                        budget.reset();
+                    }
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("tuna-shell-gtk: extension link: {e}");
+    }
+}
+
+/// One connection's life: hand the main loop a command queue, then
+/// forward updates until it ends. `false` when the shell is gone.
+fn run_link(stream: UnixStream, tx: &async_channel::Sender<Msg>) -> bool {
+    let Ok(writer) = stream.try_clone() else {
+        return true;
+    };
+    let (out, out_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_EVENTS);
+    spawn_writer(writer, out_rx);
+    if tx.send_blocking(Msg::Up(out)).is_err() {
+        return false;
+    }
+    let mut frames = FrameReader::new();
+    let mut stream = stream;
+    loop {
+        match frames.read_frame(&mut stream) {
+            Ok(Some(frame)) => match serde_json::from_slice::<Update>(&frame) {
+                Ok(update) => {
+                    if tx.send_blocking(Msg::Update(Box::new(update))).is_err() {
+                        return false;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("tuna-shell-gtk: extension broker sent {e}");
+                    return true;
+                }
+            },
+            Ok(None) => {}
+            Err(FrameError::Closed) => return true,
+            Err(e) => {
+                eprintln!("tuna-shell-gtk: extension broker: {e}");
+                return true;
+            }
+        }
+    }
+}
+
+/// Write queued commands. Ends when the queue closes or the broker
+/// stops reading.
 fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
     let spawned = std::thread::Builder::new()
         .name("tuna-ext-write".into())
         .spawn(move || {
-            let _ = socket.set_write_timeout(Some(Duration::from_secs(HEARTBEAT_SECONDS)));
+            let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
             while let Ok(frame) = rx.recv() {
                 if socket.write_all(&frame).is_err() {
                     break;
@@ -1199,9 +1188,23 @@ fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
+/// GNOME's `enabled-extensions` as the user set it, from `dconf read`
+/// (`read`, the effective value) and `dconf read -d` (`default`, what
+/// the system's dconf databases give). Unset, or equal to the system
+/// default, means the image chose it: `None`.
+pub fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
+    let read = read.trim();
+    if read.is_empty() || read == default.trim() {
+        return None;
+    }
+    glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), read)
+        .ok()?
+        .get::<Vec<String>>()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::insert_after;
+    use super::{insert_after, user_gnome_list};
 
     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
     /// item at `position` in the box: 0 first, past the end last.
@@ -1214,5 +1217,24 @@ mod tests {
         assert_eq!(insert_after(1, u32::MAX), Some(0));
         assert_eq!(insert_after(0, 3), None);
         assert_eq!(insert_after(8, 2), Some(1));
+    }
+
+    #[test]
+    fn only_a_users_own_gnome_list_counts() {
+        let user = "['gsconnect@andyholmes.github.io']";
+        let image = "['caffeine@patapon.info', 'gsconnect@andyholmes.github.io']";
+        assert_eq!(
+            user_gnome_list(user, image),
+            Some(vec!["gsconnect@andyholmes.github.io".to_string()])
+        );
+        assert_eq!(user_gnome_list(image, image), None, "the image's default");
+        assert_eq!(user_gnome_list("", image), None);
+        assert_eq!(user_gnome_list("\n", ""), None, "unset everywhere");
+        assert_eq!(
+            user_gnome_list("@as []", ""),
+            Some(Vec::new()),
+            "the user turned everything off"
+        );
+        assert_eq!(user_gnome_list("not a variant", ""), None);
     }
 }
