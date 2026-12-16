@@ -119,11 +119,14 @@ blur_apps_gates() {
     pass G-BLUR-APPS-OFF "with org.tuna.shell.blur unset nothing is blurred behind the translucent Blueshell window ($blur_apps_last)"
 
     gsettings set org.tuna.shell.blur enabled true
+    cstate "$BLUR_APP | .blur_behind == false" "applications blur off by default" ||
+        fail G-BLUR-APPS "the shell blur alone blurred behind Blueshell; applications blur is off by default, as in Blur my Shell"
+    gsettings set org.tuna.shell.blur-my-shell.applications blur true
     cstate "$BLUR_APP | .blur_behind" "Blueshell blurred behind" ||
         fail G-BLUR-APPS "enabling the shell blur did not blur behind Blueshell"
     blur_apps_expect G-BLUR-APPS on blurred
     blur_apps_bright="$(blur_apps_luma on)"
-    pass G-BLUR-APPS "enabled live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last)"
+    pass G-BLUR-APPS "off by default as in Blur my Shell; turned on live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last)"
 
     gsettings set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
     cstate "$BLUR_APP | .blur_behind == false" "out of the whitelist" ||
@@ -138,6 +141,7 @@ blur_apps_gates() {
         fail G-BLUR-APPS-LIST "the blacklist did not win over enable-all"
     blur_apps_expect G-BLUR-APPS-LIST blacklisted sharp
     gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
+    gsettings set org.tuna.shell.blur-my-shell.applications blur true
     pass G-BLUR-APPS-LIST "off the whitelist the window is sharp, enable-all blurs it and the blacklist entry 'Blueshell' (its id's last part) wins over that"
 
     cstate "$BLUR_APP | .blur_behind" "Blueshell blurred again" ||

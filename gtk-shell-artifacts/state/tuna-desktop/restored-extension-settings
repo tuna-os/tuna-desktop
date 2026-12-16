@@ -1,0 +1,4 @@
+tilingshell org.gnome.desktop.wm.keybindings maximize
+tilingshell org.gnome.desktop.wm.keybindings unmaximize
+tilingshell org.gnome.mutter.keybindings toggle-tiled-left
+tilingshell org.gnome.mutter.keybindings toggle-tiled-right

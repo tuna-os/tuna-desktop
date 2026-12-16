@@ -1061,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_schema_blurs_blueshell_and_ghostty_once_blur_is_on() {
+    fn the_installed_schema_blurs_blueshell_and_ghostty_once_apps_blur_is_on() {
         let fixture = SettingsFixture::new(include_str!(
             "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
         ));
@@ -1073,6 +1073,13 @@ mod tests {
         // Off with the shell blur, GNOME 51's default.
         assert_eq!(window_blur(Some(&apps), false), WindowBlur::default());
         assert_eq!(window_blur(None, true), WindowBlur::default());
+        // Off with only the shell blur, as Blur my Shell's applications
+        // blur is off by default: enable-all alone turns nothing on.
+        assert_eq!(window_blur(Some(&apps), true), WindowBlur::default());
+        apps.set_boolean("enable-all", true).unwrap();
+        assert_eq!(window_blur(Some(&apps), true), WindowBlur::default());
+        apps.reset("enable-all");
+        apps.set_boolean("blur", true).unwrap();
         assert_eq!(
             window_blur(Some(&apps), true),
             WindowBlur {

@@ -1,0 +1,2 @@
+[Default Applications]
+x-scheme-handler/calendar=tuna-calendar-probe.desktop;

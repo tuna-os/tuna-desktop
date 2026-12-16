@@ -1,0 +1,2 @@
+G-SHELL-CAIRO pass the session chose its own renderer or OpenGL is not software; nothing to set
+G-BLUR-APPS-OFF fail could not sample the off frame

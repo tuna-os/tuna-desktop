@@ -1,0 +1,2 @@
+#!/bin/sh
+printf '%s %s\n' "$(date +%s%N)" "$*" >>"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/canberra-calls"
