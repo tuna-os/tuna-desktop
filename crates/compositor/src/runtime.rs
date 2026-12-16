@@ -3635,6 +3635,15 @@ impl Runtime {
                     "application_window_id": self.manager.application_window(w.id),
                     "icon": model.window(w.id).and_then(|w| w.icon.clone()),
                     "workspace": w.workspace,
+                    "scroll_floating": self.manager.is_scroll_floating_window(w.id),
+                    "layout": self.manager.window_layout(w.id).map(|layout| match layout {
+                        crate::windows::WindowLayout::Floating => "floating",
+                        crate::windows::WindowLayout::Maximized => "maximized",
+                        crate::windows::WindowLayout::Tiled(crate::windows::TileSide::Left) => "tiled_left",
+                        crate::windows::WindowLayout::Tiled(crate::windows::TileSide::Right) => "tiled_right",
+                        crate::windows::WindowLayout::Fullscreen => "fullscreen",
+                        crate::windows::WindowLayout::Strip => "strip",
+                    }),
                     "rect": [w.geometry.loc.x, w.geometry.loc.y, w.geometry.size.w, w.geometry.size.h],
                     // The committed buffer, client shadows included (GNOME's buffer rect).
                     "buffer_rect": self.manager.surface_of(w.id).and_then(|s| {
@@ -7213,17 +7222,35 @@ impl Runtime {
         }
         // Header-bar right clicks: GNOME's window menu, drawn by the shell.
         for (window, x, y) in self.manager.take_menu_requests() {
-            self.control
-                .queue_message(tuna_shell_control::Message::WindowMenu {
+            let maximized = self.manager.is_maximized(window);
+            let above = self.manager.is_above(window);
+            let sticky = self.manager.is_sticky(window);
+            let workspace_left = self.manager.workspace_left_of(window);
+            let workspace_right = self.manager.workspace_right_of(window);
+            let message = match self.manager.window_menu_floating(window) {
+                Some(floating) => tuna_shell_control::Message::WindowMenuScroll {
                     window,
                     x,
                     y,
-                    maximized: self.manager.is_maximized(window),
-                    above: self.manager.is_above(window),
-                    sticky: self.manager.is_sticky(window),
-                    workspace_left: self.manager.workspace_left_of(window),
-                    workspace_right: self.manager.workspace_right_of(window),
-                });
+                    maximized,
+                    above,
+                    sticky,
+                    workspace_left,
+                    workspace_right,
+                    floating,
+                },
+                None => tuna_shell_control::Message::WindowMenu {
+                    window,
+                    x,
+                    y,
+                    maximized,
+                    above,
+                    sticky,
+                    workspace_left,
+                    workspace_right,
+                },
+            };
+            self.control.queue_message(message);
         }
         if !self.control.overview_open() {
             self.overview_search = false;
@@ -10159,6 +10186,7 @@ fn niri_ring_elements(
     let Some(rect) = manager
         .model()
         .focused()
+        .filter(|id| manager.window_layout(*id) == Some(crate::windows::WindowLayout::Strip))
         .and_then(|id| manager.render_geometry(id))
     else {
         return Vec::new();
@@ -10442,6 +10470,7 @@ fn scene_elements(
             let origin = crate::popup::surface_origin(&surface, geometry.loc);
             let committed_width = window.geometry().size.w;
             let sx = if manager.session_mode() == crate::windows::SessionMode::Scroll
+                && manager.window_layout(id) == Some(crate::windows::WindowLayout::Strip)
                 && committed_width > 0
             {
                 f64::from(geometry.size.w) / f64::from(committed_width)

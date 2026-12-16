@@ -65,6 +65,8 @@ Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
 | `<Super>[`, `<Super>]`, `<Super>,`, `<Super>.` | Scroll mode only: consume/expel windows between columns | proof:G-SCROLL-COLUMNS |
 | `<Super>Left`/`Right`, `<Super><Shift>Left`/`Right` | Scroll mode only: focus and move columns (instead of tiling and `move-to-monitor`) | proof:G-SCROLL |
 | `<Super>Up`/`Down` (+ Shift) | Scroll mode only, in a shared column: focus and move windows in it | proof:G-SCROLL-COLUMNS |
+| `<Super><Control>v` | Scroll mode only: move the focused window between the strip and the floating layer | proof:G-SCROLL-FLOATING |
+| `<Super><Control><Shift>v` | Scroll mode only: switch focus between the floating layer and the strip | proof:G-SCROLL-FLOATING |
 
 ## Extensions Tuna replaces
 

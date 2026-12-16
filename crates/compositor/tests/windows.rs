@@ -26,7 +26,7 @@ use tuna_compositor::windows::{
     ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
     DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
     PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, V_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -9630,5 +9630,220 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
         f.manager.window_layout(dialog),
         Some(WindowLayout::Floating)
     );
+    assert_centered_on(&f.manager, dialog, f.id_a);
+}
+
+#[test]
+fn scroll_super_ctrl_v_toggles_floating_layer_and_gnome_mode_forwards() {
+    let mut f = three_windows();
+    let before_b = f.manager.geometry(f.id_b).unwrap();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert!(!f.manager.step_strip_view(0.0));
+    assert!(f.manager.selection_rect().is_some());
+
+    // Super+Ctrl+V floats the focused strip window and closes its column gap.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, V_KEYCODE]);
+    assert!(f.manager.is_scroll_floating_window(f.id_b));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), before_b);
+    assert_eq!(f.manager.selection_rect(), None);
+    let a = f.manager.geometry(f.id_a).unwrap();
+    let c = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(c.loc.x, a.loc.x + a.size.w + 16);
+
+    // Floating window stays above the strip even when a strip window is focused
+    // and as the strip scrolls behind it.
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 50.0));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), before_b);
+    assert_eq!(f.manager.render_entries().last().unwrap().0, f.id_b);
+
+    // Super+Ctrl+Shift+V switches focus between strip and floating layer.
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            V_KEYCODE,
+        ],
+    );
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            V_KEYCODE,
+        ],
+    );
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Overview includes both strip and floating windows.
+    assert_eq!(f.manager.overview_windows().len(), 3);
+
+    // Super+Ctrl+V on the floating window returns it to the strip.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, V_KEYCODE]);
+    assert!(!f.manager.is_scroll_floating_window(f.id_b));
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.h, 736);
+
+    // In GNOME mode Super+Ctrl+V reaches the focused client untouched.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    clear_three(&mut f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, V_KEYCODE]);
+    sync_three(&mut f);
+    assert!(f.client_b.keys.contains(&(V_KEYCODE, true)));
+}
+
+#[test]
+fn scroll_floating_layer_keeps_move_resize_maximize_and_edge_tiling() {
+    use tuna_shell_control::WindowAction;
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert_eq!(f.manager.window_menu_floating(f.id_b), Some(false));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleFloating));
+    assert_eq!(f.manager.window_menu_floating(f.id_b), Some(true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+
+    // Super+Up maximizes and Super+Down restores to Floating (not Strip).
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_UP_KEYCODE]);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Maximized)
+    );
+    assert_eq!(
+        f.manager.geometry(f.id_b).unwrap(),
+        smithay::utils::Rectangle::new((0, 32).into(), (1280, 768).into())
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+
+    // Super+Left edge-tiles left, repeat untiles back to Floating.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Tiled(TileSide::Left))
+    );
+    assert_eq!(
+        f.manager.geometry(f.id_b).unwrap(),
+        smithay::utils::Rectangle::new((0, 32).into(), (640, 768).into())
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+
+    // Pointer Super+drag moves the floating window and snaps to left edge.
+    let start = f.manager.geometry(f.id_b).unwrap();
+    let center: Point<f64, Logical> = (
+        f64::from(start.loc.x + start.size.w / 2),
+        f64::from(start.loc.y + start.size.h / 2),
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, center, 10);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+    assert!(f.manager.grab_active());
+    f.manager
+        .pointer_motion(&mut f.comp.state, (2.0, 200.0).into(), 12);
+    let preview = f.manager.tile_preview(&f.comp.state).unwrap();
+    assert_eq!(preview.0, f.id_b);
+    assert_eq!(preview.1.size, (640, 768).into());
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Tiled(TileSide::Left))
+    );
+
+    // Super+middle resize drags off / resizes floating size.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    let floating = f.manager.geometry(f.id_b).unwrap();
+    let corner: Point<f64, Logical> = (
+        f64::from(floating.loc.x + floating.size.w - 20),
+        f64::from(floating.loc.y + floating.size.h - 20),
+    )
+        .into();
+    f.manager.pointer_motion(&mut f.comp.state, corner, 14);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, 15);
+    assert!(f.manager.grab_active());
+    f.manager.pointer_motion(
+        &mut f.comp.state,
+        (corner.x + 40.0, corner.y + 30.0).into(),
+        16,
+    );
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, 17);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(
+        f.manager.geometry(f.id_b).unwrap().size,
+        (floating.size.w + 40, floating.size.h + 30).into()
+    );
+}
+
+#[test]
+fn scroll_floating_layer_survives_mode_round_trip_and_keeps_dialogs_attached() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+
+    // Join B into A's column, then float B: A goes back to full height.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 360);
+    assert!(f.manager.toggle_window_floating(&mut f.comp.state, f.id_b));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
+
+    // Tile B to the right half; attach a dialog to A and verify dialogs stay
+    // outside the manual toggle.
+    assert!(f
+        .manager
+        .set_tiled(&mut f.comp.state, f.id_b, TileSide::Right));
+    let tiled_b = f.manager.geometry(f.id_b).unwrap();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let (dialog, ..) = map_strip_dialog(&mut f, "chooser");
+    assert_eq!(f.manager.window_menu_floating(dialog), None);
+    assert!(!f.manager.toggle_window_floating(&mut f.comp.state, dialog));
+
+    // Leaving and re-entering scroll mode preserves B's floating-layer
+    // state and geometry while A and C return to the strip.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.window_menu_floating(f.id_b), None);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Tiled(TileSide::Right))
+    );
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), tiled_b);
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.is_scroll_floating_window(f.id_b));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Tiled(TileSide::Right))
+    );
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), tiled_b);
+    assert_eq!(f.manager.window_layout(f.id_a), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.window_layout(f.id_c), Some(WindowLayout::Strip));
     assert_centered_on(&f.manager, dialog, f.id_a);
 }

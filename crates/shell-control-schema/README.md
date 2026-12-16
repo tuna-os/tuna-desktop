@@ -170,6 +170,11 @@ before decoding.
 - Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
   the built-in panel to its next transform as a temporary display
   configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
+- Scroll floating layer (0.80): `WindowAction::ToggleFloating` moves a
+  window between the scroll-mode strip and its floating layer, and
+  `Message::WindowMenuScroll` (peers >=80; older peers receive
+  `Message::WindowMenu`) carries its `floating` state so the window menu
+  shows "Float" or "Tile" (#1668).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

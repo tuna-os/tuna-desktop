@@ -1601,6 +1601,71 @@ kill "$SCROLL_PROBE_PID" 2>/dev/null || true
 SCROLL_PROBE_PID=""
 cstate ".windows | length == $scroll_count" "scroll column closed" || fail G-SCROLL-COLUMNS "column did not close"
 pass G-SCROLL-COLUMNS "new columns insert right of focus, move with Super+Shift+Left and close"
+
+# Floating layer in scroll mode (#1668): Float/Tile in the window menu,
+# Super+Ctrl+V toggle, Super+Ctrl+Shift+V focus switch, GNOME maximize and
+# edge tiling, Super+Shift+T round trip, overview and Alt+Tab inclusion.
+strip_whole "floating target whole" || fail G-SCROLL-FLOATING "the focused column is not whole before floating"
+float_id="$(jq -r .focused "$CSTATE")"
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-float-menu.json" 20 \
+    --press "Float" || fail G-SCROLL-FLOATING "the scroll-mode window menu has no Float item"
+cstate "any(.windows[]; .id == $float_id and .scroll_floating and .layout == \"floating\") and .selection_rect == null" "floated via window menu" ||
+    fail G-SCROLL-FLOATING "Float did not move the window into the floating layer"
+scrot "$ARTIFACTS/24p-scroll-floating.png" >/dev/null
+xdotool key super+Up
+cstate "any(.windows[]; .id == $float_id and .layout == \"maximized\") and .focused_rect == [0, 32, $WIDTH, $((HEIGHT - 32))]" "floating maximize" ||
+    fail G-SCROLL-FLOATING "Super+Up did not maximize the floating-layer window"
+xdotool key super+Down
+cstate "any(.windows[]; .id == $float_id and .layout == \"floating\")" "floating restore" ||
+    fail G-SCROLL-FLOATING "Super+Down did not restore the floating-layer window to floating"
+xdotool key super+Left
+cstate "any(.windows[]; .id == $float_id and .layout == \"tiled_left\") and .focused_rect == [0, 32, $((WIDTH / 2)), $((HEIGHT - 32))]" "floating tile left" ||
+    fail G-SCROLL-FLOATING "Super+Left did not edge-tile the floating-layer window"
+xdotool key super+Left
+cstate "any(.windows[]; .id == $float_id and .layout == \"floating\")" "floating untile" ||
+    fail G-SCROLL-FLOATING "repeated Super+Left did not restore the floating-layer window"
+xdotool key super+ctrl+shift+v
+cstate ".focused != $float_id and any(.windows[]; .id == .focused and .layout == \"strip\")" "focus switched to strip" ||
+    fail G-SCROLL-FLOATING "Super+Ctrl+Shift+V did not switch focus from floating to the strip"
+xdotool key super+ctrl+shift+v
+cstate ".focused == $float_id" "focus switched back to floating" ||
+    fail G-SCROLL-FLOATING "Super+Ctrl+Shift+V did not switch focus back to the floating layer"
+xdotool key super+shift+t
+cstate ".session_mode == \"gnome\" and any(.windows[]; .id == $float_id and .scroll_floating and .layout == \"floating\")" "round trip gnome" ||
+    fail G-SCROLL-FLOATING "Super+Shift+T lost floating state on leaving scroll mode"
+xdotool key super+shift+t
+cstate ".session_mode == \"scroll\" and any(.windows[]; .id == $float_id and .scroll_floating and .layout == \"floating\") and any(.windows[]; .id != $float_id and .layout == \"strip\")" "round trip scroll" ||
+    fail G-SCROLL-FLOATING "Super+Shift+T round trip did not preserve the floating layer"
+xdotool key Super_L
+cstate ".overview_open and any(.previews[]; .id == $float_id) and any(.previews[]; .id != $float_id)" "floating in overview" ||
+    fail G-SCROLL-FLOATING "the overview missed the floating-layer window"
+xdotool key Escape
+cstate '.overview_open == false' "floating overview closed" || fail G-SCROLL-FLOATING "overview did not close"
+xdotool keydown Alt_L key Tab
+cstate 'any(.layers[]; .namespace == "tuna-shell-switcher")' "floating switcher open" ||
+    fail G-SCROLL-FLOATING "Alt+Tab did not open with a floating-layer window"
+xdotool keyup Alt_L
+cstate 'all(.layers[]; .namespace != "tuna-shell-switcher")' "floating switcher closed" ||
+    fail G-SCROLL-FLOATING "Alt+Tab did not close"
+if jq -e ".focused != $float_id" "$CSTATE" >/dev/null; then
+    xdotool key super+ctrl+shift+v
+fi
+cstate ".focused == $float_id" "floating window focused for toggle" ||
+    fail G-SCROLL-FLOATING "could not focus the floating-layer window"
+xdotool key super+ctrl+v
+cstate "any(.windows[]; .id == $float_id and (.scroll_floating | not) and .layout == \"strip\")" "Super+Ctrl+V returned to strip" ||
+    fail G-SCROLL-FLOATING "Super+Ctrl+V did not return the floating window to the strip"
+xdotool key super+ctrl+v
+cstate "any(.windows[]; .id == $float_id and .scroll_floating and .layout == \"floating\")" "Super+Ctrl+V floated" ||
+    fail G-SCROLL-FLOATING "Super+Ctrl+V did not float the strip window"
+window_menu
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tile-menu.json" 20 \
+    --press "Tile" || fail G-SCROLL-FLOATING "the floating-layer window menu has no Tile item"
+cstate "any(.windows[]; .id == $float_id and (.scroll_floating | not) and .layout == \"strip\")" "Tile returned to strip" ||
+    fail G-SCROLL-FLOATING "Tile did not return the floating window to the strip"
+pass G-SCROLL-FLOATING "Super+Ctrl+V and the window menu move windows between the strip and floating layer, keeping maximize/tiling, Super+Shift+T round trips, overview and Alt+Tab"
+
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating again" || fail G-SCROLL "Super+Shift+T did not leave scroll mode"
 pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus, the focus mark, presets and focus moves"

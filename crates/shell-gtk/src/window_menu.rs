@@ -55,6 +55,16 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
             true,
             false,
         ),
+    ];
+    if let Some(floating) = req.scroll_floating {
+        rows.push(row(
+            if floating { "Tile" } else { "Float" },
+            Item::Action(WindowAction::ToggleFloating),
+            true,
+            false,
+        ));
+    }
+    rows.extend([
         row("Move", Item::Action(WindowAction::Move), true, false),
         row("Resize", Item::Action(WindowAction::Resize), true, false),
         // GNOME greys Always on Top out for a maximized window.
@@ -70,7 +80,7 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
             true,
             req.sticky,
         ),
-    ];
+    ]);
     // A window on every workspace has nowhere to move to.
     if req.workspace_left && !req.sticky {
         rows.push(row(
@@ -309,6 +319,7 @@ mod tests {
             sticky: false,
             workspace_left: left,
             workspace_right: true,
+            scroll_floating: None,
         }
     }
 
@@ -339,5 +350,26 @@ mod tests {
         assert!(maximized
             .iter()
             .any(|r| r.label == "Move to Workspace Left"));
+    }
+
+    #[test]
+    fn scroll_mode_adds_float_or_tile_row() {
+        let mut strip = req(false, false);
+        strip.scroll_floating = Some(false);
+        let strip_rows = rows(&strip);
+        assert_eq!(strip_rows[3].label, "Float");
+        assert_eq!(
+            strip_rows[3].item,
+            Some(Item::Action(WindowAction::ToggleFloating))
+        );
+
+        let mut floating = req(false, false);
+        floating.scroll_floating = Some(true);
+        let floating_rows = rows(&floating);
+        assert_eq!(floating_rows[3].label, "Tile");
+        assert_eq!(
+            floating_rows[3].item,
+            Some(Item::Action(WindowAction::ToggleFloating))
+        );
     }
 }

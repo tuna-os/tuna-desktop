@@ -773,6 +773,10 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-FLOATING Super+Ctrl+V and the window menu ("Float"/"Tile")
+#                    move windows between the strip and floating layer,
+#                    keeping maximize/edge-tiling, Super+Shift+T round
+#                    trips, overview and Alt+Tab (#1668)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field

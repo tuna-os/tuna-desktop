@@ -345,9 +345,13 @@ impl ProtocolVersion {
     /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
     /// transform as a temporary display configuration. Positional postcard
     /// peers must ship together.
+    /// `0.80` appends `WindowAction::ToggleFloating` and `Message::WindowMenuScroll`
+    /// (sent only to peers advertising minor >= 80) for the scroll-mode floating
+    /// layer ("Float" / "Tile" in the window menu, #1668). Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 79,
+        minor: 80,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1214,6 +1218,9 @@ pub enum WindowAction {
     /// Not per window: the window id is ignored, and it applies with no
     /// window at all.
     ToggleShowDesktop,
+    /// Since 0.80: in scroll mode, move the window between the strip and
+    /// the floating layer (`toggle-window-floating`, #1668).
+    ToggleFloating,
 }
 
 /// A direction on screen.
@@ -1723,6 +1730,30 @@ pub enum Message {
         can_switch: bool,
         has_builtin: bool,
         current: Option<MonitorSwitchConfig>,
+    },
+    /// Since 0.80: scroll-mode counterpart of [`Message::WindowMenu`]
+    /// carrying `floating` (`false`: `"Float"` moves the window into the
+    /// floating layer; `true`: `"Tile"` returns it to the strip). Sent
+    /// only to peers advertising minor >= 80; older peers receive
+    /// [`Message::WindowMenu`].
+    WindowMenuScroll {
+        /// The window.
+        window: WindowId,
+        /// Where, in logical output pixels.
+        x: i32,
+        y: i32,
+        /// Whether it is maximized (Restore rather than Maximize).
+        maximized: bool,
+        /// Whether it is kept above other windows (Always on Top).
+        above: bool,
+        /// Whether it shows on every workspace (Always on Visible
+        /// Workspace).
+        sticky: bool,
+        /// Whether there is a workspace to its left, and to its right.
+        workspace_left: bool,
+        workspace_right: bool,
+        /// Whether the window is currently in scroll mode's floating layer.
+        floating: bool,
     },
 }
 
@@ -3205,7 +3236,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             return Err(DecodeError::Malformed(postcard::Error::SerdeDeCustom));
         }
         Message::OskGesture { .. } => {}
-        Message::MonitorSwitch { .. } => {}
+        Message::MonitorSwitch { .. } | Message::WindowMenuScroll { .. } => {}
     }
     Ok(())
 }
@@ -3506,11 +3537,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_79() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 79));
-        // A 0.78 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_80() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
+        // A 0.79 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5774,5 +5805,43 @@ mod monitor_switch_wire_tests {
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn scroll_floating_window_menu_follows_0_77_and_roundtrips() {
+        let mut buffer = [0_u8; 64];
+        let switch = postcard::to_slice(
+            &Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let menu = Message::WindowMenuScroll {
+            window: 9,
+            x: 100,
+            y: 40,
+            maximized: false,
+            above: true,
+            sticky: false,
+            workspace_left: true,
+            workspace_right: true,
+            floating: true,
+        };
+        assert_eq!(
+            postcard::to_slice(&menu, &mut buffer).unwrap()[0],
+            switch + 1
+        );
+        assert_eq!(decode_frame(&encode_frame(&menu)).unwrap(), menu);
+        let action = Message::Command {
+            id: 5,
+            kind: CommandKind::WindowAction {
+                window: 9,
+                action: WindowAction::ToggleFloating,
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&action)).unwrap(), action);
     }
 }

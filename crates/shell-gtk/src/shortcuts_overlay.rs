@@ -427,6 +427,11 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
             s(&format!("Move window to {where_}"))
         }
         W::ToggleShowDesktop => s("Hide all windows and show the desktop"),
+        W::ToggleFloating => (
+            Category::Tiling,
+            "Move window between strip and floating layer".to_owned(),
+            false,
+        ),
     }
 }
 
@@ -450,11 +455,21 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 17] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
         false,
+    ),
+    (
+        "Move window between strip and floating layer",
+        "<Super><Control>v",
+        true,
+    ),
+    (
+        "Switch focus between floating layer and strip",
+        "<Super><Control><Shift>v",
+        true,
     ),
     ("Focus the column on the left", "<Super>Left", true),
     ("Focus the column on the right", "<Super>Right", true),

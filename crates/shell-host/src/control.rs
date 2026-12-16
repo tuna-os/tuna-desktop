@@ -1469,6 +1469,28 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                scroll_floating: None,
+            })),
+            Message::WindowMenuScroll {
+                window,
+                x,
+                y,
+                maximized,
+                above,
+                sticky,
+                workspace_left,
+                workspace_right,
+                floating,
+            } => Ok(Handled::WindowMenu(WindowMenuRequest {
+                window,
+                x,
+                y,
+                maximized,
+                above,
+                sticky,
+                workspace_left,
+                workspace_right,
+                scroll_floating: Some(floating),
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -1835,6 +1857,8 @@ pub struct WindowMenuRequest {
     pub sticky: bool,
     pub workspace_left: bool,
     pub workspace_right: bool,
+    /// `Some(floating)` in scroll mode (`false`: in strip, `true`: in floating layer).
+    pub scroll_floating: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window
@@ -1903,6 +1927,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::WindowMenuScroll { .. } => "WindowMenuScroll",
     }
 }
 

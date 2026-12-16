@@ -688,6 +688,31 @@ impl<'a> Session<'a> {
         if matches!(menu, Message::OskGesture { .. }) && self.peer_minor < 61 {
             return Ok(());
         }
+        if let Message::WindowMenuScroll {
+            window,
+            x,
+            y,
+            maximized,
+            above,
+            sticky,
+            workspace_left,
+            workspace_right,
+            ..
+        } = *menu
+        {
+            if self.peer_minor < 80 {
+                return self.conn.write_frame(&Message::WindowMenu {
+                    window,
+                    x,
+                    y,
+                    maximized,
+                    above,
+                    sticky,
+                    workspace_left,
+                    workspace_right,
+                });
+            }
+        }
         self.conn.write_frame(menu)
     }
 
@@ -1637,7 +1662,13 @@ impl<'a> Session<'a> {
                 // unknown windows are denied here, like CloseWindow.
                 let known = model.windows().any(|w| w.id == window)
                     || action == tuna_shell_control::WindowAction::ToggleShowDesktop;
-                let status = if known {
+                let status = if action == tuna_shell_control::WindowAction::ToggleFloating
+                    && self.peer_minor < 80
+                {
+                    CommandStatus::Denied {
+                        reason: "ToggleFloating requires protocol 0.80".into(),
+                    }
+                } else if known {
                     self.window_actions.push((window, action));
                     CommandStatus::Applied
                 } else {
@@ -1793,6 +1824,7 @@ impl<'a> Session<'a> {
             | Message::RemoteAccess { .. }
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
+            | Message::WindowMenuScroll { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -1869,6 +1901,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::OskGesture { .. } => "OskGesture",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::WindowMenuScroll { .. } => "WindowMenuScroll",
     }
 }
 

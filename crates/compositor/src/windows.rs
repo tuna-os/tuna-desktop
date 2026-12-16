@@ -119,6 +119,9 @@ struct ManagedWindow {
     /// This window's height inside its strip column (niri
     /// `WindowHeight`). A single-window column is always full height.
     strip_height: TileHeight,
+    /// Placed in scroll mode's floating layer rather than the strip
+    /// (#1668). Survives `Super+Shift+T` round trips.
+    scroll_floating: bool,
     /// Not placed yet: the client picks its own size from an empty
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
@@ -1303,6 +1306,34 @@ impl WindowManager {
         }
     }
 
+    /// Whether `id` belongs to scroll mode's user floating layer (#1668).
+    pub fn is_scroll_floating_window(&self, id: u64) -> bool {
+        self.windows.get(&id).is_some_and(|w| w.scroll_floating)
+    }
+
+    /// Whether `id` (or its attached dialog root) belongs to the floating
+    /// layer in scroll mode.
+    fn is_in_scroll_floating_layer(&self, id: u64) -> bool {
+        let root = self.application_window(id).unwrap_or(id);
+        self.is_scroll_floating_window(root)
+    }
+
+    /// Whether `id` (or its attached dialog's parent) sits in a strip
+    /// column.
+    fn is_strip_target(&self, id: u64) -> bool {
+        let anchor = self.strip_anchor(id);
+        self.window_layout(anchor) == Some(WindowLayout::Strip)
+    }
+
+    /// The scroll-mode floating state for the window menu (`None` in GNOME
+    /// mode or for an attached transient dialog, which cannot tile).
+    pub fn window_menu_floating(&self, id: u64) -> Option<bool> {
+        (self.mode == SessionMode::Scroll
+            && self.windows.contains_key(&id)
+            && !self.scroll_attached(id))
+        .then(|| self.is_scroll_floating_window(id))
+    }
+
     /// Follow parent changes in scroll mode: a window that gained a
     /// parent leaves the strip, one that lost it joins as a column.
     fn sync_scroll_dialogs(&mut self, state: &mut State) {
@@ -1346,7 +1377,7 @@ impl WindowManager {
             self.configure(id, focused);
         }
         for id in old.difference(&self.scroll_dialogs.clone()) {
-            if self.windows.contains_key(id) {
+            if self.windows.contains_key(id) && !self.is_scroll_floating_window(*id) {
                 self.apply_layout(state, *id, WindowLayout::Strip);
             }
         }
@@ -1810,7 +1841,9 @@ impl WindowManager {
     /// moved `id` off `old`: only for a placed, shown, ordinary window
     /// (GNOME animates `NORMAL` windows only) outside the strip.
     fn note_size_change(&mut self, id: u64, old: Rectangle<i32, Logical>) {
-        if self.mode == SessionMode::Scroll || self.transient_parent(id).is_some() {
+        if (self.mode == SessionMode::Scroll && !self.is_scroll_floating_window(id))
+            || self.transient_parent(id).is_some()
+        {
             return;
         }
         let Some(window) = self.windows.get(&id) else {
@@ -2505,6 +2538,7 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                scroll_floating: false,
                 unplaced,
                 client_size: None,
                 restore_unplaced: false,
@@ -2532,10 +2566,11 @@ impl WindowManager {
     /// scroll-mode membership, initial configure, and focus.
     fn finish_map(&mut self, state: &mut State, id: u64) {
         // niri opens a new column right of the focused one; floating
-        // windows go on top.
-        let after_focused = (self.mode == SessionMode::Scroll)
+        // windows (and dialogs) go on top.
+        let after_focused = (self.mode == SessionMode::Scroll && !self.scroll_attached(id))
             .then(|| self.model.focused())
             .flatten()
+            .filter(|focused| self.is_strip_target(*focused))
             .map(|focused| self.strip_anchor(focused))
             .and_then(|focused| self.stacking.iter().position(|other| *other == focused));
         if !self.stacking.contains(&id) {
@@ -3019,6 +3054,7 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                scroll_floating: false,
                 unplaced: false,
                 client_size: None,
                 restore_unplaced: false,
@@ -3980,8 +4016,9 @@ impl WindowManager {
             }
             // Floating stacks raise focus to the top; the strip keeps
             // column order independent of focus (niri shape), so focus
-            // never reorders in scroll mode.
-            if raise && self.mode == SessionMode::Gnome {
+            // never reorders strip columns. Floating-layer windows in
+            // scroll mode still raise within the floating layer.
+            if raise && (self.mode == SessionMode::Gnome || self.is_in_scroll_floating_layer(id)) {
                 self.raise_family(id);
             }
         }
@@ -4282,14 +4319,24 @@ impl WindowManager {
     fn presentation_order(&self) -> Vec<u64> {
         let mut order = self.stacking.clone();
         if self.mode == SessionMode::Scroll {
-            // Floating dialogs stay above every column. A dragged column
-            // rises with its dialogs, preserving their relative order.
+            // Floating-layer windows and floating dialogs stay above every
+            // strip column. A dragged strip column rises above other strip
+            // columns; among floating windows and dialogs, `self.stacking`
+            // keeps their relative order.
             let dragged = self.grab.and_then(Self::strip_grab_owner);
             order.sort_by_key(|id| {
-                (
-                    dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
-                    self.scroll_dialogs.contains(id),
-                )
+                let root = self.application_window(*id).unwrap_or(*id);
+                let floating =
+                    self.is_scroll_floating_window(root) || self.scroll_dialogs.contains(id);
+                let dragged_strip =
+                    dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id);
+                if floating {
+                    2u8
+                } else if dragged_strip {
+                    1u8
+                } else {
+                    0u8
+                }
             });
         }
         order
@@ -4465,7 +4512,7 @@ impl WindowManager {
     ) {
         self.settle(id);
         self.let_go_osk_slide(id);
-        if self.mode == SessionMode::Scroll {
+        if self.mode == SessionMode::Scroll && !self.is_scroll_floating_window(id) {
             if let Some(owner) = self.strip_pointer_owner(state, id, button) {
                 let geometry_start = self.shifted(id, self.windows[&id].geometry);
                 self.grab = Some(PointerGrab::StripMove {
@@ -4689,7 +4736,7 @@ impl WindowManager {
     ) {
         self.settle(id);
         self.let_go_osk_slide(id);
-        if self.mode == SessionMode::Scroll {
+        if self.mode == SessionMode::Scroll && !self.is_scroll_floating_window(id) {
             let Some(edges) = self.strip_resize_edges(id, edges) else {
                 return;
             };
@@ -4951,6 +4998,9 @@ impl WindowManager {
                         Some((_, edges)) => edges.resist_move(window.geometry, proposed, flags),
                         None => proposed,
                     };
+                }
+                if self.mode == SessionMode::Scroll {
+                    self.center_scroll_dialogs(state);
                 }
             }
             PointerGrab::Resize {
@@ -5877,7 +5927,7 @@ impl WindowManager {
                 self.keyboard.is_none() || state.keyboard_focus_root() == self.surface_of(id);
             if self.model.focused() != Some(id) || !keyboard_matches {
                 self.apply_focus_raise(state, Some(id), raise);
-            } else if raise && self.mode == SessionMode::Gnome {
+            } else if raise && (self.mode == SessionMode::Gnome || self.is_in_scroll_floating_layer(id)) {
                 // Pointer focus leaves windows focused beneath others:
                 // every raise-on-click press raises, focused or not.
                 self.raise_family(id);
@@ -6986,16 +7036,30 @@ impl WindowManager {
         }
         match action {
             WindowAction::ToggleShowDesktop => unreachable!("handled above"),
+            WindowAction::ToggleFloating => self.toggle_window_floating(state, id),
             WindowAction::ToggleFullscreen => {
                 let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
                 self.set_fullscreen(state, id, !fullscreen)
             }
             WindowAction::Raise => {
+                if self.mode == SessionMode::Scroll && !self.is_in_scroll_floating_layer(id) {
+                    return false;
+                }
                 self.raise_family(id);
                 true
             }
-            WindowAction::Lower => self.lower(id),
-            WindowAction::RaiseOrLower => self.raise_or_lower(id),
+            WindowAction::Lower => {
+                if self.mode == SessionMode::Scroll && !self.is_in_scroll_floating_layer(id) {
+                    return false;
+                }
+                self.lower(id)
+            }
+            WindowAction::RaiseOrLower => {
+                if self.mode == SessionMode::Scroll && !self.is_in_scroll_floating_layer(id) {
+                    return false;
+                }
+                self.raise_or_lower(id)
+            }
             WindowAction::MaximizeVertically => self.toggle_partial_maximize(state, id, true),
             WindowAction::MaximizeHorizontally => self.toggle_partial_maximize(state, id, false),
             WindowAction::MoveToMonitor { direction } => self.move_to_monitor(state, id, direction),
@@ -7206,7 +7270,7 @@ impl WindowManager {
     /// axis back. A maximized window is restored instead, and the strip
     /// keeps its columns.
     fn toggle_partial_maximize(&mut self, state: &mut State, id: u64, vertical: bool) -> bool {
-        if self.mode == SessionMode::Scroll {
+        if self.mode == SessionMode::Scroll && !self.is_scroll_floating_window(id) {
             return false;
         }
         match self.window_layout(id) {
@@ -7270,7 +7334,7 @@ impl WindowManager {
         id: u64,
         direction: tuna_shell_control::Direction,
     ) -> bool {
-        if self.mode == SessionMode::Scroll {
+        if self.mode == SessionMode::Scroll && !self.is_scroll_floating_window(id) {
             return false;
         }
         let outputs = state.output_slices();
@@ -7313,7 +7377,7 @@ impl WindowManager {
         place: tuna_shell_control::WindowPlace,
     ) -> bool {
         use tuna_shell_control::WindowPlace as P;
-        if self.mode == SessionMode::Scroll
+        if (self.mode == SessionMode::Scroll && !self.is_scroll_floating_window(id))
             || self.window_layout(id) != Some(WindowLayout::Floating)
         {
             return false;
@@ -7846,6 +7910,9 @@ impl WindowManager {
             let Some(window) = self.windows.get(id) else {
                 continue;
             };
+            if window.scroll_floating {
+                continue;
+            }
             match index.get(&window.strip_column) {
                 Some(slot) => columns[*slot].1.push(*id),
                 None => {
@@ -8309,13 +8376,20 @@ impl WindowManager {
         self.strip_offset = next;
         // View translation does not configure a new client size. Restrict it
         // to real active-workspace strip actors and preserve their restores.
-        for (id, window) in &mut self.windows {
-            if (window.layout == WindowLayout::Strip || self.scroll_dialogs.contains(id))
-                && self
-                    .model
-                    .window(*id)
-                    .is_some_and(|entry| entry.workspace == owner.workspace)
-            {
+        let strip_ids: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.is_strip_target(*id)
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace == owner.workspace)
+            })
+            .collect();
+        for id in strip_ids {
+            if let Some(window) = self.windows.get_mut(&id) {
                 window.geometry.loc.x = window.geometry.loc.x.saturating_sub(shift);
             }
         }
@@ -8704,6 +8778,7 @@ impl WindowManager {
             .filter(|(_, id)| {
                 self.windows.contains_key(id)
                     && !self.scroll_attached(**id)
+                    && !self.is_scroll_floating_window(**id)
                     && self
                         .model
                         .window(**id)
@@ -9054,14 +9129,16 @@ impl WindowManager {
             self.snap_strip_view();
             let ids: Vec<u64> = self.windows.keys().copied().collect();
             for id in ids {
-                if !self.scroll_attached(id) {
-                    self.apply_layout(state, id, WindowLayout::Strip);
-                } else if self.scroll_dialogs.insert(id) {
-                    if let Some(window) = self.windows.get_mut(&id) {
-                        if window.layout == WindowLayout::Floating {
-                            window.restore = Some(window.geometry);
+                if self.scroll_attached(id) {
+                    if self.scroll_dialogs.insert(id) {
+                        if let Some(window) = self.windows.get_mut(&id) {
+                            if window.layout == WindowLayout::Floating {
+                                window.restore = Some(window.geometry);
+                            }
                         }
                     }
+                } else if !self.is_scroll_floating_window(id) {
+                    self.apply_layout(state, id, WindowLayout::Strip);
                 }
             }
             self.center_scroll_dialogs(state);
@@ -9126,16 +9203,118 @@ impl WindowManager {
         self.keep_above_on_top();
     }
 
+    /// Move `id` between scroll mode's strip and its floating layer
+    /// (niri `toggle-window-floating`, #1668). Attached transient
+    /// dialogs stay floating over their parent and return `false`.
+    pub fn toggle_window_floating(&mut self, state: &mut State, id: u64) -> bool {
+        if self.mode != SessionMode::Scroll
+            || !self.windows.contains_key(&id)
+            || self.scroll_attached(id)
+        {
+            return false;
+        }
+        self.cancel_strip_pointer(state);
+        if matches!(
+            self.grab,
+            Some(PointerGrab::Move { id: owner, .. } | PointerGrab::Resize { id: owner, .. })
+                if owner == id
+        ) {
+            self.grab = None;
+            self.touch_grab = None;
+            self.grab_raise = None;
+            self.move_edges = None;
+            self.move_snapping = false;
+        }
+        let floating = !self.is_scroll_floating_window(id);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.scroll_floating = floating;
+        }
+        if floating {
+            self.detach_strip_column(id);
+            self.column_animations.remove(&id);
+            self.strip_hints.remove(&id);
+            if self.selection.as_ref().is_some_and(|(s, _)| *s == id) {
+                self.selection = None;
+            }
+            self.restore_window(id);
+            self.raise_family(id);
+            self.relayout_strip(state);
+        } else {
+            self.partial_maximized.remove(&id);
+            self.apply_layout(state, id, WindowLayout::Strip);
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
+        eprintln!("tuna-compositor: window {id} scroll floating={floating}");
+        true
+    }
+
+    /// Move the focused window between scroll mode's strip and floating
+    /// layer.
+    pub fn toggle_focused_floating(&mut self, state: &mut State) -> bool {
+        let Some(id) = self.model.focused() else {
+            return false;
+        };
+        self.toggle_window_floating(state, id)
+    }
+
+    /// Switch focus between scroll mode's floating layer and the strip
+    /// (niri `switch-focus-between-floating-and-tiling`, #1668).
+    pub fn switch_focus_floating_and_strip(&mut self, state: &mut State) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return false;
+        }
+        let active = self.model.active_workspace();
+        let hidden = self.hidden_by_minimize();
+        let currently_floating = self
+            .model
+            .focused()
+            .is_some_and(|id| self.is_in_scroll_floating_layer(id));
+        let matches = |id: u64| -> bool {
+            let Some(window) = self.windows.get(&id) else {
+                return false;
+            };
+            if hidden.contains(&id) {
+                return false;
+            }
+            let on_active = self.on_all_workspaces(id)
+                || self
+                    .model
+                    .window(id)
+                    .is_some_and(|entry| entry.workspace == active);
+            if !on_active {
+                return false;
+            }
+            if currently_floating {
+                window.layout == WindowLayout::Strip
+            } else {
+                window.scroll_floating
+            }
+        };
+        let target = self
+            .focus_history
+            .iter()
+            .copied()
+            .find(|id| matches(*id))
+            .or_else(|| self.stacking.iter().rev().copied().find(|id| matches(*id)));
+        if let Some(target) = target {
+            self.apply_focus(state, Some(target));
+        }
+        true
+    }
+
     /// Maximize a window into the work area, stashing its floating
     /// geometry for restore. Idempotent; false for unknown ids.
     pub fn set_maximized(&mut self, state: &mut State, id: u64, maximized: bool) -> bool {
         // Forced strip membership: in scroll mode both directions
         // resolve to a column (un-maximizing mid-scroll stays a
         // column); the stashed floating geometry survives underneath
-        // for the toggle back.
+        // for the toggle back. Floating-layer windows keep GNOME's
+        // maximize and restore.
         if self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
             && !self.scroll_attached(id)
+            && !self.is_scroll_floating_window(id)
         {
             return self.apply_layout(state, id, WindowLayout::Strip);
         }
@@ -9151,10 +9330,12 @@ impl WindowManager {
     /// unknown ids.
     pub fn set_fullscreen(&mut self, state: &mut State, id: u64, fullscreen: bool) -> bool {
         // Forced strip membership, like maximize: fullscreen changes
-        // mid-scroll stay columns instead of covering the screen.
+        // mid-scroll stay columns instead of covering the screen, unless
+        // the window is in the floating layer.
         if self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
             && !self.scroll_attached(id)
+            && !self.is_scroll_floating_window(id)
         {
             return self.apply_layout(state, id, WindowLayout::Strip);
         }
@@ -9171,7 +9352,7 @@ impl WindowManager {
     /// covers it. No output, or one that is gone, fullscreens the window
     /// where it is. False for unknown ids.
     fn set_fullscreen_on(&mut self, state: &mut State, id: u64, output: Option<&str>) -> bool {
-        if self.mode != SessionMode::Scroll {
+        if self.mode != SessionMode::Scroll || self.is_scroll_floating_window(id) {
             if let Some(name) = output {
                 self.move_to_output(state, id, name);
             }
@@ -9222,10 +9403,12 @@ impl WindowManager {
     /// geometry. Idempotent; false for unknown ids.
     pub fn set_tiled(&mut self, state: &mut State, id: u64, side: TileSide) -> bool {
         // Forced strip membership: tiling mid-scroll is already a
-        // column, so re-resolve instead of splitting the work area.
+        // column, so re-resolve instead of splitting the work area,
+        // unless the window is in the floating layer.
         if self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
             && !self.scroll_attached(id)
+            && !self.is_scroll_floating_window(id)
         {
             return self.apply_layout(state, id, WindowLayout::Strip);
         }
@@ -9235,9 +9418,8 @@ impl WindowManager {
     /// Return a window to floating and re-advertise its geometry.
     /// False for unknown ids.
     pub fn restore_window(&mut self, id: u64) -> bool {
-        let changed = self
-            .window_layout(id)
-            .is_some_and(|layout| layout != WindowLayout::Floating);
+        let old_layout = self.window_layout(id);
+        let changed = old_layout.is_some_and(|layout| layout != WindowLayout::Floating);
         let old = self.geometry(id);
         if !self.restore_layout(id) {
             return false;
@@ -9245,8 +9427,10 @@ impl WindowManager {
         self.configure(id, self.model.focused() == Some(id));
         if changed {
             eprintln!("tuna-compositor: window {id} Floating");
-            if let Some(old) = old {
-                self.note_size_change(id, old);
+            if old_layout != Some(WindowLayout::Strip) {
+                if let Some(old) = old {
+                    self.note_size_change(id, old);
+                }
             }
         }
         true
@@ -10156,6 +10340,12 @@ pub const H_KEYCODE: u32 = 35;
 /// (niri `center-column`). GNOME 51 binds neither.
 pub const F_KEYCODE: u32 = 33;
 pub const C_KEYCODE: u32 = 46;
+/// evdev KEY_V: in scroll mode Super+Ctrl+V toggles the focused window
+/// between the strip and the floating layer (niri `toggle-window-floating`),
+/// and Super+Ctrl+Shift+V switches focus between them. GNOME 51 binds
+/// Super+V to `toggle-message-tray` and Tuna's clipboard history defaults
+/// to Super+Shift+V.
+pub const V_KEYCODE: u32 = 47;
 /// evdev KEY_LEFTBRACE / KEY_RIGHTBRACE: in strip mode Super+[ and Super+]
 /// consume the focused window into the neighboring column on that side,
 /// or expel it from a shared column (niri `consume-or-expel-window-left/right`).
@@ -11431,6 +11621,22 @@ impl WindowManager {
             self.set_scroll(state, scroll);
             // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
             self.mode_writes.push(scroll);
+        } else if pressed
+            && self.super_held
+            && self.ctrl_held
+            && !self.alt_held
+            && self.mode == SessionMode::Scroll
+            && keycode == V_KEYCODE
+        {
+            // Scroll-mode floating layer (niri `toggle-window-floating` /
+            // `switch-focus-between-floating-and-tiling`, #1668). GNOME 51
+            // binds Super+V to `toggle-message-tray` and Tuna's clipboard
+            // history defaults to Super+Shift+V; Super+Ctrl+V is unbound.
+            if self.shift_held {
+                self.switch_focus_floating_and_strip(state);
+            } else {
+                self.toggle_focused_floating(state);
+            }
         } else if pressed && self.super_held && keycode == R_KEYCODE {
             // Strip preset cycling: Super+R steps forward,
             // Super+Shift+R backward through 1/3–1/2–2/3. Scroll-only:
@@ -11501,9 +11707,19 @@ impl WindowManager {
         } else if pressed
             && self.super_held
             && Self::is_arrow(keycode)
-            && (builtin || self.mode == SessionMode::Scroll)
+            && (builtin
+                || (self.mode == SessionMode::Scroll
+                    && !self
+                        .model
+                        .focused()
+                        .is_some_and(|id| !self.is_strip_target(id))))
         {
-            if self.mode == SessionMode::Scroll
+            let strip_focused = self.mode == SessionMode::Scroll
+                && !self
+                    .model
+                    .focused()
+                    .is_some_and(|id| !self.is_strip_target(id));
+            if strip_focused
                 && (keycode == ARROW_LEFT_KEYCODE || keycode == ARROW_RIGHT_KEYCODE)
             {
                 // Scroll-mode strip motion (niri shape): arrows move
@@ -11516,7 +11732,7 @@ impl WindowManager {
                 } else {
                     self.focus_neighbor_in_strip(state, delta);
                 }
-            } else if self.mode == SessionMode::Scroll && self.strip_column_shared() {
+            } else if strip_focused && self.strip_column_shared() {
                 // Up/Down inside a shared column (niri `focus-window-up/down`,
                 // Shift: `move-window-up/down`). A lone window keeps their
                 // gnome meaning below, which forced membership turns back
@@ -11534,8 +11750,12 @@ impl WindowManager {
                     }
                     ARROW_DOWN_KEYCODE => {
                         // Forced strip membership: Down never restores
-                        // floating mid-scroll; re-resolve the column.
-                        if self.mode == SessionMode::Scroll && !self.scroll_attached(id) {
+                        // floating mid-scroll for strip windows; floating-layer
+                        // windows and dialogs restore normally.
+                        if self.mode == SessionMode::Scroll
+                            && !self.scroll_attached(id)
+                            && !self.is_scroll_floating_window(id)
+                        {
                             self.apply_layout(state, id, WindowLayout::Strip);
                         } else {
                             self.restore_window(id);

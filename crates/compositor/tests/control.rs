@@ -1551,3 +1551,76 @@ fn startup_sequences_require_minor53() {
         }
     }
 }
+
+/// `Message::WindowMenuScroll` and `WindowAction::ToggleFloating` (#1668)
+/// require minor 80; older peers receive the plain `WindowMenu` and a
+/// denied `ToggleFloating`.
+#[test]
+fn window_menu_scroll_downgrades_for_older_minor_and_gates_toggle_floating() {
+    for minor in [79, 80] {
+        let mut model = StateModel::new();
+        model.apply(StateOp::AddWindow(WindowInfo {
+            id: 42,
+            title: "Doc".into(),
+            app_id: Some("org.example.Letters".into()),
+            workspace: 0,
+            focused: true,
+            minimized: false,
+            on_all_workspaces: false,
+            icon: None,
+        }));
+        let (conn, mut client) = pair();
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        let mut session = Session::handshake(conn, &model).unwrap();
+        assert!(matches!(client_read(&mut client), Message::Hello { .. }));
+        assert!(matches!(client_read(&mut client), Message::Snapshot { .. }));
+
+        session
+            .send_window_menu(&Message::WindowMenuScroll {
+                window: 42,
+                x: 120,
+                y: 48,
+                maximized: false,
+                above: false,
+                sticky: false,
+                workspace_left: false,
+                workspace_right: true,
+                floating: false,
+            })
+            .unwrap();
+        let received = client_read(&mut client);
+        if minor >= 80 {
+            assert!(matches!(
+                received,
+                Message::WindowMenuScroll {
+                    window: 42,
+                    floating: false,
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(received, Message::WindowMenu { window: 42, .. }));
+        }
+
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 9,
+                kind: CommandKind::WindowAction {
+                    window: 42,
+                    action: WindowAction::ToggleFloating,
+                },
+            },
+        );
+        session.handle_next(&mut model).unwrap();
+        let Message::CommandResult { id: 9, status } = client_read(&mut client) else {
+            panic!("expected command result");
+        };
+        assert_eq!(matches!(status, CommandStatus::Applied), minor >= 80);
+    }
+}
