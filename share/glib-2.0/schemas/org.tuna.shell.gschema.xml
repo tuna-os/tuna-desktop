@@ -927,5 +927,29 @@
         user is asked once.
       </description>
     </key>
+    <!-- The read-clipboard-history grant (#1651): kept here with the other
+         launcher grants, not in org.tuna.shell.clipboard, so a tool that
+         may change clipboard preferences cannot grant itself access. -->
+    <key name="clipboard-history-allowed-clients" type="as">
+      <default>[]</default>
+      <summary>Clients allowed to use the clipboard history</summary>
+      <description>
+        Application ids (from Flatpak metadata or the systemd app scope,
+        never from the client's own claim) granted read-clipboard-history:
+        listing, reading, copying, pasting and removing entries through
+        org.tuna.Shell.ClipboardHistory1. Removing an app id revokes it on
+        the next call. Sensitive copies are never served, and nothing is
+        served while locked.
+      </description>
+    </key>
+    <key name="clipboard-history-denied-clients" type="as">
+      <default>[]</default>
+      <summary>Clients denied the clipboard history</summary>
+      <description>
+        Application ids the user refused read-clipboard-history. Their
+        calls are refused without asking again. Any other app is refused
+        and the user is asked once.
+      </description>
+    </key>
   </schema>
 </schemalist>

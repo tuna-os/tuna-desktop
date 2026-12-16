@@ -47,9 +47,25 @@ def main():
     loop = GLib.MainLoop()
     win = Gtk.Window(title="Clipboard Client")
     win.set_default_size(480, 240)
-    win.set_child(Gtk.Label(label="Clipboard Client"))
+    entry = Gtk.Entry()
+    win.set_child(entry)
+    last_chord = [""]
+
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def on_key(_ctrl, keyval, _keycode, state):
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        if ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+            last_chord[0] = "ctrl+shift+v" if shift else "ctrl+v"
+        return False
+
+    keys.connect("key-pressed", on_key)
+    entry.add_controller(keys)
     win.connect("close-request", lambda *_: loop.quit() or False)
     win.present()
+    entry.grab_focus()
     clipboard = win.get_display().get_clipboard()
     handled = [-1]
 
@@ -79,6 +95,18 @@ def main():
             ack(generation)
         elif data.get("paste"):
             clipboard.read_text_async(None, pasted, generation)
+        elif data.get("clear_entry"):
+            entry.set_text("")
+            ack(generation)
+        elif data.get("read_entry"):
+            Path(str(REQUESTS) + ".entry").write_text(entry.get_text())
+            ack(generation)
+        elif data.get("clear_chord"):
+            last_chord[0] = ""
+            ack(generation)
+        elif data.get("read_chord"):
+            Path(str(REQUESTS) + ".chord").write_text(last_chord[0])
+            ack(generation)
         return True
 
     GLib.timeout_add(50, poll)
