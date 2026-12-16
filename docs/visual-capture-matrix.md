@@ -170,6 +170,7 @@ state records its state observation next to its stills and clips.
 | P-SY-12 | Switch User | `unsupported-in-nested` | No adequate capture | row exists on hardware sessions only; needs GDM and two accounts on an installed image |
 | P-SY-13 | InputCapture portal backend | `nonvisual` | No adequate capture | D-Bus and EIS behaviour; capture is wired on the DRM input path only |
 | P-SY-14 | Thunderbolt authorisation notices | `unsupported-in-nested` | No adequate capture | needs boltd and a Thunderbolt device or an emulated one (ADR 0008) |
+| P-SY-15 | GNOME 51 Core applications from their native packages | `unsupported-in-nested` | No adequate capture | runs only in the installed-image `native-core-apps` legs; no nested capture state |
 | P-ST-12 | Captive-portal sign-in | `unproven` | No adequate capture | notification and helper launch need NetworkManager reporting a portal |
 | P-ST-13 | Camera-in-use privacy indicator in the top bar | `unproven` | No adequate capture | unit-tested against pw-dump graphs only; no capture state drives a fake camera stream to show the panel icon yet |
 | P-IN-07 | Busy cursor while a launch is pending | `unproven` | No adequate capture | the wait cursor is cargo-tested over theme cursors; no capture state films a pending launch's cursor yet |
