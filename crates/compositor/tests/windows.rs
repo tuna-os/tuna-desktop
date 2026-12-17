@@ -18,7 +18,7 @@ use smithay::desktop::WindowSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point};
 use smithay::wayland::seat::WaylandFocus;
-use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
+use tuna_compositor::focus_policy::{FocusMode, FocusNewWindows, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
     AxisStop, FocusIndicator, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide,
@@ -980,6 +980,98 @@ fn auto_raise_raises_after_its_delay_only_under_the_pointer() {
     });
     f.manager.pointer_motion(&mut f.comp.state, alpha_only(), 6);
     assert_eq!(f.manager.focus_deadline(), None);
+}
+
+fn window_id(f: &Fixture, title: &str) -> u64 {
+    f.manager
+        .model()
+        .windows()
+        .find(|w| w.title == title)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn strict_focus_new_windows_maps_unrelated_windows_inactive_beneath_the_focus_window() {
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..policy(FocusMode::Click)
+    });
+    // An unrelated window (cascaded over beta) maps without focus, just
+    // below the focus window it overlaps, demanding attention.
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_c, &mut queue_c, &mut client_c);
+    let id_c = window_id(&f, "gamma");
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.stacking_order(), &[f.id_a, id_c, f.id_b]);
+    assert!(f.manager.demands_attention(id_c));
+    assert!(
+        client_c.keyboard_enters.is_empty(),
+        "gamma never took the keyboard"
+    );
+
+    // A transient of the focus window still takes focus on top.
+    let qh = f.queue_b.handle();
+    let surface = f
+        .client_b
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let dialog_xdg = f
+        .client_b
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let dialog_top = dialog_xdg.get_toplevel(&qh, ());
+    dialog_top.set_title("dialog".to_owned());
+    dialog_top.set_parent(f.client_b.toplevel.as_ref());
+    surface.commit();
+    f.conn_b.display().sync(&qh, ());
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    let _keep_alive = (surface, dialog_xdg, dialog_top);
+    let id_dialog = window_id(&f, "dialog");
+    assert_eq!(f.manager.model().focused(), Some(id_dialog));
+    assert_eq!(top(&f), Some(id_dialog));
+
+    // Smart (GNOME's default): a new window takes focus on top again.
+    f.manager.set_focus_policy(policy(FocusMode::Click));
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_d, &mut queue_d, &mut client_d);
+    let id_d = window_id(&f, "delta");
+    assert_eq!(f.manager.model().focused(), Some(id_d));
+    assert_eq!(top(&f), Some(id_d));
+    assert!(!f.manager.demands_attention(id_d));
+}
+
+#[test]
+fn strict_focus_new_windows_denies_focus_with_no_focus_window() {
+    // window_state_on_map: no focus window is no transient ancestor, so
+    // strict leaves even the only window unfocused.
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    manager.set_focus_policy(FocusPolicy {
+        focus_new_windows: FocusNewWindows::Strict,
+        ..policy(FocusMode::Click)
+    });
+    // Past the session's first arrival on its workspace, which focuses
+    // the top window like a workspace switch does.
+    manager.reconcile(&mut comp.state);
+    let (conn, mut queue, mut client) = connect(&mut comp);
+    map_toplevel(&mut comp, &conn, &mut queue, &mut client, "alone");
+    manager.reconcile(&mut comp.state);
+    sync_client(&mut comp, &conn, &mut queue, &mut client);
+    assert_eq!(manager.model().windows().count(), 1);
+    assert_eq!(manager.model().focused(), None);
 }
 
 #[test]

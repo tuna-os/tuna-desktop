@@ -601,6 +601,10 @@ pub struct WindowManager {
     // Explicit activation history is independent of raising transient families.
     // GNOME workspace.c focus_ancestor_or_mru_window uses MRU after detach.
     focus_history: Vec<u64>,
+    /// Windows denied focus on map (`focus-new-windows` strict) whose
+    /// client has yet to choose a size, with the focus window they were
+    /// denied for: placed and stacked against it at their first size.
+    denied_focus: HashMap<u64, u64>,
     cascade: i32,
     keyboard: Option<KeyboardHandle<State>>,
     pointer: Option<PointerHandle<State>>,
@@ -1012,6 +1016,7 @@ impl WindowManager {
             x11_iconic: HashMap::new(),
             stacking: Vec::new(),
             focus_history: Vec::new(),
+            denied_focus: HashMap::new(),
             cascade: 0,
             keyboard,
             pointer,
@@ -1193,6 +1198,7 @@ impl WindowManager {
         check("x11_iconic", self.x11_iconic.contains_key(&id));
         check("stacking", self.stacking.contains(&id));
         check("focus_history", self.focus_history.contains(&id));
+        check("denied_focus", self.denied_focus.contains_key(&id));
         check(
             "focus_awaits_surface",
             self.focus_awaits_surface == Some(id),
@@ -2630,6 +2636,14 @@ impl WindowManager {
             self.configure(id, false);
             return;
         }
+        // focus-new-windows strict (`window_state_on_map`): only a
+        // transient of the focus window takes focus as it maps.
+        let focus = self.wm_focus_window();
+        let transient_of_focus = focus.is_some_and(|focus| self.is_transient_ancestor(focus, id));
+        if !self.focus_policy.new_window_takes_focus(transient_of_focus) {
+            self.deny_focus_on_map(state, id, focus);
+            return;
+        }
         self.configure(id, true);
         // A window mapping while the overview holds focus (launched
         // from search or the dash) is the one focused when it closes,
@@ -2638,6 +2652,130 @@ impl WindowManager {
             self.focus_parked(Some(id));
         }
         self.focus_raise_keeping_grab(state, Some(id), true);
+    }
+
+    /// Mutter's `display->focus_window`: the model focus, or while the
+    /// overview parks the keyboard the window it parked from (Mutter keeps
+    /// its focus window while the stage holds the keys).
+    fn wm_focus_window(&self) -> Option<u64> {
+        if self.overview_held.is_some() {
+            self.pre_overview_focus
+        } else {
+            self.model.focused()
+        }
+    }
+
+    /// `meta_window_is_ancestor_of_transient`: whether `ancestor` is one
+    /// of `id`'s transient parents, at any depth (never `id` itself).
+    fn is_transient_ancestor(&self, ancestor: u64, id: u64) -> bool {
+        crate::transient_family::ancestors(id, &self.transient_parents())
+            .into_iter()
+            .skip(1)
+            .any(|parent| parent == ancestor)
+    }
+
+    /// `meta_window_show` for a window denied focus on map: it is shown
+    /// inactive and follows the focus window in MRU order. Its placement
+    /// clear of the focus window, stacking and attention wait for its
+    /// first size when the client still chooses one ([`Self::place_committed`]).
+    fn deny_focus_on_map(&mut self, state: &State, id: u64, focus: Option<u64>) {
+        self.configure(id, false);
+        let Some(focus) = focus.filter(|focus| self.windows.contains_key(focus)) else {
+            return;
+        };
+        // ensure_mru_position_after: Alt+Tab reaches it next.
+        if let Some(at) = self.focus_history.iter().position(|other| *other == focus) {
+            self.focus_history.retain(|other| *other != id);
+            self.focus_history.insert(at + 1, id);
+        }
+        if self.windows.get(&id).is_some_and(|w| w.unplaced) {
+            self.denied_focus.insert(id, focus);
+        } else {
+            self.settle_denied_focus(state, id, focus);
+        }
+    }
+
+    /// The placed half of a denied map (`meta_window_show`'s
+    /// `needs_stacking_adjustment`): out of `focus`'s way where possible,
+    /// then on the floating desktop just below it when they overlap or
+    /// click focus raises on click, and an overlapped window demands
+    /// attention. The strip keeps its column order.
+    fn settle_denied_focus(&mut self, state: &State, id: u64, focus: u64) {
+        if !self.windows.contains_key(&focus) {
+            return;
+        }
+        self.avoid_focus_window(state, id, focus);
+        let (Some(rect), Some(avoid)) = (self.geometry(id), self.geometry(focus)) else {
+            return;
+        };
+        let overlaps = rect.overlaps(avoid);
+        if self.mode == SessionMode::Gnome
+            && self.focus_policy.denied_window_stacks_below_focus(overlaps)
+        {
+            self.stack_just_below(id, focus);
+        }
+        if overlaps {
+            self.set_demands_attention(id);
+        }
+    }
+
+    /// place.c's `META_PLACE_FLAG_DENIED_FOCUS_AND_NOT_TRANSIENT`: a
+    /// floating window that overlaps the focus window moves to a first fit
+    /// against that window alone, else to the side of it with the most
+    /// room (`find_most_freespace`), else to the work area's corner.
+    /// Transients stay centred on their parent.
+    fn avoid_focus_window(&mut self, state: &State, id: u64, focus: u64) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if window.layout != WindowLayout::Floating || self.transient_parent(id).is_some() {
+            return;
+        }
+        let rect = window.geometry;
+        let Some(avoid) = self.geometry(focus) else {
+            return;
+        };
+        if !rect.overlaps(avoid) {
+            return;
+        }
+        let output_at = |loc: Point<i32, Logical>| {
+            state
+                .outputs
+                .iter()
+                .find(|entry| Rectangle::new(entry.loc.into(), entry.size).contains(loc))
+                .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+        };
+        let work = Self::placement_work_area(state, output_at(rect.loc));
+        if work.size.w <= 0 || work.size.h <= 0 {
+            return;
+        }
+        let loc = first_fit(rect.size, &[avoid], work, self.right_to_left)
+            .or_else(|| {
+                let focus_work = Self::placement_work_area(state, output_at(avoid.loc));
+                most_freespace(rect, avoid, focus_work)
+            })
+            .unwrap_or(work.loc);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.geometry.loc = loc;
+        }
+        self.pointer_scene_dirty.set(true);
+    }
+
+    /// `meta_window_stack_just_below`: `id` directly beneath `below` when
+    /// it is above it; Always on Top windows keep their partition.
+    fn stack_just_below(&mut self, id: u64, below: u64) {
+        let (Some(from), Some(at)) = (
+            self.stacking.iter().position(|other| *other == id),
+            self.stacking.iter().position(|other| *other == below),
+        ) else {
+            return;
+        };
+        if from < at {
+            return;
+        }
+        self.stacking.remove(from);
+        self.stacking.insert(at, id);
+        self.keep_above_on_top();
     }
 
     /// Where a new floating window goes. With a real output this follows
@@ -2830,12 +2968,20 @@ impl WindowManager {
                 if maximize {
                     self.auto_maximize_now(state, id);
                 }
+                if let Some(focus) = self.denied_focus.remove(&id) {
+                    self.settle_denied_focus(state, id, focus);
+                }
                 let focused = self.model.focused() == Some(id);
                 self.configure(id, focused);
                 self.start_placed_toplevel_drag(state, id);
-            } else if let Some(window) = self.windows.get_mut(&id) {
-                window.unplaced = false;
-                window.awaits_own_size = false;
+            } else {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.unplaced = false;
+                    window.awaits_own_size = false;
+                }
+                if let Some(focus) = self.denied_focus.remove(&id) {
+                    self.settle_denied_focus(state, id, focus);
+                }
             }
         }
     }
@@ -3701,6 +3847,7 @@ impl WindowManager {
             self.settle_strip_column(column);
         }
         self.focus_history.retain(|other| *other != id);
+        self.denied_focus.remove(&id);
         self.icon_geometries.remove(&id);
         // An unmanaged window drops its auto-raise and pointer-rest check,
         // and stops being the pointer window: the next repick crosses into
@@ -5501,8 +5648,9 @@ impl WindowManager {
             return;
         }
         eprintln!(
-            "tuna-compositor: focus policy mode={} auto_raise={} delay_ms={} raise_on_click={} modifier={} resize_with_right_button={} pointer_rest={}",
+            "tuna-compositor: focus policy mode={} new_windows={} auto_raise={} delay_ms={} raise_on_click={} modifier={} resize_with_right_button={} pointer_rest={}",
             policy.mode.as_str(),
+            policy.focus_new_windows.as_str(),
             policy.auto_raise,
             policy.auto_raise_delay.as_millis(),
             policy.raise_on_click,
@@ -12310,6 +12458,50 @@ fn first_fit(
         .find(|loc| fits(*loc))
 }
 
+/// Mutter's `find_most_freespace` (place.c): `window` beside `avoid` (the
+/// focus window) on the side that shows the most of it within `work`,
+/// left, right, top then bottom winning ties; adjacent when the whole
+/// window fits on that side, else against the work area's far edge.
+/// `None` when no side has room (a maximized focus window).
+fn most_freespace(
+    window: Rectangle<i32, Logical>,
+    avoid: Rectangle<i32, Logical>,
+    work: Rectangle<i32, Logical>,
+) -> Option<Point<i32, Logical>> {
+    let max_width = avoid.size.w.min(window.size.w);
+    let max_height = avoid.size.h.min(window.size.h);
+    let left_space = avoid.loc.x - work.loc.x;
+    let right_space = work.size.w - (avoid.loc.x + avoid.size.w - work.loc.x);
+    let top_space = avoid.loc.y - work.loc.y;
+    let bottom_space = work.size.h - (avoid.loc.y + avoid.size.h - work.loc.y);
+    let sides = [
+        left_space.min(window.size.w) * max_height,
+        right_space.min(window.size.w) * max_height,
+        top_space.min(window.size.h) * max_width,
+        bottom_space.min(window.size.h) * max_width,
+    ];
+    let mut side = 0;
+    for (index, area) in sides.iter().enumerate().skip(1) {
+        if *area > sides[side] {
+            side = index;
+        }
+    }
+    if sides[side] == 0 {
+        return None;
+    }
+    let loc = match side {
+        0 if left_space > window.size.w => (avoid.loc.x - window.size.w, avoid.loc.y),
+        0 => (work.loc.x, avoid.loc.y),
+        1 if right_space > window.size.w => (avoid.loc.x + avoid.size.w, avoid.loc.y),
+        1 => (work.loc.x + work.size.w - window.size.w, avoid.loc.y),
+        2 if top_space > window.size.h => (avoid.loc.x, avoid.loc.y - window.size.h),
+        2 => (avoid.loc.x, work.loc.y),
+        _ if bottom_space > window.size.h => (avoid.loc.x, avoid.loc.y + avoid.size.h),
+        _ => (avoid.loc.x, work.loc.y + work.size.h - window.size.h),
+    };
+    Some(loc.into())
+}
+
 /// Mutter's `find_next_cascade` without centering (place.c): cascade
 /// from the work area's top corner (top-right right-to-left), windows
 /// taken nearest that corner first; each window within 15px of the
@@ -12771,6 +12963,27 @@ mod tests {
         // Off the bottom: a new cascade 50px further in.
         let full: Vec<_> = (0..7).map(|n| rect(50 * n, 32 + 50 * n)).collect();
         assert_eq!(origin_cascade(size, &full, work, false), (50, 32).into());
+    }
+
+    /// A window denied focus that finds no first fit beside the focus
+    /// window: mutter's `find_most_freespace` (place.c, mutter 51.0).
+    #[test]
+    fn denied_focus_placement_takes_the_side_of_the_focus_window_with_most_room() {
+        let work = Rectangle::new((0, 32).into(), (1280, 768).into());
+        let size: Size<i32, Logical> = (640, 420).into();
+        // Centred focus window: the bottom shows the most (233 x 640) but
+        // the window does not fit there whole, so it sits on the bottom edge.
+        let centred = Rectangle::new((319, 147).into(), size);
+        let window = Rectangle::new((319, 147).into(), size);
+        assert_eq!(
+            most_freespace(window, centred, work),
+            Some((319, 380).into())
+        );
+        // A narrow focus window on the left: adjacent on its right.
+        let column = Rectangle::new((0, 32).into(), (300, 768).into());
+        assert_eq!(most_freespace(window, column, work), Some((300, 32).into()));
+        // A maximized focus window leaves no side: placement gives up.
+        assert_eq!(most_freespace(window, work, work), None);
     }
 
     fn key(keycode: u32, pressed: bool) -> ManagerInput {

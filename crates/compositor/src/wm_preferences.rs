@@ -28,6 +28,7 @@ const OPERATION_LIMIT: Duration = Duration::from_secs(2);
 /// lost `changed` signal heals.
 pub(crate) const READ_INTERVAL: Duration = Duration::from_secs(5);
 const KEY_FOCUS_MODE: &str = "focus-mode";
+const KEY_FOCUS_NEW_WINDOWS: &str = "focus-new-windows";
 const KEY_AUTO_RAISE: &str = "auto-raise";
 const KEY_AUTO_RAISE_DELAY: &str = "auto-raise-delay";
 const KEY_RAISE_ON_CLICK: &str = "raise-on-click";
@@ -51,9 +52,10 @@ const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
-const WM_KEYS: [(&str, &str); 6] = [
+const WM_KEYS: [(&str, &str); 7] = [
     // An enum key's value type is its string nick.
     (KEY_FOCUS_MODE, "s"),
+    (KEY_FOCUS_NEW_WINDOWS, "s"),
     (KEY_AUTO_RAISE, "b"),
     (KEY_AUTO_RAISE_DELAY, "i"),
     (KEY_RAISE_ON_CLICK, "b"),
@@ -579,6 +581,7 @@ impl NativeReader for GioReader {
     #[cfg(test)]
     fn change(&self) {
         self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
+        self.wm.set_string(KEY_FOCUS_NEW_WINDOWS, "strict").unwrap();
         if let Some(wayland) = &self.wayland {
             wayland
                 .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
@@ -598,6 +601,9 @@ impl NativeReader for GioReader {
         };
         let focus = RawFocusSettings {
             focus_mode: value(KEY_FOCUS_MODE).get::<String>().ok_or_else(error)?,
+            focus_new_windows: value(KEY_FOCUS_NEW_WINDOWS)
+                .get::<String>()
+                .ok_or_else(error)?,
             auto_raise: value(KEY_AUTO_RAISE).get::<bool>().ok_or_else(error)?,
             auto_raise_delay_ms: value(KEY_AUTO_RAISE_DELAY).get::<i32>().ok_or_else(error)?,
             raise_on_click: value(KEY_RAISE_ON_CLICK).get::<bool>().ok_or_else(error)?,
@@ -690,7 +696,7 @@ impl Drop for GioReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::focus_policy::{FocusMode, FocusPolicy};
+    use crate::focus_policy::{FocusMode, FocusNewWindows, FocusPolicy};
     use std::sync::mpsc;
 
     const HARNESS_LIMIT: Duration = Duration::from_secs(10);
@@ -747,6 +753,7 @@ mod tests {
 
     const WM_XML: &str = "<schema id='org.gnome.desktop.wm.preferences' path='/tuna/wm-proof/'>\
         <key name='focus-mode' enum='org.gnome.desktop.GDesktopFocusMode'><default>'click'</default></key>\
+        <key name='focus-new-windows' enum='org.gnome.desktop.GDesktopFocusNewWindows'><default>'smart'</default></key>\
         <key name='auto-raise' type='b'><default>false</default></key>\
         <key name='auto-raise-delay' type='i'><default>500</default></key>\
         <key name='raise-on-click' type='b'><default>true</default></key>\
@@ -755,6 +762,8 @@ mod tests {
         </schema>";
     const ENUM_XML: &str = "<enum id='org.gnome.desktop.GDesktopFocusMode'>\
         <value nick='click' value='0'/><value nick='sloppy' value='1'/><value nick='mouse' value='2'/>\
+        </enum><enum id='org.gnome.desktop.GDesktopFocusNewWindows'>\
+        <value nick='smart' value='0'/><value nick='strict' value='1'/>\
         </enum>";
     const MUTTER_XML: &str = "<schema id='org.gnome.mutter' path='/tuna/mutter-proof/'>\
         <key name='focus-change-on-pointer-rest' type='b'><default>false</default></key>\
@@ -808,6 +817,7 @@ mod tests {
         let reader = gio_reader(&wake, dir.path().to_path_buf(), true, true);
         let first = completed(&reader, &mut loop_, poll_at);
         assert_eq!(first.focus.focus_mode, "click");
+        assert_eq!(first.focus.focus_new_windows, "smart");
         assert_eq!(first.focus.mouse_button_modifier, "<Super>");
         assert_eq!(first.focus.focus_change_on_pointer_rest, Some(false));
         assert_eq!(first.focus.check_alive_timeout_ms, None);
@@ -833,6 +843,7 @@ mod tests {
         source.attach(Some(&reader.shared.context));
         let changed = completed(&reader, &mut loop_, poll_at);
         assert_eq!(changed.focus.focus_mode, "sloppy");
+        assert_eq!(changed.focus.focus_new_windows, "strict");
         assert_eq!(
             changed.xwayland_grab_access_rules,
             Some(vec!["!remote-viewer".to_owned(), "spicy".to_owned()])
@@ -840,6 +851,7 @@ mod tests {
         let mut policy = FocusPolicy::default();
         policy.apply(&changed.focus);
         assert_eq!(policy.mode, FocusMode::Sloppy);
+        assert_eq!(policy.focus_new_windows, FocusNewWindows::Strict);
         assert!(!policy.focus_change_on_pointer_rest);
         retire(&reader);
         assert_eq!(reader.next_deadline(Instant::now()), None);

@@ -3807,6 +3807,7 @@ impl Runtime {
         let focus_policy = self.manager.focus_policy();
         doc["focus_policy"] = serde_json::json!({
             "focus_mode": focus_policy.mode.as_str(),
+            "focus_new_windows": focus_policy.focus_new_windows.as_str(),
             "auto_raise": focus_policy.auto_raise,
             "auto_raise_delay_ms": focus_policy.auto_raise_delay.as_millis() as u64,
             "raise_on_click": focus_policy.raise_on_click,
