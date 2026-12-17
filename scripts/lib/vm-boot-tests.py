@@ -4373,6 +4373,46 @@ class GdmSessionList(unittest.TestCase):
         self.assertFalse(lane.fallback_session_ok({})[0])
 
 
+class SessionSliceGate(unittest.TestCase):
+    """V-SESSION-SLICE: the compositor and shell run in the user manager's
+    session.slice, the leader in logind's scope (himachal, 2026-12-15)."""
+
+    LEADER = "/user.slice/user-1000.slice/session-2.scope"
+    SCOPE = "/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2-2563.scope"
+
+    def login(self, leaders, compositors, shells):
+        return {"cgroups": {"tuna-session": leaders, "tuna-compositor": compositors,
+                            "tuna-shell-gtk": shells}}
+
+    def test_a_split_session_passes(self):
+        ok, detail = lane.session_slice_ok(self.login([self.LEADER], [self.SCOPE], [self.SCOPE]))
+        self.assertTrue(ok, detail)
+        self.assertIn("session.slice/tuna-session-2-2563.scope", detail)
+        # The shell may not have started when the login is admitted.
+        self.assertTrue(lane.session_slice_ok(self.login([self.LEADER], [self.SCOPE], []))[0])
+
+    def test_a_session_left_in_loginds_scope_fails(self):
+        # Before the fix: tuna-session exec'd the compositor, so no leader
+        # remained and the compositor and shell sat in session-2.scope.
+        for login in (self.login([], [self.LEADER], [self.LEADER]),
+                      self.login([self.LEADER], [self.LEADER], [self.LEADER]),
+                      self.login([self.LEADER], [self.SCOPE], [self.LEADER]),
+                      self.login([self.LEADER], [self.SCOPE.replace("session.slice", "app.slice")], []),
+                      self.login([self.LEADER.replace("session-2", "session-3")], [self.SCOPE], []),
+                      self.login([self.LEADER, self.LEADER], [self.SCOPE], []),
+                      {}, None):
+            with self.subTest(login=login):
+                self.assertFalse(lane.session_slice_ok(login)[0])
+
+    def test_the_guest_reports_cgroups_by_fixed_process_name(self):
+        source = (Path(__file__).resolve().parents[2]
+                  / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        self.assertIn('"cgroups": session_cgroups()', source)
+        self.assertIn('for name in ("tuna-session", COMPOSITOR_COMM, SHELL_GTK[:15]):', source)
+        lane_source = (Path(__file__).resolve().parents[2] / "scripts/tuna-vm-lane").read_text()
+        self.assertIn("session_slice=not a.published", lane_source)
+
+
 class FixtureLoginSession(unittest.TestCase):
     def fixture(self, name):
         return (Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane" / name).read_text()
