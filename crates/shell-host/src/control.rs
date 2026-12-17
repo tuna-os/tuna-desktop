@@ -801,6 +801,22 @@ impl ControlClient {
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.
+    /// Blur my Shell's lockscreen blur (`SetLockBlur`): sigma and
+    /// brightness in thousandths, or `None` for GNOME 51's.
+    pub fn set_lock_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        let (sigma, brightness_milli) = blur.unwrap_or((0, 1000));
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetLockBlur {
+                enabled: blur.is_some(),
+                sigma,
+                brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
     pub fn set_overview_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         let (sigma, brightness_milli) = blur.unwrap_or((0, 1000));

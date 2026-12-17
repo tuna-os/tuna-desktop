@@ -174,6 +174,10 @@ before decoding.
   brightness_milli }` (peers >=80) has the compositor draw the wallpaper
   blurred and dimmed behind the overview, as Blur my Shell's overview
   component does (`org.tuna.shell.blur overview`).
+- Lock blur (0.81): `CommandKind::SetLockBlur { enabled, sigma,
+  brightness_milli }` (peers >=81) has the compositor blur the lock
+  screen with Blur my Shell's lockscreen pipeline; disabled, GNOME 51's
+  sigma 20 and brightness 0.65.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

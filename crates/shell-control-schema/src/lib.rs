@@ -348,9 +348,12 @@ impl ProtocolVersion {
     /// `0.80` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
     /// overview component, the wallpaper blurred behind the overview.
     /// Positional postcard peers must ship together.
+    /// `0.81` appends `CommandKind::SetLockBlur`: Blur my Shell's
+    /// lockscreen pipeline for the lock screen's blur. Positional postcard
+    /// peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 80,
+        minor: 81,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -734,6 +737,16 @@ pub enum CommandKind {
     /// `brightness_milli` thousandths (clamped to 1000), fading in with
     /// the overview, instead of GNOME's flat `#overviewGroup` grey.
     SetOverviewBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
+    /// Since 0.81: Blur my Shell's lockscreen component. With `enabled`,
+    /// the lock screen's wallpaper is blurred with a gaussian of `sigma`
+    /// logical pixels (clamped to 100) and multiplied by
+    /// `brightness_milli` thousandths (clamped to 1000); without it,
+    /// GNOME 51's sigma 20 and brightness 0.65.
+    SetLockBlur {
         enabled: bool,
         sigma: u32,
         brightness_milli: u32,
@@ -3519,11 +3532,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_80() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
-        // A 0.79 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_81() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 81));
+        // A 0.80 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5743,6 +5756,32 @@ mod input_panel_wire_tests {
             rotate + 1
         );
         let message = Message::Command { id: 5, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_lock_blur_follows_set_overview_blur_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let overview = postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: false,
+                sigma: 0,
+                brightness_milli: 0,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetLockBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            overview + 1
+        );
+        let message = Message::Command { id: 6, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }

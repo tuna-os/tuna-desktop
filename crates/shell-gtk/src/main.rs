@@ -4743,6 +4743,7 @@ fn build(app: &adw::Application) {
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let lock_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
@@ -5147,6 +5148,13 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Blur my Shell's lockscreen pipeline, or GNOME's.
+                            let key = (control.connection_generation(), shell_blur.lock_blur());
+                            if lock_blur_sent.get() != Some(key)
+                                && control.set_lock_blur(key.1).is_ok()
+                            {
+                                lock_blur_sent.set(Some(key));
                             }
                         }
                     }
