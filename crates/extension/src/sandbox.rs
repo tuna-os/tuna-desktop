@@ -37,16 +37,7 @@ const RULE_NET: libc::c_int = 2;
 
 /// Directories every extension may read.
 const SYSTEM_READ: &[&str] = &[
-    "/usr",
-    "/lib",
-    "/lib64",
-    "/bin",
-    "/sbin",
-    "/etc",
-    "/opt",
-    "/proc",
-    "/sys",
-    "/dev",
+    "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt", "/proc", "/sys", "/dev",
 ];
 /// Device files an extension may write.
 const DEV_WRITE: &[&str] = &["/dev/null"];
@@ -89,14 +80,16 @@ impl Status {
 
 /// One raw syscall; the only `unsafe` in the sandbox. Pointer
 /// arguments are passed as addresses and must outlive the call.
-fn sys(nr: libc::c_long, a: usize, b: usize, c: usize) -> libc::c_long {
+fn sys(nr: libc::c_long, a: usize, b: usize, c: usize, d: usize) -> libc::c_long {
     // SAFETY: callers pass an address of a live value or a plain integer.
-    unsafe { libc::syscall(nr, a, b, c) }
+    // All six argument registers are set: `landlock_add_rule` reads a
+    // fourth (flags) and `prctl` checks its unused ones are zero.
+    unsafe { libc::syscall(nr, a, b, c, d, 0usize, 0usize) }
 }
 
 /// The Landlock ABI the kernel speaks, 0 when absent or disabled.
 pub fn landlock_abi() -> u32 {
-    u32::try_from(sys(SYS_CREATE_RULESET, 0, 0, CREATE_VERSION as usize)).unwrap_or(0)
+    u32::try_from(sys(SYS_CREATE_RULESET, 0, 0, CREATE_VERSION as usize, 0)).unwrap_or(0)
 }
 
 fn fs_handled(abi: u32) -> u64 {
@@ -242,12 +235,13 @@ impl Plan {
             &attr as *const RulesetAttr as usize,
             size,
             0,
+            0,
         );
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         let result = self.fill_and_restrict(fd as i32, handled_fs);
-        sys(libc::SYS_close, fd as usize, 0, 0);
+        sys(libc::SYS_close, fd as usize, 0, 0, 0);
         result
     }
 
@@ -277,6 +271,7 @@ impl Plan {
                 ruleset as usize,
                 RULE_PATH as usize,
                 &beneath as *const PathBeneath as usize,
+                0,
             );
             if r < 0 {
                 return Err(io::Error::last_os_error());
@@ -293,16 +288,17 @@ impl Plan {
                     ruleset as usize,
                     RULE_NET as usize,
                     &rule as *const NetPort as usize,
+                    0,
                 );
                 if r < 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
         }
-        if sys(libc::SYS_prctl, libc::PR_SET_NO_NEW_PRIVS as usize, 1, 0) != 0 {
+        if sys(libc::SYS_prctl, libc::PR_SET_NO_NEW_PRIVS as usize, 1, 0, 0) != 0 {
             return Err(io::Error::last_os_error());
         }
-        if sys(SYS_RESTRICT_SELF, ruleset as usize, 0, 0) != 0 {
+        if sys(SYS_RESTRICT_SELF, ruleset as usize, 0, 0, 0) != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

@@ -103,8 +103,7 @@ struct Conn {
     session: Session,
     child: Option<Child>,
     /// What containment the process launched with; the Extensions window
-    /// will list it.
-    #[allow(dead_code)]
+    /// will list it. Until then it is named in fault logs.
     sandbox: tuna_extension::sandbox::Status,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
@@ -491,7 +490,13 @@ impl Host {
     }
 
     fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
-        eprintln!("tuna-shell-gtk: extension {id} {fault}");
+        let sandbox = self
+            .conns
+            .borrow()
+            .get(id)
+            .map(|c| c.sandbox.describe())
+            .unwrap_or_else(|| "no connection".into());
+        eprintln!("tuna-shell-gtk: extension {id} {fault} ({sandbox})");
         let actions = self
             .registry
             .borrow_mut()
