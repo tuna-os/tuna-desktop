@@ -2428,6 +2428,96 @@ if [ "$INSTALLED_PACKAGE" = 1 ]; then
     pass G-INSTALLED-RECOVERY "original installed compositor recovers with a new package-owned GTK shell"
 fi
 
+# G-CLOSE-DIALOG (#1035): Wayland hung-application proof (xdg_wm_base.ping,
+# Force Quit and Wait, SIGSTOP/SIGCONT).
+hung_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" GDK_BACKEND=wayland "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+    "HungProbe" "#3584e4" >"$ARTIFACTS/wayland-hung-probe.log" 2>&1 &
+HUNG_PID=$!
+PIDS="$PIDS $HUNG_PID"
+cstate ".focused != null and (.focused as \$f | $hung_before | index(\$f) == null) and .focused_app_id == \"tuna-test-hungprobe\"" \
+    "Wayland hung probe focused" || fail G-CLOSE-DIALOG "the Wayland hung probe never took focus"
+hung_id="$(jq -r .focused "$CSTATE")"
+hung_rect="$(jq -c ".windows[] | select(.id == $hung_id) | .rect" "$CSTATE")"
+hung_move() {
+    hung_xy="$(jq -r ".windows[] | select(.id == $hung_id) | .rect | \"\(.[0] + .[2] / 2 + $1 | floor) \(.[1] + .[3] / 2 | floor)\"" "$CSTATE")"
+    xdotool mousemove --window "$WID" "${hung_xy% *}" "${hung_xy#* }"
+}
+for step in 0 1 2 3 4 5 6; do
+    hung_move "$((step * 4))"
+    sleep 1
+done
+jq -e 'all(.layers[]; .namespace != "tuna-close-dialog")' "$CSTATE" >/dev/null ||
+    fail G-CLOSE-DIALOG "a close dialog showed for a Wayland window that answers pings"
+kill -STOP "$HUNG_PID"
+hung_move 8
+if ! cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "close dialog for hung Wayland window" 20; then
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    kill "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "no close dialog appeared for a SIGSTOPped Wayland window"
+fi
+jq -e --argjson r "$hung_rect" '[.layers[] | select(.namespace == "tuna-close-dialog")][0].rect == $r' "$CSTATE" >/dev/null || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "the close dialog layer did not cover the hung window's rect"
+}
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-close-dialog.json" 20 >/dev/null || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "could not dump AT-SPI tree for the close dialog"
+}
+jq -e 'any(.[]; .showing and (.name | test("Is Not Responding"))) and any(.[]; .showing and .name == "Force Quit" and (.role == "push button" or .role == "button") and .bounds != null) and any(.[]; .showing and .name == "Wait" and (.role == "push button" or .role == "button") and .bounds != null)' \
+    "$ARTIFACTS/a11y-close-dialog.json" >/dev/null || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "close dialog AT-SPI lacked Is Not Responding, Force Quit, or Wait"
+}
+click_close_dialog_button() {
+    local label="$1" json_file="$2" layer_xy btn_xy
+    layer_xy="$(jq -r '[.layers[] | select(.namespace == "tuna-close-dialog")][0].rect | "\(.[0]) \(.[1])"' "$CSTATE")"
+    btn_xy="$(jq -r --arg n "$label" --argjson lx "${layer_xy% *}" --argjson ly "${layer_xy#* }" \
+        '[.[] | select(.showing and .name == $n and (.role == "push button" or .role == "button") and .bounds != null)][0].bounds | "\(($lx + .[0] + .[2] / 2) | floor) \(($ly + .[1] + .[3] / 2) | floor)"' \
+        "$json_file")"
+    [ -n "$btn_xy" ] && [ "$btn_xy" != "null" ] || fail G-CLOSE-DIALOG "no coordinates for $label button"
+    xdotool mousemove --window "$WID" "${btn_xy% *}" "${btn_xy#* }" click 1
+}
+click_close_dialog_button "Wait" "$ARTIFACTS/a11y-close-dialog.json"
+cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "Wait hid the close dialog" 15 || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "clicking Wait did not hide the close dialog"
+}
+kill -0 "$HUNG_PID" 2>/dev/null || fail G-CLOSE-DIALOG "clicking Wait killed the Wayland probe"
+cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "close dialog reappeared after Wait" 20 || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "the close dialog did not reappear after Wait while the client stayed stopped"
+}
+kill -CONT "$HUNG_PID"
+cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "SIGCONT hid the close dialog" 20 ||
+    fail G-CLOSE-DIALOG "the close dialog stayed after SIGCONT resumed the Wayland window"
+kill -STOP "$HUNG_PID"
+hung_move 12
+if ! cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "close dialog reappeared on second SIGSTOP" 20; then
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    kill "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "no close dialog appeared on the second SIGSTOP"
+fi
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-close-dialog-kill.json" 20 >/dev/null || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "could not dump AT-SPI tree before Force Quit"
+}
+click_close_dialog_button "Force Quit" "$ARTIFACTS/a11y-close-dialog-kill.json"
+cstate "all(.layers[]; .namespace != \"tuna-close-dialog\") and all(.windows[]; .id != $hung_id)" \
+    "Force Quit hid the dialog and closed the hung window" 20 || {
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    kill -KILL "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "Force Quit did not remove the close dialog and hung window"
+}
+hung_end=$(($(date +%s) + 10))
+while kill -0 "$HUNG_PID" 2>/dev/null && [ "$(date +%s)" -lt "$hung_end" ]; do sleep 0.2; done
+if kill -0 "$HUNG_PID" 2>/dev/null; then
+    kill -CONT "$HUNG_PID" 2>/dev/null || true
+    kill -KILL "$HUNG_PID" 2>/dev/null || true
+    fail G-CLOSE-DIALOG "Force Quit left the hung client process alive"
+fi
+pass G-CLOSE-DIALOG "an answering Wayland window triggered no dialog over 7 s; held with SIGSTOP it got \"Not Responding\" (Wait hid and re-armed it, SIGCONT hid it on pong, and Force Quit killed the client)"
+
 # G-END-SESSION-LOGOUT, last: confirming Log Out… has the session manager
 # end the compositor, the session leader, through its orderly shutdown,
 # as gnome-session's exit ends a GNOME session (#589).

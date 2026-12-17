@@ -528,5 +528,148 @@ class GuestWatch(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
+class CloseDialog(unittest.TestCase):
+    APP_ID = "org.tuna.VmGates.n0123456789abcdef0123456789abcdef.hung"
+    RECT = [320, 190, 640, 420]
+
+    def observed(self, *, alert_name=None, desc="You may choose to wait a short while for it to continue",
+                 force_quit=(200, 260, 110, 36), wait=(330, 260, 110, 36)):
+        nodes = []
+        if alert_name is not None:
+            nodes.append({"toplevel": "Not Responding", "role": "alert", "name": alert_name,
+                          "description": desc, "showing": True, "extents": [160, 120, 320, 180]})
+        if force_quit is not None:
+            nodes.append({"toplevel": "Not Responding", "role": "push button", "name": "Force Quit",
+                          "description": "", "showing": True, "extents": list(force_quit)})
+        if wait is not None:
+            nodes.append({"toplevel": "Not Responding", "role": "push button", "name": "Wait",
+                          "description": "", "showing": True, "extents": list(wait)})
+        return {"nodes": nodes}
+
+    def test_valid_close_dialog_passes_and_computes_button_centres(self):
+        sc = scene(layers=[BAR, {"namespace": "tuna-close-dialog", "rect": list(self.RECT)}])
+        obs = self.observed(alert_name=f"“{self.APP_ID}” Is Not Responding")
+        self.assertEqual(gates.close_dialog_problems(sc, obs, self.RECT, self.APP_ID), [])
+        controls = gates.close_dialog_controls(obs, self.APP_ID)
+        self.assertEqual(gates.close_dialog_button_point(self.RECT, controls, "Wait"), (320 + 385, 190 + 278))
+        self.assertEqual(gates.close_dialog_button_point(self.RECT, controls, "Force Quit"), (320 + 255, 190 + 278))
+
+    def test_missing_layer_mismatch_or_controls_report_problems(self):
+        obs = self.observed(alert_name=f"“{self.APP_ID}” Is Not Responding")
+        sc = scene(layers=[BAR, {"namespace": "tuna-close-dialog", "rect": list(self.RECT)}])
+        self.assertTrue(gates.close_dialog_problems(scene(), obs, self.RECT, self.APP_ID))
+        self.assertTrue(gates.close_dialog_problems(sc, obs, [0, 32, 640, 420], self.APP_ID))
+        self.assertTrue(gates.close_dialog_problems(
+            sc, self.observed(alert_name=None), self.RECT, self.APP_ID))
+        self.assertTrue(gates.close_dialog_problems(
+            sc, self.observed(alert_name="“other” Is Not Responding"), self.RECT, self.APP_ID))
+        self.assertTrue(gates.close_dialog_problems(
+            sc, self.observed(alert_name=f"“{self.APP_ID}” Is Not Responding", desc="wrong"), self.RECT, self.APP_ID))
+        self.assertTrue(gates.close_dialog_problems(
+            sc, self.observed(alert_name=f"“{self.APP_ID}” Is Not Responding", wait=None), self.RECT, self.APP_ID))
+        self.assertTrue(gates.close_dialog_problems(
+            sc, self.observed(alert_name=f"“{self.APP_ID}” Is Not Responding", force_quit=(0, 0, 0, 36)),
+            self.RECT, self.APP_ID))
+        dup = scene(layers=[BAR, {"namespace": "tuna-close-dialog", "rect": self.RECT},
+                            {"namespace": "tuna-close-dialog", "rect": self.RECT}])
+        with self.assertRaises(gates.GateError):
+            gates.close_dialog_layer(dup)
+
+    def test_gate_is_registered_and_guest_probe_serves_signal_and_cont_on_terminate(self):
+        self.assertIn("V-CLOSE-DIALOG", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-signal"', source)
+        scope = guest_scope("terminate")
+        sent = []
+        scope["os"] = type("Os", (), {"kill": staticmethod(lambda pid, sig: sent.append((pid, sig)))})
+        scope["signal"] = type("Signal", (), {"SIGCONT": 18, "SIGTERM": 15})
+        scope["wait_for"] = lambda *args, **kwargs: None
+        scope["terminate"]([4242], "hung fixture")
+        self.assertEqual(sent, [(4242, 18), (4242, 15)])
+
+    def test_close_dialog_gate_flow_against_fake_session(self):
+        rect = list(self.RECT)
+        fixture = {"role": "hung", "pid": 4242, "alive": True, "app_id": self.APP_ID}
+        obs = self.observed(alert_name=f"“{self.APP_ID}” Is Not Responding")
+        calls = []
+
+        class FakeQmp:
+            def __init__(self):
+                self.clicks = []
+                self.moves = []
+
+            def click(self, x, y):
+                self.clicks.append((x, y))
+                on_click(x, y)
+
+            def cmd(self, name, **kwargs):
+                self.moves.append((name, kwargs))
+
+        state = {"focused": None, "shown": False, "alive": True, "window": True, "stopped": False, "wait_polls": 0}
+
+        def on_click(x, y):
+            if not state["shown"]:
+                state["focused"] = 11
+                return
+            if x > rect[0] + 320:  # Wait button
+                state["shown"] = False
+                state["wait_polls"] = 1
+            else:  # Force Quit button
+                state["shown"] = False
+                state["alive"] = False
+                state["window"] = False
+
+        def snapshot():
+            layers = [BAR]
+            if state["shown"]:
+                layers.append({"namespace": "tuna-close-dialog", "rect": rect})
+            windows = [{"id": 11, "app_id": self.APP_ID, "rect": rect}] if state["window"] else []
+            return {"outputs": [PRIMARY], "layers": layers, "windows": windows,
+                    "focused": state["focused"], "overview_open": False, "minimized": []}
+
+        class FlowAgent:
+            def run(self, action, *args, timeout=40):
+                calls.append((action, args))
+                if action == "gates-start":
+                    return {"fixture": dict(fixture), "window": {"id": 11, "rect": rect}, "scene": snapshot()}
+                if action == "gates-signal":
+                    if args[2] == "STOP":
+                        state["stopped"] = True
+                        state["shown"] = True
+                    else:
+                        state["stopped"] = False
+                        state["shown"] = False
+                    return {"role": "hung", "pid": 4242, "signal": args[2]}
+                if action == "gates-a11y":
+                    return obs
+                if action == "gates-state":
+                    f_entry = {**fixture, "alive": state["alive"]}
+                    result = {"fixtures": {"hung": f_entry}, "scene": snapshot()}
+                    if state["wait_polls"] > 0 and state["stopped"]:
+                        state["wait_polls"] -= 1
+                        if state["wait_polls"] == 0:
+                            state["shown"] = True
+                    return result
+                return {}
+
+        qmp = FakeQmp()
+        orig_sleep = gates.time.sleep
+        gates.time.sleep = lambda _s: None
+        try:
+            with tempfile.TemporaryDirectory() as out:
+                g = gates.Gates(qmp, FlowAgent(), out, lambda *a: None, read_ppm=lambda p: (1, 1, b"\x00\x00\x00"))
+                g.frame = lambda name: (1, 1, b"\x00\x00\x00")
+                detail = g.close_dialog()
+                self.assertIn("Force Quit killed the client", detail)
+                self.assertTrue((Path(out) / "desktop-gates" / "close-dialog.json").is_file())
+        finally:
+            gates.time.sleep = orig_sleep
+
+        self.assertEqual([a for a, _ in calls if a == "gates-signal"],
+                         ["gates-signal", "gates-signal", "gates-signal"])
+        self.assertEqual(len(qmp.clicks), 3)
+        self.assertGreaterEqual(len(qmp.moves), 9)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -335,6 +335,11 @@
 #                  motion: answering it shows no close dialog; held with
 #                  SIGSTOP past check-alive-timeout it gets GNOME's "not
 #                  responding" dialog, which goes once it answers again
+#   G-CLOSE-DIALOG a Wayland window answering xdg_wm_base.ping gets no
+#                  close dialog over 7 s; held with SIGSTOP it gets GNOME's
+#                  "Not Responding" dialog (Force Quit, Wait), Wait hides
+#                  and re-arms it, SIGCONT hides it on pong, and Force Quit
+#                  kills the hung client
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
 #                  in the overview's preview and in the window's screenshot

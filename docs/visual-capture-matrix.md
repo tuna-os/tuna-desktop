@@ -60,7 +60,7 @@ state records its state observation next to its stills and clips.
 | stage:panel | P-PN-01, P-TR-01 | walkthrough:panel, walkthrough:tray |
 | stage:calendar | P-PN-02, P-NT-02 | walkthrough:calendar, walkthrough:notification-list |
 | stage:quick-settings | P-PN-03, P-SY-07, P-ST-01 | walkthrough:quick-settings, walkthrough:wifi-menu, walkthrough:network-agent, walkthrough:wired-menu, walkthrough:bluetooth-menu, walkthrough:microphone, walkthrough:power-menu, walkthrough:osd-volume, walkthrough:osd-brightness |
-| stage:windows | P-WM-02, P-WM-04, P-WM-05, P-WM-06 | walkthrough:windows, walkthrough:popover, walkthrough:tile-preview, walkthrough:window-menu |
+| stage:windows | P-WM-02, P-WM-04, P-WM-05, P-WM-06, P-WM-11 | walkthrough:windows, walkthrough:popover, walkthrough:tile-preview, walkthrough:window-menu |
 | stage:x11 | P-SY-04 | walkthrough:x11 |
 | stage:scroll | P-WM-07 | walkthrough:scroll-strip, walkthrough:scroll-follow, walkthrough:scroll-presets |
 | stage:switcher | P-WM-01 | walkthrough:switcher, walkthrough:switcher-thumbnails |
@@ -161,7 +161,7 @@ state records its state observation next to its stills and clips.
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
 | P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
-| P-WM-11 | "Not responding" dialog | `unproven` | No adequate capture | dialog implemented; no capture state with a hung client yet |
+| P-WM-11 | "Not responding" dialog | stage:windows `nested` | No adequate capture | `windows-close-dialog` still with a SIGSTOPped Wayland client; paired GNOME 51 capture defined in `tests/gnome-reference/capture.js` and `scripts/tuna-parity-capture` (`24-close-dialog`), comparison run pending |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |

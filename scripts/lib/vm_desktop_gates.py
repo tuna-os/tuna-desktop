@@ -27,6 +27,11 @@ The installed-image proof of rows the nested session already passes:
                                 reading Gtk.Settings) follows the session's
                                 enable-animations preference live, false then
                                 true, in step with the compositor's own state
+  V-CLOSE-DIALOG       P-WM-11  a Wayland client held with SIGSTOP triggers
+                                Mutter's alive timeout and GNOME 51's "Not
+                                Responding" dialog (Force Quit, Wait): Wait
+                                hides it until it re-shows, SIGCONT hides it
+                                once pings answer, Force Quit kills the client
 
 The guest probe packaging/marlin/vm-lane/tuna-vm-desktop-gates (gates-*
 actions through tuna-vm-lifecycle) launches real GTK clients and the nested
@@ -43,11 +48,15 @@ import time
 
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY", "V-A11Y-CLIENT")
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY", "V-A11Y-CLIENT",
+         "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
+CLOSE_DIALOG_NAMESPACE = "tuna-close-dialog"
+CLOSE_DIALOG_FRAME = "Not Responding"
+CLOSE_DIALOG_DESCRIPTION_PREFIX = "You may choose to wait a short while"
 
 
 class GateError(RuntimeError):
@@ -338,6 +347,64 @@ def tray_point(observed, scene):
     x, y, w, h = inner["extents"]
     point = (bar[0] + x + w // 2, bar[1] + y + h // 2)
     return point if w > 0 and h > 0 and inside(point, bar) else None
+
+
+def close_dialog_layer(scene):
+    """The shell's close-dialog layer surface over the unresponsive window."""
+    rects = [layer["rect"] for layer in scene.get("layers") or []
+             if layer.get("namespace") == CLOSE_DIALOG_NAMESPACE]
+    if len(rects) > 1:
+        raise GateError(f"expected at most one {CLOSE_DIALOG_NAMESPACE} layer, got {rects}")
+    return rects[0] if rects else None
+
+
+def close_dialog_controls(observed, app_id=None):
+    """The showing alert and Force Quit / Wait buttons inside Not Responding."""
+    frame = [n for n in observed.get("nodes") or []
+             if n.get("toplevel") == CLOSE_DIALOG_FRAME]
+    alerts = [n for n in frame
+              if n.get("role") in ("alert", "dialog")
+              and "Is Not Responding" in (n.get("name") or "")
+              and (app_id is None or app_id in (n.get("name") or ""))]
+    buttons = {}
+    for label in ("Force Quit", "Wait"):
+        matches = [n for n in frame
+                   if n.get("name") == label
+                   and n.get("role") in ("push button", "button")
+                   and len(n.get("extents") or ()) == 4
+                   and n["extents"][2] > 0 and n["extents"][3] > 0]
+        if len(matches) == 1:
+            buttons[label] = matches[0]["extents"]
+    return {"alerts": alerts, "buttons": buttons}
+
+
+def close_dialog_problems(scene, observed, window_rect, app_id=None):
+    """What differs from GNOME 51's close dialog covering `window_rect`."""
+    problems = []
+    layer = close_dialog_layer(scene)
+    if layer is None:
+        problems.append(f"no {CLOSE_DIALOG_NAMESPACE} layer is shown")
+    elif layer != window_rect:
+        problems.append(f"close dialog layer {layer} does not match window rect {window_rect}")
+    controls = close_dialog_controls(observed, app_id=app_id)
+    if not controls["alerts"]:
+        problems.append("no showing 'Is Not Responding' alert in AT-SPI")
+    elif not any((a.get("description") or "").startswith(CLOSE_DIALOG_DESCRIPTION_PREFIX)
+                 for a in controls["alerts"]):
+        problems.append("the close-dialog alert lacks GNOME 51's description")
+    for label in ("Force Quit", "Wait"):
+        if label not in controls["buttons"]:
+            problems.append(f"the {label!r} button is missing or has empty extents")
+    return problems
+
+
+def close_dialog_button_point(layer, controls, label):
+    """Screen coordinates for a close-dialog button's centre."""
+    bx, by, bw, bh = controls["buttons"][label]
+    point = (layer[0] + bx + bw // 2, layer[1] + by + bh // 2)
+    if not inside(point, layer) or not inside(point, (0, 0, WIDTH, HEIGHT)):
+        raise GateError(f"{label} button centre {point} is outside close dialog {layer}")
+    return point
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -743,6 +810,81 @@ class Gates:
                 "and the compositor's animations_enabled agreed after each change "
                 "(desktop-gates/a11y-client.json)")
 
+    # ---- V-CLOSE-DIALOG -------------------------------------------------
+    def close_dialog(self):
+        started = self.guest("gates-start", "hung", self.key)
+        fixture, window = started["fixture"], started["window"]
+        ident, rect = window["id"], window["rect"]
+        cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
+        if not inside((cx, cy), rect):
+            raise GateError(f"hung window rect {rect} has no valid centre")
+        try:
+            self.qmp.click(cx, cy)
+            self.wait(lambda v: v["scene"]["focused"] == ident, 10,
+                      "hung fixture never took focus")
+            if close_dialog_layer(self.state()["scene"]) is not None:
+                raise GateError("close dialog already shown before the client hung")
+            # Responsive baseline: pointer motion past check-alive-timeout (5 s)
+            # keeps answering pings and never shows the dialog.
+            for step in range(7):
+                self.move(cx + (step % 3) * 8, cy)
+                time.sleep(1.0)
+            if close_dialog_layer(self.state()["scene"]) is not None:
+                raise GateError("close dialog showed while the client still answered pings")
+            # Hold with SIGSTOP and nudge the pointer to send an xdg_wm_base.ping.
+            self.guest("gates-signal", "hung", self.key, "STOP")
+            self.move(cx + 12, cy)
+            shown = self.wait(lambda v: close_dialog_layer(v["scene"]) is not None, 15,
+                              "no close dialog appeared for the SIGSTOPped Wayland client")
+            shown_layer = close_dialog_layer(shown["scene"])
+            observed = self.guest("gates-a11y", CLOSE_DIALOG_FRAME, timeout=40)
+            problems = close_dialog_problems(shown["scene"], observed, rect, fixture["app_id"])
+            if problems:
+                raise GateError("; ".join(problems))
+            self.frame("close-dialog-shown")
+            controls = close_dialog_controls(observed, fixture["app_id"])
+            # Wait hides the dialog and re-arms it for check-alive-timeout later.
+            self.qmp.click(*close_dialog_button_point(shown_layer, controls, "Wait"))
+            waited = self.wait(lambda v: close_dialog_layer(v["scene"]) is None, 10,
+                               "clicking Wait did not hide the close dialog")
+            if not waited["fixtures"].get("hung", {}).get("alive") or fixture_window(waited["scene"], fixture) is None:
+                raise GateError("clicking Wait killed or closed the client")
+            self.wait(lambda v: close_dialog_layer(v["scene"]) is not None, 15,
+                      "the close dialog did not reappear after Wait while the client remained stopped")
+            # Resuming with SIGCONT lets the client answer and dismisses the dialog.
+            self.guest("gates-signal", "hung", self.key, "CONT")
+            recovered = self.wait(lambda v: close_dialog_layer(v["scene"]) is None, 15,
+                                  "the close dialog stayed after SIGCONT resumed the client")
+            if not recovered["fixtures"].get("hung", {}).get("alive") or fixture_window(recovered["scene"], fixture) is None:
+                raise GateError("resuming the client with SIGCONT lost its window")
+            # Second SIGSTOP -> Force Quit kills the hung client and removes its window.
+            self.guest("gates-signal", "hung", self.key, "STOP")
+            self.move(cx + 20, cy)
+            re_shown = self.wait(lambda v: close_dialog_layer(v["scene"]) is not None, 15,
+                                 "no close dialog appeared on the second SIGSTOP")
+            re_layer = close_dialog_layer(re_shown["scene"])
+            re_observed = self.guest("gates-a11y", CLOSE_DIALOG_FRAME, timeout=40)
+            re_problems = close_dialog_problems(re_shown["scene"], re_observed, rect, fixture["app_id"])
+            if re_problems:
+                raise GateError("; ".join(re_problems))
+            re_controls = close_dialog_controls(re_observed, fixture["app_id"])
+            self.qmp.click(*close_dialog_button_point(re_layer, re_controls, "Force Quit"))
+            killed = self.wait(lambda v: close_dialog_layer(v["scene"]) is None
+                               and not v["fixtures"].get("hung", {}).get("alive")
+                               and fixture_window(v["scene"], fixture) is None, 15,
+                               "Force Quit did not kill the hung client and close its window")
+            self.save("close-dialog.json", {"started": started, "shown": shown, "observed": observed,
+                                            "waited": waited, "recovered": recovered, "killed": killed})
+            return ("an answering Wayland window triggered no dialog over 7 s; held with SIGSTOP it showed "
+                    "\"Not Responding\" with Force Quit and Wait, Wait hid and re-armed it, SIGCONT hid it on "
+                    "pong, and Force Quit killed the client (desktop-gates/close-dialog.json, close-dialog-shown.png)")
+        finally:
+            try:
+                if self.state()["fixtures"].get("hung", {}).get("alive"):
+                    self.guest("gates-signal", "hung", self.key, "CONT")
+            except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError):
+                pass
+
     def wait_tray(self, predicate, message):
         deadline = time.monotonic() + 30
         last = None
@@ -793,6 +935,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
+        gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

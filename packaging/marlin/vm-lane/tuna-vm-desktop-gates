@@ -14,6 +14,7 @@ session-user GTK fixtures it launches from this same file:
                              fullscreen on the output with that connector
   --window launched NONCE    the app the shell's own app grid launches (a
                              fixture .desktop entry's Exec)
+  --window hung NONCE        a plain window held by SIGSTOP for V-CLOSE-DIALOG
   --tray-observe             the shell's own AT-SPI tree, fixed tray labels only
   --a11y-dump PID [FRAMES]   the shell's showing, named AT-SPI nodes in tree
                              order, with role, state and window extents
@@ -52,7 +53,7 @@ SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
-ROLES = ("main", "bystander", "placed", "launched")
+ROLES = ("main", "bystander", "placed", "launched", "hung")
 NONCE = re.compile(r"[0-9a-f]{16,32}")
 # Mutter's work-area keys, the overview's drawn state and the workspace
 # switch records the shell gates (scripts/lib/vm_shell_gates.py) read.
@@ -1335,12 +1336,31 @@ def user_pids(argument):
 def terminate(pids, what):
     for pid in pids:
         try:
+            # A SIGSTOPped fixture (V-CLOSE-DIALOG) cannot handle SIGTERM until resumed.
+            os.kill(pid, signal.SIGCONT)
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
     for pid in pids:
         wait_for(lambda pid=pid: not pathlib.Path(f"/proc/{pid}").exists(), 10, f"{what} did not exit")
     return pids
+
+
+def signal_fixture(role, key, sig_name):
+    """Pause (STOP) or resume (CONT) a running fixture for V-CLOSE-DIALOG."""
+    if role not in ROLES:
+        raise ValueError("unknown fixture role")
+    if sig_name not in ("STOP", "CONT"):
+        raise ValueError("invalid signal")
+    path = state_path(role, key)
+    if not path.exists():
+        raise RuntimeError(f"{role} fixture is not running")
+    value = owned_json(path)
+    if not fixture_alive(value, key):
+        raise RuntimeError(f"{role} fixture is not alive")
+    sig = signal.SIGSTOP if sig_name == "STOP" else signal.SIGCONT
+    os.kill(value["pid"], sig)
+    return {"role": role, "pid": value["pid"], "signal": sig_name}
 
 
 def stop(key):
@@ -1424,6 +1444,8 @@ def main():
 
     elif action == "gates-scale":
         result = scale(*args)
+    elif action == "gates-signal":
+        result = signal_fixture(args[0], nonce(args[1]), args[2])
     elif action == "gates-stop":
         result = stop(nonce(args[0]))
     else:

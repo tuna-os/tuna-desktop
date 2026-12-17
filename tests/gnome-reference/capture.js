@@ -430,6 +430,30 @@ export async function run() {
         await Scripting.sleep(1000);
     }
 
+    // An unresponsive app (P-WM-11): Delta stopped with SIGSTOP fails to
+    // answer Mutter's alive check and opens GNOME Shell's CloseDialog.
+    {
+        const before = global.get_window_actors().length;
+        const hungDelta = Gio.Subprocess.new(
+            ['/usr/bin/python3', '/proof-lib/tuna-test-window.py', 'Delta', '#c01c28'],
+            Gio.SubprocessFlags.NONE);
+        for (let t = 0; t < 100 && global.get_window_actors().length <= before; t++)
+            await Scripting.sleep(100);
+        await Scripting.sleep(1500);
+        const hungWin = global.get_window_actors()
+            .map(a => a.meta_window)
+            .find(w => w.get_title() === 'Delta');
+        if (!hungWin)
+            throw new Error('24-close-dialog: Delta window did not map');
+        hungDelta.send_signal(19);  // SIGSTOP
+        hungWin.check_alive(global.get_current_time());
+        await Scripting.sleep(6000);
+        await shot('24-close-dialog');
+        hungDelta.send_signal(18);  // SIGCONT
+        hungDelta.force_exit();
+        await Scripting.sleep(1000);
+    }
+
     // The lock screen: the curtain with the clock, then the unlock prompt.
     if (Main.screenShield) {
         Main.screenShield.lock(false);
