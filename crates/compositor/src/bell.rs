@@ -86,6 +86,21 @@ impl Bell {
         self.wayland_display = Some(display.to_owned());
     }
 
+    fn player_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--id".to_owned(),
+            BELL_SOUND.to_owned(),
+            "--description".to_owned(),
+            "Bell event".to_owned(),
+        ];
+        let theme: String = self.policy.theme.trim().chars().take(256).collect();
+        if !theme.is_empty() {
+            args.push("--property".to_owned());
+            args.push(format!("canberra.xdg-theme.name={theme}"));
+        }
+        args
+    }
+
     fn player_command(&self) -> std::process::Command {
         let mut command = std::process::Command::new("canberra-gtk-play");
         if let Some(display) = &self.wayland_display {
@@ -137,10 +152,7 @@ impl Bell {
         {
             return;
         }
-        let theme = format!(
-            "canberra.xdg-theme.name={}",
-            self.policy.theme.chars().take(256).collect::<String>()
-        );
+        let args = self.player_args();
         let mut command = self.player_command();
         let parent = std::process::id() as libc::pid_t;
         unsafe {
@@ -156,14 +168,7 @@ impl Bell {
             });
         }
         self.player = command
-            .args([
-                "--id",
-                BELL_SOUND,
-                "--description",
-                "Bell event",
-                "--property",
-                &theme,
-            ])
+            .args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -236,6 +241,34 @@ mod tests {
             key == "WAYLAND_DISPLAY" && value == Some(std::ffi::OsStr::new("tuna-private-bell"))
         }));
         assert_eq!(std::env::var_os("WAYLAND_DISPLAY"), ambient);
+    }
+
+    #[test]
+    fn bell_player_arguments_honor_custom_and_empty_themes() {
+        let mut bell = Bell::default();
+        bell.set_policy(BellPolicy {
+            theme: "__custom".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            bell.player_args(),
+            vec![
+                "--id",
+                BELL_SOUND,
+                "--description",
+                "Bell event",
+                "--property",
+                "canberra.xdg-theme.name=__custom",
+            ]
+        );
+        bell.set_policy(BellPolicy {
+            theme: "   ".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            bell.player_args(),
+            vec!["--id", BELL_SOUND, "--description", "Bell event"]
+        );
     }
 
     #[test]

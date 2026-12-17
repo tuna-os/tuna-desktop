@@ -20,6 +20,9 @@
 #   G-QS-VOLUME-FEEDBACK dragging the output slider plays no feedback
 #                   until the drag ends, then exactly one; a scroll plays
 #                   one; a playing sink or event-sounds off plays none
+#   G-QS-SOUND-MIXER custom alert theme (__custom), channel-balance level,
+#                   unavailable output hiding, Settings monitor stream
+#                   suppression, and safe reset
 sound_alerts_feedback() {
     awk -v id="$1" '$2 == "--id" && $3 == id' "$ARTIFACTS/canberra-calls" | wc -l
 }
@@ -118,6 +121,16 @@ sound_alerts_proof() {
     sound_alerts_case wl-event-sounds-off G-VISUAL-BELL "$bell_wl_fifo" window "$bell_rect" none 0 1
     grep -q -- "--id bell-window-system --description Bell event --property canberra.xdg-theme.name=freedesktop" \
         "$ARTIFACTS/canberra-calls" || fail G-VISUAL-BELL "the bell did not play GNOME's bell-window-system from the theme"
+    sound_alerts_set_policy true false true true G-VISUAL-BELL
+    gsettings set org.gnome.desktop.sound theme-name '__custom'
+    cstate '.bell_policy.theme == "__custom"' "custom bell theme" 10 ||
+        fail G-VISUAL-BELL "the compositor never received custom bell theme __custom"
+    sound_alerts_case wl-custom-theme G-VISUAL-BELL "$bell_wl_fifo" window "$bell_rect" none 1 1
+    grep -q -- "--id bell-window-system --description Bell event --property canberra.xdg-theme.name=__custom" \
+        "$ARTIFACTS/canberra-calls" || fail G-VISUAL-BELL "the bell did not honor stock Settings __custom alert theme"
+    gsettings reset org.gnome.desktop.sound theme-name
+    cstate '.bell_policy.theme == "freedesktop"' "reset bell theme" 10 ||
+        fail G-VISUAL-BELL "the compositor never restored freedesktop bell theme"
     exec 7>&-
     wait "$SOUND_ALERTS_WL_PID" 2>/dev/null || true
     pass G-VISUAL-BELL "a mapped Wayland client's xdg-system-bell flashes its frame or the whole output per visual-bell-type, nothing with visual-bell off, restores the pixels, and sounds bell-window-system only with audible-bell and event-sounds"
@@ -312,8 +325,78 @@ TROUGH_XY
     grep -q -- "--id audio-volume-change --description Volume changed --property canberra.xdg-theme.name=freedesktop" \
         "$ARTIFACTS/canberra-calls" || fail G-QS-VOLUME-FEEDBACK "the feedback did not play audio-volume-change from the theme"
     gsettings reset org.gnome.desktop.sound event-sounds
-    rm -f "$ARTIFACTS/sink-state"
-    "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
-    xdotool key Escape
     pass G-QS-VOLUME-FEEDBACK "the real output slider sounds audio-volume-change once when a drag ends and once per scroll, never mid-drag, over a playing sink or with event-sounds off"
+
+    # --- G-QS-SOUND-MIXER: custom alert theme on shell feedback, channel
+    # balance/fade/subwoofer level, unavailable-device hiding, Settings
+    # monitor suppression, and safe reset.
+    gsettings set org.gnome.desktop.sound event-sounds true
+    gsettings set org.gnome.desktop.sound theme-name '__custom'
+    sleep 0.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-mixer-reset.json" 20 \
+        --set Volume 100 || fail G-QS-SOUND-MIXER "could not reset Volume for custom-theme check"
+    sleep 1
+    before="$(sound_alerts_feedback audio-volume-change)"
+    volume_drag 5
+    [ "$(sound_alerts_feedback audio-volume-change)" = $((before + 1)) ] ||
+        fail G-QS-SOUND-MIXER "custom-theme drag did not sound once"
+    grep -q -- "--id audio-volume-change --description Volume changed --property canberra.xdg-theme.name=__custom" \
+        "$ARTIFACTS/canberra-calls" || fail G-QS-SOUND-MIXER "shell feedback did not honor __custom alert theme"
+    gsettings reset org.gnome.desktop.sound theme-name
+    gsettings reset org.gnome.desktop.sound event-sounds
+
+    printf '[0.0, 0.512]\n' >"$ARTIFACTS/volume-channels"
+    : >"$ARTIFACTS/unavailable-sink"
+    : >"$ARTIFACTS/settings-monitor"
+    "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+    sleep 1
+    slider_val="$("$PY" - <<'SLIDER_VAL'
+import sys, pyatspi
+
+def find_slider(acc):
+    if acc.name == "Volume" and acc.getRoleName() == "slider" and acc.getState().contains(pyatspi.STATE_SHOWING):
+        return acc.queryValue().currentValue
+    for i in range(acc.childCount):
+        child = acc.getChildAtIndex(i)
+        if child is not None:
+            val = find_slider(child)
+            if val is not None:
+                return val
+    return None
+
+desktop = pyatspi.Registry.getDesktop(0)
+for i in range(desktop.childCount):
+    app = desktop.getChildAtIndex(i)
+    if app is not None and app.name == "tuna-shell-gtk":
+        val = find_slider(app)
+        if val is not None:
+            print(f"{val:.2f}")
+            sys.exit(0)
+sys.exit(1)
+SLIDER_VAL
+)" || fail G-QS-SOUND-MIXER "could not read Volume slider value"
+    "$PY" -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - 80.0) <= 1.0 else 1)' "$slider_val" ||
+        fail G-QS-SOUND-MIXER "right-only balance [0.0, 0.512] reported Volume=$slider_val instead of ~80"
+
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-mixer-menu.json" 20 \
+        --press "Open sound output menu" || fail G-QS-SOUND-MIXER "could not open sound output menu"
+    sleep 0.5
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-mixer-menu.json" 20 ||
+        fail G-QS-SOUND-MIXER "could not dump sound output menu"
+    showing "$ARTIFACTS/a11y-qs-mixer-menu.json" "Tuna Desktop HDMI Output" ||
+        fail G-QS-SOUND-MIXER "sound output menu did not list available outputs"
+    hidden "$ARTIFACTS/a11y-qs-mixer-menu.json" "Unplugged HDMI Output" ||
+        fail G-QS-SOUND-MIXER "unavailable HDMI sink appeared in sound output menu"
+    hidden "$ARTIFACTS/a11y-qs-mixer-menu.json" "Microphone" ||
+        fail G-QS-SOUND-MIXER "GNOME Settings monitor stream showed the Microphone slider"
+    hidden "$ARTIFACTS/a11y-qs-mixer-menu.json" "Microphone in use" ||
+        fail G-QS-SOUND-MIXER "GNOME Settings monitor stream showed Microphone in use"
+
+    echo 0.8000 >"$VOLUME_FILE"
+    rm -f "$ARTIFACTS/volume-channels" "$ARTIFACTS/unavailable-sink" "$ARTIFACTS/settings-monitor" "$ARTIFACTS/sink-state"
+    "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+    sleep 1
+    xdotool key Escape
+    sleep 1
+    pass G-QS-SOUND-MIXER "shell feedback honors __custom theme, multi-channel balance reports loudest channel, unavailable routes stay hidden, and Settings monitor streams do not trigger mic privacy"
 }

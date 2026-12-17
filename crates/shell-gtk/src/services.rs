@@ -1209,8 +1209,11 @@ impl AudioUi {
     fn update(self: &Rc<Self>, snapshot: crate::audio_state::Snapshot) {
         crate::sound_feedback::set_sink_running(snapshot.sink_running);
         crate::sound_feedback::set_own_playing(
-            crate::sound_feedback::feedback_process_id()
-                .is_some_and(|pid| self.state.borrow().default_sink_has_running_process(pid)),
+            crate::sound_feedback::feedback_process_id().is_some_and(|pid| {
+                self.state
+                    .borrow()
+                    .default_sink_only_has_running_process(pid)
+            }),
         );
         if *self.last.borrow() == snapshot {
             return;
@@ -1672,20 +1675,19 @@ fn audio(w: &Rc<Widgets>) {
                         },
                     ],
                     move |result| {
-                        let Some(in_drag) = in_drag else {
-                            return;
-                        };
                         let landed = move |muted: Option<bool>| {
-                            ui.sink_write_landed(in_drag, changed, muted);
+                            if let Some(in_drag) = in_drag {
+                                ui.sink_write_landed(in_drag, changed, muted);
+                            }
                         };
                         if result.is_none() {
                             landed(None);
                             return;
                         }
                         crate::media_keys::wpctl(
-                            &["set-mute", SINK, if muted { "1" } else { "0" }],
+                            &["set-mute", node, if muted { "1" } else { "0" }],
                             move |result| {
-                                if result.is_none() {
+                                if result.is_none() || in_drag.is_none() {
                                     landed(None);
                                     return;
                                 }
@@ -1736,17 +1738,40 @@ fn audio(w: &Rc<Widgets>) {
             }
         });
     }
-    w.mute
-        .connect_clicked(|_| wpctl(&["set-mute", SINK, "toggle"], |_| {}));
-    {
+    for (button, node, feedback) in [(&w.mute, SINK, true), (&w.mic_mute, SOURCE, false)] {
         let ui = ui.clone();
-        w.mic_mute.connect_clicked(move |_| {
-            if ui.last.borrow().source.is_some_and(|(v, m)| m && v <= 0.0) {
-                wpctl(&["set-volume", SOURCE, "0.25"], |_| {
-                    wpctl(&["set-mute", SOURCE, "toggle"], |_| {})
+        button.connect_clicked(move |_| {
+            let level = {
+                let last = ui.last.borrow();
+                if node == SINK {
+                    last.sink
+                } else {
+                    last.source
+                }
+            };
+            let after_mute = move |ok: bool| {
+                if ok && feedback {
+                    crate::media_keys::wpctl(&["get-volume", SINK], |result| {
+                        if let Some((_, muted)) =
+                            result.as_deref().and_then(crate::media_keys::parse_volume)
+                        {
+                            crate::sound_feedback::volume(false, true, muted);
+                        }
+                    });
+                }
+            };
+            if level.is_some_and(|(v, m)| m && v <= 0.0) {
+                crate::media_keys::wpctl(&["set-volume", node, "0.25"], move |result| {
+                    if result.is_some() {
+                        crate::media_keys::wpctl(&["set-mute", node, "toggle"], move |result| {
+                            after_mute(result.is_some());
+                        });
+                    }
                 });
             } else {
-                wpctl(&["set-mute", SOURCE, "toggle"], |_| {});
+                crate::media_keys::wpctl(&["set-mute", node, "toggle"], move |result| {
+                    after_mute(result.is_some());
+                });
             }
         });
     }
