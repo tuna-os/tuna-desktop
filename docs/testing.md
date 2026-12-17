@@ -349,7 +349,10 @@ a pointer click on its Reply button must reach the app as
 `app.reply("thread-7")` (G-GTK-NOTIFY-PORTAL). What
 xdg-desktop-portal-gnome 51 forwards, a button naming no `app.` action, must
 come back as `ActionInvoked`, and `RemoveNotification` must take a
-notification away (G-GTK-NOTIFY-INVOKED). Needs `bubblewrap` and `flatpak`.
+notification away (G-GTK-NOTIFY-INVOKED). An `app.` action whose app owns no
+bus name and has no `.service` activation fails with `ServiceUnknown` and
+must fall back to opening the app once without replaying arguments
+(G-GTK-NOTIFY-NO-OWNER-OPEN, #1855). Needs `bubblewrap` and `flatpak`.
 `gtk-notify-portal.png` in DIR shows the expanded portal banner.
 
 `scripts/tuna-gtk-shell-proof --window-leak-only --artifacts DIR` runs
