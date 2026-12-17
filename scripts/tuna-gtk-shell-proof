@@ -94,7 +94,8 @@
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
 #   --extensions-only runs desktop readiness, G-EXTENSIONS and the
-#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
+#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR,
+#   G-TAILSCALE-FILES) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -748,6 +749,11 @@
 #               while connected, the exit-node icon after it while one
 #               is in use, both gone once Tailscale is off, as
 #               tailscale-gnome-qs shows them (docs/extension-ports.md)
+#   G-TAILSCALE-FILES the same extension's tailnet files against the
+#               stand-in: a "Tailnet" Taildrive bookmark for Nautilus
+#               while connected, beside the user's own, gone once
+#               Tailscale is off and once the extension is disabled
+#               (#1907)
 #   G-EXTENSIONS an out-of-process extension (the sample) enabled through
 #               gsettings shows its indicator, reacts to a press, and
 #               supersedes a tray item while it runs: hidden, back when
@@ -4047,7 +4053,21 @@ tailscale_gate() {
     TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
     TS_DUMP="$ARTIFACTS/a11y-tailscale.json"
     mkdir -p "$TS_DIR" "$XDG_DATA_HOME/tuna/extensions"
-    cp "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" "$TS_DIR/status.json"
+    # Taildrive granted, on a named tailnet (G-TAILSCALE-FILES).
+    jq '.Self.CapMap = {"drive:access": null, "drive:share": null}
+        | .CurrentTailnet = {"Name": "user@example.com"}' \
+        "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" >"$TS_DIR/status.json"
+    # The user's Public folder in the artifacts (the extension reads
+    # user-dirs.dirs at start; the shell already has its own folders).
+    TS_HOME="$ARTIFACTS/tailscale-home"
+    TS_BOOKMARKS="$XDG_CONFIG_HOME/gtk-3.0/bookmarks"
+    TS_USER_DIRS="$XDG_CONFIG_HOME/user-dirs.dirs"
+    mkdir -p "$TS_HOME/Public" "$XDG_CONFIG_HOME/gtk-3.0"
+    [ -e "$TS_USER_DIRS" ] && cp "$TS_USER_DIRS" "$TS_DIR/user-dirs.saved"
+    printf 'XDG_PUBLICSHARE_DIR="%s"\n' "$TS_HOME/Public" >"$TS_USER_DIRS"
+    # A bookmark of the user's own that must survive.
+    printf 'file:///srv/mine Mine\n' >"$TS_BOOKMARKS"
+    TS_LINE="dav://100.100.100.100:8080/user@example.com/ Tailnet"
     # This session's user is the operator, so the toggle is live.
     jq --arg u "$(id -un)" '.OperatorUser = $u' \
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
@@ -4062,13 +4082,33 @@ tailscale_gate() {
                 { sudo -n rmdir /run/tailscale 2>/dev/null || true; }
         fi
     }
+    ts_restore_user_dirs() {
+        if [ -e "$TS_DIR/user-dirs.saved" ]; then
+            cp "$TS_DIR/user-dirs.saved" "$TS_USER_DIRS"
+        else
+            rm -f "$TS_USER_DIRS"
+        fi
+    }
     ts_fail() {
         # The top bar as it failed, before the extension goes.
         scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
         ts_cleanup_sock
+        ts_restore_user_dirs
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
-        fail G-TAILSCALE-INDICATOR "$1"
+        fail "${2:-G-TAILSCALE-INDICATOR}" "$1"
+    }
+    # Wait until the bookmarks file has (`yes`) or lacks (`no`) our line.
+    ts_bookmark() {
+        for _ in $(seq 1 40); do
+            if grep -qxF "$TS_LINE" "$TS_BOOKMARKS" 2>/dev/null; then
+                [ "$1" = yes ] && return 0
+            else
+                [ "$1" = no ] && return 0
+            fi
+            sleep 0.5
+        done
+        return 1
     }
     for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
     grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
@@ -4103,6 +4143,10 @@ tailscale_gate() {
     ts_icon "Tailscale" || ts_fail "the Tailscale indicator is not a status icon"
     hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "an exit-node icon showed without an exit node"
     scrot "$ARTIFACTS/03f-tailscale-indicator.png" >/dev/null
+    # Tailnet files while connected: the bookmark, next to the user's own.
+    ts_bookmark yes || ts_fail "no Tailnet bookmark for Nautilus while connected" G-TAILSCALE-FILES
+    grep -qxF 'file:///srv/mine Mine' "$TS_BOOKMARKS" ||
+        ts_fail "the user's own bookmark did not survive" G-TAILSCALE-FILES
     # An exit node in use: the VPN icon joins, after the logo.
     jq '.ExitNodeID = "nHome000000CNTRL"' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale exit node" || ts_fail "no exit-node icon while an exit node is in use"
@@ -4116,14 +4160,22 @@ tailscale_gate() {
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
     hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "the exit-node icon stayed once Tailscale was off"
+    ts_bookmark no || ts_fail "the Tailnet bookmark stayed once Tailscale was off" G-TAILSCALE-FILES
     # Back on, then the extension disabled: the icon goes with it.
     jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
+    ts_bookmark yes || ts_fail "the Tailnet bookmark did not come back once Tailscale was on" G-TAILSCALE-FILES
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
+    ts_bookmark no || ts_fail "the Tailnet bookmark stayed after the extension was disabled" G-TAILSCALE-FILES
+    grep -qxF 'file:///srv/mine Mine' "$TS_BOOKMARKS" ||
+        ts_fail "the user's own bookmark did not survive the extension" G-TAILSCALE-FILES
     kill "$TS_PID" 2>/dev/null || true
     ts_cleanup_sock
+    ts_restore_user_dirs
+    rm -f "$TS_BOOKMARKS"
     rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    pass G-TAILSCALE-FILES "the Tailscale extension keeps a Tailnet Taildrive bookmark for Nautilus beside the user's own while connected, and removes it once Tailscale is off and once the extension is disabled"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 
