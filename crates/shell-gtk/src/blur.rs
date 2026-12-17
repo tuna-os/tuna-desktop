@@ -805,6 +805,42 @@ mod tests {
         assert!(css.contains("background-color: rgba(0, 0, 0, 0.72);"));
     }
 
+    /// The declarations of `selector`'s rule in the shell stylesheet.
+    fn style_rule(selector: &str) -> &'static str {
+        let css = include_str!("style.css");
+        let start = css
+            .find(&format!("\n{selector} {{"))
+            .unwrap_or_else(|| panic!("no rule {selector}"));
+        let body = &css[start..];
+        let open = body.find('{').expect("rule opens") + 1;
+        let close = body.find('}').expect("rule closes");
+        &body[open..close]
+    }
+
+    /// The dash's icons draw nothing over the dash's own background
+    /// unless highlighted, and highlight with white overlays: an opaque
+    /// icon fill showed as a highlighted square behind every icon once
+    /// the dash went translucent under the blur (#1874).
+    #[test]
+    fn dash_icons_draw_no_fill_over_the_translucent_dash() {
+        let rest = style_rule(".overview-dash .dash-tile .overview-icon");
+        assert!(
+            rest.contains("background-color: transparent;"),
+            "dash icon fill: {rest}"
+        );
+        for selector in [
+            ".overview-dash .dash-tile:hover .overview-icon",
+            ".overview-dash .dash-tile:checked .overview-icon",
+            ".overview-dash .dash-tile.menu-open .overview-icon",
+        ] {
+            let rule = style_rule(selector);
+            assert!(
+                rule.contains("background-color: rgba(255, 255, 255, 0."),
+                "{selector} is not a white overlay: {rule}"
+            );
+        }
+    }
+
     fn linear(channel: f64) -> f64 {
         if channel <= 0.04045 {
             channel / 12.92

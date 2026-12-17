@@ -289,6 +289,66 @@ fn arrange_gives_stretched_axes_output_size() {
     assert_eq!(client2.configured_size, Some((1280, 800 - PANEL_HEIGHT)));
 }
 
+/// A fullscreen window's output drops its top bar from the layout, so it
+/// is neither drawn nor hit there (#1894); other layer surfaces stay,
+/// and the bar's exclusive zone still arranges them.
+#[test]
+fn top_bar_leaves_the_layout_on_a_fullscreen_output() {
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let (_conn, mut queue, mut client) = connect(&mut comp);
+    attach_panel(&queue, &mut client);
+    pump(&mut comp, &mut queue, &mut client, |_, c| {
+        c.configured_size.is_some_and(|(w, h)| w > 0 && h > 0)
+    });
+    let (_conn2, mut queue2, mut client2) = connect(&mut comp);
+    attach_fullscreen(&queue2, &mut client2);
+    pump(&mut comp, &mut queue2, &mut client2, |_, c| {
+        c.configured_size.is_some_and(|(w, h)| w > 0 && h > 0)
+    });
+    // Both clients' acks reach the server: one round each at a time.
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+        pump(&mut comp, &mut queue2, &mut client2, |_, _| true);
+    }
+    // The panel is the Top-layer surface, the overview stand-in Overlay.
+    let panel = Layer::Top;
+    let layers = |comp: &TestCompositor| -> Vec<Layer> {
+        tuna_compositor::layer::layer_layout(&comp.state)
+            .into_iter()
+            .map(|(_, _, layer)| layer)
+            .collect()
+    };
+    let panel_hit = |comp: &TestCompositor| {
+        tuna_compositor::layer::topmost_layer_at(&comp.state, 10, 5).is_some()
+    };
+    assert_eq!(layers(&comp).len(), 2);
+    assert!(layers(&comp).contains(&panel));
+    assert!(panel_hit(&comp));
+
+    // Another output in fullscreen leaves this one's bar alone.
+    assert!(comp
+        .state
+        .set_fullscreen_outputs(vec!["elsewhere".to_owned()]));
+    assert!(layers(&comp).contains(&panel));
+
+    assert!(comp.state.set_fullscreen_outputs(vec!["tuna-0".to_owned()]));
+    assert!(!comp.state.set_fullscreen_outputs(vec!["tuna-0".to_owned()]));
+    assert_eq!(layers(&comp).len(), 1, "only the overview surface stays");
+    assert!(!layers(&comp).contains(&panel));
+    assert!(!panel_hit(&comp), "the strip passes input to the window");
+    assert_eq!(
+        client2.configured_size,
+        Some((1280, 800 - PANEL_HEIGHT)),
+        "nothing re-arranges"
+    );
+
+    // Un-fullscreening restores the bar.
+    assert!(comp.state.set_fullscreen_outputs(Vec::new()));
+    assert!(layers(&comp).contains(&panel));
+    assert!(panel_hit(&comp));
+}
+
 #[test]
 fn panel_attaches_top_with_exclusive_zone_and_configures() {
     let mut comp = TestCompositor::new();

@@ -651,6 +651,15 @@ impl Pointer {
         }
     }
 
+    /// The pointer on the lock screen (#1879): the lock client's own
+    /// request once the pointer is on its surface, else the default
+    /// arrow. Nothing from the session behind the lock shows over it: not
+    /// a window's cursor or hidden request, not a move/resize grab's
+    /// cursor, and not a pending launch's busy cursor.
+    pub fn resolve_locked(status: &CursorImageStatus, on_lock_surface: bool) -> Self {
+        Self::resolve(status, None, on_lock_surface)
+    }
+
     /// Mutter's global cursor while a startup sequence is pending
     /// (`meta_compositor_update_global_cursor`, compositor.c:1132-1146):
     /// every theme cursor becomes `CLUTTER_CURSOR_WAIT`
@@ -1110,6 +1119,16 @@ impl Cursor {
                 .shown
                 .as_ref()
                 .is_some_and(|shown| shown.animation_frames > 1)
+    }
+
+    /// Whether the last frame drew a pointer image, with nothing about
+    /// which or where: the lock screen's pointer is checked by this
+    /// alone, as the cursor's diagnostics are redacted while locked
+    /// (#1879).
+    pub fn drawn(&self) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| shown.kind != "hidden")
     }
 
     /// A lock is a privacy boundary, including a D-Bus lock without input.
@@ -2148,6 +2167,29 @@ mod tests {
         assert_eq!(
             Pointer::resolve(&CursorImageStatus::Hidden, None, true),
             Pointer::Hidden
+        );
+    }
+
+    /// #1879: the lock screen shows the arrow until the pointer is on a
+    /// lock surface, then only the lock client's request.
+    #[test]
+    fn the_lock_screen_shows_the_arrow_or_the_lock_client_s_cursor() {
+        let text = CursorImageStatus::Named(CursorIcon::Text);
+        let arrow = Pointer::Named(CursorIcon::Default, "default");
+        assert_eq!(Pointer::resolve_locked(&text, false), arrow);
+        assert_eq!(
+            Pointer::resolve_locked(&CursorImageStatus::Hidden, false),
+            arrow,
+            "a pre-lock client's hidden cursor never hides the lock's"
+        );
+        assert_eq!(
+            Pointer::resolve_locked(&text, true),
+            Pointer::Named(CursorIcon::Text, "client")
+        );
+        assert_eq!(
+            Pointer::resolve_locked(&CursorImageStatus::Hidden, true),
+            Pointer::Hidden,
+            "the lock client may hide its own cursor"
         );
     }
 

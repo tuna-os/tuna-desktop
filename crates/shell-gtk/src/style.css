@@ -777,19 +777,24 @@ window.tuna-overview-grid {
 }
 
 .overview-dash .dash-tile .overview-icon {
+  /* No fill of its own (GNOME's .overview-tile): an opaque #38383b box
+     showed as a highlighted square behind every icon once the dash went
+     translucent under the shell blur (#1874). The highlights below are
+     white overlays, so they land on #444447 and #4b4b4f over the opaque
+     dash and stay highlights over the blurred one. */
   padding: 6px;
   border-radius: 16px;
-  background-color: #38383b;
+  background-color: transparent;
   color: #fafafb;
 }
 
 .overview-dash .dash-tile:hover .overview-icon {
-  background-color: #444447;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 .overview-dash .dash-tile:checked .overview-icon {
   /* Show Apps while the app grid is up. */
-  background-color: #4b4b4f;
+  background-color: rgba(255, 255, 255, 0.1);
 }
 
 .overview-dash .app-grid-running-dot {
@@ -1849,7 +1854,7 @@ popover.tuna-app-menu .popup-separator-menu-item-separator {
   background-color: rgba(255, 255, 255, 0.1);
 }
 .overview-dash .dash-tile.menu-open .overview-icon {
-  background-color: #444447;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 /* The dash's drag placeholder (_dash.scss `.placeholder`): a faint,

@@ -243,6 +243,10 @@ snapshot_state "$CSTATE" "$ARTIFACTS/hot-corner-client-before-fullscreen.json"
 printf '{"generation":1,"request":"fullscreen"}\n' >"$corner_requests"
 cstate ".focused_rect == [0, 0, $WIDTH, $HEIGHT]" "corner proof fullscreen" ||
     fail G-HOT-CORNER-FULLSCREEN "actual GTK fullscreen request did not cover the output"
+# GNOME hides the top bar on a monitor in fullscreen (layout.js
+# trackFullscreen, #1894): it leaves the drawn layer stack.
+cstate '.layers | any(.namespace == "tuna-panel") | not' "top bar hidden over fullscreen" ||
+    fail G-PANEL-FULLSCREEN "the top bar stayed over the fullscreen window"
 # The client's own fullscreen request runs GNOME's size-change
 # transition too (#496).
 cstate "(.size_changes.in_flight | length) == 0 and any(.size_changes.history[]; .window == $corner_window_id and .last == [0, 0, $WIDTH, $HEIGHT] and .outcome == \"completed\" and (.samples | length) >= 2)" "fullscreen transition" 10 ||
@@ -259,6 +263,8 @@ xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
 xdotool key super
 cstate '.overview_open' "fullscreen deliberate overview" ||
     fail G-HOT-CORNER-FULLSCREEN "fullscreen blocked deliberate Super access"
+cstate '.layers | any(.namespace == "tuna-panel")' "top bar over the fullscreen overview" ||
+    fail G-PANEL-FULLSCREEN "the overview opened over a fullscreen window without its top bar"
 xdotool key Escape
 cstate '.overview_open | not' "fullscreen deliberate overview dismissed" ||
     fail G-HOT-CORNER-FULLSCREEN "fullscreen overview did not close"
@@ -276,6 +282,8 @@ printf '{"generation":2,"request":"unfullscreen"}\n' >"$corner_requests"
 # real pointer still at the center, before the one genuine corner entry.
 cstate ".focused == $corner_window_id and .focused_rect == $corner_restored_rect and (.windows | any(.id == $corner_window_id and .rect == $corner_restored_rect)) and .pointer_position == [$((WIDTH / 2)), $((HEIGHT / 2))] and (.pointer_fullscreen_blocked | not)" "original corner proof restored at center" ||
     fail G-HOT-CORNER-FULLSCREEN "actual GTK unfullscreen request did not restore geometry"
+cstate '.layers | any(.namespace == "tuna-panel")' "top bar back after unfullscreen" ||
+    fail G-PANEL-FULLSCREEN "unfullscreen did not restore the top bar"
 snapshot_state "$CSTATE" "$ARTIFACTS/hot-corner-unfullscreen-before-entry.json"
 xdotool mousemove --window "$WID" 1 1
 xdotool getmouselocation --shell >"$ARTIFACTS/hot-corner-unfullscreen-host-pointer.txt"
@@ -295,6 +303,7 @@ HOT_CORNER_PID=""
 cstate ".windows | length == $corner_count" "corner proof removed" ||
     fail G-HOT-CORNER-FULLSCREEN "corner proof window did not unmap"
 pass G-HOT-CORNER-FULLSCREEN "genuine fullscreen blocks corner opening, Super remains available, and unfullscreen restores it"
+pass G-PANEL-FULLSCREEN "the top bar hides over a genuine fullscreen window, shows in its overview, and returns on unfullscreen"
 
 # Occlusion culling (#503): an opaque fullscreen window hides the windows
 # beneath it, so the compositor skips drawing them (frame_cost, published

@@ -1663,6 +1663,10 @@ EOF
     manual_fade_pixel 25f-manual-fade-off 0 ||
         fail G-LOCK-MANUAL-FADE "the lit-off lock screen is not the landed one"
     screen_active | grep -q true || fail G-LOCK-MANUAL-FADE "lighting off deactivated the screen saver"
+    # The lock screen shows the pointer once it is up (#1879).
+    cstate '.locked and .pointer_drawn' "pointer drawn on the lock screen" 5 ||
+        fail G-LOCK-POINTER "the pointer was not drawn on the lock screen"
+    pass G-LOCK-POINTER "the locked session draws the pointer over the lock screen"
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
     sleep 1
     xdotool type --delay 30 "$UNLOCK_PASSWORD"

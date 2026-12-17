@@ -4400,6 +4400,48 @@ fn fullscreen_corner_guard_tracks_real_requests_visibility_and_geometry() {
     assert!(!f.manager.fullscreen_at(corner));
 }
 
+/// The outputs whose top bar hides (#1894): the topmost window there is
+/// fullscreen. A window raised over it, un-fullscreening, another
+/// workspace and minimizing each bring the bar back.
+#[test]
+fn fullscreen_outputs_follow_the_topmost_window_on_each_output() {
+    let mut f = layout_windows();
+    let outputs = f.comp.state.output_slices();
+    assert_eq!(outputs.len(), 1);
+    let name = outputs[0].0.clone();
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+    f.client_b
+        .toplevel
+        .as_ref()
+        .unwrap()
+        .set_fullscreen(None::<&wayland_client::protocol::wl_output::WlOutput>);
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec![name.clone()]);
+    // An output it does not reach stays out.
+    let away = [(
+        "away".to_owned(),
+        smithay::utils::Rectangle::new((1280, 0).into(), (800, 600).into()),
+    )];
+    assert!(f.manager.fullscreen_outputs(&away).is_empty());
+    // A normal window raised over it shows the bar again.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec![name.clone()]);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_b, 1));
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec![name.clone()]);
+    f.client_b.toplevel.as_ref().unwrap().unset_fullscreen();
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+}
+
 /// No R press reached any client: preset-cycle presses are consumed
 /// and only releases (plus bare modifiers) are observed.
 fn assert_no_r_press(f: &ThreeFixture) {

@@ -2182,6 +2182,58 @@ impl WindowManager {
         })
     }
 
+    /// Names of the outputs a fullscreen window covers, as Mutter marks a
+    /// monitor `in-fullscreen` (`check_fullscreen_func`) for GNOME Shell
+    /// to hide the top bar there (layout.js `trackFullscreen`, #1894): the
+    /// topmost visible window on the output is fullscreen, or is a
+    /// transient of a fullscreen window (a dialog over a fullscreen
+    /// video keeps the bar hidden). Any other window above it on that
+    /// output brings the bar back, as does un-fullscreening, minimizing
+    /// or leaving the workspace.
+    pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
+        let entries = self.visible_entries();
+        let mut decided: Vec<&str> = Vec::new();
+        let mut fullscreen = Vec::new();
+        for (id, _, geometry) in entries.iter().rev() {
+            for (name, rect) in outputs {
+                if decided.contains(&name.as_str()) {
+                    continue;
+                }
+                let covers = rect
+                    .intersection(*geometry)
+                    .is_some_and(|overlap| overlap.size.w > 0 && overlap.size.h > 0);
+                if !covers {
+                    continue;
+                }
+                decided.push(name);
+                if self.fullscreen_or_over_fullscreen(*id) {
+                    fullscreen.push(name.clone());
+                }
+            }
+            if decided.len() == outputs.len() {
+                break;
+            }
+        }
+        fullscreen
+    }
+
+    /// Whether `id` is fullscreen or a transient (at any depth) of a
+    /// fullscreen window.
+    fn fullscreen_or_over_fullscreen(&self, id: u64) -> bool {
+        let mut current = Some(id);
+        // Bounded: a parent cycle must not hang the frame.
+        for _ in 0..16 {
+            let Some(window) = current else {
+                return false;
+            };
+            if self.is_fullscreen(window) {
+                return true;
+            }
+            current = self.transient_parent(window);
+        }
+        false
+    }
+
     /// Whether a normal window or dialog shown on the active workspace
     /// reaches the top bar placed at `panel` (Blur my Shell's
     /// `has_window_near_panel`, `window_proximity.js`): see
@@ -2193,12 +2245,15 @@ impl WindowManager {
     }
 
     /// The windows `policy` blurs behind as a whole (Blur my Shell's
-    /// applications): each toplevel surface with its window frame,
-    /// surface-local, so client-side shadows stay unblurred.
+    /// applications): each toplevel surface with its window frame's
+    /// region, surface-local, so client-side shadows stay unblurred, and
+    /// rounded at the corners a floating or strip window's client draws
+    /// rounded (#1871; maximized, tiled and fullscreen ones are square,
+    /// [`edge_states`]).
     pub fn blurred_windows(
         &self,
         policy: &crate::background_effect::WindowBlurPolicy,
-    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    ) -> Vec<(WlSurface, Vec<Rectangle<i32, Logical>>)> {
         if *policy == crate::background_effect::WindowBlurPolicy::default() {
             return Vec::new();
         }
@@ -2212,7 +2267,19 @@ impl WindowManager {
                 let surface = window.surface.wl_surface()?.into_owned();
                 let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
                 let loc = window.geometry.loc - origin;
-                Some((surface, Rectangle::new(loc, window.geometry.size)))
+                let frame = Rectangle::new(loc, window.geometry.size);
+                let radius = match window.layout {
+                    WindowLayout::Floating | WindowLayout::Strip => {
+                        crate::background_effect::WINDOW_CORNER_RADIUS
+                    }
+                    WindowLayout::Maximized | WindowLayout::Tiled(_) | WindowLayout::Fullscreen => {
+                        0
+                    }
+                };
+                Some((
+                    surface,
+                    crate::background_effect::frame_region(frame, radius),
+                ))
             })
             .collect()
     }
@@ -6582,9 +6649,10 @@ impl WindowManager {
             ManagerInput::Motion { pos, time } => {
                 self.pointer_pos = pos;
                 if let Some(pointer) = self.pointer.clone() {
+                    let entering = pointer.current_focus().as_ref() != Some(surface);
                     pointer.motion(
                         state,
-                        Some((surface.clone(), (0.0, 0.0).into())),
+                        Some((surface.clone(), state.lock_surface_origin(surface))),
                         &MotionEvent {
                             location: pos,
                             serial: SERIAL_COUNTER.next_serial(),
@@ -6592,6 +6660,9 @@ impl WindowManager {
                         },
                     );
                     pointer.frame(state);
+                    if entering {
+                        Self::lock_cursor_entered(state, &pointer, surface);
+                    }
                 }
             }
             ManagerInput::Button {
@@ -6707,9 +6778,10 @@ impl WindowManager {
                 }
                 self.touch_swallowed.remove(&slot);
                 self.touch_points.insert(slot, pos);
+                let origin = state.lock_surface_origin(surface);
                 touch.down(
                     state,
-                    Some((surface.clone(), (0.0, 0.0).into())),
+                    Some((surface.clone(), origin)),
                     &smithay::input::touch::DownEvent {
                         slot: Some(slot).into(),
                         location: pos,
@@ -6752,7 +6824,7 @@ impl WindowManager {
         }
         pointer.motion(
             state,
-            Some((surface.clone(), (0.0, 0.0).into())),
+            Some((surface.clone(), state.lock_surface_origin(surface))),
             &MotionEvent {
                 location: self.pointer_pos,
                 serial: SERIAL_COUNTER.next_serial(),
@@ -6760,6 +6832,21 @@ impl WindowManager {
             },
         );
         pointer.frame(state);
+        Self::lock_cursor_entered(state, pointer, surface);
+    }
+
+    /// The pointer just entered the lock surface: whatever cursor the
+    /// surface it left asked for no longer applies, and the lock client
+    /// answers this enter with its own (#1879). A held button keeps the
+    /// old focus, and its cursor stays unshown ([`crate::cursor::Pointer::resolve_locked`]).
+    fn lock_cursor_entered(
+        state: &mut State,
+        pointer: &smithay::input::pointer::PointerHandle<State>,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        if pointer.current_focus().as_ref() == Some(surface) {
+            state.cursor_image = smithay::input::pointer::CursorImageStatus::default_named();
+        }
     }
 
     /// Deliver a key event to the focused window. Returns false when no
