@@ -65,7 +65,15 @@ popover.keyboard-subkeys .keyboard-key:active {
 #keyboard .page-indicator-icon {
   min-width: 8px;
   min-height: 8px;
-  -gtk-icon-size: 8px;
+  border-radius: 999px;
+  background-color: currentColor;
+}
+/* pageIndicators.js INDICATOR_INACTIVE_SCALE and _OPACITY (128/255). */
+#keyboard .page-indicator-icon.inactive {
+  min-width: 5px;
+  min-height: 5px;
+  margin: 1.5px;
+  opacity: 0.5;
 }
 popover.keyboard-subkeys > contents,
 popover.osk-language-popup > contents {

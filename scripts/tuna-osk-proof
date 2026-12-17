@@ -396,6 +396,13 @@ cstate '.focused_app_id == "tuna-osk-probe" and .text_input != null' 5 ||
     fail G-OSK-TYPE "tapping keys moved the keyboard focus off the entry"
 [ "$(focus_of)" = a ] || fail G-OSK-TYPE "the probe's focus is $(focus_of), not entry a"
 pass G-OSK-TYPE "tapped t u n a: the client's entry a reads '$(text_of a)' and keeps the focus"
+# Frames of the keyboard and its emoji page (key icons, page dots).
+scrot "$ARTIFACTS/osk-keys.png" >/dev/null 2>&1 || true
+session_tap "Emoji" G-OSK-TYPE
+sleep 0.5
+scrot "$ARTIFACTS/osk-emoji.png" >/dev/null 2>&1 || true
+session_tap "ABC" G-OSK-TYPE
+sleep 0.5
 
 # ---- G-OSK-SHIFT: Shift T u, long-press latch N A, unlatch s.
 press "$BX" "$BY" G-OSK-SHIFT
