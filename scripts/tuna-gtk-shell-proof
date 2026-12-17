@@ -4396,6 +4396,9 @@ tailscale_gate() {
 # marks the Quick Settings power control with a tone and a count. The
 # shell draws it and names the extension in the accessible description;
 # a crash loop (which fails the extension) and disabling take it off.
+# The power button is the battery pill, which a desktop without a
+# battery hides, inside Quick Settings: the gate plugs in UPower's
+# stand-in battery and opens Quick Settings so the button is showing.
 decoration_gate() {
     DEC_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
     if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$DEC_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
@@ -4419,9 +4422,17 @@ exec = "$DEC_WRAP"
 api = 1
 capabilities = ["decorate-shell"]
 EXT
+    dec_battery() {
+        gdbus call --system --dest org.freedesktop.UPower \
+            --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+            --method org.freedesktop.DBus.Properties.Set \
+            org.freedesktop.UPower.Device IsPresent "$1" >/dev/null
+    }
     dec_fail() {
         scrot "$ARTIFACTS/03i-decorate-fail.png" >/dev/null 2>&1 || true
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        xdotool key Escape
+        dec_battery '<false>' || true
         rm -f "$DEC_MANIFEST"
         fail G-DECORATE-SHELL "$1"
     }
@@ -4438,6 +4449,16 @@ EXT
         done
         return 1
     }
+    dec_battery '<true>' || dec_fail "UPower's stand-in did not take a battery"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    # The pill is named by the battery's percentage alone.
+    for _ in $(seq 1 20); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$DEC_DUMP" 20 >/dev/null 2>&1
+        jq -e 'any(.[]; (.role == "button" or .role == "push button") and .showing and (.name | test("^[0-9]+%$")))' "$DEC_DUMP" >/dev/null && break
+        sleep 0.5
+    done
+    jq -e 'any(.[]; (.role == "button" or .role == "push button") and .showing and (.name | test("^[0-9]+%$")))' "$DEC_DUMP" >/dev/null ||
+        dec_fail "the Quick Settings power button never showed"
     dec_wait absent "marked by Decorate, count 3" || dec_fail "the power button was decorated before the extension ran"
     gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Decorate']"
     dec_wait present "marked by Decorate, count 3" ||
@@ -4456,6 +4477,8 @@ EXT
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
     dec_wait absent "marked by Decorate, count 3" ||
         dec_fail "the decoration stayed after the extension was disabled"
+    xdotool key Escape
+    dec_battery '<false>' || dec_fail "UPower's stand-in kept the battery"
     rm -f "$DEC_MANIFEST"
     pass G-DECORATE-SHELL "an extension with decorate-shell marks the Quick Settings power control; the shell names the extension and its count in the accessible description, and a crash or disabling takes the mark off at once"
 }

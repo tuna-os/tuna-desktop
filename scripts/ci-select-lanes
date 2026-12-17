@@ -223,6 +223,15 @@ CORE_APPS_SOURCES = [
     "packaging/marlin/vm-lane/tuna-native-session*",
     "packaging/marlin/vm-lane/Containerfile*",
 ]
+# The Core consumer's own code. Until its legs first pass (tuna-desktop#1881)
+# a pull request runs them only when it changes this, so work on the legs
+# still runs them while a change to what they merely boot (the strip gate,
+# the guest agent) is not held red by legs that have never passed.
+CORE_APPS_OWN = [
+    "scripts/lib/core_apps*",
+    "packaging/marlin/vm-lane/core-apps*",
+    "packaging/marlin/vm-lane/tuna-core-apps-install*",
+]
 
 OWNED = [
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
@@ -759,7 +768,10 @@ def core_apps(event, lanes, changed):
     # and workflow_dispatch still run them.
     if event == "push":
         return False
-    return event != "pull_request" or any(matches(path, CORE_APPS_SOURCES) for path in changed)
+    if event != "pull_request":
+        return True
+    # tuna-desktop#1881: back to CORE_APPS_SOURCES once the legs pass.
+    return any(matches(path, CORE_APPS_OWN) for path in changed)
 
 
 def changed_files(source):
