@@ -53,11 +53,10 @@ blur_apps_setup() {
 
 # blur_apps_offload_build DIR: the G-BLUR-APPS-OFFLOAD client, in DIR.
 blur_apps_offload_build() {
-    local xml
     mkdir -p "$1"
-    xml="${WAYLAND_PROTOCOLS_DIR:-$(pkg-config --variable=pkgdatadir wayland-protocols)}/stable/xdg-shell/xdg-shell.xml"
-    wayland-scanner client-header "$xml" "$1/xdg-shell-client-protocol.h" || return 1
-    wayland-scanner private-code "$xml" "$1/xdg-shell-protocol.c" || return 1
+    blur_apps_xml="${WAYLAND_PROTOCOLS_DIR:-$(pkg-config --variable=pkgdatadir wayland-protocols)}/stable/xdg-shell/xdg-shell.xml"
+    wayland-scanner client-header "$blur_apps_xml" "$1/xdg-shell-client-protocol.h" || return 1
+    wayland-scanner private-code "$blur_apps_xml" "$1/xdg-shell-protocol.c" || return 1
     # The proofs run under sh: xargs splits pkg-config's flags (no bash
     # arrays) and appends them after the sources, where -l must go.
     pkg-config --cflags --libs wayland-client >"$1/wayland-client.flags" || return 1
