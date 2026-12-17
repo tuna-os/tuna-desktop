@@ -482,6 +482,22 @@
       <default>['Plank', 'Conky']</default>
       <summary>Apps never blurred behind, even with enable-all</summary>
     </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline the windows' blur uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
   </schema>
   <!-- Tuna's built-in Dash to Dock. Every key but "enabled" is the
        extension's own (name, type, nicks and default), at the

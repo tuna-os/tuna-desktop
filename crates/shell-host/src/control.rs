@@ -798,6 +798,20 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send each Blur my Shell part's look: its pipeline's blur and its
+    /// effects other than blur. Returns the request id.
+    pub fn set_blur_styles(
+        &mut self,
+        styles: Vec<tuna_shell_control::PartBlurStyle>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyles { styles },
+        })?;
+        Ok(id)
+    }
+
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.

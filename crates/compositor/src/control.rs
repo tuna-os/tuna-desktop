@@ -365,6 +365,9 @@ pub struct Session<'a> {
     wellbeing_effects: Option<(bool, bool)>,
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
+    /// Blur my Shell's per-part looks sent since the last drain, the
+    /// latest per part.
+    blur_styles: Option<Vec<tuna_shell_control::PartBlurStyle>>,
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
@@ -505,6 +508,7 @@ impl<'a> Session<'a> {
             wellbeing_effects: None,
             blur_windows: None,
             blur_style: None,
+            blur_styles: None,
             overview_blur: None,
             lock_blur: None,
             dock_pressure: None,
@@ -1129,6 +1133,23 @@ impl<'a> Session<'a> {
                     },
             } => {
                 self.blur_style = Some((sigma, brightness_milli));
+                // Every part's blur, over any per-part look sent before.
+                self.blur_styles = None;
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurStyles { styles },
+            } => {
+                let pending = self.blur_styles.get_or_insert_with(Vec::new);
+                for style in styles {
+                    pending.retain(|s| s.part != style.part);
+                    pending.push(style);
+                }
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2106,6 +2127,7 @@ fn apply_command(
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetLockBlur { .. }
+        | CommandKind::SetBlurStyles { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetClipboardHistory { .. }
@@ -2171,6 +2193,9 @@ pub struct PollOutcome {
     pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     /// Blur my Shell's sigma and brightness (thousandths), when changed.
     pub blur_style: Option<(u32, u32)>,
+    /// Blur my Shell's per-part looks, applied after `blur_style`, when
+    /// changed.
+    pub blur_styles: Option<Vec<tuna_shell_control::PartBlurStyle>>,
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
@@ -3334,6 +3359,9 @@ impl ControlHub {
                     }
                     if let Some(style) = session.blur_style.take() {
                         outcome.blur_style = Some(style);
+                    }
+                    if let Some(styles) = session.blur_styles.take() {
+                        outcome.blur_styles = Some(styles);
                     }
                     if let Some(blur) = session.overview_blur.take() {
                         outcome.overview_blur = Some(blur);
