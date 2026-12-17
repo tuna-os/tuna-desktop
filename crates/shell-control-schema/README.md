@@ -175,6 +175,12 @@ before decoding.
   brightness_milli }` (peers >=80) has the compositor draw the wallpaper
   blurred and dimmed behind the overview, as Blur my Shell's overview
   component does (`org.tuna.shell.blur overview`).
+- Clipboard history D-Bus grants (0.82):
+  `CommandKind::SetClipboardHistoryClients { allowed, denied }` keeps the
+  compositor synced with `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+  `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
+  shell to prompt for `read-clipboard-history` access (peers >=82), and
+  `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

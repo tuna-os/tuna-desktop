@@ -41,12 +41,12 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE,
-    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE,
-    END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
-    IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
-    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
-    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE,
+    CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
+    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
+    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
+    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
+    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
     SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
     WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
@@ -361,9 +361,13 @@ impl ProtocolVersion {
     /// `0.81` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
     /// overview component, the wallpaper blurred behind the overview.
     /// Positional postcard peers must ship together.
+    /// `0.82` appends `SetClipboardHistoryClients` and `ClipboardConsent`
+    /// commands and the compositor-to-shell `ClipboardConsent` message
+    /// (`org.tuna.Shell.ClipboardHistory1` client grants, #1651).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 81,
+        minor: 82,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -751,6 +755,19 @@ pub enum CommandKind {
         sigma: u32,
         brightness_milli: u32,
     },
+    /// Since 0.82: `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients`, sent on connect and on any change (#1651). At
+    /// most [`MAX_CLIP_CLIENTS`] entries each.
+    SetClipboardHistoryClients {
+        allowed: Vec<String>,
+        denied: Vec<String>,
+    },
+    /// Since 0.82: trusted shell decision for a pending
+    /// [`Message::ClipboardConsent`] grant prompt (#1651): `Some(allow)`
+    /// for Allow or Deny, `None` when the prompt was closed unanswered
+    /// (nothing is granted or denied, and the app is asked again on its
+    /// next call).
+    ClipboardConsent { request: u64, allow: Option<bool> },
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -916,6 +933,8 @@ pub const MAX_CLIP_THUMB_SIDE: u16 = 96;
 /// Total thumbnail bytes a single [`Message::ClipboardHistory`] carries
 /// so a full list stays safely below [`MAX_FRAME_BYTES`].
 pub const MAX_CLIP_FRAME_THUMB_BYTES: usize = 768 * 1024;
+/// The most client app ids in [`CommandKind::SetClipboardHistoryClients`].
+pub const MAX_CLIP_CLIENTS: usize = 256;
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
 pub const MAX_BLUR_APPS: usize = 64;
@@ -1836,6 +1855,10 @@ pub enum Message {
         has_builtin: bool,
         current: Option<MonitorSwitchConfig>,
     },
+    /// Since 0.82: ask the shell to prompt the user for
+    /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
+    /// Sent only to peers advertising minor >= 82 (#1651).
+    ClipboardConsent { request: Option<(u64, String)> },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3058,6 +3081,22 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             ));
         }
         Message::Command {
+            kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+            ..
+        } => {
+            for list in [allowed, denied] {
+                if list.len() > MAX_CLIP_CLIENTS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: list.len(),
+                        max: MAX_CLIP_CLIENTS,
+                    });
+                }
+                for app_id in list {
+                    check_title(app_id)?;
+                }
+            }
+        }
+        Message::Command {
             kind: CommandKind::SetBlurWindows { apps, except, .. },
             ..
         } => {
@@ -3331,6 +3370,10 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         }
         Message::OskGesture { .. } => {}
         Message::MonitorSwitch { .. } => {}
+        Message::ClipboardConsent {
+            request: Some((_, app_id)),
+        } => check_title(app_id)?,
+        Message::ClipboardConsent { request: None } => {}
     }
     Ok(())
 }
@@ -3631,11 +3674,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_81() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 81));
-        // A 0.80 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_82() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 82));
+        // A 0.81 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 83).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5972,5 +6015,83 @@ mod monitor_switch_wire_tests {
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_consent_wire_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_consent_follows_rotate_monitor_and_bounds_clients() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let activities = tag(postcard::to_slice(
+            &CommandKind::SetActivitiesBounds {
+                start: 0,
+                width: 100,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let clients = CommandKind::SetClipboardHistoryClients {
+            allowed: vec!["org.tunaos.compass".into()],
+            denied: vec!["org.example.Denied".into()],
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&clients, &mut buffer).unwrap()),
+            activities + 2
+        );
+        let consent_cmd = CommandKind::ClipboardConsent {
+            request: 42,
+            allow: Some(true),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&consent_cmd, &mut buffer).unwrap()),
+            activities + 3
+        );
+        for kind in [clients, consent_cmd] {
+            let message = Message::Command { id: 9, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
+        let switch = tag(postcard::to_slice(
+            &Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for req in [Some((7, "org.tunaos.compass".into())), None] {
+            let msg = Message::ClipboardConsent { request: req };
+            assert_eq!(
+                tag(postcard::to_slice(&msg, &mut buffer).unwrap()),
+                switch + 1
+            );
+            assert_eq!(decode_frame(&encode_frame(&msg)).unwrap(), msg);
+        }
+
+        let too_many = Message::Command {
+            id: 1,
+            kind: CommandKind::SetClipboardHistoryClients {
+                allowed: (0..=MAX_CLIP_CLIENTS)
+                    .map(|i| format!("org.app.{i}"))
+                    .collect(),
+                denied: Vec::new(),
+            },
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_many)),
+            Err(DecodeError::CollectionTooLong { .. })
+        ));
+        let too_long = Message::ClipboardConsent {
+            request: Some((1, "a".repeat(MAX_TITLE_LEN + 1))),
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_long)),
+            Err(DecodeError::TitleTooLong { .. })
+        ));
     }
 }
