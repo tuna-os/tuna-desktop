@@ -6927,7 +6927,10 @@ impl WindowManager {
         // `raw - 8` on the wire, so passing our evdev tables through
         // unchanged would mistranslate every key and panic on codes
         // below 8 (Escape, digits) once a client holds keyboard focus.
-        let intercepted = keyboard.input::<(tuna_shell_control::AcceleratorGrab, u64), _>(
+        // `Some(None)` is a key swallowed without an action (see
+        // [`lock_super_chord_is_swallowed`]).
+        let lock_input = self.lock_input_active;
+        let intercepted = keyboard.input::<Option<(tuna_shell_control::AcceleratorGrab, u64)>, _>(
             state,
             keycode.saturating_add(XKB_X11_OFFSET).into(),
             if pressed {
@@ -6938,11 +6941,15 @@ impl WindowManager {
             SERIAL_COUNTER.next_serial(),
             time,
             |_, modifiers, handle| {
-                if grabs.is_empty() {
-                    return FilterResult::Forward;
-                }
                 let mods = accelerator_mods(modifiers);
                 let raw: Vec<u32> = handle.raw_syms().iter().map(|k| k.raw()).collect();
+                if grabs.is_empty() {
+                    return if lock_input && lock_super_chord_is_swallowed(mods, &raw) {
+                        FilterResult::Intercept(None)
+                    } else {
+                        FilterResult::Forward
+                    };
+                }
                 let modified = handle.modified_sym().raw();
                 match grabs.iter().find(|(g, _)| {
                     accelerator_matches(
@@ -6953,12 +6960,25 @@ impl WindowManager {
                         mods,
                     )
                 }) {
-                    Some(grab) => FilterResult::Intercept(*grab),
+                    Some(grab) => FilterResult::Intercept(Some(*grab)),
+                    None if lock_input && lock_super_chord_is_swallowed(mods, &raw) => {
+                        FilterResult::Intercept(None)
+                    }
                     None => FilterResult::Forward,
                 }
             },
         );
-        if let Some((grab, generation)) = intercepted {
+        if let Some(None) = intercepted {
+            // Swallowed: its release must not reach the lock surface either.
+            if pressed && !self.accel_held.iter().any(|h| h.keycode == keycode) {
+                self.accel_held.push(HeldAccelerator {
+                    keycode,
+                    grab: None,
+                    mode,
+                });
+            }
+        }
+        if let Some(Some((grab, generation))) = intercepted {
             let action = grab.accelerator.action;
             if !self.lock_input_active
                 && media_trace_enabled()
@@ -12501,6 +12521,25 @@ fn reaches_panel(panel: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>)
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lock_swallows_super_chords_but_not_modifiers_or_plain_keys() {
+        use tuna_shell_control::{MOD_LOGO, MOD_SHIFT};
+        let v = [0x56];
+        assert!(super::lock_super_chord_is_swallowed(
+            MOD_LOGO | MOD_SHIFT,
+            &v
+        ));
+        assert!(super::lock_super_chord_is_swallowed(MOD_LOGO, &[0x76]));
+        assert!(!super::lock_super_chord_is_swallowed(MOD_SHIFT, &v));
+        assert!(!super::lock_super_chord_is_swallowed(0, &[0x76]));
+        // Super_L / Shift_L press themselves still reach the client.
+        assert!(!super::lock_super_chord_is_swallowed(MOD_LOGO, &[0xffeb]));
+        assert!(!super::lock_super_chord_is_swallowed(
+            MOD_LOGO | MOD_SHIFT,
+            &[0xffe1]
+        ));
+    }
+
+    #[test]
     fn modifier_trace_is_opt_in_and_one_line_per_transition() {
         // Off by default: no per-keypress line reaches the journal.
         assert_eq!(modifier_trace_line(false, "super", 125, false, true), None);
@@ -13219,6 +13258,18 @@ fn accelerator_matches(keysym: u32, grab_mods: u32, raw: &[u32], modified: u32, 
 }
 
 /// The control schema's modifier bits for xkb's current modifiers.
+/// GNOME never inserts text into the unlock entry for a Super chord: a
+/// chord with the logo modifier that no lock-mode grab claimed (Super+Shift+V
+/// with the clipboard history, which is not bound while locked) is dropped
+/// instead of reaching the lock surface as a plain "V". Modifier keys
+/// themselves still pass so the client tracks the modifier state.
+fn lock_super_chord_is_swallowed(mods: u32, raw: &[u32]) -> bool {
+    let modifier_key = raw
+        .iter()
+        .all(|k| (0xffe1..=0xffee).contains(k) || *k == 0xfe03);
+    mods & tuna_shell_control::MOD_LOGO != 0 && !raw.is_empty() && !modifier_key
+}
+
 fn accelerator_mods(m: &smithay::input::keyboard::ModifiersState) -> u32 {
     let mut bits = 0;
     if m.shift {

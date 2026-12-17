@@ -1057,7 +1057,11 @@ cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome 
 # clock a full MENU_MS past the reopen or the open never leaves t=0 and
 # the second Escape finds no close to start.
 open_calendar
+snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-reopen-frozen.json"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-reopen.json" 20 ||
+    fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
 anim_clock 300
+snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-reopen-300ms.json"
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0')" "second frozen close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "the second Escape did not start a close"
