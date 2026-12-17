@@ -36,7 +36,7 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
-             "tuna-identityd", "tuna-mcp"]
+             "tuna-identityd", "tuna-mcp", "tuna-crash-agent"]
 
 # --- Domain records --------------------------------------------------------
 
@@ -231,6 +231,7 @@ through GIO and the extension manifests through the extension API's discovery. I
 server, toolkit, control protocol or D-Bus stack, so an agent's tool call can never reach the
 compositor or the shell except through the settings they already watch."""
 
+[[rule]]
 name = "input-method-engine"
 crates = ["tuna-dictation"]
 forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11", "@processes"]
@@ -240,6 +241,23 @@ IBus's D-Bus through GIO (and the shared IBus wire values in tuna-ibus), records
 pw-record child rather than linking PipeWire, and sends audio over HTTP. It links no display
 server, toolkit, shell, control protocol or other workspace crate."""
 
+[[rule]]
+name = "agent-registry"
+crates = ["tuna-agent"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The default coding agent's registry, terminal resolution and launch argv (#1912) are
+shared by the shell and the crash service and must stay std-only: callers read GSettings and
+spawn, so neither drags the other's toolkit or IPC stack in."""
+
+[[rule]]
+name = "crash-agent-service"
+crates = ["tuna-crash-agent"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+allow = ["tuna-agent"]
+reason = """The crash-to-agent service (#1913) is a session process that reads GSettings, follows
+the journal and talks to org.freedesktop.Notifications through GIO; it links the agent registry
+and no display server, toolkit, zbus, control protocol or other workspace crate."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -248,7 +266,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd", "tuna-mcp", "tuna-dictation"]
+          "tuna-identityd", "tuna-mcp", "tuna-dictation", "tuna-agent", "tuna-crash-agent"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

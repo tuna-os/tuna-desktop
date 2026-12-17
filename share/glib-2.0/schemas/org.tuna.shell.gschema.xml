@@ -69,6 +69,21 @@
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
   </enum>
+  <!-- Tuna's top-level shell settings. -->
+  <schema id="org.tuna.shell" path="/org/tuna/shell/">
+    <key name="default-agent" type="s">
+      <default>''</default>
+      <summary>Default coding agent</summary>
+      <description>
+        The coding agent the desktop opens (docs/default-agent.md): a desktop
+        app (agents, claude-desktop, codex-desktop, antigravity) or a CLI
+        (omp, claude, codex, gemini, opencode, copilot, agy, crush, grok,
+        pi). Empty (the default) turns every agent feature off: the
+        open-agent shortcut does nothing and crashes are not offered for
+        diagnosis. Compass reads the same key on Tuna.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -172,6 +187,16 @@
         the compositor honor, as currently set, with the touch gestures
         and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+    <key name="open-agent" type="as">
+      <default>[]</default>
+      <summary>Open the default coding agent</summary>
+      <description>
+        Open org.tuna.shell default-agent: a desktop app directly, a CLI in
+        a terminal. Unbound by default,
+        as GNOME 51 has no such shortcut; does nothing while default-agent
+        is empty.
       </description>
     </key>
   </schema>
