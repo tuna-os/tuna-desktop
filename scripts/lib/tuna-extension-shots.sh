@@ -165,7 +165,7 @@ power_status_gate() {
     sleep 0.5
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     port_wait "Power Off Menu"
-    jq -e 'any(.[]; .name == "Power Off Menu" and .showing and (.description | startswith("Restart")))' \
+    jq -e 'any(.[]; .showing and .description == "marked by Power Status")' \
         "$port_dir/a11y.json" >/dev/null || {
         port_stop
         fail G-EXT-POWER-STATUS "the power button is not marked for the restart"

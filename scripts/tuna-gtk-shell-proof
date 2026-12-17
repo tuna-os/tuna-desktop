@@ -738,6 +738,9 @@
 #               subtitle, both devices with battery and connection, every
 #               row reaching Valent's D-Bus API, and the tile stopping it
 #               (docs/extension-ports.md)
+#   G-DECORATE-SHELL the Decorate sample marks the power button, names
+#                   itself in its accessible description and is cleared on
+#                   crash and disable
 #   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
 #               LocalAPI: the Tailscale logo among the system indicators
 #               while connected, the exit-node icon after it while one
@@ -4135,6 +4138,101 @@ tailscale_gate() {
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 
+# Decorating the power button (docs/extensions.md, "Decorating shell
+# controls"): the Decorate sample (tuna-extension-hello under that id)
+# marks the Quick Settings power control with a tone and a count. The
+# shell draws it and names the extension in the accessible description;
+# a crash loop (which fails the extension) and disabling take it off.
+decoration_gate() {
+    DEC_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$DEC_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-DECORATE-SHELL skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$DEC_BIN" ] || fail G-DECORATE-SHELL "no sample extension at $DEC_BIN"
+    DEC_DUMP="$ARTIFACTS/a11y-decorate.json"
+    DEC_MARK="$ARTIFACTS/ext-decorate-crash-loop"
+    DEC_WRAP="$ARTIFACTS/ext-decorate-wrapper"
+    DEC_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Decorate.toml"
+    rm -f "$DEC_MARK"
+    mkdir -p "$XDG_DATA_HOME/tuna/extensions"
+    printf '#!/bin/sh\n[ -e "%s" ] && exit 1\nexec "%s"\n' "$DEC_MARK" "$DEC_BIN" >"$DEC_WRAP"
+    chmod +x "$DEC_WRAP"
+    cat >"$DEC_MANIFEST" <<EXT
+id = "org.tuna.extensions.Decorate"
+name = "Decorate"
+description = "Proof sample"
+exec = "$DEC_WRAP"
+api = 1
+capabilities = ["decorate-shell"]
+EXT
+    dec_fail() {
+        scrot "$ARTIFACTS/03i-decorate-fail.png" >/dev/null 2>&1 || true
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        rm -f "$DEC_MANIFEST"
+        dec_close
+        fail G-DECORATE-SHELL "$1"
+    }
+    # The power button lives inside the open Quick Settings menu and
+    # only shows with a battery (a desktop has none): present one over
+    # the proof's UPower stub and open the menu, so the button is
+    # showing to be decorated. Without both, the wait below can never
+    # see the description, decorated or not.
+    dec_battery() {
+        gdbus call --system --dest org.freedesktop.UPower \
+            --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+            --method org.freedesktop.DBus.Properties.Set \
+            org.freedesktop.UPower.Device IsPresent "<$1>" >/dev/null 2>&1 || true
+    }
+    dec_close() {
+        xdotool key Escape >/dev/null 2>&1 || true
+        sleep 1
+        dec_battery false
+    }
+    dec_qs_open() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$DEC_DUMP" 20 >/dev/null 2>&1 || return 1
+        showing "$DEC_DUMP" "Dark Style" && return 0
+        xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+        sleep 2
+    }
+    # Wait until a showing node whose accessible description is `$2`
+    # exists (`$1` = present) or none does (`$1` = absent).
+    dec_wait() {
+        for _ in $(seq 1 40); do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$DEC_DUMP" 20 >/dev/null 2>&1
+            found=0
+            jq -e --arg d "$2" 'any(.[]; .description == $d and .showing)' "$DEC_DUMP" >/dev/null && found=1
+            { [ "$1" = present ] && [ "$found" = 1 ]; } && return 0
+            { [ "$1" = absent ] && [ "$found" = 0 ]; } && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    dec_battery true
+    dec_qs_open || dec_fail "quick settings did not open"
+    dec_wait absent "marked by Decorate, count 3" || dec_fail "the power button was decorated before the extension ran"
+    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Decorate']"
+    dec_wait present "marked by Decorate, count 3" ||
+        dec_fail "the power button's accessible description never named the extension and its count"
+    scrot "$ARTIFACTS/03i-decorate-power.png" >/dev/null
+    # A crash loop fails the extension: the decoration goes with it.
+    touch "$DEC_MARK"
+    pkill -KILL -f "^$DEC_BIN" || dec_fail "no extension process to crash"
+    dec_wait absent "marked by Decorate, count 3" ||
+        dec_fail "the decoration stayed after the extension crashed"
+    rm -f "$DEC_MARK"
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Decorate >/dev/null ||
+        dec_fail "Restart did not answer"
+    dec_wait present "marked by Decorate, count 3" || dec_fail "the decoration did not return after Restart"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    dec_wait absent "marked by Decorate, count 3" ||
+        dec_fail "the decoration stayed after the extension was disabled"
+    rm -f "$DEC_MANIFEST"
+    dec_close
+    pass G-DECORATE-SHELL "an extension with decorate-shell marks the Quick Settings power control; the shell names the extension and its count in the accessible description, and a crash or disabling takes the mark off at once"
+}
+
 if [ "$EXTENSIONS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "extensions desktop ready" ||
         fail G-EXTENSIONS "desktop never became ready"
@@ -4146,6 +4244,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
     syncthing_gate
     budslink_gate
     power_status_gate
+    decoration_gate
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -4603,6 +4702,7 @@ extensions_gate
 valent_gate
 command_menu_gate
 tailscale_gate
+decoration_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

@@ -551,7 +551,7 @@ why:
 Files and uptime are checked every 30 s, and `bootc` every 5 minutes.
 The menu's "Restart…" row calls `org.gnome.SessionManager.Reboot`,
 which shows the shell's own restart confirmation. Capabilities:
-`add-panel-menu` and `style-power-button`. Off by default, as in
+`add-panel-menu` and `decorate-shell`. Off by default, as in
 Dakota.
 
 ## Order of work

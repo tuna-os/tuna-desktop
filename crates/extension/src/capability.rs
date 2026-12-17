@@ -35,8 +35,10 @@ pub enum Capability {
     /// Put a menu row's text on the clipboard when the user chooses it.
     /// Write only: nothing reads the clipboard.
     SetClipboard,
-    /// Colour Quick Settings' power button.
-    StylePowerButton,
+    /// Add a tone and a badge to an allowlisted shell-owned control
+    /// ([`crate::decoration`]). Never changes what the control says or
+    /// does.
+    DecorateShell,
 }
 
 impl Capability {
@@ -47,7 +49,7 @@ impl Capability {
         Capability::SendNotification,
         Capability::SupersedeTrayItems,
         Capability::SetClipboard,
-        Capability::StylePowerButton,
+        Capability::DecorateShell,
     ];
 
     /// The manifest and settings spelling.
@@ -59,7 +61,7 @@ impl Capability {
             Capability::SendNotification => "send-notification",
             Capability::SupersedeTrayItems => "supersede-tray-items",
             Capability::SetClipboard => "set-clipboard",
-            Capability::StylePowerButton => "style-power-button",
+            Capability::DecorateShell => "decorate-shell",
         }
     }
 
@@ -73,7 +75,9 @@ impl Capability {
             Capability::SendNotification => "Send notifications",
             Capability::SupersedeTrayItems => "Hide the tray icons it replaces",
             Capability::SetClipboard => "Copy to the clipboard when you choose a menu row",
-            Capability::StylePowerButton => "Colour the power button",
+            Capability::DecorateShell => {
+                "Mark the Quick Settings power button with a colour and a badge"
+            }
         }
     }
 }
@@ -106,6 +110,19 @@ mod tests {
             let json = serde_json::to_string(&cap).unwrap();
             assert_eq!(json, format!("\"{}\"", cap.as_str()));
             assert_eq!(serde_json::from_str::<Capability>(&json).unwrap(), cap);
+        }
+    }
+
+    #[test]
+    fn the_decorate_prompt_names_every_anchor() {
+        for anchor in crate::decoration::Anchor::ALL {
+            assert!(
+                Capability::DecorateShell
+                    .describe()
+                    .to_lowercase()
+                    .contains(&anchor.label().to_lowercase()),
+                "{anchor}"
+            );
         }
     }
 

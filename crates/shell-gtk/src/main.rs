@@ -1522,6 +1522,12 @@ fn quick_settings_popover(
     let power_item_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     power_item_box.append(&power_item_icon);
     power_item_box.append(&power_item_label);
+    // Where an extension's badge shows (`decorate-shell`): shell-owned,
+    // hidden until the host decorates the button.
+    let power_item_badge = gtk::Label::new(None);
+    power_item_badge.set_visible(false);
+    power_item_badge.set_valign(gtk::Align::Center);
+    power_item_box.append(&power_item_badge);
     // Ahead of GNOME (#1724), off by default: the mockup's gauge.
     let power_item_gauge = battery_gauge::Gauge::beside(&power_item_box, &power_item_icon);
     let power_item = gtk::Button::new();
@@ -1549,8 +1555,22 @@ fn quick_settings_popover(
         .build();
     let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
     let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
-    // Extensions colour it (power-status-color's restart alert).
-    let power_button = power.clone();
+    // Room for a `decorate-shell` badge on a machine with no battery.
+    let power_badge = gtk::Label::new(None);
+    power_badge.set_visible(false);
+    let power_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    power_box.set_halign(gtk::Align::Center);
+    power_box.append(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
+    power_box.append(&power_badge);
+    power.set_child(Some(&power_box));
+    // What `from_icon_name` gave it, which the theme sizes by.
+    power.add_css_class("image-button");
+    extension_host.attach_decoration_target(extensions::DecorationTarget {
+        anchor: tuna_extension::decoration::Anchor::QuickSettingsPower,
+        control: power_item.clone().upcast(),
+        badge: power_item_badge,
+        fallback: Some((power.clone().upcast(), power_badge)),
+    });
     top.append(&power_item);
     top.append(&laptop_spacer);
     top.append(&screenshot);
@@ -2059,11 +2079,9 @@ fn quick_settings_popover(
     // `addExternalIndicator` items do.
     {
         let (add, remove) = (grid.clone(), grid.clone());
-        let power = power_button.clone();
         extension_host.attach_quick_settings(extensions::QsHooks {
             add: Rc::new(move |tile, menu| add.add(tile, menu)),
             remove: Rc::new(move |outer| remove.remove(outer)),
-            power_style: Rc::new(move |style| extensions::style_power(&power, style)),
         });
     }
     // While a toggle menu is open GNOME dims everything else in the

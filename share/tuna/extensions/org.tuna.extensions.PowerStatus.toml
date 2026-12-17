@@ -5,7 +5,7 @@ name = "Power Status"
 description = "Colours the power button and shows why when a restart finishes an update or is overdue after 30 days"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-power-status"
 api = 1
-capabilities = ["add-panel-menu", "style-power-button"]
+capabilities = ["add-panel-menu", "decorate-shell"]
 license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
 

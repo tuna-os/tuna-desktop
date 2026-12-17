@@ -36,6 +36,17 @@ fn main() -> io::Result<()> {
             let _ = Extension::connect("org.tuna.extensions.Tailscale");
             Ok(())
         }
+        "Decorate" => {
+            // Marks the power button (G-DECORATE-SHELL), then idles.
+            let ext = Extension::connect(&id)?;
+            ext.send(&Request::SetDecoration {
+                key: "power".into(),
+                anchor: "quick-settings-power".into(),
+                tone: "warning".into(),
+                badge: Some(serde_json::json!(3)),
+            })?;
+            drain(ext)
+        }
         "Undeclared" => {
             let ext = Extension::connect(&id)?;
             ext.send(&cell(0))?;

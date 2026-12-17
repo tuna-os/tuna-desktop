@@ -10,7 +10,7 @@ use tuna_extension::protocol::{Event, Request};
 use tuna_extension::sdk::Extension;
 use tuna_extension_ports::command;
 use tuna_extension_ports::power_status::{
-    bootc_staged, decide, parse_uptime, pending_file, power_style, request, Status, ID, KEY,
+    bootc_staged, decide, decoration, parse_uptime, pending_file, request, Status, ID, KEY,
     POWER_KEY, RESTART,
 };
 
@@ -74,7 +74,7 @@ fn main() -> io::Result<()> {
                     key: KEY.to_owned(),
                 })?,
             }
-            match power_style(status) {
+            match decoration(status) {
                 Some(r) => ext.send(&r)?,
                 None => ext.send(&Request::Remove {
                     key: POWER_KEY.to_owned(),

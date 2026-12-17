@@ -266,9 +266,18 @@ pub enum Request {
         #[serde(default)]
         items: Vec<MenuItem>,
     },
-    /// Colour Quick Settings' power button; `remove` restores it. Needs
-    /// [`Capability::StylePowerButton`]. Added within v1.
-    SetPowerStyle { key: String, style: PowerStyle },
+    /// Needs [`Capability::DecorateShell`]. Marks the shell-owned
+    /// control `anchor` with a `tone` (`accent`, `warning` or `error`)
+    /// and an optional `badge` (`"dot"` or a count of 1 to 99). The
+    /// shell draws it; the control's label, icon and action stay the
+    /// shell's. Added within v1 (append-only).
+    SetDecoration {
+        key: String,
+        anchor: String,
+        tone: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        badge: Option<serde_json::Value>,
+    },
     /// Drop a contribution.
     Remove { key: String },
     /// Needs [`Capability::SendNotification`]. `id` keys the
@@ -299,7 +308,7 @@ impl Request {
             Request::SetPanelMenu { .. } => Some(Capability::AddPanelMenu),
             Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
             Request::Notify { .. } => Some(Capability::SendNotification),
-            Request::SetPowerStyle { .. } => Some(Capability::StylePowerButton),
+            Request::SetDecoration { .. } => Some(Capability::DecorateShell),
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -311,9 +320,9 @@ impl Request {
             Request::SetIndicator { .. } => "set-indicator",
             Request::SetPanelMenu { .. } => "set-panel-menu",
             Request::SetToggle { .. } => "set-toggle",
-            Request::SetPowerStyle { .. } => "set-power-style",
             Request::Remove { .. } => "remove",
             Request::Notify { .. } => "notify",
+            Request::SetDecoration { .. } => "set-decoration",
             Request::Pong { .. } => "pong",
         }
     }
@@ -460,22 +469,12 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-/// How the power button is coloured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PowerStyle {
-    /// Something waits for a restart.
-    Warning,
-    /// A restart is overdue.
-    Error,
-}
-
 const KNOWN_REQUESTS: [&str; 8] = [
-    "set-power-style",
     "hello",
     "set-indicator",
     "set-panel-menu",
     "set-toggle",
+    "set-decoration",
     "remove",
     "notify",
     "pong",

@@ -16,12 +16,12 @@
 
 use std::path::Path;
 
-use tuna_extension::protocol::{MenuItem, PowerStyle, Request};
+use tuna_extension::protocol::{MenuItem, Request};
 
 pub const ID: &str = "org.tuna.extensions.PowerStatus";
 pub const KEY: &str = "status";
 pub const RESTART: &str = "restart";
-/// The power button colour's contribution key.
+/// The power button decoration's contribution key.
 pub const POWER_KEY: &str = "power";
 /// Uptime from which a restart is recommended.
 pub const OVERDUE_DAYS: u64 = 30;
@@ -70,17 +70,20 @@ pub fn decide(uptime_seconds: f64, pending_file: bool, bootc_staged: bool) -> St
     }
 }
 
-/// The power button's colour for `status`: yellow while an update waits,
-/// red once a restart is overdue; `None` means leave it alone.
-pub fn power_style(status: Status) -> Option<Request> {
-    let style = match status {
+/// The power button's decoration for `status` (`decorate-shell`): yellow
+/// while an update waits, red once a restart is overdue; `None` means
+/// leave it alone.
+pub fn decoration(status: Status) -> Option<Request> {
+    let tone = match status {
         Status::Fine => return None,
-        Status::Pending => PowerStyle::Warning,
-        Status::Overdue { .. } => PowerStyle::Error,
+        Status::Pending => "warning",
+        Status::Overdue { .. } => "error",
     };
-    Some(Request::SetPowerStyle {
+    Some(Request::SetDecoration {
         key: POWER_KEY.to_owned(),
-        style,
+        anchor: "quick-settings-power".to_owned(),
+        tone: tone.to_owned(),
+        badge: None,
     })
 }
 
@@ -185,10 +188,10 @@ mod tests {
             id: ID.into(),
         };
         session.handle_frame(&frame(&hello), now).unwrap();
-        assert!(power_style(Status::Fine).is_none());
+        assert!(decoration(Status::Fine).is_none());
         for status in [Status::Pending, Status::Overdue { days: 99 }] {
             assert_eq!(
-                session.handle_frame(&frame(&power_style(status).unwrap()), now),
+                session.handle_frame(&frame(&decoration(status).unwrap()), now),
                 Ok(tuna_extension::broker::Outcome::Upsert(POWER_KEY.into()))
             );
             assert_eq!(
