@@ -152,20 +152,6 @@ impl AudioState {
             })
     }
 
-    /// The owned feedback player must actually be running and linked to
-    /// the current default sink; an alive player or a different output
-    /// does not establish playback on this sink.
-    pub fn default_sink_has_running_process(&self, pid: u32) -> bool {
-        let Some(sink) = self.default_sink_id() else {
-            return false;
-        };
-        self.objects.iter().any(|(&stream, object)| {
-            self.stream_linked_to_sink(stream, object, sink)
-                && number(&object["info"]["props"]["application.process.id"])
-                    == Some(u64::from(pid))
-        })
-    }
-
     /// True only while `pid` has a running output stream actively linked
     /// to the current default sink and no other stream is running there,
     /// so feedback never plays over concurrent external audio.
@@ -265,7 +251,7 @@ impl AudioState {
     /// A video capture stream captures the camera while a link feeds
     /// it from a `Video/Source` node (data flows output node to
     /// input node, as in
-    /// [`AudioState::default_sink_has_running_process`]).
+    /// [`AudioState::default_sink_only_has_running_process`]).
     fn video_stream_captures_camera(&self, stream: u64) -> bool {
         self.objects.values().any(|object| {
             let info = &object["info"];
@@ -525,26 +511,26 @@ mod tests {
                 {"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":2}}
             ]),
         );
-        assert!(state.default_sink_has_running_process(42));
-        assert!(!state.default_sink_has_running_process(43));
+        assert!(state.default_sink_only_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(43));
         feed(
             &mut state,
             json!([{"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":3}}]),
         );
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
         feed(
             &mut state,
             json!([{"id":5,"info":{"state":"paused","output-node-id":4,"input-node-id":2}}]),
         );
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
         feed(
             &mut state,
             json!([{"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":2}},
             {"id":4,"info":{"state":"idle","props":{"media.class":"Stream/Output/Audio","application.process.id":42}}}]),
         );
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
         feed(&mut state, json!([{"id":4,"info":null}]));
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
     }
 
     #[test]
@@ -828,7 +814,6 @@ mod tests {
                 {"id":7,"info":{"state":"active","output-node-id":6,"input-node-id":2}}
             ]),
         );
-        assert!(s.default_sink_has_running_process(42));
         assert!(!s.default_sink_only_has_running_process(42));
     }
 }
