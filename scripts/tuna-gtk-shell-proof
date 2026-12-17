@@ -3810,7 +3810,8 @@ EXT
         ext_fail "the tray item was hidden again by a failing extension"
     # The "turned off" banner says so and offers Restart and Details
     # (#1924).
-    ext_retry ext_shows showing $'\u201cHello\u201d was turned off' || ext_fail "no banner said the extension was turned off"
+    ext_off_banner="$(printf '\342\200\234Hello\342\200\235 was turned off')"
+    ext_retry ext_shows showing "$ext_off_banner" || ext_fail "no banner said the extension was turned off"
     # Its buttons show once it is expanded, as GNOME's banners.
     ext_dump --press "Expand" || ext_fail "could not expand the turned-off banner"
     sleep 0.5
