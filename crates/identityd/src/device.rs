@@ -99,9 +99,24 @@ pub(crate) struct Device {
 }
 
 impl Device {
+    /// The device's Matrix ID.
+    pub fn device_id(&self) -> &str {
+        self.account.device_id().as_str()
+    }
+
     /// The device's Ed25519 key, unpadded base64 as Matrix writes it.
     pub fn ed25519(&self) -> String {
         self.account.identity_keys().ed25519.to_base64()
+    }
+
+    /// The device's Ed25519 public key.
+    pub fn ed25519_pubkey(&self) -> matrix_sdk_crypto::vodozemac::Ed25519PublicKey {
+        self.account.identity_keys().ed25519
+    }
+
+    /// Signs a canonical JSON string with the device's Ed25519 key.
+    pub fn sign_canonical(&self, message: &str) -> matrix_sdk_crypto::vodozemac::Ed25519Signature {
+        self.account.sign(message)
     }
 
     /// The device's Ed25519 key as a p2panda verifying key, to check
