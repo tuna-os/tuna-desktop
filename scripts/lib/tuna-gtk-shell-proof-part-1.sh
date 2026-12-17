@@ -1265,7 +1265,8 @@ cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer for drag" ||
 dash_rect="$(jq -r '[.layers[] | select(.namespace == "tuna-shell-dash")][0].rect | "\(.[0] + 6) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
 sleep 0.5
 scrot "$ARTIFACTS/dash-drag-before.png" >/dev/null
-read -r dash_rect_x dash_rect_y <<< "$dash_rect"
+dash_rect_x="${dash_rect% *}"
+dash_rect_y="${dash_rect#* }"
 dash_before_px="$(px "$ARTIFACTS/dash-drag-before.png" "$dash_rect_x" "$dash_rect_y")"
 anim_clock 0
 cstate '.animation_clock_manual' "frozen drag-fade clock" ||
