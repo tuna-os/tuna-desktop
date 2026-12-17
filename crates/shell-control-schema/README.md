@@ -185,6 +185,10 @@ before decoding.
   (`BlurEffect`, at most `MAX_BLUR_EFFECTS`), which the compositor draws
   after the blur. `blur_effect` holds the CPU reference of the effects'
   math. Out-of-range values are rejected at decode.
+- Static blur (0.83): `CommandKind::SetStaticBlur { panel, dash, popups,
+  windows }` (peers >=83) has the compositor draw the wallpaper blurred
+  once behind those parts instead of the live scene, as Blur my Shell's
+  `static-blur` does.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

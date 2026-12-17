@@ -56,6 +56,32 @@ pub(crate) struct BackgroundEffects {
     shell: Vec<(Weak<WlSurface>, BlurPart)>,
     /// Each Blur my Shell part's look, by [`BlurPart::index`].
     styles: [BlurStyle; 5],
+    /// The parts drawn with Blur my Shell's static blur.
+    statics: StaticBlur,
+}
+
+/// Blur my Shell's `static-blur` (the shell's `SetStaticBlur`): the parts
+/// drawn over the wallpaper blurred once instead of the live scene.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StaticBlur {
+    pub panel: bool,
+    pub dash: bool,
+    pub popups: bool,
+    pub windows: bool,
+}
+
+impl StaticBlur {
+    /// Whether a surface of `part` is drawn static. The app folder dialog
+    /// has no `static-blur` in Blur my Shell: always live.
+    pub fn of(&self, part: BlurPart) -> bool {
+        match part {
+            BlurPart::Panel => self.panel,
+            BlurPart::DashToDock => self.dash,
+            BlurPart::Popup => self.popups,
+            BlurPart::AppFolder => false,
+            BlurPart::Applications => self.windows,
+        }
+    }
 }
 
 /// Blur my Shell's look for one part (its pipeline's blur `sigma` and
@@ -175,6 +201,11 @@ pub(crate) struct Blurred {
     /// The look of the shell's own surface's part, or of a window
     /// blurred behind as a whole (`applications`); `None` keeps Mutter's.
     pub style: Option<BlurStyle>,
+    /// Drawn over the wallpaper blurred once ([`StaticBlur`]), not the
+    /// live scene. Only styled surfaces can be.
+    pub static_blur: bool,
+    /// The region's hash, for the renderer to change `commit` by.
+    pub hash: usize,
 }
 
 impl BackgroundEffects {
@@ -187,6 +218,7 @@ impl BackgroundEffects {
             windows: Vec::new(),
             shell: Vec::new(),
             styles: Default::default(),
+            statics: StaticBlur::default(),
         }
     }
 
@@ -197,6 +229,34 @@ impl BackgroundEffects {
             .iter()
             .map(|(s, part)| (s.downgrade(), *part))
             .collect();
+    }
+
+    /// Blur my Shell's static-blur parts.
+    pub(crate) fn set_static(&mut self, statics: StaticBlur) {
+        self.statics = statics;
+    }
+
+    /// The static-blur parts in force.
+    pub(crate) fn statics(&self) -> StaticBlur {
+        self.statics
+    }
+
+    /// Whether the shell surface `surface` is blurred static now (its
+    /// part's `static-blur`).
+    pub(crate) fn is_static(&self, surface: &WlSurface) -> bool {
+        self.shell
+            .iter()
+            .find(|(weak, _)| weak.upgrade().ok().as_ref() == Some(surface))
+            .is_some_and(|(_, part)| self.statics.of(*part))
+    }
+
+    /// Whether the window `surface` is blurred behind static now.
+    pub(crate) fn is_static_window(&self, surface: &WlSurface) -> bool {
+        self.statics.windows
+            && self
+                .windows
+                .iter()
+                .any(|(weak, _)| weak.upgrade().ok().as_ref() == Some(surface))
     }
 
     /// Blur my Shell's sigma and brightness for every part
@@ -316,13 +376,19 @@ impl BackgroundEffects {
                 if let Some(style) = &style {
                     style.hash_into(&mut hasher);
                 }
+                // Turning static blur on or off repaints it too.
+                let still = part.is_some_and(|part| self.statics.of(part));
+                still.hash(&mut hasher);
+                let hash = hasher.finish() as usize;
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
                     marker,
-                    commit: CommitCounter::from(hasher.finish() as usize),
+                    commit: CommitCounter::from(hash),
                     rects,
                     size,
                     style,
+                    static_blur: still,
+                    hash,
                 })
             })
             .collect()
@@ -548,6 +614,38 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for State {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn static_blur_follows_each_parts_key() {
+        use super::{part_of_namespace, StaticBlur};
+        use tuna_shell_control::{
+            BlurPart, DASH_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
+        };
+        // Blur my Shell's defaults: the bar and the dock static, pop-ups
+        // and windows live.
+        let upstream = StaticBlur {
+            panel: true,
+            dash: true,
+            popups: false,
+            windows: false,
+        };
+        assert!(upstream.of(part_of_namespace(GTK_PANEL_NAMESPACE)));
+        assert!(upstream.of(part_of_namespace(DASH_NAMESPACE)));
+        assert!(!upstream.of(part_of_namespace(GTK_BANNERS_NAMESPACE)));
+        assert!(!upstream.of(BlurPart::Applications));
+        let all = StaticBlur {
+            panel: true,
+            dash: true,
+            popups: true,
+            windows: true,
+        };
+        assert!(all.of(BlurPart::Popup) && all.of(BlurPart::Applications));
+        // The app folder dialog has no static-blur key: always live.
+        assert!(!all.of(BlurPart::AppFolder));
+        for part in BlurPart::ALL {
+            assert!(!StaticBlur::default().of(part), "{part:?}");
+        }
+    }
 
     #[test]
     fn window_blur_names_an_app_by_id_or_last_part_and_never_an_exception() {

@@ -20,6 +20,9 @@
 //!   The root `sigma` and `brightness` are read only without pipelines,
 //!   as Blur my Shell 1 kept them; its migration made a radius of twice
 //!   sigma (`migrate_dynamic_blur_pipelines`).
+//! - `static-blur` per part (panel and dash-to-dock on, popup and
+//!   applications off, the extension's defaults), and the root
+//!   `power-saver` (blur.rs).
 
 use gio::prelude::*;
 use tuna_shell_control::{BlurEffect, BlurPart, PartBlurStyle, MAX_BLUR_EFFECTS};
@@ -265,6 +268,22 @@ pub fn switch(part: Option<&gio::Settings>, key: &str) -> bool {
         Some(part) if has_key(part, key) => part.boolean(key),
         _ => true,
     }
+}
+
+/// A Blur my Shell switch whose default is `default`: `key` in `part`,
+/// `default` when the schema or key is missing.
+pub fn flag(part: Option<&gio::Settings>, key: &str, default: bool) -> bool {
+    match part {
+        Some(part) if has_key(part, key) => part.boolean(key),
+        _ => default,
+    }
+}
+
+/// Blur my Shell's `power-saver`: while the power profile is Power Saver
+/// (`saving`) and the root key is on (its default), nothing is blurred
+/// (`_update_power_saver` in extension.js).
+pub fn paused(root: Option<&gio::Settings>, saving: bool) -> bool {
+    saving && flag(root, "power-saver", true)
 }
 
 /// Blur my Shell's dash style: `style-dash-to-dock` 0 is transparent.
@@ -676,6 +695,43 @@ mod tests {
         // Its blur off: GNOME's own again, as the extension leaves it.
         lock.set_boolean("blur", false).unwrap();
         assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
+    }
+
+    #[test]
+    fn static_blur_and_power_saver_keep_blur_my_shells_keys_and_defaults() {
+        let fixture = fixture();
+        // Blur my Shell's defaults: the bar and the dock static, pop-ups
+        // and windows live.
+        for (id, default) in [
+            ("org.tuna.shell.blur-my-shell.panel", true),
+            ("org.tuna.shell.blur-my-shell.dash-to-dock", true),
+            ("org.tuna.shell.blur-my-shell.popup", false),
+            ("org.tuna.shell.blur-my-shell.applications", false),
+        ] {
+            let part = fixture.settings(id);
+            let key = part.settings_schema().unwrap().key("static-blur");
+            assert_eq!(key.value_type().as_str(), "b", "{id}");
+            assert_eq!(flag(Some(&part), "static-blur", !default), default, "{id}");
+            part.set_boolean("static-blur", !default).unwrap();
+            assert_eq!(flag(Some(&part), "static-blur", default), !default, "{id}");
+        }
+        assert!(flag(None, "static-blur", true));
+        assert!(!flag(None, "static-blur", false));
+        let root = fixture.settings("org.tuna.shell.blur-my-shell");
+        assert_eq!(
+            root.settings_schema()
+                .unwrap()
+                .key("power-saver")
+                .value_type()
+                .as_str(),
+            "b"
+        );
+        // On by default: Power Saver pauses the blur, other profiles not.
+        assert!(paused(Some(&root), true));
+        assert!(!paused(Some(&root), false));
+        assert!(paused(None, true), "the extension's default");
+        root.set_boolean("power-saver", false).unwrap();
+        assert!(!paused(Some(&root), true));
     }
 
     #[test]

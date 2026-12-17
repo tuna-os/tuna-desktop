@@ -28,9 +28,18 @@
 //!   shell's surfaces and the windows of its `applications`
 //!   ([`tuna_shell_control::blur_effect`] holds their CPU reference). With
 //!   a radius of 0 they are drawn over the backdrop unblurred.
+//! - Blur my Shell's static blur (`SetStaticBlur`) draws, instead, the
+//!   output's wallpaper blurred once (`Wallpaper::static_element`, the
+//!   overview backdrop's cached copy) where the region lies
+//!   ([`static_source`]): nothing beneath the surface shows through and
+//!   nothing is blurred per frame, so its damage does not spread
+//!   ([`Behind::is_static`]). Its part's saturation, grain and effects
+//!   then composite over that copy, as over a live blur, with a radius
+//!   of 0 (no blur).
 //!
 //! Nothing here runs unless a surface has a committed blur region.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use smithay::backend::renderer::gles::{ffi, Capability, GlesError, GlesFrame};
@@ -49,6 +58,16 @@ pub const BLUR_NOISE: f32 = 0.015;
 const MAX_SIGMA: f32 = 6.0;
 const MIN_DOWNSCALE_SIZE: f32 = 256.0;
 
+/// Live blur passes drawn so far ([`draw_behind`] with a radius; the
+/// radius-0 composite of a static blur's effects is not one), for the
+/// state document.
+static LIVE_PASSES: AtomicU64 = AtomicU64::new(0);
+
+/// How many live blur passes have been drawn.
+pub(crate) fn live_passes() -> u64 {
+    LIVE_PASSES.load(Ordering::Relaxed)
+}
+
 /// One blurred surface of a frame's scene.
 #[derive(Debug, Clone)]
 pub(crate) struct Behind {
@@ -65,6 +84,14 @@ pub(crate) struct Behind {
     pub brightness: f32,
     /// Blur my Shell's other effects, drawn after the blur.
     pub effects: Vec<BlurEffect>,
+    /// Blur my Shell's static blur was asked for.
+    pub wants_static: bool,
+    /// Drawn from the cached blurred wallpaper this frame (it is ready):
+    /// it reads nothing of the scene.
+    pub is_static: bool,
+    /// The region's hash (`Blurred::hash`), which its damage marker's
+    /// commit follows.
+    pub hash: usize,
 }
 
 impl Behind {
@@ -73,6 +100,31 @@ impl Behind {
     pub(crate) fn sample(&self) -> Option<PhysicalRect> {
         sample_area(&self.rects, self.radius)
     }
+
+    /// What the live blur reads of the scene beneath: nothing when static.
+    pub(crate) fn scene_sample(&self) -> Option<PhysicalRect> {
+        self.sample().filter(|_| !self.is_static)
+    }
+
+    /// The gaussian sigma of the static copy, in frame pixels: half the
+    /// radius, as clutter-blur.c's.
+    pub(crate) fn static_sigma(&self) -> f32 {
+        self.radius / 2.0
+    }
+}
+
+/// The part of the output's blurred wallpaper static blur draws for a
+/// region `rects` (frame pixels): their extents within `output`. The
+/// copy covers the output at its own pixels (buffer scale 1, drawn at the
+/// origin), so the same rectangle is both where it is drawn and where it
+/// is read from, at any output scale.
+pub(crate) fn static_source(rects: &[PhysicalRect], output: PhysicalRect) -> Option<PhysicalRect> {
+    rects
+        .iter()
+        .copied()
+        .reduce(Rectangle::merge)?
+        .intersection(output)
+        .filter(|r| !r.is_empty())
 }
 
 /// The extents of `rects` grown by the sample padding.
@@ -145,7 +197,7 @@ pub(crate) fn expand_damage(
 ) -> Vec<PhysicalRect> {
     let samples: Vec<PhysicalRect> = blurs
         .iter()
-        .filter_map(Behind::sample)
+        .filter_map(Behind::scene_sample)
         .filter_map(|sample| sample.intersection(output))
         .collect();
     if samples.is_empty() {
@@ -866,6 +918,9 @@ pub(crate) fn draw_behind(
         // (a pipeline with effects but no blur) composites the copy.
         let sigma = radius / 2.0 / factor;
         let blurred = if sigma > 0.0 { horizontal } else { copy };
+        if sigma > 0.0 {
+            LIVE_PASSES.fetch_add(1, Ordering::Relaxed);
+        }
         gl.UseProgram(programs.blur.id);
         gl.Uniform1i(programs.blur.tex, 0);
         gl.Uniform1f(programs.sigma, sigma);
@@ -983,7 +1038,57 @@ mod tests {
             rects,
             radius,
             alpha: 1.0,
+            wants_static: false,
+            is_static: false,
+            hash: 0,
         }
+    }
+
+    #[test]
+    fn static_blur_reads_its_regions_extents_from_the_output_copy() {
+        let output = rect(0, 0, 1920, 1200);
+        // The bar's box: drawn and read at the same pixels.
+        assert_eq!(
+            static_source(&[rect(0, 0, 1920, 32)], output),
+            Some(rect(0, 0, 1920, 32))
+        );
+        // A rounded dock (a rectangle per corner row): its extents.
+        let dock = [
+            rect(708, 1100, 504, 1),
+            rect(704, 1101, 512, 2),
+            rect(702, 1103, 516, 81),
+        ];
+        assert_eq!(static_source(&dock, output), Some(rect(702, 1100, 516, 84)));
+        // At 150% a 32 px bar is 48 frame pixels: the copy is the output's
+        // physical size, so the rectangle is unchanged by scale.
+        assert_eq!(
+            static_source(&[rect(0, 0, 2880, 48)], rect(0, 0, 2880, 1800)),
+            Some(rect(0, 0, 2880, 48))
+        );
+        // Clipped to the output; nothing on it, nothing drawn.
+        assert_eq!(
+            static_source(&[rect(1900, -10, 100, 40)], output),
+            Some(rect(1900, 0, 20, 30))
+        );
+        assert_eq!(static_source(&[rect(2000, 0, 10, 10)], output), None);
+        assert_eq!(static_source(&[], output), None);
+        // The copy's sigma is half the radius, as the live blur's.
+        assert_eq!(behind(vec![rect(0, 0, 1, 1)], 30.0).static_sigma(), 15.0);
+    }
+
+    #[test]
+    fn a_static_blur_samples_nothing_so_its_damage_does_not_spread() {
+        let output = rect(0, 0, 1280, 800);
+        let mut bar = behind(vec![rect(0, 0, 1280, 32)], 24.0);
+        let near = vec![rect(600, 40, 4, 4)];
+        // Live: a clock ticking under the padding repaints the sample.
+        assert!(expand_damage(near.clone(), &[bar.clone()], output).len() > 1);
+        assert!(bar.scene_sample().is_some());
+        // Static: the copy does not change with the scene.
+        bar.is_static = true;
+        assert_eq!(expand_damage(near.clone(), &[bar.clone()], output), near);
+        assert_eq!(bar.scene_sample(), None);
+        assert!(bar.sample().is_some(), "still a marker for its own changes");
     }
 
     #[test]

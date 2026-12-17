@@ -228,7 +228,8 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `overview style-components`, `override-overview-component-style` | While the overview's backdrop is blurred, its search entry, search results and app folder tiles take the style: 0 light (white at 58%, dark text), 1 dark, 2 transparent, 3 (default) light or dark by the shell's style. Dark keeps GNOME's entry grey and transparent plain black, each only as opaque as white text needs for 4.5:1 over a white wallpaper at the overview's brightness. `override-overview-component-style` off keeps GNOME's look |
 | `overview blur`, `appfolder blur` | The lock screen is blurred as in GNOME 51 (above). The overview's backdrop is the wallpaper blurred with the overview pipeline's radius and brightness, fading in with the overview (`overview`, a cached CPU blur like the lock's); the app folder dialog is translucent and blurred (`app-folder`) | | Panel and dash tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast: Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
 | `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). `blur` is off by default, as in Blur my Shell, so `enable-all` alone blurs nothing; Tuna's `whitelist` default holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
-| `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
+| `panel static-blur`, `dash-to-dock static-blur` (on), `popup static-blur`, `applications static-blur` (off) | Honoured, with the extension's defaults (`SetStaticBlur`, control protocol 0.83): behind those parts the compositor draws the output's wallpaper blurred once instead of the live scene, so windows beneath them do not show through. The copy is the overview backdrop's (`Wallpaper::static_element`), made on a worker per picture, output size, look (sigma, brightness) and scale, and drawn where the part lies (`background_blur::static_source`); a new wallpaper, mode, scale or look makes a new one. Until it is ready the blur stays live. Each part keeps its own look: the copy is blurred with its pipeline's sigma and brightness, then its saturation, grain and effects (`color`, `noise`, `luminosity`) composite over it each frame as over a live blur, with no blur pass. Apps that ask for a region themselves stay live |
+| `power-saver` | Honoured (on by default): while GNOME's power profile is Power Saver (`GPowerProfileMonitor`), nothing is blurred, as Blur my Shell pauses itself: the lock screen goes back to GNOME's own blur |
 
 ### Effects
 
@@ -297,6 +298,17 @@ G-SHELL-BLUR-DATE-MENU (the compositor's state lists layer popups in
 G-SHELL-BLUR-DIALOG-BACKDROP, G-SHELL-BLUR-SCREENSHOT, G-SHELL-BLUR-LOCK
 and G-SHELL-BLUR-COMPONENTS. The IBus candidate popup and the on-screen
 keyboard are unit-tested only.
+
+`tests/blur-reference/run-shell.sh` (CI: blur-parity, GTK 4.24, judged
+by `scripts/lib/tuna-shell-blur.py`) proves static blur as
+G-SHELL-BLUR-STATIC: with Dash to Dock's dock always shown and a solid
+white window maximized under it, the dock matches the blurred wallpaper
+it shows alone; with `static-blur` off the window shows through the live
+blur. Windows cannot go under the top bar (its strip is outside the work
+area), so the dock is the surface with a window under it. While the
+pointer repaints frames, the compositor's `static_blur` counters show no
+new blurred copy (`computed`), more static frames (`frames`) and no live
+blur pass (`live_passes`).
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.
