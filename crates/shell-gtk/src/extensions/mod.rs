@@ -102,6 +102,10 @@ struct Conn {
     generation: u64,
     session: Session,
     child: Option<Child>,
+    /// What containment the process launched with; the Extensions window
+    /// will list it.
+    #[allow(dead_code)]
+    sandbox: tuna_extension::sandbox::Status,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
     /// Its system indicators, GNOME's one `SystemIndicator` per
@@ -429,6 +433,7 @@ impl Host {
                 generation,
                 session: Session::new(manifest, &revoked, Instant::now()),
                 child: Some(launched.child),
+                sandbox: launched.sandbox,
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,

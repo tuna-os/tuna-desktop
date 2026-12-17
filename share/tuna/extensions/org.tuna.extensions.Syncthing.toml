@@ -33,5 +33,5 @@ subtitle = "An icon name; empty uses the default"
 # What the extension asks of the OS sandbox (docs/extensions.md, "Sandbox").
 [sandbox]
 fs-read = ["~/.config/syncthing", "~/.local/state/syncthing", "~/.config/dconf"]
-fs-write = ["~/.config/dconf"]
+fs-write = ["~/.config/dconf", "$XDG_RUNTIME_DIR/dconf"]
 net-connect = ["127.0.0.1:8384"]

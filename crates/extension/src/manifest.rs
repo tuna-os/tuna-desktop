@@ -36,8 +36,9 @@
 //! fs-read = ["~/.config/syncthing"]
 //! fs-write = []
 //! net-connect = ["127.0.0.1:8384"]
-//! dbus-talk = ["org.freedesktop.UPower"]
 //! ```
+//!
+//! `dbus-talk` is not accepted yet.
 //!
 //! The shell reads the manifest, never the binary, to decide what to
 //! launch and what to grant. Unknown keys are refused, so a typo in a
@@ -125,10 +126,6 @@ pub struct SandboxSpec {
     /// documents intent.
     #[serde(default)]
     pub net_connect: Vec<String>,
-    /// Well-known bus names (`org.example.Name` or `org.example.*`)
-    /// reachable through an `xdg-dbus-proxy` filter.
-    #[serde(default)]
-    pub dbus_talk: Vec<String>,
 }
 
 impl SandboxSpec {
@@ -150,7 +147,6 @@ impl SandboxSpec {
             ("fs-read", &self.fs_read),
             ("fs-write", &self.fs_write),
             ("net-connect", &self.net_connect),
-            ("dbus-talk", &self.dbus_talk),
         ] {
             if list.len() > MAX_SANDBOX_ENTRIES {
                 return Err(format!(
@@ -179,21 +175,6 @@ impl SandboxSpec {
         for entry in &self.net_connect {
             if parse_host_port(entry).is_none() {
                 return Err(format!("sandbox net-connect `{entry}` is not host:port"));
-            }
-        }
-        for name in &self.dbus_talk {
-            let base = name.strip_suffix(".*").unwrap_or(name);
-            let ok = base.contains('.')
-                && base.len() <= 255
-                && base.split('.').all(|part| {
-                    !part.is_empty()
-                        && !part.starts_with(|c: char| c.is_ascii_digit())
-                        && part
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                });
-            if !ok {
-                return Err(format!("sandbox dbus-talk `{name}` is not a bus name"));
             }
         }
         Ok(())
@@ -497,7 +478,7 @@ process = "tailscale"
         let base = "id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\n";
         let p = PathBuf::from("/t/org.t.A.toml");
         let ok = format!(
-            "{base}[sandbox]\nfs-read = [\"~/.config/syncthing\"]\nnet-connect = [\"127.0.0.1:8384\"]\ndbus-talk = [\"org.freedesktop.UPower\"]\n"
+            "{base}[sandbox]\nfs-read = [\"~/.config/syncthing\"]\nnet-connect = [\"127.0.0.1:8384\"]\n"
         );
         let m = Manifest::parse(&ok, &p, true).unwrap();
         assert_eq!(m.sandbox.connect_ports(), vec![8384]);
@@ -508,7 +489,7 @@ process = "tailscale"
             "fs-write = [\"/\"]",
             "net-connect = [\"host\"]",
             "net-connect = [\"h:0\"]",
-            "dbus-talk = [\"nodots\"]",
+            "dbus-talk = [\"org.freedesktop.UPower\"]",
             "typo = []",
         ] {
             assert!(

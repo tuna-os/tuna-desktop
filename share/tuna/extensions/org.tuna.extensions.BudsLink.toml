@@ -22,3 +22,4 @@ subtitle = "Show the battery level next to the top bar icon"
 # What the extension asks of the OS sandbox (docs/extensions.md, "Sandbox").
 [sandbox]
 fs-read = ["~/.config/dconf"]
+fs-write = ["$XDG_RUNTIME_DIR/dconf"]

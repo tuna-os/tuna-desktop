@@ -7,10 +7,9 @@
 //!   no TCP bind or connect; the manifest's `[sandbox]` adds to that.
 //!   A kernel without Landlock (or without the TCP rules, ABI < 4)
 //!   degrades: the extension runs and [`Status`] says what is missing.
-//! * **cgroups**: a transient `app-tuna-ext-<id>-<n>.scope` in the user
-//!   manager bounds memory, CPU and tasks, when one is running.
-//! * **D-Bus**: `dbus-talk` names are enforced by an `xdg-dbus-proxy`
-//!   filter on a per-extension socket.
+//!
+//! Unix-socket connects (the session bus, a daemon's local socket) are
+//! not filtered by Landlock. There is no cgroup scope or D-Bus filter yet.
 
 use std::ffi::{CString, OsString};
 use std::io;
@@ -48,17 +47,9 @@ const SYSTEM_READ: &[&str] = &[
     "/proc",
     "/sys",
     "/dev",
-    "/run/systemd",
 ];
 /// Device files an extension may write.
 const DEV_WRITE: &[&str] = &["/dev/null"];
-
-/// Memory ceiling of an extension's cgroup scope.
-pub const MEMORY_MAX: &str = "512M";
-/// CPU ceiling of the scope.
-pub const CPU_QUOTA: &str = "100%";
-/// Task ceiling of the scope.
-pub const TASKS_MAX: u32 = 64;
 
 /// What containment an extension launched with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,14 +58,12 @@ pub struct Status {
     pub filesystem: bool,
     /// TCP bind/connect rules are in force.
     pub network: bool,
-    /// Running in a transient systemd scope.
-    pub cgroup: bool,
 }
 
 impl Status {
     /// Nothing is enforced.
     pub fn none(&self) -> bool {
-        !self.filesystem && !self.network && !self.cgroup
+        !self.filesystem && !self.network
     }
 
     /// One line for the Extensions window.
@@ -93,9 +82,6 @@ impl Status {
         } else {
             "network not confined"
         });
-        if self.cgroup {
-            parts.push("resource-limited scope");
-        }
         parts.join(", ")
     }
 }
@@ -173,8 +159,7 @@ pub fn private_dirs(
 }
 
 /// Resolve the rules for `manifest`. Creates the private directories.
-/// `scoped` adds what `systemd-run` reads before it execs the extension.
-pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>, scoped: bool) -> Plan {
+pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>) -> Plan {
     let abi = landlock_abi();
     let mut paths = Vec::new();
     let mut add = |p: &Path, write: bool| {
@@ -194,11 +179,6 @@ pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>, scop
             add(&dir, true);
         }
     }
-    if scoped {
-        if let Some(rt) = lookup("XDG_RUNTIME_DIR") {
-            add(&PathBuf::from(rt).join("systemd"), false);
-        }
-    }
     for e in &manifest.sandbox.fs_read {
         if let Some(p) = expand(e, lookup) {
             add(&p, false);
@@ -216,7 +196,6 @@ pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>, scop
         status: Status {
             filesystem: abi >= 1,
             network: abi >= 4,
-            cgroup: false,
         },
     }
 }
@@ -329,56 +308,6 @@ impl Plan {
     }
 }
 
-/// Whether a systemd user manager is reachable.
-pub fn user_manager_available(lookup: &dyn Fn(&str) -> Option<OsString>) -> bool {
-    lookup("XDG_RUNTIME_DIR")
-        .map(|rt| Path::new(&rt).join("systemd/private").exists())
-        .unwrap_or(false)
-        && Path::new("/usr/bin/systemd-run").exists()
-}
-
-/// `systemd-run` arguments that put the command in a transient scope.
-pub fn scope_args(manifest: &Manifest, n: u64) -> Vec<OsString> {
-    let id: String = manifest
-        .id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let mut args: Vec<OsString> = vec![
-        "--user".into(),
-        "--scope".into(),
-        "--quiet".into(),
-        "--collect".into(),
-        format!("--unit=app-tuna-ext-{id}-{n}.scope").into(),
-    ];
-    for prop in [
-        format!("MemoryMax={MEMORY_MAX}"),
-        "MemorySwapMax=0".into(),
-        format!("CPUQuota={CPU_QUOTA}"),
-        format!("TasksMax={TASKS_MAX}"),
-    ] {
-        args.push("-p".into());
-        args.push(prop.into());
-    }
-    args.push("--".into());
-    args
-}
-
-/// `xdg-dbus-proxy` arguments filtering to `manifest`'s `dbus-talk`.
-pub fn dbus_proxy_args(manifest: &Manifest, bus: &str, socket: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec![bus.into(), socket.into(), "--filter".into()];
-    for name in &manifest.sandbox.dbus_talk {
-        args.push(format!("--talk={name}").into());
-    }
-    args
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,29 +336,11 @@ mod tests {
     }
 
     #[test]
-    fn scope_is_named_and_bounded() {
-        let args = scope_args(&manifest(""), 3);
-        let text: Vec<String> = args.iter().map(|a| a.to_string_lossy().into()).collect();
-        assert!(text.contains(&"--unit=app-tuna-ext-org.t.A-3.scope".to_string()));
-        assert!(text.contains(&"MemoryMax=512M".to_string()));
-        assert_eq!(text.last().unwrap(), "--");
-    }
-
-    #[test]
-    fn proxy_filters_to_declared_names() {
-        let m = manifest("[sandbox]\ndbus-talk = [\"org.freedesktop.UPower\"]\n");
-        let args = dbus_proxy_args(&m, "unix:path=/b", Path::new("/s"));
-        assert!(args.contains(&OsString::from("--talk=org.freedesktop.UPower")));
-        assert!(args.contains(&OsString::from("--filter")));
-    }
-
-    #[test]
     fn status_reports_unsandboxed() {
         assert_eq!(Status::default().describe(), "not sandboxed");
         let s = Status {
             filesystem: true,
             network: true,
-            cgroup: false,
         };
         assert!(s.describe().contains("network denied"));
     }
