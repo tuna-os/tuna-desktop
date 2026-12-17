@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <!-- Settings of Tuna's Valent extension (docs/extension-ports.md). -->
+  <schema id="org.tuna.extensions.valent" path="/org/tuna/extensions/valent/">
+    <key name="show-indicators" type="b">
+      <default>false</default>
+      <summary>Show a top bar button for each connected device</summary>
+    </key>
+  </schema>
+</schemalist>
