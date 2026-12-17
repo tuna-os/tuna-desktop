@@ -909,6 +909,29 @@ fn layer_window(app: &gtk::Application, namespace: &str, css: &str) -> gtk::Appl
     window
 }
 
+/// Tracks installed-app changes that arrive while a grid drag is active
+/// so the grid refreshes once the drag finishes without tearing down live drag widgets.
+#[derive(Clone, Default)]
+struct GridAppsHook {
+    dirty: Rc<Cell<bool>>,
+    refresh: Option<Rc<providers::Coalesce>>,
+}
+
+/// Whether a pending installed-app change should rebuild the overview's app grid now.
+fn should_refresh_grid_for_apps(open: bool, built: bool, dragging: bool, dirty: bool) -> bool {
+    open && built && !dragging && dirty
+}
+
+/// Clears `active` at drag end and requests a deferred grid refresh when apps changed mid-drag.
+fn end_grid_drag(active: &Cell<bool>, hook: &GridAppsHook) {
+    active.set(false);
+    if hook.dirty.get() {
+        if let Some(refresh) = hook.refresh.as_ref() {
+            refresh.request();
+        }
+    }
+}
+
 /// The overview's shell surfaces.
 pub struct OverviewUi {
     search: gtk::ApplicationWindow,
@@ -958,6 +981,7 @@ pub struct OverviewUi {
     apps: Rc<LiveApps>,
     favorites: Rc<AppFavorites>,
     folder_watch: crate::folders::FolderWatch,
+    apps_hook: GridAppsHook,
     grid_dragging: Rc<Cell<bool>>,
     grid_external_dragging: Rc<Cell<bool>>,
     actions: Rc<dyn OverviewActions>,
@@ -1277,6 +1301,7 @@ impl OverviewUi {
             apps,
             favorites,
             folder_watch: crate::folders::FolderWatch::new(),
+            apps_hook: GridAppsHook::default(),
             grid_dragging: Rc::new(Cell::new(false)),
             grid_external_dragging: Rc::new(Cell::new(false)),
             actions,
@@ -1314,6 +1339,27 @@ impl OverviewUi {
                     Self::set_open(&ui, open);
                 }
             });
+        }
+        // An installed-app change arriving after the grid opened refreshes
+        // it once the burst settles (or once an active drag ends).
+        {
+            let weak = Rc::downgrade(&ui);
+            let dirty = ui.borrow().apps_hook.dirty.clone();
+            let refresh = providers::Coalesce::new(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let open = ui.borrow().open;
+                    Self::set_open(&ui, open);
+                }
+            });
+            let apps = ui.borrow().apps.clone();
+            {
+                let refresh = refresh.clone();
+                apps.connect_changed(move || {
+                    dirty.set(true);
+                    refresh.request();
+                });
+            }
+            ui.borrow_mut().apps_hook.refresh = Some(refresh);
         }
         {
             let dash = ui.borrow().dash.clone();
@@ -3007,6 +3053,7 @@ impl OverviewUi {
         let apps = me.apps.get();
         crate::folders::ensure_defaults(apps.apps());
         me.folder_watch.take_dirty();
+        me.apps_hook.dirty.set(false);
         let folders = me.folder_watch.load();
         let (filled, loose) = crate::folders::arrange(&folders, apps.apps(), &me.favorites.ids());
         enum Item<'a> {
@@ -3228,6 +3275,7 @@ impl OverviewUi {
                         let members: Vec<AppEntry> = members.iter().map(|e| (*e).clone()).collect();
                         let (id, name) = (folder.id.clone(), folder.name.clone());
                         let dragging = me.grid_dragging.clone();
+                        let apps_hook = me.apps_hook.clone();
                         button.connect_clicked(move |button| {
                             let tiles = members
                                 .iter()
@@ -3239,7 +3287,7 @@ impl OverviewUi {
                                         &tile,
                                         format!("folder-app:{id}:{}", entry.app_id),
                                     );
-                                    guard_drag_source(&source, &dragging);
+                                    guard_drag_source(&source, &dragging, &apps_hook);
                                     let dialog = dialog.clone();
                                     // The zoom clones the tile before the
                                     // dialog closes under it.
@@ -3264,6 +3312,7 @@ impl OverviewUi {
             reflow,
             me.grid_dragging.clone(),
             me.grid_external_dragging.clone(),
+            me.apps_hook.clone(),
         );
         let slide = crate::grid_animation::Zoom::new(&content);
         slide.set_overflow(gtk::Overflow::Hidden);
@@ -3524,15 +3573,22 @@ impl OverviewUi {
         }
         // Changes never rebuild the dash or reset search/visibility. Retain
         // dirty state during a drag so its live source tree survives until end.
-        let refresh_folders = {
+        let (refresh_folders, refresh_apps) = {
             let me = ui.borrow();
             me.folder_watch.reconcile();
-            me.folder_watch.take_dirty_if(
-                open && me.open,
-                me.grid_dragging.get() || me.grid_external_dragging.get(),
+            let live = open && me.open;
+            let dragging = me.grid_dragging.get() || me.grid_external_dragging.get();
+            (
+                me.folder_watch.take_dirty_if(live, dragging),
+                should_refresh_grid_for_apps(
+                    live,
+                    me.grid.child().is_some(),
+                    dragging,
+                    me.apps_hook.dirty.get(),
+                ),
             )
         };
-        if refresh_folders {
+        if refresh_folders || refresh_apps {
             Self::refresh_grid(ui);
         }
         let signature = {
@@ -4393,6 +4449,7 @@ fn paged_grid(
     reflow: Rc<GridReflow>,
     dragging: Rc<Cell<bool>>,
     external_dragging: Rc<Cell<bool>>,
+    apps_hook: GridAppsHook,
 ) -> gtk::Widget {
     let carousel = crate::grid_pager::GridPager::new();
     *reflow.carousel.borrow_mut() = Some(carousel.downgrade());
@@ -4418,7 +4475,7 @@ fn paged_grid(
                 let Some(source) = controllers.item(i).and_downcast::<gtk::DragSource>() else {
                     continue;
                 };
-                guard_drag_source(&source, &dragging);
+                guard_drag_source(&source, &dragging, &apps_hook);
             }
         }
     }
@@ -4427,7 +4484,8 @@ fn paged_grid(
     motion.connect_enter(move |_, _, _| active.set(true));
     let active = external_dragging.clone();
     motion.connect_motion(move |_, _, _| active.set(true));
-    motion.connect_leave(move |_| external_dragging.set(false));
+    let hook = apps_hook.clone();
+    motion.connect_leave(move |_| end_grid_drag(&external_dragging, &hook));
     // The local source guard remains true when a drag leaves this overlay.
     // External drag presence is independent of the pager's hint lifetime.
     // Leave ends only external presence, never an active local drag.
@@ -4970,11 +5028,16 @@ fn drag_edge_transition(previous: f64, x: f64, width: f64) -> Option<i32> {
 }
 
 /// Shared local-drag ownership includes tiles created in the folder dialog.
-fn guard_drag_source(source: &gtk::DragSource, dragging: &Rc<Cell<bool>>) {
+fn guard_drag_source(
+    source: &gtk::DragSource,
+    dragging: &Rc<Cell<bool>>,
+    apps_hook: &GridAppsHook,
+) {
     let active = dragging.clone();
     source.connect_drag_begin(move |_, _| active.set(true));
     let active = dragging.clone();
-    source.connect_drag_end(move |_, _, _| active.set(false));
+    let hook = apps_hook.clone();
+    source.connect_drag_end(move |_, _, _| end_grid_drag(&active, &hook));
 }
 
 /// The pointer's x in the widget of `motion` when a drag enters it.
@@ -5814,3 +5877,50 @@ fn mapped_opacity(opacity: f64) -> f64 {
 
 /// One 8-bit alpha step: the least opacity GTK still draws.
 const MIN_MAPPED_OPACITY: f64 = 1.0 / 255.0;
+
+#[cfg(test)]
+mod apps_refresh_tests {
+    use super::{end_grid_drag, should_refresh_grid_for_apps, GridAppsHook};
+    use crate::providers::Coalesce;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[test]
+    fn grid_refreshes_for_late_app_changes_only_when_open_built_and_idle() {
+        assert!(should_refresh_grid_for_apps(true, true, false, true));
+        assert!(!should_refresh_grid_for_apps(false, true, false, true));
+        assert!(!should_refresh_grid_for_apps(true, false, false, true));
+        assert!(!should_refresh_grid_for_apps(true, true, true, true));
+        assert!(!should_refresh_grid_for_apps(true, true, false, false));
+    }
+
+    #[test]
+    fn ending_drag_clears_active_and_requests_coalesced_refresh_only_when_dirty() {
+        let _dispatch = crate::test_dispatch_guard();
+        let context = gtk4::glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let runs = Rc::new(Cell::new(0u32));
+                let runs_clone = runs.clone();
+                let hook = GridAppsHook {
+                    dirty: Rc::new(Cell::new(false)),
+                    refresh: Some(Coalesce::new(move || {
+                        runs_clone.set(runs_clone.get() + 1);
+                    })),
+                };
+                let dragging = Cell::new(true);
+                end_grid_drag(&dragging, &hook);
+                assert!(!dragging.get());
+                while context.iteration(false) {}
+                assert_eq!(runs.get(), 0);
+
+                dragging.set(true);
+                hook.dirty.set(true);
+                end_grid_drag(&dragging, &hook);
+                assert!(!dragging.get());
+                while context.iteration(false) {}
+                assert_eq!(runs.get(), 1);
+            })
+            .unwrap();
+    }
+}
