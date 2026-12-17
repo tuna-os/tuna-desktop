@@ -476,6 +476,46 @@ which shows the shell's own restart confirmation. The port can no
 longer recolour the power button: v1 has no capability for restyling
 shell widgets. Off by default, as in Dakota.
 
+### Agent Quota (Tuna extension)
+
+Not a port: Tuna's own extension in the same crate, after Omarchy's
+agent usage meter (#1898). `tuna-ext-agent-quota`, manifest
+`share/tuna/extensions/org.tuna.extensions.AgentQuota.toml`
+(`add-panel-menu`), code `crates/extension-ports/src/agent_quota.rs`.
+
+- It reads a `ccleft serve` instance's `GET /readings`: one entry per
+  provider account, with its state and quota windows (remaining
+  percentage, reset time). Read only: no credentials are read or sent.
+- Settings: `org.tuna.extensions.agent-quota` in the ports' schema
+  directory, edited from the Extensions window. `endpoint` (default
+  empty) is the server's base URL; while it is empty nothing is fetched
+  or shown. Only `http://` is supported.
+- A server on another computer (anything but `localhost` or a loopback
+  address, a tailnet address included) is queried only while
+  `allow-remote` is also on, because the requests then leave this
+  computer. Otherwise the meter stays hidden and logs why.
+- The top-bar button's label is the lowest remaining percentage among
+  every account's binding windows. API v1 cannot colour a label, so the
+  icon carries the state: `power-profile-performance-symbolic` when all
+  is well, `dialog-warning-symbolic` at 20 % or less or when an account
+  is limited, `dialog-error-symbolic` at 0 % or when one is exhausted,
+  and `dialog-question-symbolic` when no account reports a percentage
+  (rate limited, sign-in required, errors).
+- Its menu has a header per account (provider, home labels, plan) and
+  a row per window with the percentage left and the time to reset.
+  Accounts without windows say why ("Sign-in required", "Not checked:
+  rate limited" with the retry time). Readings the server marks stale
+  say "out of date". The menu ends with the last update time and
+  Refresh.
+- Polled every 60 s on a worker thread, so the shell's pings are
+  answered meanwhile. When the server cannot be reached the last
+  readings stay, marked unreachable, for 15 minutes; then the button
+  goes until the server answers again.
+- Unit tests parse a fixture captured from a live server
+  (`crates/extension-ports/src/agent_quota/fixtures/readings.json`,
+  identifiers replaced) and drive the loop against a stand-in server
+  through a broker session. No nested proof yet.
+
 ## Order of work
 
 1. Plan (this page) and extension API v1: crate `tuna-extension`, the
