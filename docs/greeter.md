@@ -117,13 +117,20 @@ OOMScoreAdjust=-1000
 
 `AssertEnvironment=RUNNING_UNDER_GDM=true` keeps the greeter out of user
 sessions (for instance, if GDM falls back to `gnome-login` when an
-account's saved desktop was removed and `FallbackSession` was not set);
-`OnFailure=gnome-session-shutdown.target` ends that mistaken session at
-once instead of starting the greeter there. `tuna-initial-setup.service`
-carries the same `AssertEnvironment` guards. In `tuna-compositor --greeter`,
-`READY=1` goes to `NOTIFY_SOCKET` once, when the greeter's layer first maps
-(`G-GREETER-READY`), so the settings daemon plugins start after the login
-screen is up.
+account's saved desktop was removed and `FallbackSession` was not set).
+GDM sets that variable only for its greeter and initial-setup sessions.
+A failed assertion does not trigger the service's own `OnFailure=`;
+instead, the drop-in `share/greeter/gnome-login.session.conf` makes
+`gnome-session@gnome-login.target` `Requires=tuna-greeter.service`, so
+the failure propagates to the target, whose
+`OnFailure=gnome-session-shutdown.target` ends the mistaken session at
+once. GDM does not retry the automatic login, and the user lands on the
+real greeter. `tuna-initial-setup.service` carries the same
+`AssertEnvironment` guards. `tuna-compositor --greeter` writes
+`READY=1` to `NOTIFY_SOCKET` once, when the greeter's layer first maps
+(`G-GREETER-READY`), but the unit is `Type=simple`, so systemd does not
+wait for it: units ordered after the greeter start once it is launched,
+not once the login screen is up.
 
 ### GNOME Initial Setup (#1430, #1442)
 
