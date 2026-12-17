@@ -1,0 +1,186 @@
+{
+ "generated_at": "2026-12-15T15:53:43.188045261Z",
+ "readings": [
+  {
+   "provider": "claude",
+   "account": "account-1",
+   "homes": [
+    "home-a"
+   ],
+   "state": "rate_limited",
+   "cause": "http_429",
+   "message": "HTTP 429: { \"error\": { \"type\": \"rate_limit_error\", \"message\": \"Rate limited. Please try again later.\" } }",
+   "windows": [],
+   "fetched_at": "2026-12-15T15:23:37.682526687Z",
+   "stale": false,
+   "retry_at": "2026-12-15T16:22:52.682532888Z"
+  },
+  {
+   "provider": "claude",
+   "account": "account-2",
+   "homes": [
+    "home-b"
+   ],
+   "state": "rate_limited",
+   "cause": "http_429",
+   "message": "HTTP 429: { \"error\": { \"type\": \"rate_limit_error\", \"message\": \"Rate limited. Please try again later.\" } }",
+   "windows": [],
+   "fetched_at": "2026-12-15T15:23:37.685741399Z",
+   "stale": false,
+   "retry_at": "2026-12-15T16:22:52.685743814Z"
+  },
+  {
+   "provider": "claude",
+   "account": "account-3",
+   "homes": [
+    "home-c",
+    "workstation (user)"
+   ],
+   "state": "ok",
+   "plan": "max",
+   "windows": [
+    {
+     "id": "seven_day",
+     "kind": "weekly",
+     "binding": true,
+     "used": 3,
+     "limit": 100,
+     "remaining": 97,
+     "used_pct": 3,
+     "remaining_pct": 97,
+     "resets_at": "2026-12-22T15:00:00.710733Z",
+     "unit": "percent"
+    },
+    {
+     "id": "seven_day_fable",
+     "kind": "weekly",
+     "scope": "fable",
+     "binding": false,
+     "used": 0,
+     "limit": 100,
+     "remaining": 100,
+     "used_pct": 0,
+     "remaining_pct": 100,
+     "resets_at": "2026-12-22T15:00:00Z",
+     "unit": "percent"
+    }
+   ],
+   "fetched_at": "2026-12-15T15:53:40.787768801Z",
+   "stale": false
+  },
+  {
+   "provider": "codex",
+   "account": "account-4",
+   "homes": [
+    "workstation (user)"
+   ],
+   "state": "auth_required",
+   "cause": "token_expired",
+   "message": "access token expired at 2026-11-03T14:48:39Z; codex refreshes it on next use (ccleft never refreshes or runs codex)",
+   "plan": "prolite",
+   "windows": [],
+   "fetched_at": "2026-12-15T15:53:40.501108834Z",
+   "stale": false
+  },
+  {
+   "provider": "agy",
+   "account": "account-5",
+   "homes": [
+    "home-d",
+    "workstation (user)"
+   ],
+   "state": "limited",
+   "windows": [
+    {
+     "id": "gemini-weekly",
+     "kind": "weekly",
+     "scope": "gemini",
+     "binding": true,
+     "used": 100,
+     "limit": 100,
+     "remaining": 0,
+     "used_pct": 100,
+     "remaining_pct": 0,
+     "resets_at": "2026-12-19T03:11:27Z",
+     "unit": "percent"
+    },
+    {
+     "id": "gemini-5h",
+     "kind": "five_hour",
+     "scope": "gemini",
+     "binding": true,
+     "used": 0.003999471664428711,
+     "limit": 100,
+     "remaining": 99.99600052833557,
+     "used_pct": 0.003999471664428711,
+     "remaining_pct": 99.99600052833557,
+     "unit": "percent"
+    },
+    {
+     "id": "3p-weekly",
+     "kind": "weekly",
+     "scope": "3p",
+     "binding": true,
+     "used": 20.32315731048584,
+     "limit": 100,
+     "remaining": 79.67684268951416,
+     "used_pct": 20.32315731048584,
+     "remaining_pct": 79.67684268951416,
+     "resets_at": "2026-12-21T17:56:15Z",
+     "unit": "percent"
+    },
+    {
+     "id": "3p-5h",
+     "kind": "five_hour",
+     "scope": "3p",
+     "binding": true,
+     "used": 0,
+     "limit": 100,
+     "remaining": 100,
+     "used_pct": 0,
+     "remaining_pct": 100,
+     "unit": "percent"
+    }
+   ],
+   "fetched_at": "2026-12-15T15:53:43.187785722Z",
+   "stale": false
+  },
+  {
+   "provider": "kiro",
+   "account": "account-6",
+   "homes": [
+    "env"
+   ],
+   "state": "ok",
+   "plan": "KIRO PRO",
+   "windows": [
+    {
+     "id": "plan",
+     "kind": "monthly",
+     "binding": true,
+     "used": 1000,
+     "limit": 1000,
+     "remaining": 0,
+     "used_pct": 100,
+     "remaining_pct": 0,
+     "resets_at": "2027-01-01T00:00:00Z",
+     "unit": "credits"
+    },
+    {
+     "id": "bonus:grant-1#0",
+     "kind": "credits",
+     "binding": false,
+     "used": 8423.49,
+     "limit": 10000,
+     "remaining": 1576.5100000000002,
+     "used_pct": 84.2349,
+     "remaining_pct": 15.765100000000004,
+     "resets_at": "2027-02-01T00:00:00Z",
+     "unit": "credits"
+    }
+   ],
+   "fetched_at": "2026-12-15T15:53:41.01220157Z",
+   "stale": false
+  }
+ ]
+}
