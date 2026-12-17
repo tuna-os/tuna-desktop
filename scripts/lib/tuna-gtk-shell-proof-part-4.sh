@@ -1501,7 +1501,12 @@ if [ -n "$PAM_ON" ]; then
     # peek icon reveals typed text until disable-show-password engages live
     # (which hides the icon and re-masks the text), then restores the icon.
     peek_probe() {
-        lockdown_dump "peek-$1" || return 1
+        # Keep the dump's "N nodes" stdout out of the captured probe line:
+        # peek_before/shown/locked/restored are parsed with IFS='|' read,
+        # which reads only the first line, so the dump line would shadow
+        # the role|showing|cx|cy|label line and fail the label check even
+        # though the observation itself is correct.
+        lockdown_dump "peek-$1" >/dev/null || return 1
         "$PY" -c '
 import json, sys
 nodes = json.load(open(sys.argv[1]))
