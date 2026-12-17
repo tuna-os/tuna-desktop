@@ -60,7 +60,11 @@ fn main() -> io::Result<()> {
         // it was refused.
         "ReadHome" => {
             let home = std::env::var_os("HOME").unwrap_or_default();
-            std::process::exit(if std::fs::read_dir(home).is_ok() { 0 } else { 3 });
+            std::process::exit(if std::fs::read_dir(home).is_ok() {
+                0
+            } else {
+                3
+            });
         }
         last if last.starts_with("Connect") => {
             let port: u16 = last["Connect".len()..].parse().unwrap_or(0);
