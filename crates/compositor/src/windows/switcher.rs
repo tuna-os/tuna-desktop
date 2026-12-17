@@ -18,9 +18,8 @@ use tuna_shell_control::{
 };
 
 use super::{
-    ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
-    ARROW_UP_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, GRAVE_KEYCODE, MODIFIER_TRACE, Q_KEYCODE,
-    SPACE_KEYCODE, TAB_KEYCODE, W_KEYCODE,
+    ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, ESCAPE_KEYCODE,
+    F4_KEYCODE, GRAVE_KEYCODE, MODIFIER_TRACE, Q_KEYCODE, SPACE_KEYCODE, TAB_KEYCODE, W_KEYCODE,
 };
 
 /// The switcher's state: its chords, the open session and the keys it
@@ -356,6 +355,7 @@ pub(super) fn switcher_keysym(keycode: u32) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ALT_LEFT_KEYCODE;
     use super::*;
 
     fn ctx(keycode: u32, pressed: bool) -> KeyContext {
