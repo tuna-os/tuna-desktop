@@ -596,6 +596,8 @@ fn setup(ext: &Extension) -> io::Result<()> {
         title: "Tailscale needs setup".into(),
         body: "Allow desktop control with `sudo tailscale set --operator=$USER`, then sign in with `tailscale up`.".into(),
         icon: ICON.into(),
+        id: String::new(),
+        actions: Vec::new(),
     })
 }
 
@@ -744,6 +746,8 @@ fn run_loop(
                         title: "Tailscale".into(),
                         body: clean(&why),
                         icon: ICON.into(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     })?;
                     continue;
                 }
