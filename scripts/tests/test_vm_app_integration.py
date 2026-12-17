@@ -174,6 +174,151 @@ class Run(unittest.TestCase):
         self.assertEqual(recorded[-1], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
 
 
+class Gtk3PortalGate(unittest.TestCase):
+    def test_gtk3_picker_passes_when_caller_is_gtk3_and_all_outcomes_succeed(self):
+        clock = Clock()
+        parent_id, child_id = 10, 20
+        bystander_id = 11
+        token_counter = {'clicks': 1, 'keys': 1, 'dialog_open': False, 'responses': []}
+        state_client = {
+            'role': 'gtk3', 'toolkit': 'gtk3', 'gtk_version': [3, 24, 49],
+            'pid': 1001, 'uid': 1000, 'app_id': 'org.tuna.VmPicker.Gtk3.n1',
+            'mapped': True, 'active': True, 'allocation': [1100, 700],
+            'button_allocation': [1100, 700], 'xid': None, 'handle': 'wayland:h1',
+            'clicks': 0, 'keys': 0, 'requests': [], 'responses': [], 'errors': [],
+        }
+        bystander_client = {
+            'role': 'bystander', 'toolkit': 'gtk4', 'gtk_version': [4, 14, 0],
+            'pid': 1002, 'uid': 1000, 'app_id': 'org.tuna.VmPicker.Bystander.n2',
+            'mapped': True, 'active': False, 'allocation': [640, 420],
+            'button_allocation': [640, 420], 'xid': None, 'handle': None,
+            'clicks': 0, 'keys': 0, 'requests': [], 'responses': [], 'errors': [],
+        }
+        armed = {}
+        parent_win = {'id': parent_id, 'app_id': state_client['app_id'], 'rect': [90, 50, 1100, 700]}
+        child_win = {'id': child_id, 'app_id': 'org.gnome.Nautilus', 'parent_window_id': parent_id,
+                     'rect': [290, 150, 700, 500]}
+
+        class FakeQmp:
+            def click(self, x, y):
+                if token_counter['dialog_open']:
+                    return  # modal blocks exposed parent clicks
+                state_client['clicks'] += 1
+                if armed.get('active'):
+                    armed['active'] = False
+                    token_counter['dialog_open'] = True
+
+            def keys(self, *keys):
+                if token_counter['dialog_open']:
+                    if keys == ('esc',):
+                        token_counter['dialog_open'] = False
+                        state_client['responses'].append({'response': 1, 'uris': []})
+                    elif keys == ('ret',):
+                        token_counter['dialog_open'] = False
+                        state_client['responses'].append({
+                            'response': 0, 'uris': [f"file://{armed['destination']}"],
+                        })
+                else:
+                    state_client['keys'] += 1
+
+            def frame(self, path):
+                pass
+
+        class FakeAgent:
+            def run(self, action, *args, timeout=60):
+                if action == 'app-picker-start':
+                    return {'client': dict(state_client if args[0] == 'gtk3' else bystander_client)}
+                if action == 'app-picker-state':
+                    role = args[0]
+                    if role == 'bystander':
+                        return {'client': dict(bystander_client), 'window': {'id': bystander_id}, 'scene': {}}
+                    windows = [dict(parent_win)]
+                    focused = parent_id
+                    if token_counter['dialog_open']:
+                        windows.append(dict(child_win))
+                        focused = child_id
+                    return {'client': copy.deepcopy(state_client), 'window': dict(parent_win),
+                            'scene': {'focused': focused, 'windows': windows}}
+                if action == 'app-picker-arm':
+                    role, _key, method, token = args
+                    dest = f'/home/tuna-test/tuna-vm-picker-{token}.txt'
+                    armed.update({'active': True, 'method': method, 'token': token, 'destination': dest,
+                                  'caller_key': _key})
+                    return {'armed': {'method': method, 'token': token}, 'destination': dest}
+                if action == 'app-picker-file':
+                    return {'path': armed['destination'], 'exists': True,
+                            'owner_uid': 1000,
+                            'content': f"tuna-vm-picker {armed['caller_key']} {armed['token']}\n"}
+                if action == 'app-picker-stop':
+                    return {'stopped': 1001 if args[0] == 'gtk3' else 1002}
+                raise AssertionError(action)
+
+            def close(self):
+                pass
+
+        qmp, agent = FakeQmp(), FakeAgent()
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(qmp, lambda: agent, out, None, 'unix:path=/unused')
+            failures = lane.run_picker('gtk3')
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/picker-gtk3.json').read_text())
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['role'], 'gtk3')
+        self.assertEqual(len(evidence['cases']), 4)
+
+    def test_gtk3_picker_rejects_non_gtk3_caller(self):
+        clock = Clock()
+        agent = FakeGtk4Agent()
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(FakeNoopQmp(), lambda: agent, out, None, 'unix:path=/unused')
+            failures = lane.run_picker('gtk3')
+            lane.close()
+        self.assertTrue(any('did not run GTK 3' in f for f in failures), failures)
+
+    def test_guest_picker_and_app_integration_accept_gtk3_role(self):
+        root = Path(__file__).resolve().parents[2]
+        picker = (root / 'packaging/marlin/vm-lane/tuna-vm-picker').read_text()
+        probe = (root / 'packaging/marlin/vm-lane/tuna-vm-app-integration').read_text()
+        container = (root / 'packaging/marlin/vm-lane/Containerfile').read_text()
+        self.assertIn('"gtk3"', picker)
+        self.assertIn('WaylandWindow', picker)
+        self.assertIn('"gtk3"', probe)
+        self.assertIn('tuna_picker_gtk3.py', container)
+        self.assertIn('gtk3', container)
+
+
+class FakeNoopQmp:
+    def click(self, *_):
+        pass
+
+    def keys(self, *_):
+        pass
+
+    def frame(self, *_):
+        pass
+
+
+class FakeGtk4Agent:
+    def run(self, action, *args, timeout=60):
+        if action == 'app-picker-start':
+            return {'client': {'role': args[0], 'toolkit': 'gtk4', 'gtk_version': [4, 14, 0],
+                               'allocation': [1100, 700], 'clicks': 0, 'keys': 0, 'responses': [], 'errors': []}}
+        if action == 'app-picker-state':
+            role = args[0]
+            if role == 'bystander':
+                return {'client': {'clicks': 0, 'keys': 0}, 'window': {'id': 2}, 'scene': {}}
+            return {'client': {'role': 'gtk3', 'toolkit': 'gtk4', 'gtk_version': [4, 14, 0],
+                               'allocation': [1100, 700], 'clicks': 0, 'keys': 0, 'responses': [], 'errors': []},
+                    'window': {'id': 1, 'rect': [90, 50, 1100, 700]},
+                    'scene': {'focused': 99, 'windows': [{'id': 1, 'rect': [90, 50, 1100, 700]}]}}
+        if action == 'app-picker-stop':
+            return {'stopped': 1}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
 class Choices(unittest.TestCase):
     def test_presses_follow_the_initial_selection_and_wrap(self):
         # No switch choice in effect counts as after the four.
