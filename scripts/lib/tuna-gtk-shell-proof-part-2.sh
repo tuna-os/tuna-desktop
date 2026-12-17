@@ -30,14 +30,14 @@ cursor_probe() {
     fail "$3" "the pointer never entered the cursor probe ($1 $2)"
 }
 cursor_probe shape default G-CURSOR-SIZE
-gsettings set org.gnome.desktop.interface cursor-theme 'TunaProof'
-gsettings set org.gnome.desktop.interface cursor-size 24
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme 'TunaProof'
+tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
 cstate '.cursor.theme == "TunaProof" and .cursor.size == 24 and .cursor.kind == "named" and .cursor.name == "default" and .cursor.source == "client" and .cursor.image_theme == "TunaProofBase" and .cursor.image == [24, 24] and .cursor.logical == [24, 24]' "theme cursor at 24px" ||
     fail G-CURSOR-SIZE "cursor-theme TunaProof at size 24 did not draw the inherited 24px image"
 snapshot_state "$CSTATE" "$ARTIFACTS/cursor-size-24.json"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-size-24.png" 24 1 1 181,29,91 ||
     fail G-CURSOR-SIZE "the actual 24px legacy cursor pixels or hotspot differ"
-gsettings set org.gnome.desktop.interface cursor-size 48
+tuna_gsettings_set org.gnome.desktop.interface cursor-size 48
 cstate '.cursor.size == 48 and .cursor.image_theme == "TunaProofBase" and .cursor.image == [48, 48] and .cursor.logical == [48, 48]' "theme cursor at 48px" ||
     fail G-CURSOR-SIZE "cursor-size 48 did not redraw the cursor from the 48px image live"
 snapshot_state "$CSTATE" "$ARTIFACTS/cursor-size-48.json"
@@ -45,20 +45,20 @@ snapshot_state "$CSTATE" "$ARTIFACTS/cursor-size-48.json"
     fail G-CURSOR-SIZE "the actual 48px legacy cursor pixels or hotspot differ"
 # A live theme change must replace the buffer with GNOME51 SVG data,
 # preserving its hotspot while rasterizing the requested physical size.
-gsettings set org.gnome.desktop.interface cursor-theme TunaProofSvg
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme TunaProofSvg
 cstate '.cursor.image_theme == "TunaProofSvg" and .cursor.image == [48,48]' "48px scalable cursor" ||
     fail G-CURSOR-SIZE "the scalable theme did not replace the legacy image"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-svg-48.png" 48 8 12 49,95,199 ||
     fail G-CURSOR-SIZE "the actual 48px SVG pixels or scaled hotspot differ"
-gsettings set org.gnome.desktop.interface cursor-size 24
+tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
 cstate '.cursor.image_theme == "TunaProofSvg" and .cursor.image == [24,24]' "24px scalable cursor" ||
     fail G-CURSOR-SIZE "the scalable theme did not resize live"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-svg-24.png" 24 4 6 49,95,199 ||
     fail G-CURSOR-SIZE "the actual 24px SVG pixels or hotspot differ"
-gsettings set org.gnome.desktop.interface cursor-theme TunaProof
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme TunaProof
 pass G-CURSOR-SIZE "live cursor-theme (inherited) and cursor-size: 24px then 48px images drawn at 24 and 48 logical px"
 
-gsettings set org.gnome.desktop.interface cursor-size 24
+tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
 cursor_probe shape crosshair G-CURSOR-SHAPE
 cstate '.cursor.kind == "named" and .cursor.name == "crosshair" and .cursor.source == "client" and .cursor.file == "crosshair" and .cursor.image_theme == "TunaProofBase" and .cursor.image == [24, 24]' "crosshair shape" ||
     fail G-CURSOR-SHAPE "a wp_cursor_shape_v1 crosshair request did not draw the theme's crosshair"
@@ -79,7 +79,7 @@ cstate '.cursor.image_theme == "TunaProofBase" and .cursor.animation_frames == 2
     fail G-CURSOR-SHAPE "the first legacy animation frame never painted"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-legacy-frame-1.png" 24 1 1 25,173,125 ||
     fail G-CURSOR-SHAPE "the second legacy animation frame never painted without new input"
-gsettings set org.gnome.desktop.interface cursor-theme TunaProofSvg
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme TunaProofSvg
 cstate '.cursor.image_theme == "TunaProofSvg" and .cursor.animation_frames == 2 and .cursor.image == [24,24]' "animated scalable cursor" ||
     fail G-CURSOR-SHAPE "the SVG wait cursor did not replace both legacy frames"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-svg-frame-0.png" 24 4 6 49,95,199 ||
@@ -97,8 +97,8 @@ wait "$CURSOR_PID" 2>/dev/null || true
 CURSOR_PID=""
 cstate ".windows | length == $cursor_windows" "cursor probe closed" ||
     fail G-CURSOR-SHAPE "the cursor probe did not close"
-gsettings set org.gnome.desktop.interface cursor-theme "$cursor_theme_before"
-gsettings set org.gnome.desktop.interface cursor-size "$cursor_size_before"
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme "$cursor_theme_before"
+tuna_gsettings_set org.gnome.desktop.interface cursor-size "$cursor_size_before"
 pass G-CURSOR-SHAPE "cursor-shape crosshair drawn from the theme, a missing shape falls back, a 32px client surface draws at 32px"
 
 # Callback-only commits must progress without reattaching or damaging the
@@ -132,7 +132,7 @@ pass G-CURSOR-FRAME "unselected cursor receives no callback; 16 callback-only co
 # GNOME's locate-pointer: a lone Ctrl tap ripples at the pointer, only
 # while the key is on (Mutter's locate-pointer-key, Control_L).
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
-gsettings set org.gnome.desktop.interface locate-pointer false
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer false
 cstate '.cursor.locate_pointer.enabled | not' "locate-pointer off" ||
     fail G-LOCATE-POINTER "locate-pointer false did not reach the compositor"
 locate_before="$(jq '.cursor.locate_pointer.count' "$CSTATE")"
@@ -141,7 +141,7 @@ xdotool key Control_L
 sleep 1.5
 jq -e ".cursor.locate_pointer.count == $locate_before and .cursor.locate_pointer.frames == $locate_frames" "$CSTATE" >/dev/null ||
     fail G-LOCATE-POINTER "a Ctrl tap rippled with locate-pointer off"
-gsettings set org.gnome.desktop.interface locate-pointer true
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer true
 cstate '.cursor.locate_pointer.enabled' "locate-pointer on" ||
     fail G-LOCATE-POINTER "locate-pointer true did not reach the compositor"
 xdotool key Control_L
@@ -207,7 +207,7 @@ cursor_scale() {
     sleep 1.5
 }
 ripple_pixels 1
-gsettings set org.gnome.desktop.interface locate-pointer false
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer false
 pass G-LOCATE-POINTER "a Ctrl tap ripples at the pointer with locate-pointer on, nothing with it off"
 
 # A genuine GTK fullscreen request blocks accidental corner opening, while
@@ -349,8 +349,8 @@ OCCLUSION_PIDS=""
 cstate ".windows | length == $occlusion_count" "occlusion proof windows removed" ||
     fail G-OCCLUSION-CULL "occlusion proof windows did not unmap"
 pass G-OCCLUSION-CULL "an opaque fullscreen window culls and throttles the windows beneath it; translucent edges do not"
-gsettings set org.gnome.desktop.peripherals.keyboard repeat-interval 30
-gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+tuna_gsettings_set org.gnome.desktop.peripherals.keyboard repeat-interval 30
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
 cstate '.keyboard.layouts == ["English (US)"]' "one source" ||
     fail G-SETTINGS-INPUT "the keymap did not return to us"
 pass G-SETTINGS-INPUT "input sources, Super+Space, key repeat and the hot corner follow GNOME"
@@ -359,39 +359,39 @@ pass G-SETTINGS-INPUT "input sources, Super+Space, key repeat and the hot corner
 # settings live. The nested session has no libinput devices; V-POINTER-LIVE
 # proves applied device state on the native VM's mouse.
 set_pointer_keys() {
-    gsettings set org.gnome.desktop.peripherals.touchpad send-events disabled-on-external-mouse
-    gsettings set org.gnome.desktop.peripherals.touchpad click-method areas
-    gsettings set org.gnome.desktop.peripherals.touchpad edge-scrolling-enabled true
-    gsettings set org.gnome.desktop.peripherals.touchpad two-finger-scrolling-enabled false
-    gsettings set org.gnome.desktop.peripherals.touchpad tap-and-drag false
-    gsettings set org.gnome.desktop.peripherals.touchpad tap-and-drag-lock true
-    gsettings set org.gnome.desktop.peripherals.touchpad tap-button-map lmr
-    gsettings set org.gnome.desktop.peripherals.touchpad middle-click-emulation true
-    gsettings set org.gnome.desktop.peripherals.touchpad accel-profile flat
-    gsettings set org.gnome.desktop.peripherals.mouse middle-click-emulation true
-    gsettings set org.gnome.desktop.peripherals.trackball accel-profile adaptive
-    gsettings set org.gnome.desktop.peripherals.trackball middle-click-emulation true
-    gsettings set org.gnome.desktop.peripherals.trackball scroll-wheel-emulation-button 8
-    gsettings set org.gnome.desktop.peripherals.trackball scroll-wheel-emulation-button-lock true
-    gsettings set org.gnome.desktop.peripherals.pointingstick speed -0.5
-    gsettings set org.gnome.desktop.peripherals.pointingstick accel-profile flat
-    gsettings set org.gnome.desktop.peripherals.pointingstick scroll-method none
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad send-events disabled-on-external-mouse
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad click-method areas
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad edge-scrolling-enabled true
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad two-finger-scrolling-enabled false
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad tap-and-drag false
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad tap-and-drag-lock true
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad tap-button-map lmr
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad middle-click-emulation true
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad accel-profile flat
+    tuna_gsettings_set org.gnome.desktop.peripherals.mouse middle-click-emulation true
+    tuna_gsettings_set org.gnome.desktop.peripherals.trackball accel-profile adaptive
+    tuna_gsettings_set org.gnome.desktop.peripherals.trackball middle-click-emulation true
+    tuna_gsettings_set org.gnome.desktop.peripherals.trackball scroll-wheel-emulation-button 8
+    tuna_gsettings_set org.gnome.desktop.peripherals.trackball scroll-wheel-emulation-button-lock true
+    tuna_gsettings_set org.gnome.desktop.peripherals.pointingstick speed -0.5
+    tuna_gsettings_set org.gnome.desktop.peripherals.pointingstick accel-profile flat
+    tuna_gsettings_set org.gnome.desktop.peripherals.pointingstick scroll-method none
 }
 reset_pointer_keys() {
     for key in send-events click-method edge-scrolling-enabled two-finger-scrolling-enabled \
         tap-and-drag tap-and-drag-lock tap-button-map middle-click-emulation accel-profile; do
-        gsettings reset org.gnome.desktop.peripherals.touchpad "$key"
+        tuna_gsettings_reset org.gnome.desktop.peripherals.touchpad "$key"
     done
     # shellcheck disable=SC2086 # the optional key list splits on purpose
     for key in middle-click-emulation $pointer_mouse_wheel_keys; do
-        gsettings reset org.gnome.desktop.peripherals.mouse "$key"
+        tuna_gsettings_reset org.gnome.desktop.peripherals.mouse "$key"
     done
     for key in accel-profile middle-click-emulation scroll-wheel-emulation-button \
         scroll-wheel-emulation-button-lock; do
-        gsettings reset org.gnome.desktop.peripherals.trackball "$key"
+        tuna_gsettings_reset org.gnome.desktop.peripherals.trackball "$key"
     done
     for key in speed accel-profile scroll-method; do
-        gsettings reset org.gnome.desktop.peripherals.pointingstick "$key"
+        tuna_gsettings_reset org.gnome.desktop.peripherals.pointingstick "$key"
     done
 }
 # The mouse schema gained scroll-wheel emulation in gsettings-desktop-schemas
@@ -419,13 +419,13 @@ for schema in mouse touchpad trackball pointingstick; do
     fi
 done
 if [ "$pointer_custom_schemas" = " mouse touchpad trackball pointingstick" ]; then
-    gsettings set org.gnome.desktop.peripherals.mouse custom-accel-config \
+    tuna_gsettings_set org.gnome.desktop.peripherals.mouse custom-accel-config \
         "{'pointer-step': <0.5>, 'pointer-speeds': <@ad [0.0, 1.0, 2.5]>}"
-    gsettings set org.gnome.desktop.peripherals.touchpad custom-accel-config \
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad custom-accel-config \
         "{'pointer-step': <2.0>, 'pointer-speeds': <@ad [0.0, 4.0]>}"
-    gsettings set org.gnome.desktop.peripherals.trackball custom-accel-config \
+    tuna_gsettings_set org.gnome.desktop.peripherals.trackball custom-accel-config \
         "{'pointer-step': <0.25>, 'pointer-speeds': <@ad [0.0, 0.5, 1.0]>}"
-    gsettings set org.gnome.desktop.peripherals.pointingstick custom-accel-config \
+    tuna_gsettings_set org.gnome.desktop.peripherals.pointingstick custom-accel-config \
         "{'pointer-step': <1>, 'pointer-speeds': <[0, 1]>}"
     pointer_curves='{"mouse": {"step": 0.5, "speeds": [0, 1, 2.5]}, "touchpad": {"step": 2, "speeds": [0, 4]},
         "trackball": {"step": 0.25, "speeds": [0, 0.5, 1]}, "pointing_stick": {"step": 0, "speeds": []}}'
@@ -436,7 +436,7 @@ else
 fi
 pointer_dwt_timeout=500
 if gsettings list-keys org.gnome.desktop.peripherals.touchpad | grep -qx disable-while-typing-timeout; then
-    gsettings set org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout 1500
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout 1500
     pointer_dwt_timeout=1500
     pointer_wheel_note="$pointer_wheel_note; disable-while-typing timeout included"
 else
@@ -444,8 +444,8 @@ else
 fi
 set_pointer_keys
 if [ -n "$pointer_mouse_wheel_keys" ]; then
-    gsettings set org.gnome.desktop.peripherals.mouse scroll-wheel-emulation-button 2
-    gsettings set org.gnome.desktop.peripherals.mouse scroll-wheel-emulation-button-lock true
+    tuna_gsettings_set org.gnome.desktop.peripherals.mouse scroll-wheel-emulation-button 2
+    tuna_gsettings_set org.gnome.desktop.peripherals.mouse scroll-wheel-emulation-button-lock true
 fi
 cstate ".pointer_device_settings == {
     \"mouse_accel_profile\": \"Default\",
@@ -464,10 +464,10 @@ cstate ".pointer_device_settings == {
 snapshot_state "$CSTATE" "$ARTIFACTS/pointer-device-settings.json"
 reset_pointer_keys
 for schema in $pointer_custom_schemas; do
-    gsettings reset "org.gnome.desktop.peripherals.$schema" custom-accel-config
+    tuna_gsettings_reset "org.gnome.desktop.peripherals.$schema" custom-accel-config
 done
 if [ "$pointer_dwt_timeout" != 500 ]; then
-    gsettings reset org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout
+    tuna_gsettings_reset org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout
 fi
 cstate ".pointer_device_settings == {
     \"mouse_accel_profile\": \"Default\",
@@ -525,7 +525,7 @@ xdotool key Shift_L
 xdotool key a
 a11y_wait "$(a11y_typed "$mark") == [\"97:false\"]" "plain shift tap" ||
     fail G-A11Y-STICKY "without Sticky Keys a Shift tap should not change the next key"
-gsettings set "$A11Y_KBD" stickykeys-enable true
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable true
 cstate '.input_aids.sticky' "sticky on" || fail G-A11Y-STICKY "stickykeys-enable did not reach the compositor"
 mark="$(a11y_mark)"
 xdotool key Shift_L
@@ -542,10 +542,10 @@ a11y_xkb_options="$(gsettings get org.gnome.desktop.input-sources xkb-options)"
 xdotool key Control_L
 cstate '.input_aids.latched == ["control"]' "control before repeat update" ||
     fail G-A11Y-KEYMAP "the old map did not latch Control"
-gsettings set org.gnome.desktop.peripherals.keyboard repeat-interval 60
+tuna_gsettings_set org.gnome.desktop.peripherals.keyboard repeat-interval 60
 cstate '.keyboard.repeat_rate == 16 and .input_aids.latched == ["control"]' "repeat without map reset" ||
     fail G-A11Y-KEYMAP "an unrelated repeat change discarded the Control latch"
-gsettings set org.gnome.desktop.input-sources xkb-options "['ctrl:swapcaps']"
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "['ctrl:swapcaps']"
 cstate '.input_aids.latched == [] and .seat_pressed_key_count == 0' "old-map holds released" ||
     fail G-A11Y-KEYMAP "a keymap replacement retained old modifier state"
 mark="$(a11y_mark)"
@@ -565,10 +565,10 @@ cstate '.input_aids.latched == [] and .seat_pressed_key_count == 0' "remapped la
 xdotool key Caps_Lock
 cstate '.input_aids.latched == ["control"]' "remapped control before restore" ||
     fail G-A11Y-KEYMAP "the remapped role did not remain live before restoration"
-gsettings set org.gnome.desktop.input-sources xkb-options "$a11y_xkb_options"
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "$a11y_xkb_options"
 cstate '.input_aids.latched == [] and .seat_pressed_key_count == 0' "map restoration clears holds" ||
     fail G-A11Y-KEYMAP "restoring the original map retained a remapped Control hold"
-gsettings set org.gnome.desktop.peripherals.keyboard repeat-interval 50
+tuna_gsettings_set org.gnome.desktop.peripherals.keyboard repeat-interval 50
 cstate '.keyboard.repeat_rate == 20' "repeat restored" ||
     fail G-A11Y-KEYMAP "repeat preferences did not restore"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-keymap.json"
@@ -599,10 +599,10 @@ cstate '.input_aids.latched == [] and .seat_pressed_key_count == 0' "US RightAlt
 # Actual German Level3 selector: an AltGr tap must affect exactly one
 # subsequent real client key, and be inert with Sticky Keys disabled.
 a11y_sources="$(gsettings get org.gnome.desktop.input-sources sources)"
-gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'de')]"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'de')]"
 cstate '.keyboard.layouts == ["German"] and .input_aids.latched == [] and .seat_pressed_key_count == 0' "German map resets holds" ||
     fail G-A11Y-KEYMAP "German layout replacement did not clear held modifiers"
-gsettings set "$A11Y_KBD" stickykeys-enable false
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable false
 cstate '(.input_aids.sticky | not)' "German sticky off" || fail G-A11Y-KEYMAP "Sticky Keys off did not apply"
 snapshot_state "$CSTATE" "$ARTIFACTS/a11y-keymap-german-sticky-off.json"
 mark="$(a11y_mark)"
@@ -610,7 +610,7 @@ a11y_right_alt_tap
 xdotool key q
 a11y_wait "[.presses[$mark:][] | select(.printable) | {keyval,alt}] == [{\"keyval\":113,\"alt\":false}]" "plain German AltGr tap" ||
     fail G-A11Y-KEYMAP "without Sticky Keys an AltGr tap changed the next q"
-gsettings set "$A11Y_KBD" stickykeys-enable true
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable true
 cstate '.input_aids.sticky and (.input_aids.shortcuts | not)' "German sticky without shortcuts" ||
     fail G-A11Y-KEYMAP "Sticky Keys must operate independently of shortcut enable"
 mark="$(a11y_mark)"
@@ -626,7 +626,7 @@ cstate '.input_aids.latched == [] and .seat_pressed_key_count == 0' "German latc
 a11y_right_alt_tap
 cstate '.input_aids.latched == ["level3"]' "German pending latch before restore" ||
     fail G-A11Y-KEYMAP "German Level3 second latch was missing"
-gsettings set org.gnome.desktop.input-sources sources "$a11y_sources"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "$a11y_sources"
 cstate '.keyboard.layouts != ["German"] and .input_aids.latched == [] and .seat_pressed_key_count == 0' "restore map clears German hold" ||
     fail G-A11Y-KEYMAP "restoring original source retained the Level3 hold"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-keymap-level3.json"
@@ -645,7 +645,7 @@ a11y_wait "$(a11y_typed "$mark") == [\"65:true\",\"66:true\",\"99:false\"]" "loc
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-sticky.json"
 # stickykeys-two-key-off: two modifiers at once switch the aid off, the
 # shell saves it and shows GNOME's confirmation; Enter keeps it off.
-gsettings set "$A11Y_KBD" stickykeys-two-key-off true
+tuna_gsettings_set "$A11Y_KBD" stickykeys-two-key-off true
 sleep 0.5
 xdotool keydown Control_L keydown Alt_L
 xdotool keyup Alt_L keyup Control_L
@@ -662,8 +662,8 @@ cstate 'all(.layers[]; .namespace != "tuna-kbd-a11y")' "dialog closed" ||
 pass G-A11Y-STICKY "a tapped Shift latches for one key, two taps lock, and two modifiers at once switch the aid off with GNOME's confirmation"
 
 # Keyboard shortcuts (enable): Shift five times switches Sticky Keys on.
-gsettings set "$A11Y_KBD" enable true
-gsettings set "$A11Y_KBD" togglekeys-enable true
+tuna_gsettings_set "$A11Y_KBD" enable true
+tuna_gsettings_set "$A11Y_KBD" togglekeys-enable true
 cstate '.input_aids.shortcuts' "shortcuts on" || fail G-A11Y-SHORTCUTS "enable did not reach the compositor"
 for _ in 1 2 3 4 5; do xdotool key Shift_L; sleep 0.1; done
 cstate '.input_aids.sticky and any(.layers[]; .namespace == "tuna-kbd-a11y")' "shift five times" ||
@@ -674,7 +674,7 @@ scrot "$ARTIFACTS/a11y-sticky-on-dialog.png" >/dev/null
 xdotool key Return
 cstate 'all(.layers[]; .namespace != "tuna-kbd-a11y")' "leave on" ||
     fail G-A11Y-SHORTCUTS "Leave On did not close the confirmation"
-gsettings set "$A11Y_KBD" stickykeys-enable false
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable false
 cstate '(.input_aids.sticky | not)' "sticky off" || fail G-A11Y-SHORTCUTS "stickykeys-enable false did not apply"
 # Toggle Keys follows actual XKB LED transitions (twice restores Caps).
 cstate '.input_aids.toggle_beep' "toggle preference live" || fail G-A11Y-SHORTCUTS "Toggle Keys preference did not apply"
@@ -691,29 +691,29 @@ cstate '.keyboard.num_lock == false and .keyboard.numlock_saving == false' "Num 
 # to Control: its keysym/physical location does not change actual LEDs.
 cstate '.input_aids.toggle_beep' "toggle preference live" || fail G-A11Y-SHORTCUTS "Toggle Keys preference did not apply"
 keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
-gsettings set org.gnome.desktop.input-sources xkb-options "['ctrl:swapcaps']"
-gsettings set "$A11Y_KBD" stickykeys-enable true
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "['ctrl:swapcaps']"
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable true
 cstate ".keyboard.keymap_generation > $keymap_generation" "toggle Caps-to-Control map" ||
     fail G-A11Y-SHORTCUTS "the Caps-to-Control keymap did not load"
 cstate '.input_aids.sticky' "toggle map barrier sticky on" || fail G-A11Y-SHORTCUTS "Sticky Keys on did not apply"
 xdotool key Caps_Lock Caps_Lock
 cstate '.input_aids.locked == ["control"]' "toggle actual remapped role" || fail G-A11Y-SHORTCUTS "the actual Caps-to-Control keymap was not applied"
-gsettings set "$A11Y_KBD" stickykeys-enable false
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable false
 cstate '(.input_aids.sticky | not)' "toggle remap sticky off" || fail G-A11Y-SHORTCUTS "Sticky Keys off did not apply"
 bells="$(jq '.input_aids.bells' "$CSTATE")"
 mark="$(a11y_mark)"
 xdotool key Caps_Lock Caps_Lock a
 a11y_wait "[.presses[$mark:][] | select(.printable) | .keyval] == [97]" "remapped no-LED client barrier" || fail G-A11Y-SHORTCUTS "remapped key sequence did not reach client"
 cstate ".input_aids.bells == $bells" "no LED change no bell" || fail G-A11Y-SHORTCUTS "a Caps-to-Control press rang without a LED transition"
-gsettings set "$A11Y_KBD" stickykeys-enable true
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable true
 cstate '.input_aids.sticky' "toggle restore barrier sticky on" || fail G-A11Y-SHORTCUTS "Sticky Keys on did not apply"
 xdotool key Caps_Lock Caps_Lock
 cstate '.input_aids.locked == ["control"]' "toggle pending remapped latch" || fail G-A11Y-SHORTCUTS "the remapped Control barrier was missing"
-gsettings set org.gnome.desktop.input-sources xkb-options "$a11y_xkb_options"
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "$a11y_xkb_options"
 cstate '.input_aids.latched == [] and .input_aids.locked == [] and .seat_pressed_key_count == 0' "toggle original map restored" || fail G-A11Y-SHORTCUTS "toggle map restoration retained holds"
-gsettings set "$A11Y_KBD" stickykeys-enable false
+tuna_gsettings_set "$A11Y_KBD" stickykeys-enable false
 cstate '(.input_aids.sticky | not)' "toggle restore sticky off" || fail G-A11Y-SHORTCUTS "Sticky Keys off did not apply"
-gsettings set "$A11Y_KBD" togglekeys-enable false
+tuna_gsettings_set "$A11Y_KBD" togglekeys-enable false
 cstate '(.input_aids.toggle_beep | not)' "toggle preference off" || fail G-A11Y-SHORTCUTS "Toggle Keys off did not apply"
 bells="$(jq '.input_aids.bells' "$CSTATE")"
 mark="$(a11y_mark)"
@@ -734,13 +734,13 @@ sleep 0.8
 xdotool keyup Escape
 cstate '(.input_aids.slow | not) and all(.layers[]; .namespace != "tuna-kbd-a11y")' "turn off" ||
     fail G-A11Y-SHORTCUTS "Turn Off did not switch Slow Keys back off"
-gsettings set "$A11Y_KBD" enable false
-gsettings set "$A11Y_KBD" togglekeys-enable false
+tuna_gsettings_set "$A11Y_KBD" enable false
+tuna_gsettings_set "$A11Y_KBD" togglekeys-enable false
 pass G-A11Y-SHORTCUTS "Shift five times and Shift held eight seconds switch Sticky and Slow Keys with GNOME's confirmation; Toggle Keys beep"
 
 # Slow Keys: a quick tap is dropped, a held key arrives once.
-gsettings set "$A11Y_KBD" slowkeys-delay 600
-gsettings set "$A11Y_KBD" slowkeys-enable true
+tuna_gsettings_set "$A11Y_KBD" slowkeys-delay 600
+tuna_gsettings_set "$A11Y_KBD" slowkeys-enable true
 cstate '.input_aids.slow' "slow on" || fail G-A11Y-SLOW "slowkeys-enable did not reach the compositor"
 mark="$(a11y_mark)"
 rejected="$(jq '.input_aids.slow_rejected' "$CSTATE")"
@@ -752,7 +752,7 @@ sleep 1
 xdotool keyup b
 a11y_wait "$(a11y_typed "$mark") == [\"98:false\"]" "held key" ||
     fail G-A11Y-SLOW "Slow Keys did not deliver only the key held past the delay"
-gsettings set "$A11Y_KBD" slowkeys-enable false
+tuna_gsettings_set "$A11Y_KBD" slowkeys-enable false
 cstate '(.input_aids.slow | not)' "slow off" || fail G-A11Y-SLOW "slowkeys-enable false did not apply"
 mark="$(a11y_mark)"
 xdotool key a
@@ -767,8 +767,8 @@ sleep 0.1
 xdotool key a
 a11y_wait "$(a11y_typed "$mark") == [\"97:false\",\"97:false\"]" "no bounce" ||
     fail G-A11Y-BOUNCE "without Bounce Keys both presses should arrive"
-gsettings set "$A11Y_KBD" bouncekeys-delay 700
-gsettings set "$A11Y_KBD" bouncekeys-enable true
+tuna_gsettings_set "$A11Y_KBD" bouncekeys-delay 700
+tuna_gsettings_set "$A11Y_KBD" bouncekeys-enable true
 cstate '.input_aids.bounce' "bounce on" || fail G-A11Y-BOUNCE "bouncekeys-enable did not reach the compositor"
 mark="$(a11y_mark)"
 xdotool key a
@@ -779,7 +779,7 @@ xdotool key a
 a11y_wait "$(a11y_typed "$mark") == [\"97:false\",\"97:false\"]" "bounce" ||
     fail G-A11Y-BOUNCE "the quick repeat was not dropped, or the later press was"
 cstate '.input_aids.bounce_rejected >= 1' "bounce counted" || fail G-A11Y-BOUNCE "no bounce was rejected"
-gsettings set "$A11Y_KBD" bouncekeys-enable false
+tuna_gsettings_set "$A11Y_KBD" bouncekeys-enable false
 pass G-A11Y-BOUNCE "a repeat within bouncekeys-delay is dropped; a later press arrives"
 
 # Mouse Keys: the keypad moves the pointer and clicks.
@@ -795,10 +795,10 @@ xdotool keyup KP_Right
 sleep 0.3
 cstate ".pointer_position == [$a11y_cx, $a11y_cy]" "keypad without mouse keys" ||
     fail G-A11Y-MOUSEKEYS "the keypad moved the pointer without Mouse Keys"
-gsettings set "$A11Y_KBD" mousekeys-max-speed 1000
-gsettings set "$A11Y_KBD" mousekeys-accel-time 300
-gsettings set "$A11Y_KBD" mousekeys-init-delay 100
-gsettings set "$A11Y_KBD" mousekeys-enable true
+tuna_gsettings_set "$A11Y_KBD" mousekeys-max-speed 1000
+tuna_gsettings_set "$A11Y_KBD" mousekeys-accel-time 300
+tuna_gsettings_set "$A11Y_KBD" mousekeys-init-delay 100
+tuna_gsettings_set "$A11Y_KBD" mousekeys-enable true
 cstate '.input_aids.mouse' "mouse keys on" || fail G-A11Y-MOUSEKEYS "mousekeys-enable did not reach the compositor"
 xdotool keydown KP_Right
 sleep 0.8
@@ -825,7 +825,7 @@ xdotool key KP_Subtract KP_Begin
 a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 3" "keypad secondary" ||
     fail G-A11Y-MOUSEKEYS "keypad - then 5 did not click the secondary button"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-mousekeys.json"
-gsettings set "$A11Y_KBD" mousekeys-enable false
+tuna_gsettings_set "$A11Y_KBD" mousekeys-enable false
 cstate '(.input_aids.mouse | not) and .input_aids.mouse_buttons_down == 0' "mouse keys off" ||
     fail G-A11Y-MOUSEKEYS "mousekeys-enable false did not apply"
 pass G-A11Y-MOUSEKEYS "keypad 6 accelerates the pointer and stops on release; 5 clicks, - picks the secondary button"
@@ -840,8 +840,8 @@ xdotool mousemove --window "$WID" "$a11y_cx" "$a11y_cy"
 buttons="$(a11y_buttons)"
 sleep 2
 [ "$(a11y_buttons)" = "$buttons" ] || fail G-A11Y-DWELL "a resting pointer clicked without hover click"
-gsettings set "$A11Y_MOUSE" dwell-time 0.8
-gsettings set "$A11Y_MOUSE" dwell-click-enabled true
+tuna_gsettings_set "$A11Y_MOUSE" dwell-time 0.8
+tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled true
 cstate '.input_aids.pointer.dwell_click' "dwell on" || fail G-A11Y-DWELL "dwell-click-enabled did not reach the compositor"
 xdotool mousemove --window "$WID" $((a11y_cx - 30)) "$a11y_cy"
 cstate 'any(.layers[]; .namespace == "tuna-pointer-a11y")' "pie timer" 5 ||
@@ -855,7 +855,7 @@ cstate 'all(.layers[]; .namespace != "tuna-pointer-a11y")' "pie gone" ||
     fail G-A11Y-DWELL "the pie timer stayed after the click"
 # Gesture mode: after the dwell, moving right picks GNOME's default
 # secondary click, made back where the pointer dwelled.
-gsettings set "$A11Y_MOUSE" dwell-mode gesture
+tuna_gsettings_set "$A11Y_MOUSE" dwell-mode gesture
 cstate '.input_aids.pointer.dwell_gesture' "gesture mode" || fail G-A11Y-DWELL "dwell-mode gesture did not apply"
 gesture_x=$((a11y_cx - 80))
 xdotool mousemove --window "$WID" "$gesture_x" "$a11y_cy"
@@ -867,7 +867,7 @@ a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 3"
 cstate ".pointer_position == [$gesture_x, $a11y_cy]" "click where it dwelled" ||
     fail G-A11Y-DWELL "the gesture click was not made where the pointer dwelled"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-dwell.json"
-gsettings set "$A11Y_MOUSE" dwell-click-enabled false
+tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled false
 cstate '(.input_aids.pointer.dwell_click | not)' "dwell off" || fail G-A11Y-DWELL "dwell-click-enabled false did not apply"
 pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture picks the click by direction"
 
@@ -880,8 +880,8 @@ sleep 1.2
 xdotool mouseup 1
 a11y_wait "(.buttons | length) == $((buttons + 1)) and .buttons[-1].button == 1" "held without the aid" ||
     fail G-A11Y-SECONDARY "without the aid a held press should stay a primary click"
-gsettings set "$A11Y_MOUSE" secondary-click-time 0.6
-gsettings set "$A11Y_MOUSE" secondary-click-enabled true
+tuna_gsettings_set "$A11Y_MOUSE" secondary-click-time 0.6
+tuna_gsettings_set "$A11Y_MOUSE" secondary-click-enabled true
 cstate '.input_aids.pointer.secondary_click' "secondary on" ||
     fail G-A11Y-SECONDARY "secondary-click-enabled did not reach the compositor"
 xdotool mousedown 1
@@ -896,7 +896,7 @@ a11y_wait "(.buttons | length) == $((buttons + 4)) and .buttons[-2].button == 1 
     fail G-A11Y-SECONDARY "holding the primary button did not make a secondary click"
 sleep 0.5
 [ "$(a11y_buttons)" = "$((buttons + 4))" ] || fail G-A11Y-SECONDARY "the held click made extra clicks"
-gsettings set "$A11Y_MOUSE" secondary-click-enabled false
+tuna_gsettings_set "$A11Y_MOUSE" secondary-click-enabled false
 pass G-A11Y-SECONDARY "holding the primary button for secondary-click-time makes a secondary click"
 gsettings reset-recursively "$A11Y_MOUSE"
 
@@ -908,7 +908,7 @@ cstate 'all(.windows[]; .app_id != "org.tuna.A11yInputProof")' "a11y recorder cl
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
 
 # Disabling animations is live and snaps compositor and GTK transitions.
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "animations disabled" ||
     fail G-ANIMATIONS-OFF "enable-animations false did not reach the compositor"
 xdotool key Super_L
@@ -938,13 +938,13 @@ cstate 'all(.layers[]; .namespace != "tuna-shell-switcher")' "switcher closed wi
     fail G-ANIMATIONS-OFF "the switcher did not close"
 tail -c +"$((fade_mark + 1))" "$LOG" | "$ROOT/scripts/lib/tuna-fade-match" popup-out start false ||
     fail G-ANIMATIONS-OFF "the switcher popup still faded with animations off"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "animations enabled" ||
     fail G-ANIMATIONS-OFF "enable-animations true did not restore live animation"
 # Settings' Reduced Motion switch must work even with enable-animations true.
 # GNOME 51 keeps fades and drops motion: enable-animations (and Introspect's
 # AnimationsEnabled) stays true while the policy turns fade-only.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 cstate '.animations_enabled and .motion_policy == "fade-only"' "reduced motion" ||
     fail G-ANIMATIONS-OFF "Reduced Motion did not reach the compositor as fade-only"
 xdotool key Super_L
@@ -967,22 +967,22 @@ tail -c +"$((fade_mark + 1))" "$LOG" | "$ROOT/scripts/lib/tuna-fade-match" popup
     fail G-ANIMATIONS-OFF "Reduced Motion dropped the switcher popup's fade"
 # The idle shield is a fade: Reduced Motion keeps it (GNOME's screenShield
 # uses adjustAnimationTime), while animations off removes it.
-gsettings set org.gnome.desktop.screensaver lock-enabled true
-gsettings set org.gnome.desktop.screensaver lock-delay 0
-gsettings set org.gnome.desktop.session idle-delay 600
+tuna_gsettings_set org.gnome.desktop.screensaver lock-enabled true
+tuna_gsettings_set org.gnome.desktop.screensaver lock-delay 0
+tuna_gsettings_set org.gnome.desktop.session idle-delay 600
 cstate '.idle_timeout_ms == 610000' "reduced idle" ||
     fail G-ANIMATIONS-OFF "Reduced Motion dropped the ten-second idle fade from the lock timeout"
 [ "$(sed -n '2p' "$XDG_RUNTIME_DIR/tuna-idle-blank")" = 10000 ] ||
     fail G-ANIMATIONS-OFF "Reduced Motion dropped the screen-blank fade"
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not) and .motion_policy == "off" and .idle_timeout_ms == 600000' "animations off idle" ||
     fail G-ANIMATIONS-OFF "enable-animations false left the idle fade in the lock timeout"
 [ "$(sed -n '2p' "$XDG_RUNTIME_DIR/tuna-idle-blank")" = 0 ] ||
     fail G-ANIMATIONS-OFF "enable-animations false left the screen-blank fade enabled"
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 cstate '(.animations_enabled | not) and .motion_policy == "off"' "explicit animation disable" ||
     fail G-ANIMATIONS-OFF "resetting Reduced Motion overrode enable-animations false"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled and .motion_policy == "full" and .idle_timeout_ms == 610000' "motion restored" ||
     fail G-ANIMATIONS-OFF "resetting both preferences did not restore motion and idle fade"
 pass G-ANIMATIONS-OFF "enable-animations and GNOME 51 Reduced Motion are live; off snaps everything, fade-only snaps overview/strip motion and keeps the idle fade"
@@ -1103,7 +1103,7 @@ cstate '(.menu_close.closing | length) == 0' "outside-click close done" ||
 # hidden under its open menu closes it with animate: false, so the
 # compositor draws no BoxPointer close. The Accessibility button shows
 # while always-show-universal-access-status is on.
-gsettings set org.gnome.desktop.a11y always-show-universal-access-status true
+tuna_gsettings_set org.gnome.desktop.a11y always-show-universal-access-status true
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-hide-button.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
@@ -1116,23 +1116,23 @@ xdotool mousemove --window "$WID" $a11y_button click 1
 anim_clock 750
 cstate '.menu_close.retained == 1 and (.menu_close.closing | length) == 0' "accessibility menu open" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "the Accessibility menu did not open"
-gsettings set org.gnome.desktop.a11y always-show-universal-access-status false
+tuna_gsettings_set org.gnome.desktop.a11y always-show-universal-access-status false
 cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome == "unanimated" and (.menu_close.unanimated_pending | not)' "unanimated close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "hiding the Accessibility button under its menu drew BoxPointer's close (GNOME closes it unanimated)"
-gsettings reset org.gnome.desktop.a11y always-show-universal-access-status
+tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
 pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"
 
 # GNOME settings (#63): the idle lock follows idle-delay and
 # lock-enabled as they change.
-gsettings set org.gnome.desktop.session idle-delay 600
+tuna_gsettings_set org.gnome.desktop.session idle-delay 600
 cstate '.idle_timeout_ms == 610000' "idle 600" ||
     fail G-SETTINGS-IDLE "idle-delay 600 did not reach the compositor"
-gsettings set org.gnome.desktop.screensaver lock-enabled false
+tuna_gsettings_set org.gnome.desktop.screensaver lock-enabled false
 cstate '.idle_timeout_ms > 1e18' "lock off" ||
     fail G-SETTINGS-IDLE "lock-enabled false did not turn the idle lock off"
-gsettings set org.gnome.desktop.screensaver lock-enabled true
-gsettings set org.gnome.desktop.session idle-delay 300
+tuna_gsettings_set org.gnome.desktop.screensaver lock-enabled true
+tuna_gsettings_set org.gnome.desktop.session idle-delay 300
 cstate '.idle_timeout_ms == 310000' "idle 300" ||
     fail G-SETTINGS-IDLE "the idle lock did not follow back to 300 s"
 pass G-SETTINGS-IDLE "GNOME's idle-delay and lock-enabled set the idle lock live"
@@ -1156,11 +1156,11 @@ PYHIST
 cp "$HISTORY_FILE" "$ARTIFACTS/wellbeing-history.json"
 # Negative control: disabling recording deletes the file live through the
 # settings watch (not the 30 s tick); re-enabling records again.
-gsettings set org.gnome.desktop.screen-time-limits history-enabled false
+tuna_gsettings_set org.gnome.desktop.screen-time-limits history-enabled false
 end=$(($(date +%s) + 15))
 while [ -f "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 1; done
 [ ! -f "$HISTORY_FILE" ] || fail G-WELLBEING-HISTORY "history file survived history-enabled=false"
-gsettings reset org.gnome.desktop.screen-time-limits history-enabled
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits history-enabled
 end=$(($(date +%s) + 15))
 while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 1; done
 [ -s "$HISTORY_FILE" ] || fail G-WELLBEING-HISTORY "history did not resume after re-enabling"
@@ -1171,11 +1171,11 @@ pass G-WELLBEING-HISTORY "the shell records GNOME-compatible session-active hist
 # grayscale without waiting for the 30 s background sample. Banners need DND
 # off; the journey's DND state is restored after the break gate.
 DND_BEFORE="$(gsettings get org.gnome.desktop.notifications show-banners)"
-gsettings set org.gnome.desktop.notifications show-banners true
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 sleep 2
 limit_post_mark="$(wc -c <"$LOG")"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 10
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-enabled true
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-seconds 10
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-enabled true
 LIMIT_BANNER=""
 end=$(($(date +%s) + 20))
 while [ "$(date +%s)" -le "$end" ]; do
@@ -1196,14 +1196,14 @@ LIMIT_ID="$(printf '%s\n' "$LIMIT_LOG" | sed -n 's/.*wellbeing: limit notice \([
 [ -n "$LIMIT_ID" ] || fail G-WELLBEING-LIMIT "the limit notice was not posted at high urgency"
 # Negative controls: grayscale off clears the request; the limit off
 # returns the tracker to Active without a second notice.
-gsettings set org.gnome.desktop.screen-time-limits grayscale false
+tuna_gsettings_set org.gnome.desktop.screen-time-limits grayscale false
 end=$(($(date +%s) + 15))
 until grep -q "wellbeing: effect grayscale=false" "$LOG" || [ "$(date +%s)" -gt "$end" ]; do sleep 1; done
 grep -q "wellbeing: effect grayscale=false" "$LOG" || fail G-WELLBEING-LIMIT "grayscale=false did not clear the request"
 limit_mark="$(wc -c <"$LOG")"
-gsettings reset org.gnome.desktop.screen-time-limits daily-limit-enabled
-gsettings reset org.gnome.desktop.screen-time-limits daily-limit-seconds
-gsettings reset org.gnome.desktop.screen-time-limits grayscale
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits daily-limit-enabled
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits daily-limit-seconds
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits grayscale
 end=$(($(date +%s) + 15))
 until tail -c +"$((limit_mark + 1))" "$LOG" | grep -q "wellbeing: screen-time state Active" || [ "$(date +%s)" -gt "$end" ]; do sleep 1; done
 tail -c +"$((limit_mark + 1))" "$LOG" | grep -q "wellbeing: screen-time state Active" || fail G-WELLBEING-LIMIT "the tracker did not return to Active"
@@ -1236,13 +1236,13 @@ read -r BED_ENTER BED_WARN BED_REACH BED_LEAVE BED_DL_WARN BED_DL_REACH <<EOF
 $bed_times
 EOF
 
-gsettings set org.gnome.desktop.screen-time-limits history-enabled false ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits history-enabled false ||
     fail G-WELLBEING-BEDTIME "could not pause history before controlled clock"
 end=$(($(date +%s) + 15))
 while [ -f "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
 [ ! -f "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "history file stayed before bedtime gate"
 wellbeing_clock "$BED_ENTER"
-gsettings reset org.gnome.desktop.screen-time-limits history-enabled ||
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits history-enabled ||
     fail G-WELLBEING-BEDTIME "could not resume history on controlled clock"
 end=$(($(date +%s) + 15))
 while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
@@ -1253,17 +1253,17 @@ xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2)) ||
 # 1) Entering bedtime with a later 3 h daily limit (23:00 vs 22:00 bedtime):
 #    tracker stays Active with neutral effects and no notice.
 bed_enter_mark="$(log_mark)"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 10800 ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-seconds 10800 ||
     fail G-WELLBEING-BEDTIME "could not set daily-limit-seconds"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
     fail G-WELLBEING-BEDTIME "could not enable daily-limit-enabled"
-gsettings set org.gnome.desktop.screen-time-limits grayscale true ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits grayscale true ||
     fail G-WELLBEING-BEDTIME "could not enable grayscale"
-gsettings set org.gnome.desktop.bedtime bedtime-hour 22 ||
+tuna_gsettings_set org.gnome.desktop.bedtime bedtime-hour 22 ||
     fail G-WELLBEING-BEDTIME "could not set bedtime-hour"
-gsettings set org.gnome.desktop.bedtime bedtime-minute 0 ||
+tuna_gsettings_set org.gnome.desktop.bedtime bedtime-minute 0 ||
     fail G-WELLBEING-BEDTIME "could not set bedtime-minute"
-gsettings set org.gnome.desktop.bedtime bedtime-enabled true ||
+tuna_gsettings_set org.gnome.desktop.bedtime bedtime-enabled true ||
     fail G-WELLBEING-BEDTIME "could not enable bedtime-enabled"
 sleep 1
 cstate '.wellbeing_effects.desaturation == 0' "bedtime neutral on entry" 10 ||
@@ -1342,7 +1342,7 @@ done
 # 5) Combined with an earlier daily limit (20 min -> 03:20 beats 22:00 bedtime):
 #    daily limit owns the warning and reached notices.
 bed_dl_mark="$(log_mark)"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 1200 ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-seconds 1200 ||
     fail G-WELLBEING-BEDTIME "could not shorten daily-limit-seconds"
 sleep 1
 wellbeing_clock "$BED_DL_WARN"
@@ -1356,19 +1356,19 @@ if tail -c +"$((bed_dl_mark + 1))" "$LOG" | grep -q -E "Bedtime in|Time for bed"
 fi
 
 # Clean up: restore real wall clock and neutral settings before break gates.
-gsettings reset org.gnome.desktop.bedtime bedtime-enabled ||
+tuna_gsettings_reset org.gnome.desktop.bedtime bedtime-enabled ||
     fail G-WELLBEING-BEDTIME "could not reset bedtime-enabled"
-gsettings reset org.gnome.desktop.bedtime bedtime-hour ||
+tuna_gsettings_reset org.gnome.desktop.bedtime bedtime-hour ||
     fail G-WELLBEING-BEDTIME "could not reset bedtime-hour"
-gsettings reset org.gnome.desktop.bedtime bedtime-minute ||
+tuna_gsettings_reset org.gnome.desktop.bedtime bedtime-minute ||
     fail G-WELLBEING-BEDTIME "could not reset bedtime-minute"
-gsettings reset org.gnome.desktop.screen-time-limits daily-limit-enabled ||
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits daily-limit-enabled ||
     fail G-WELLBEING-BEDTIME "could not reset daily-limit-enabled"
-gsettings reset org.gnome.desktop.screen-time-limits daily-limit-seconds ||
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits daily-limit-seconds ||
     fail G-WELLBEING-BEDTIME "could not reset daily-limit-seconds"
-gsettings reset org.gnome.desktop.screen-time-limits grayscale ||
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits grayscale ||
     fail G-WELLBEING-BEDTIME "could not reset grayscale"
-gsettings set org.gnome.desktop.screen-time-limits history-enabled false ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits history-enabled false ||
     fail G-WELLBEING-BEDTIME "could not clear synthetic history after bedtime gate"
 end=$(($(date +%s) + 15))
 while [ -f "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
@@ -1376,7 +1376,7 @@ while [ -f "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
 cstate '.wellbeing_effects.desaturation == 0' "bedtime cleanup neutral" 10 ||
     fail G-WELLBEING-BEDTIME "grayscale stayed active after bedtime cleanup"
 wellbeing_clock_real
-gsettings reset org.gnome.desktop.screen-time-limits history-enabled ||
+tuna_gsettings_reset org.gnome.desktop.screen-time-limits history-enabled ||
     fail G-WELLBEING-BEDTIME "could not restore history-enabled after bedtime gate"
 end=$(($(date +%s) + 15))
 while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
@@ -1388,11 +1388,11 @@ pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching an
 # request) and finishing it plays the complete sound.
 wb_mark="$(wc -c <"$LOG")"
 xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
-gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 10
-gsettings set org.gnome.desktop.break-reminders.eyesight countdown true
-gsettings set org.gnome.desktop.break-reminders.eyesight notify true
-gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']"
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 10
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 10
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown true
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight notify true
+tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']"
 # Three keep-alives over 6 s: the user stays in the Active phase (idle
 # under 10 s) while the countdown shows and the break comes due. Due is
 # detected on a 2 s tick, so the last input lands 4-6 s before it: away
@@ -1441,11 +1441,11 @@ if [ "$(printf '%s\n' "$BREAK_POSTS" | wc -l)" -gt 1 ]; then
 fi
 # Leave no trace for the later gates: deselect (Disabled), reset the keys,
 # clear any other notices, let the banners expire, restore the journey's DND.
-gsettings reset org.gnome.desktop.break-reminders selected-breaks
-gsettings reset org.gnome.desktop.break-reminders.eyesight interval-seconds
-gsettings reset org.gnome.desktop.break-reminders.eyesight duration-seconds
-gsettings reset org.gnome.desktop.break-reminders.eyesight countdown
-gsettings reset org.gnome.desktop.break-reminders.eyesight notify
+tuna_gsettings_reset org.gnome.desktop.break-reminders selected-breaks
+tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight interval-seconds
+tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight duration-seconds
+tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight countdown
+tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight notify
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-list.json" 20 ||
     fail G-WELLBEING-BREAK "message list dump failed"
@@ -1471,7 +1471,7 @@ fi
 if showing "$ARTIFACTS/a11y-wellbeing-quiet.json" "Screen Time Limit Reached"; then
     fail G-WELLBEING-BREAK "the limit banner outlived the limit"
 fi
-gsettings set org.gnome.desktop.notifications show-banners "$DND_BEFORE"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners "$DND_BEFORE"
 pass G-WELLBEING-BREAK "the 10 s break counts down, notifies due as one high-urgency notification updated in place, an idle take fades and sounds, and completion removes it"
 
 # Wellbeing pixel/action proofs (#354, w3 pixel lane, proof4f hardening):
@@ -1789,7 +1789,7 @@ wb_probe_ensure() {
 }
 
 wb_pixel_preconditions() {
-    gsettings set org.gnome.desktop.notifications show-banners false ||
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners false ||
         fail "$WB_GATE" "could not hold banners back"
     [ "$(gsettings get org.gnome.desktop.notifications show-banners)" = "false" ] ||
         fail "$WB_GATE" "DND did not hold"
@@ -1957,9 +1957,9 @@ wb_step_ramp() {
 
 wb_limit_cleanup() {
     wb_mark="$(wc -c <"$LOG")"
-    gsettings reset org.gnome.desktop.screen-time-limits daily-limit-enabled ||
+    tuna_gsettings_reset org.gnome.desktop.screen-time-limits daily-limit-enabled ||
         fail "$WB_GATE" "could not reset the daily limit"
-    gsettings reset org.gnome.desktop.screen-time-limits daily-limit-seconds ||
+    tuna_gsettings_reset org.gnome.desktop.screen-time-limits daily-limit-seconds ||
         fail "$WB_GATE" "could not reset the limit seconds"
     end=$(($(date +%s) + 15))
     until tail -c +"$((wb_mark + 1))" "$LOG" | grep -q "wellbeing: screen-time state Active" ||
@@ -1969,19 +1969,19 @@ wb_limit_cleanup() {
 }
 
 wb_break_cleanup() {
-    gsettings reset org.gnome.desktop.break-reminders selected-breaks ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders selected-breaks ||
         fail "$WB_GATE" "could not deselect breaks"
-    gsettings reset org.gnome.desktop.break-reminders.eyesight interval-seconds ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight interval-seconds ||
         fail "$WB_GATE" "could not reset the break interval"
-    gsettings reset org.gnome.desktop.break-reminders.eyesight duration-seconds ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight duration-seconds ||
         fail "$WB_GATE" "could not reset the break duration"
-    gsettings reset org.gnome.desktop.break-reminders.eyesight delay-seconds ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight delay-seconds ||
         fail "$WB_GATE" "could not reset the break delay"
-    gsettings reset org.gnome.desktop.break-reminders.eyesight countdown ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight countdown ||
         fail "$WB_GATE" "could not reset the countdown"
-    gsettings reset org.gnome.desktop.break-reminders.eyesight fade-screen ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight fade-screen ||
         fail "$WB_GATE" "could not reset fade-screen"
-    gsettings reset org.gnome.desktop.break-reminders.eyesight lock-screen ||
+    tuna_gsettings_reset org.gnome.desktop.break-reminders.eyesight lock-screen ||
         fail "$WB_GATE" "could not reset lock-screen"
     open_calendar
     # Disabling reminders destroys the break notice (GNOME), so the list
@@ -2030,11 +2030,11 @@ wb_capture gray-baseline
     --receipt "$ARTIFACTS/wb-gray-baseline-check.json" ||
     fail G-WELLBEING-PIXEL-GRAY "baseline is not the live owned probe interior (overlap?)"
 gray_mark="$(wc -c <"$LOG")"
-gsettings set org.gnome.desktop.screen-time-limits grayscale true ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits grayscale true ||
     fail G-WELLBEING-PIXEL-GRAY "could not set grayscale"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-seconds 10 ||
     fail G-WELLBEING-PIXEL-GRAY "could not set the daily limit"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
     fail G-WELLBEING-PIXEL-GRAY "could not enable the daily limit"
 end=$(($(date +%s) + 25))
 until tail -c +"$((gray_mark + 1))" "$LOG" | grep -q "wellbeing: effect grayscale=true fade=false" ||
@@ -2103,22 +2103,22 @@ wb_capture fade-baseline
     --receipt "$ARTIFACTS/wb-fade-baseline-check.json" ||
     fail G-WELLBEING-PIXEL-FADE "baseline is not the live owned probe interior (overlap?)"
 fade_mark="$(wc -c <"$LOG")"
-gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
     fail G-WELLBEING-PIXEL-FADE "could not set the break interval"
 # The break must outlive the whole seven-step ramp: each capture takes
 # seconds of wall time in the journey lane, so the ramp runs ~90s from
 # the break firing to the last capture while the break lasts only 60s.
 # The break then ends mid-ramp, the fade switches off, and the 2000ms
 # sample reads brightness 1.0 instead of 0.6444 (setup, not tolerance).
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 300 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 300 ||
     fail G-WELLBEING-PIXEL-FADE "could not set the break duration"
-gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-PIXEL-FADE "could not silence the countdown OSD"
-gsettings set org.gnome.desktop.break-reminders.eyesight fade-screen true ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight fade-screen true ||
     fail G-WELLBEING-PIXEL-FADE "could not set fade-screen"
-gsettings set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
     fail G-WELLBEING-PIXEL-FADE "could not clear lock-screen"
-gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
+tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
     fail G-WELLBEING-PIXEL-FADE "could not select the eyesight break"
 sleep 15
 end=$(($(date +%s) + 15))
@@ -2146,7 +2146,7 @@ jq -s '[.[] | select(.label | startswith("fade-ramp-"))]' "$WB_CAPS_JSONL" \
     --desaturation 0 --brightness 0.6 ||
     fail G-WELLBEING-PIXEL-FADE "neutral passed the fade assertion (weak test)"
 fade_off_mark="$(wc -c <"$LOG")"
-gsettings reset org.gnome.desktop.break-reminders selected-breaks ||
+tuna_gsettings_reset org.gnome.desktop.break-reminders selected-breaks ||
     fail G-WELLBEING-PIXEL-FADE "could not deselect breaks"
 end=$(($(date +%s) + 15))
 until tail -c +"$((fade_off_mark + 1))" "$LOG" | grep -q "wellbeing: effect grayscale=false fade=false" ||
@@ -2196,11 +2196,11 @@ wb_capture both-baseline
     --receipt "$ARTIFACTS/wb-both-baseline-check.json" ||
     fail G-WELLBEING-PIXEL-BOTH "baseline is not the live owned probe interior (overlap?)"
 both_gray_mark="$(wc -c <"$LOG")"
-gsettings set org.gnome.desktop.screen-time-limits grayscale true ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits grayscale true ||
     fail G-WELLBEING-PIXEL-BOTH "could not set grayscale"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-seconds 10 ||
     fail G-WELLBEING-PIXEL-BOTH "could not set the daily limit"
-gsettings set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
+tuna_gsettings_set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
     fail G-WELLBEING-PIXEL-BOTH "could not enable the daily limit"
 end=$(($(date +%s) + 25))
 until tail -c +"$((both_gray_mark + 1))" "$LOG" | grep -q "wellbeing: effect grayscale=true fade=false" ||
@@ -2221,21 +2221,21 @@ jq -s '[.[] | select(.label | startswith("both-gray-"))]' "$WB_CAPS_JSONL" \
     --receipt "$ARTIFACTS/wb-both-gray-check.json" ||
     fail G-WELLBEING-PIXEL-BOTH "the gray phase diverged from 3s EASE_OUT_QUAD"
 both_fade_mark="$(wc -c <"$LOG")"
-gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
     fail G-WELLBEING-PIXEL-BOTH "could not set the break interval"
 # The break must outlive the whole seven-step fade ramp, as in the
 # fade-only gate: the ramp runs ~90s of wall time from the break firing
 # to the last capture, so a 60s break ends mid-ramp and the 2000ms
 # sample reads brightness 1.0 instead of 0.6444 (setup, not tolerance).
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 300 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 300 ||
     fail G-WELLBEING-PIXEL-BOTH "could not set the break duration"
-gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-PIXEL-BOTH "could not silence the countdown OSD"
-gsettings set org.gnome.desktop.break-reminders.eyesight fade-screen true ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight fade-screen true ||
     fail G-WELLBEING-PIXEL-BOTH "could not set fade-screen"
-gsettings set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
     fail G-WELLBEING-PIXEL-BOTH "could not clear lock-screen"
-gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
+tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
     fail G-WELLBEING-PIXEL-BOTH "could not select the eyesight break"
 sleep 15
 end=$(($(date +%s) + 15))
@@ -2264,7 +2264,7 @@ jq -s '[.[] | select(.label | startswith("both-fade-"))]' "$WB_CAPS_JSONL" \
     fail G-WELLBEING-PIXEL-BOTH "neutral passed the combined assertion (weak test)"
 wb_limit_cleanup
 both_off_mark="$(wc -c <"$LOG")"
-gsettings reset org.gnome.desktop.break-reminders selected-breaks ||
+tuna_gsettings_reset org.gnome.desktop.break-reminders selected-breaks ||
     fail G-WELLBEING-PIXEL-BOTH "could not deselect breaks"
 end=$(($(date +%s) + 15))
 until tail -c +"$((both_off_mark + 1))" "$LOG" | grep -q "wellbeing: effect grayscale=false fade=false" ||
@@ -2346,21 +2346,21 @@ else
     # The probe is ensured (not sampled) so capture-time provenance binds
     # the same three processes in every gate.
     wb_probe_ensure
-    gsettings set org.gnome.desktop.notifications show-banners true ||
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners true ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not show banners"
     cstate '(.overview_open | not)' "no overview" ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "the overview is open"
-    gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
+    tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not set the break interval"
-    gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 10 ||
+    tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 10 ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not set the break duration"
-    gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
+    tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown false ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not silence the countdown OSD"
-    gsettings set org.gnome.desktop.break-reminders.eyesight fade-screen false ||
+    tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight fade-screen false ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not clear fade-screen"
-    gsettings set org.gnome.desktop.break-reminders.eyesight lock-screen true ||
+    tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight lock-screen true ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not set lock-screen"
-    gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
+    tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not select the eyesight break"
     wb_press_banner G-WELLBEING-ACTION-TAKE-LOCK "$ARTIFACTS/a11y-wb-take-lock-due.json" \
         "Time for an Eyesight Break" Take 25 ||
@@ -2407,7 +2407,7 @@ else
     cstate '(.locked | not)' "unlocked" 15 ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "the password did not unlock"
     wb_break_cleanup
-    gsettings set org.gnome.desktop.notifications show-banners false ||
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners false ||
         fail G-WELLBEING-ACTION-TAKE-LOCK "could not restore DND"
     wb_provenance_finish
     pass G-WELLBEING-ACTION-TAKE-LOCK "an actual Take press locks the session (state-only locked evidence) and a stale Take fails"
@@ -2417,7 +2417,7 @@ fi
 # faded frame at brightness 0.6 on the owned probe.
 wb_gate_begin G-WELLBEING-ACTION-TAKE-FADE
 wb_probe_ensure
-gsettings set org.gnome.desktop.notifications show-banners true ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not show banners"
 cstate '(.overview_open | not)' "no overview" ||
     fail G-WELLBEING-ACTION-TAKE-FADE "the overview is open"
@@ -2445,19 +2445,19 @@ wb_capture take-fade-baseline
 rm -f "$TUNA_ANIMATION_CLOCK"
 cstate '.animation_clock_manual | not' "real clock" ||
     fail G-WELLBEING-ACTION-TAKE-FADE "real time did not resume after the baseline"
-gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not set the break interval"
 # The break must outlive settle + capture + stale check so the settled
 # 0.6 fade the gate asserts cannot end mid-observation (setup, not tolerance).
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 60 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 60 ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not set the break duration"
-gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not silence the countdown OSD"
-gsettings set org.gnome.desktop.break-reminders.eyesight fade-screen true ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight fade-screen true ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not set fade-screen"
-gsettings set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not clear lock-screen"
-gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
+tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not select the eyesight break"
 wb_press_banner G-WELLBEING-ACTION-TAKE-FADE "$ARTIFACTS/a11y-wb-take-fade-due.json" \
     "Time for an Eyesight Break" Take 25 ||
@@ -2516,7 +2516,7 @@ take_fade_retired_seq="$WB_DUMP_SEQ"
     --expect-seq "$take_fade_retired_seq" ||
     fail G-WELLBEING-ACTION-TAKE-FADE "a stale Take press fired"
 wb_break_cleanup
-gsettings set org.gnome.desktop.notifications show-banners false ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners false ||
     fail G-WELLBEING-ACTION-TAKE-FADE "could not restore DND"
 cstate '.wellbeing_effects.brightness == 1' "neutral" ||
     fail G-WELLBEING-ACTION-TAKE-FADE "the fade outlived cleanup"
@@ -2527,23 +2527,23 @@ pass G-WELLBEING-ACTION-TAKE-FADE "an actual Take press fades a frame to brightn
 # observed as the next due banner's arrival time.
 wb_gate_begin G-WELLBEING-ACTION-DELAY
 wb_probe_ensure
-gsettings set org.gnome.desktop.notifications show-banners true ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true ||
     fail G-WELLBEING-ACTION-DELAY "could not show banners"
 cstate '(.overview_open | not)' "no overview" ||
     fail G-WELLBEING-ACTION-DELAY "the overview is open"
-gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 10 ||
     fail G-WELLBEING-ACTION-DELAY "could not set the break interval"
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 10 ||
     fail G-WELLBEING-ACTION-DELAY "could not set the break duration"
-gsettings set org.gnome.desktop.break-reminders.eyesight delay-seconds 30 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight delay-seconds 30 ||
     fail G-WELLBEING-ACTION-DELAY "could not set delay-seconds"
-gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-ACTION-DELAY "could not silence the countdown OSD"
-gsettings set org.gnome.desktop.break-reminders.eyesight fade-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight fade-screen false ||
     fail G-WELLBEING-ACTION-DELAY "could not clear fade-screen"
-gsettings set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
     fail G-WELLBEING-ACTION-DELAY "could not clear lock-screen"
-gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
+tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
     fail G-WELLBEING-ACTION-DELAY "could not select the eyesight break"
 wb_press_banner G-WELLBEING-ACTION-DELAY "$ARTIFACTS/a11y-wb-delay-due.json" \
     "Time for an Eyesight Break" Delay 25 ||
@@ -2597,7 +2597,7 @@ wb_capture_after_live_action delay-redue
     --due-kind delay --due-old "$delay_due_epoch" --due-new "$delay_redue_epoch" --due-expect 30 ||
     fail G-WELLBEING-ACTION-DELAY "a stale Delay press fired"
 wb_break_cleanup
-gsettings set org.gnome.desktop.notifications show-banners false ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners false ||
     fail G-WELLBEING-ACTION-DELAY "could not restore DND"
 wb_provenance_finish
 pass G-WELLBEING-ACTION-DELAY "an actual Delay press moves the live due by delay-seconds and a stale Delay fails"
@@ -2610,7 +2610,7 @@ pass G-WELLBEING-ACTION-DELAY "an actual Delay press moves the live due by delay
 # original schedule. A stale Skip press must fail.
 wb_gate_begin G-WELLBEING-ACTION-SKIP
 wb_probe_ensure
-gsettings set org.gnome.desktop.notifications show-banners true ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true ||
     fail G-WELLBEING-ACTION-SKIP "could not show banners"
 cstate '(.overview_open | not)' "no overview" ||
     fail G-WELLBEING-ACTION-SKIP "the overview is open"
@@ -2618,21 +2618,21 @@ cstate '(.overview_open | not)' "no overview" ||
 # posts ~10 s into the poll (first 2 s tick with remaining <= 120), mid-poll
 # with warm dumps. At 65 it posts on the select-breaks tick itself and its
 # 4 s fuse expires before the first dumps can see it (run 38467423094).
-gsettings set org.gnome.desktop.break-reminders.eyesight interval-seconds 130 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight interval-seconds 130 ||
     fail G-WELLBEING-ACTION-SKIP "could not set the break interval"
-gsettings set org.gnome.desktop.break-reminders.eyesight duration-seconds 10 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight duration-seconds 10 ||
     fail G-WELLBEING-ACTION-SKIP "could not set the break duration"
-gsettings set org.gnome.desktop.break-reminders.eyesight delay-seconds 30 ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight delay-seconds 30 ||
     fail G-WELLBEING-ACTION-SKIP "could not set delay-seconds"
-gsettings set org.gnome.desktop.break-reminders.eyesight notify-upcoming true ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight notify-upcoming true ||
     fail G-WELLBEING-ACTION-SKIP "could not enable upcoming notices"
-gsettings set org.gnome.desktop.break-reminders.eyesight countdown false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight countdown false ||
     fail G-WELLBEING-ACTION-SKIP "could not silence the countdown OSD"
-gsettings set org.gnome.desktop.break-reminders.eyesight fade-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight fade-screen false ||
     fail G-WELLBEING-ACTION-SKIP "could not clear fade-screen"
-gsettings set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
+tuna_gsettings_set org.gnome.desktop.break-reminders.eyesight lock-screen false ||
     fail G-WELLBEING-ACTION-SKIP "could not clear lock-screen"
-gsettings set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
+tuna_gsettings_set org.gnome.desktop.break-reminders selected-breaks "['eyesight']" ||
     fail G-WELLBEING-ACTION-SKIP "could not select the eyesight break"
 skip_enable_epoch="$(date +%s)"
 skip_orig_due_epoch=$((skip_enable_epoch + 130))
@@ -2714,7 +2714,7 @@ wb_capture_after_live_action skip-redue
     --due-kind skip-undisturbed --due-old "$skip_orig_due_epoch" --due-new "$skip_due_epoch" --due-expect 0 ||
     fail G-WELLBEING-ACTION-SKIP "a stale Skip press fired"
 wb_break_cleanup
-gsettings set org.gnome.desktop.notifications show-banners false ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners false ||
     fail G-WELLBEING-ACTION-SKIP "could not restore DND"
 wb_provenance_finish
 pass G-WELLBEING-ACTION-SKIP "an actual Skip press on the upcoming notice retires it with the schedule undisturbed and a stale Skip fails"
@@ -2795,7 +2795,7 @@ if [ -n "$WB_PROBE_PID" ]; then
 fi
 cstate ".windows | length == $WB_WINDOWS_BEFORE" "probe closed" ||
     fail G-WELLBEING-NEGATIVE "the owned probe did not close"
-gsettings set org.gnome.desktop.notifications show-banners "$DND_BEFORE" ||
+tuna_gsettings_set org.gnome.desktop.notifications show-banners "$DND_BEFORE" ||
     fail G-WELLBEING-NEGATIVE "could not restore DND"
 rm -f "$TUNA_ANIMATION_CLOCK"
 cstate '(.animation_clock_manual | not)' "real clock" ||
@@ -2866,7 +2866,7 @@ media_policy() {
         MEDIA_SINCE="$("$PY" -c 'import time; print(time.monotonic_ns())')"
         MEDIA_KIND=clamp
     fi
-    gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"
+    tuna_gsettings_set org.gnome.desktop.sound allow-volume-above-100-percent "$1"
     media_wait
 }
 media_key() {

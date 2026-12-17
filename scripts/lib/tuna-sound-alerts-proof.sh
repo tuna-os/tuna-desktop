@@ -42,14 +42,14 @@ sound_alerts_policy() {
 }
 
 sound_alerts_set_policy() {
-    gsettings set org.gnome.desktop.wm.preferences audible-bell "$1"
-    gsettings set org.gnome.desktop.wm.preferences visual-bell "$2"
+    tuna_gsettings_set org.gnome.desktop.wm.preferences audible-bell "$1"
+    tuna_gsettings_set org.gnome.desktop.wm.preferences visual-bell "$2"
     if [ "$3" = true ]; then
-        gsettings set org.gnome.desktop.wm.preferences visual-bell-type frame-flash
+        tuna_gsettings_set org.gnome.desktop.wm.preferences visual-bell-type frame-flash
     else
-        gsettings set org.gnome.desktop.wm.preferences visual-bell-type fullscreen-flash
+        tuna_gsettings_set org.gnome.desktop.wm.preferences visual-bell-type fullscreen-flash
     fi
-    gsettings set org.gnome.desktop.sound event-sounds "$4"
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds "$4"
     sound_alerts_policy "$@"
 }
 
@@ -160,10 +160,10 @@ sound_alerts_proof() {
     exec 8>&-
     wait "$SOUND_ALERTS_X11_PID" 2>/dev/null || true
     pass G-X11-BELL "an X11 client's XKB bell through Xwayland flashes the window it names, the focused framed X11 window for none, or the whole output, sounds per audible-bell, and drops a repeat within 100 ms"
-    gsettings reset org.gnome.desktop.wm.preferences audible-bell
-    gsettings reset org.gnome.desktop.wm.preferences visual-bell
-    gsettings reset org.gnome.desktop.wm.preferences visual-bell-type
-    gsettings reset org.gnome.desktop.sound event-sounds
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences audible-bell
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences visual-bell
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences visual-bell-type
+    tuna_gsettings_reset org.gnome.desktop.sound event-sounds
 
     # --- G-XSETTINGS-SOUNDS: GNOME's input-feedback-sounds consumer for
     # X11 clients is gsd-xsettings (Net/EnableInputFeedbackSounds).
@@ -182,7 +182,7 @@ sound_alerts_proof() {
         }
         [ "$(xsettings_value)" = "owner none" ] ||
             fail G-XSETTINGS-SOUNDS "the window manager still owns XSETTINGS: $(xsettings_value)"
-        gsettings set org.gnome.desktop.sound input-feedback-sounds false
+        tuna_gsettings_set org.gnome.desktop.sound input-feedback-sounds false
         DISPLAY="$bell_x11_display" "$gsd_xsettings" >"$ARTIFACTS/gsd-xsettings.log" 2>&1 &
         GSD_XSETTINGS_PID=$!
         xsettings_wait() {
@@ -195,13 +195,13 @@ sound_alerts_proof() {
             xsettings_value | grep -q " Net/EnableInputFeedbackSounds $1\$"
         }
         xsettings_wait 0 || fail G-XSETTINGS-SOUNDS "gsd-xsettings did not publish input-feedback-sounds off: $(xsettings_value)"
-        gsettings set org.gnome.desktop.sound input-feedback-sounds true
+        tuna_gsettings_set org.gnome.desktop.sound input-feedback-sounds true
         xsettings_wait 1 || fail G-XSETTINGS-SOUNDS "input-feedback-sounds on did not reach X11 clients: $(xsettings_value)"
-        gsettings set org.gnome.desktop.sound input-feedback-sounds false
+        tuna_gsettings_set org.gnome.desktop.sound input-feedback-sounds false
         xsettings_wait 0 || fail G-XSETTINGS-SOUNDS "input-feedback-sounds off did not reach X11 clients: $(xsettings_value)"
         kill "$GSD_XSETTINGS_PID" 2>/dev/null || true
         wait "$GSD_XSETTINGS_PID" 2>/dev/null || true
-        gsettings reset org.gnome.desktop.sound input-feedback-sounds
+        tuna_gsettings_reset org.gnome.desktop.sound input-feedback-sounds
         pass G-XSETTINGS-SOUNDS "the X11 window manager leaves XSETTINGS free; the distribution gsd-xsettings owns it and publishes input-feedback-sounds live as Net/EnableInputFeedbackSounds"
     fi
 
@@ -267,7 +267,7 @@ TROUGH_XY
         "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
         sleep 1
     }
-    gsettings set org.gnome.desktop.sound event-sounds true
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds true
     feedback_set_sink idle
     before="$(sound_alerts_feedback audio-volume-change)"
     volume_drag 6
@@ -303,7 +303,7 @@ TROUGH_XY
     [ "$(sound_alerts_feedback audio-volume-change)" = "$before" ] ||
         fail G-QS-VOLUME-FEEDBACK "the slider sounded over a playing sink"
     feedback_set_sink idle
-    gsettings set org.gnome.desktop.sound event-sounds false
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds false
     before="$(sound_alerts_feedback audio-volume-change)"
     volume_drag 4
     [ "$drag_volume" != 1.00 ] || fail G-QS-VOLUME-FEEDBACK "the negative-control drag never moved the volume"
@@ -311,7 +311,7 @@ TROUGH_XY
         fail G-QS-VOLUME-FEEDBACK "the slider sounded with event-sounds off"
     grep -q -- "--id audio-volume-change --description Volume changed --property canberra.xdg-theme.name=freedesktop" \
         "$ARTIFACTS/canberra-calls" || fail G-QS-VOLUME-FEEDBACK "the feedback did not play audio-volume-change from the theme"
-    gsettings reset org.gnome.desktop.sound event-sounds
+    tuna_gsettings_reset org.gnome.desktop.sound event-sounds
     rm -f "$ARTIFACTS/sink-state"
     "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
     xdotool key Escape

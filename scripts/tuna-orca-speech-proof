@@ -55,6 +55,10 @@ LANG=C.UTF-8
 LC_ALL=C.UTF-8
 export LANG LC_ALL
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
 . "$ROOT/scripts/lib/tuna-state-snapshot.sh"
 DISPLAY_ARG=""
@@ -244,10 +248,10 @@ XML
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
     export GSETTINGS_SCHEMA_DIR
 fi
-gsettings set org.gnome.shell favorite-apps "[]"
-gsettings set org.gnome.shell app-picker-layout \
+tuna_gsettings_set org.gnome.shell favorite-apps "[]"
+tuna_gsettings_set org.gnome.shell app-picker-layout \
     "[{'tuna-speech-probe.desktop': <{'position': <0>}>, 'tuna-grid-probe.desktop': <{'position': <1>}>}]"
-gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-reader-enabled false
 
 if [ -x /usr/libexec/at-spi-bus-launcher ]; then
     /usr/libexec/at-spi-bus-launcher --launch-immediately >"$ARTIFACTS/atspi.log" 2>&1 &
