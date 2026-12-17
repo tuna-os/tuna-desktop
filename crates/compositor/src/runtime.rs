@@ -9027,7 +9027,12 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let (output_tint, cursor_tint) = if out.tint_fallback {
+                    // BT.2100 outputs blend in gamma-2.2 extended sRGB and
+                    // apply Night Light in linear light during
+                    // HdrBuffer::present_with_night_light, never in draw_scene;
+                    // the cursor is blended into that buffer too, so it takes
+                    // no tint of its own there.
+                    let (output_tint, cursor_tint) = if !hdr && out.tint_fallback {
                         (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
                         (plain_tint.as_ref(), None)
@@ -9404,7 +9409,7 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present(&mut frame)
+                            .present_with_night_light(&mut frame, night_gains)
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()
