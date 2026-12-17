@@ -197,22 +197,6 @@ impl Look {
         }
     }
 
-    /// The bar's colour, or the "!"'s while it [`Look::warns`]; `None`
-    /// is the foreground colour.
-    pub fn fill_colour(&self) -> Option<(f64, f64, f64)> {
-        match self.fill_role() {
-            ColourRole::Foreground => None,
-            ColourRole::Success => Some(GREEN),
-            ColourRole::Warning => Some(YELLOW),
-            ColourRole::Error => Some(RED),
-        }
-    }
-
-    /// The outline's colour; `None` is the foreground colour.
-    pub fn outline_colour(&self) -> Option<(f64, f64, f64)> {
-        (self.outline_role() == ColourRole::Error).then_some(RED)
-    }
-
     /// Very low and critical carry a "!".
     pub fn warns(&self) -> bool {
         !self.charging && matches!(self.level, Level::VeryLow | Level::Critical)
@@ -502,18 +486,18 @@ mod tests {
         // Discharging at normal levels: the foreground colour, no glyph.
         let normal = at(60.0, DISCHARGING);
         assert_eq!(
-            (normal.fill_colour(), normal.outline_colour()),
-            (None, None)
+            (normal.fill_role(), normal.outline_role()),
+            (ColourRole::Foreground, ColourRole::Foreground)
         );
         assert!(!normal.charging && !normal.warns());
-        assert_eq!(at(15.0, DISCHARGING).fill_colour(), Some(YELLOW));
+        assert_eq!(at(15.0, DISCHARGING).fill_role(), ColourRole::Warning);
         let very_low = at(8.0, DISCHARGING);
-        assert_eq!(very_low.fill_colour(), Some(RED));
-        assert_eq!(very_low.outline_colour(), None);
+        assert_eq!(very_low.fill_role(), ColourRole::Error);
+        assert_eq!(very_low.outline_role(), ColourRole::Foreground);
         assert!(very_low.warns());
         // Critical: the whole indicator red.
         let critical = at(3.0, DISCHARGING);
-        assert_eq!(critical.outline_colour(), Some(RED));
+        assert_eq!(critical.outline_role(), ColourRole::Error);
         assert!(critical.warns());
     }
 
@@ -522,8 +506,8 @@ mod tests {
         for percentage in [3.0, 15.0, 37.0, 99.0] {
             let look = at(percentage, CHARGING);
             assert!(look.charging);
-            assert_eq!(look.fill_colour(), Some(GREEN));
-            assert_eq!(look.outline_colour(), None);
+            assert_eq!(look.fill_role(), ColourRole::Success);
+            assert_eq!(look.outline_role(), ColourRole::Foreground);
             assert!(!look.warns());
         }
         // Plugged in but held by a charge threshold: not charging.
