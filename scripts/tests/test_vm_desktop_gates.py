@@ -334,6 +334,10 @@ class MultiOutput(unittest.TestCase):
         self.assertTrue(app.top_bar_problems(both, 2))
         moved = scene(outputs=[{**PRIMARY, "primary": False}, {**SECOND, "primary": True}])
         self.assertTrue(app.top_bar_problems(moved, 2))
+        # A fullscreen window on the primary output hides the bar (layout.js),
+        # as after unplugging the output a fullscreen window was on.
+        self.assertEqual(app.top_bar_problems(scene(layers=[]), 1, fullscreen=True), [])
+        self.assertTrue(app.top_bar_problems(scene(), 1, fullscreen=True))
 
     def test_placed_window_and_containment(self):
         fixture = {"app_id": "org.tuna.VmGates.nab.placed"}
