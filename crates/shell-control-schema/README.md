@@ -174,6 +174,13 @@ before decoding.
   brightness_milli }` (peers >=80) has the compositor draw the wallpaper
   blurred and dimmed behind the overview, as Blur my Shell's overview
   component does (`org.tuna.shell.blur overview`).
+- Blur styles (0.81): `CommandKind::SetBlurStyles { styles }` (peers >=81)
+  carries one look per Blur my Shell part (`BlurPart`: panel,
+  dash-to-dock, popup, appfolder, applications): its pipeline's blur sigma
+  and brightness and its `color`, `noise` and `luminosity` effects
+  (`BlurEffect`, at most `MAX_BLUR_EFFECTS`), which the compositor draws
+  after the blur. `blur_effect` holds the CPU reference of the effects'
+  math. Out-of-range values are rejected at decode.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

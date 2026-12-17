@@ -37,6 +37,7 @@ use crate::gtk;
 use gtk::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
+use tuna_shell_control::{BlurPart, PartBlurStyle};
 
 /// Tuna's shell blur settings.
 pub const SCHEMA: &str = "org.tuna.shell.blur";
@@ -272,21 +273,56 @@ const FOLDER_TINT: Tint = Tint {
     alpha: 0.8,
 };
 
-/// How the blurred parts look besides what is blurred: Blur my Shell's
-/// `brightness` (what the compositor multiplies the backdrop by) and its
-/// transparent dock style.
+/// How the blurred parts look besides what is blurred: for each part the
+/// brightest backdrop it can show (white times Blur my Shell's
+/// `brightness`, then its pipeline's effects:
+/// [`tuna_shell_control::blur_effect::brightest`]), which its tint keeps
+/// white text readable over, and the transparent dock style.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    pub brightness: f64,
+    pub panel: f64,
+    pub dash: f64,
+    /// Quick settings and the other pop-ups.
+    pub popup: f64,
+    pub app_folder: f64,
     pub dash_transparent: bool,
 }
 
 impl Default for Look {
     /// Mutter's blur, GNOME's colours.
     fn default() -> Self {
+        Self::uniform(1.0)
+    }
+}
+
+impl Look {
+    /// Every part's backdrop at most `brightest`.
+    pub fn uniform(brightest: f64) -> Self {
         Self {
-            brightness: 1.0,
+            panel: brightest,
+            dash: brightest,
+            popup: brightest,
+            app_folder: brightest,
             dash_transparent: false,
+        }
+    }
+
+    /// From each part's look as sent to the compositor.
+    pub fn of(styles: &[PartBlurStyle], dash_transparent: bool) -> Self {
+        let brightest = |part: BlurPart| {
+            styles.iter().find(|s| s.part == part).map_or(1.0, |s| {
+                f64::from(tuna_shell_control::blur_effect::brightest(
+                    s.brightness_milli as f32 / 1000.0,
+                    &s.effects,
+                ))
+            })
+        };
+        Self {
+            panel: brightest(BlurPart::Panel),
+            dash: brightest(BlurPart::DashToDock),
+            popup: brightest(BlurPart::Popup),
+            app_folder: brightest(BlurPart::AppFolder),
+            dash_transparent,
         }
     }
 }
@@ -301,12 +337,12 @@ fn css_for(blurred: &Blurred, look: Look) -> String {
     let blur = format!("backdrop-filter: blur({RADIUS_PX}px);");
     let [hover, open, open_hover] = PANEL_HIGHLIGHTS;
     let bar = "window.tuna-panel.tuna-blur";
-    let b = look.brightness;
     let dash = if look.dash_transparent {
-        transparent_dash(b)
+        transparent_dash(look.dash)
     } else {
-        DASH_TINT.over_brightness(b)
+        DASH_TINT.over_brightness(look.dash)
     };
+    let b = look.popup;
     let mut css = format!(
         "{bar} {{ background-color: transparent; }}
 window.tuna-panel > box {{
@@ -334,13 +370,13 @@ window.tuna-panel > box {{
 popover.tuna-qs.tuna-blur > contents {{ background-color: {qs}; {blur} }}
 popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed}; }}
 ",
-        panel = PANEL_TINT.over_brightness(b).css(),
+        panel = PANEL_TINT.over_brightness(look.panel).css(),
         dash = dash.css(),
         qs = QUICK_SETTINGS_TINT.over_brightness(b).css(),
         qs_dimmed = QUICK_SETTINGS_DIMMED_TINT.over_brightness(b).css(),
     );
     let popups = blurred.popups;
-    let mut rule = |on: bool, selector: &str, tint: Tint| {
+    let mut rule = |on: bool, selector: &str, tint: Tint, b: f64| {
         if on {
             css.push_str(&format!(
                 "{selector} {{ background-color: {}; {blur} }}\n",
@@ -352,28 +388,33 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
         popups.menus,
         "popover.tuna-shell-popover:not(.tuna-qs):not(.tuna-cal) > contents",
         MENU_TINT,
+        b,
     );
-    rule(popups.calendar, "popover.tuna-cal > contents", MENU_TINT);
+    rule(popups.calendar, "popover.tuna-cal > contents", MENU_TINT, b);
     rule(
         popups.notifications,
         "window.tuna-banners .message.banner",
         BANNER_TINT,
+        b,
     );
-    rule(popups.osds, "window.tuna-osd .osd-window", OSD_TINT);
+    rule(popups.osds, "window.tuna-osd .osd-window", OSD_TINT, b);
     rule(
         popups.switchers,
         ".tuna-switcher .switcher-list:not(.window-switcher)",
         OSD_TINT,
+        b,
     );
     rule(
         popups.dialogs,
         ".tuna-end-session .modal-dialog, .tuna-audio-device-selection .modal-dialog, .tuna-close-dialog .modal-dialog",
         MENU_TINT,
+        b,
     );
     rule(
         blurred.app_folder,
         "window.tuna-folder-dialog .app-folder-dialog",
         FOLDER_TINT,
+        look.app_folder,
     );
     css
 }
@@ -810,20 +851,47 @@ impl ShellBlur {
         blur
     }
 
-    /// Blur my Shell's sigma and brightness now, for `SetBlurStyle`: the
-    /// top bar's pipeline's blur when the extension has pipelines, else
-    /// the root `sigma` and `brightness`.
-    pub fn blur_style(&self) -> (u32, u32) {
-        self.part_style(self.bms.panel.as_ref())
+    /// Each Blur my Shell part's look now, for `SetBlurStyles`: its
+    /// pipeline's blur and effects when the extension has pipelines,
+    /// else the root `sigma` and `brightness` without effects.
+    pub fn blur_styles(&self) -> Vec<PartBlurStyle> {
+        BlurPart::ALL
+            .into_iter()
+            .map(|part| {
+                let settings = match part {
+                    BlurPart::Panel => self.bms.panel.as_ref(),
+                    BlurPart::DashToDock => self.bms.dash.as_ref(),
+                    BlurPart::Popup => self.bms.popup.as_ref(),
+                    BlurPart::AppFolder => self.bms.appfolder.as_ref(),
+                    BlurPart::Applications => self.apps.as_ref(),
+                };
+                self.part_look(settings, part)
+            })
+            .collect()
+    }
+
+    /// `part`'s pipeline's blur and effects, or the root keys without
+    /// pipelines.
+    fn part_look(&self, settings: Option<&gio::Settings>, part: BlurPart) -> PartBlurStyle {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        match crate::blur_my_shell::part_blur(self.style_settings.as_ref(), settings, dark) {
+            Some(pipeline) => pipeline.style(part),
+            None => {
+                let (sigma, brightness_milli) = blur_style(self.style_settings.as_ref());
+                PartBlurStyle {
+                    part,
+                    sigma,
+                    brightness_milli,
+                    effects: Vec::new(),
+                }
+            }
+        }
     }
 
     /// `part`'s pipeline's blur, or the root keys without pipelines.
     fn part_style(&self, part: Option<&gio::Settings>) -> (u32, u32) {
-        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
-        match crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark) {
-            Some(pipeline) => pipeline.wire(),
-            None => blur_style(self.style_settings.as_ref()),
-        }
+        let look = self.part_look(part, BlurPart::Panel);
+        (look.sigma, look.brightness_milli)
     }
 
     /// The overview's blurred backdrop now, for `SetOverviewBlur`:
@@ -919,10 +987,10 @@ impl ShellBlur {
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
-        let look = Look {
-            brightness: f64::from(self.part_style(self.bms.panel.as_ref()).1) / 1000.0,
-            dash_transparent: crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
-        };
+        let look = Look::of(
+            &self.blur_styles(),
+            crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+        );
         if blurred != Blurred::default() {
             let rules = css_for(&blurred, look);
             let provider = self.style.get_or_init(|| {
@@ -1320,12 +1388,122 @@ mod tests {
         let dim = css_for(
             &ALL,
             Look {
-                brightness: 0.6,
                 dash_transparent: true,
+                ..Look::uniform(0.6)
             },
         );
         assert!(!dim.contains("rgba(0, 0, 0, 0.72)"));
         assert!(dim.contains("rgba(0, 0, 0, 0.534)"), "{dim}");
+        // Each part's own look: only the bar's brightness thins the bar.
+        let bar_only = css_for(
+            &ALL,
+            Look {
+                panel: 0.6,
+                ..Look::default()
+            },
+        );
+        assert!(bar_only.contains("rgba(0, 0, 0, 0.534)"));
+        assert!(bar_only.contains("rgba(54, 54, 58, 0.8)"), "{bar_only}");
+    }
+
+    /// Blur my Shell's stock pipelines' effects change the brightest
+    /// backdrop each part shows, and its tint keeps white text at 4.5:1
+    /// over whatever the effects make of any backdrop.
+    #[test]
+    fn tints_keep_their_contrast_over_the_pipelines_effects() {
+        use tuna_shell_control::blur_effect::apply_all;
+        use tuna_shell_control::BlurEffect;
+        let pipelines: [(u32, Vec<BlurEffect>); 3] = [
+            // Default (Light mode): white overlay at half.
+            (
+                1000,
+                vec![BlurEffect::Color {
+                    rgba_milli: [1000, 1000, 1000, 500],
+                    blend_mode: 3,
+                }],
+            ),
+            // Classic Dark Background.
+            (
+                600,
+                vec![BlurEffect::Color {
+                    rgba_milli: [400, 400, 400, 350],
+                    blend_mode: 17,
+                }],
+            ),
+            // Liquid Glass (no blur), and a white Normal colour over a
+            // dimmed blur, which brings the worst case back to white.
+            (
+                1000,
+                vec![
+                    BlurEffect::Luminosity {
+                        brightness_shift_milli: 0,
+                        brightness_multiplicator_milli: 1000,
+                        contrast_milli: 1000,
+                        contrast_center_milli: 500,
+                        saturation_multiplicator_milli: 1100,
+                    },
+                    BlurEffect::Noise {
+                        noise_milli: 100,
+                        lightness_milli: 400,
+                    },
+                ],
+            ),
+        ];
+        let mut extra = pipelines.to_vec();
+        extra.push((
+            300,
+            vec![BlurEffect::Color {
+                rgba_milli: [1000; 4],
+                blend_mode: 0,
+            }],
+        ));
+        for (brightness_milli, effects) in extra {
+            let styles: Vec<PartBlurStyle> = BlurPart::ALL
+                .into_iter()
+                .map(|part| PartBlurStyle {
+                    part,
+                    sigma: 15,
+                    brightness_milli,
+                    effects: effects.clone(),
+                })
+                .collect();
+            let look = Look::of(&styles, false);
+            let b = f64::from(brightness_milli) / 1000.0;
+            for tint in [PANEL_TINT, MENU_TINT, BANNER_TINT, OSD_TINT, FOLDER_TINT] {
+                let thinned = tint.over_brightness(look.panel);
+                for step in 0..=10 {
+                    let grey = (b * f64::from(step) / 10.0) as f32;
+                    for random in [0.0, 1.0] {
+                        let shown = apply_all(&effects, [grey; 3], random).map(f64::from);
+                        let ratio = contrast(WHITE, tinted(thinned, shown));
+                        assert!(ratio >= 4.5, "{tint:?} over {effects:?}: {ratio}");
+                    }
+                }
+            }
+        }
+        // The light overlay keeps white white: GNOME's colours.
+        let light = Look::of(
+            &[PartBlurStyle {
+                part: BlurPart::Panel,
+                sigma: 15,
+                brightness_milli: 1000,
+                effects: pipelines[0].1.clone(),
+            }],
+            false,
+        );
+        assert_eq!(light.panel, 1.0);
+        // Classic dark darkens the brightest backdrop under 0.6.
+        let dark = Look::of(
+            &[PartBlurStyle {
+                part: BlurPart::Panel,
+                sigma: 15,
+                brightness_milli: 600,
+                effects: pipelines[1].1.clone(),
+            }],
+            false,
+        );
+        assert!(dark.panel < 0.6, "{dark:?}");
+        assert_eq!(dark.dash, 1.0, "a part not sent keeps Mutter's look");
     }
 
     #[test]

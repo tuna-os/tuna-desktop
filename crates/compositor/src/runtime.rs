@@ -3686,10 +3686,9 @@ impl Runtime {
                     // Blurred behind as a whole at the shell's request
                     // (Blur my Shell's applications).
                     "blur_behind": self.blur_policy.blurs(app_of(w.id).as_deref()),
-                    "blur_style": {
-                        "radius": self.state.protocols.background_effects.style().radius,
-                        "brightness": self.state.protocols.background_effects.style().brightness,
-                    },
+                    "blur_style": blur_style_json(self.state.protocols.background_effects.style(
+                        tuna_shell_control::BlurPart::Applications,
+                    )),
                     "blur_region": self.manager.surface_of(w.id)
                         .and_then(|s| crate::background_effect::blur_region(&s))
                         .map(|rects| rects.iter()
@@ -7147,6 +7146,22 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        if let Some(styles) = outcome.blur_styles {
+            for part in &styles {
+                let style = crate::background_effect::BlurStyle::from_part(part);
+                eprintln!(
+                    "tuna-compositor: blur style {}: radius {} brightness {} effects {:?}",
+                    part.part.name(),
+                    style.radius,
+                    style.brightness,
+                    style.effects
+                );
+                self.state
+                    .protocols
+                    .background_effects
+                    .set_part_style(part.part, style);
+            }
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -9883,7 +9898,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -9896,10 +9910,9 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness) = if surface.styled {
-                (style.radius, style.brightness)
-            } else {
-                (crate::background_blur::BLUR_RADIUS, 1.0)
+            let (radius, brightness, effects) = match &surface.style {
+                Some(style) => (style.radius, style.brightness, style.effects.clone()),
+                None => (crate::background_blur::BLUR_RADIUS, 1.0, Vec::new()),
             };
             let behind = crate::background_blur::Behind {
                 index,
@@ -9907,6 +9920,7 @@ impl Scene {
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
                 brightness,
+                effects,
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -10704,6 +10718,19 @@ fn backdrop(
         .collect()
 }
 
+/// A part's blur look in the state snapshot: radius, brightness and its
+/// effects as Blur my Shell names them, with their params.
+fn blur_style_json(style: &crate::background_effect::BlurStyle) -> serde_json::Value {
+    serde_json::json!({
+        "radius": style.radius,
+        "brightness": style.brightness,
+        "effects": style.effects.iter().map(|effect| {
+            let (a, b) = effect.uniforms();
+            serde_json::json!({ "type": effect.name(), "params": [a, b] })
+        }).collect::<Vec<_>>(),
+    })
+}
+
 /// Blur my Shell's overview backdrop as the shell set it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct OverviewBlur {
@@ -11094,6 +11121,7 @@ fn draw_slots(
                     blur.radius,
                     blur.alpha,
                     blur.brightness,
+                    &blur.effects,
                     output,
                 )?;
             }

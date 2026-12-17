@@ -589,8 +589,8 @@ struct Shell {
     pill_state: Vec<bool>,
 }
 
-/// The blur style last sent: connection generation, sigma, brightness.
-type SentBlurStyle = (u64, (u32, u32));
+/// The blur styles last sent: connection generation, each part's look.
+type SentBlurStyles = (u64, Vec<tuna_shell_control::PartBlurStyle>);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
@@ -4741,7 +4741,7 @@ fn build(app: &adw::Application) {
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
-        let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let blur_styles_sent: Rc<std::cell::RefCell<Option<SentBlurStyles>>> = Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
@@ -5133,12 +5133,13 @@ fn build(app: &adw::Application) {
                             {
                                 *blur_windows_sent.borrow_mut() = Some(key);
                             }
-                            let style = shell_blur.blur_style();
-                            let key = (control.connection_generation(), style);
-                            if blur_style_sent.get() != Some(key)
-                                && control.set_blur_style(style.0, style.1).is_ok()
+                            // Each Blur my Shell part's pipeline: its
+                            // blur and its other effects.
+                            let key = (control.connection_generation(), shell_blur.blur_styles());
+                            if blur_styles_sent.borrow().as_ref() != Some(&key)
+                                && control.set_blur_styles(key.1.clone()).is_ok()
                             {
-                                blur_style_sent.set(Some(key));
+                                *blur_styles_sent.borrow_mut() = Some(key);
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
