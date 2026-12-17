@@ -1,0 +1,523 @@
+{
+  "argv": [
+    "--vm",
+    "tuna-q-accounts-1546b",
+    "--kube-context",
+    "karnataka-k3s",
+    "--image",
+    "ghcr.io/tuna-os/ohio@sha256:b6cb376b5cc5ef6552833802efbb3ccc302ec4f1d2d9e9c6aa0dce5edab19c7d",
+    "--out",
+    "/home/ubuntu/dev/tuna-os/td-1546/docs/accounts/2026-12-09-matrix-journey",
+    "--provider-input",
+    "esc",
+    "--provider-input",
+    "sleep:2",
+    "--provider-input",
+    "click:760,662",
+    "--after-browser-input",
+    "sleep:3",
+    "--after-browser-input",
+    "esc",
+    "--after-browser-input",
+    "ctrl+w",
+    "--remove-input",
+    "click:760,278",
+    "--remove-input",
+    "sleep:2",
+    "--remove-input",
+    "click:640,612",
+    "--remove-input",
+    "sleep:2",
+    "--remove-input",
+    "click:723,478",
+    "--label",
+    "spindle",
+    "--homeserver",
+    "http://127.0.0.1:18108",
+    "--tunnel-port",
+    "18108",
+    "--matrix-id",
+    "http://127.0.0.1:18108",
+    "--username",
+    "alice",
+    "--password-file",
+    "<password file>",
+    "--browser-input",
+    "click:1100,700",
+    "--browser-input",
+    "tab",
+    "--browser-input",
+    "type:{user}",
+    "--browser-input",
+    "tab",
+    "--browser-input",
+    "type:{password}",
+    "--browser-input",
+    "ret"
+  ],
+  "journey": "accounts-matrix",
+  "issue": "tuna-os/tuna-desktop#1546",
+  "started": "2026-12-09T14:32:12+00:00",
+  "vm": "tuna-q-accounts-1546b",
+  "image": "ghcr.io/tuna-os/ohio@sha256:b6cb376b5cc5ef6552833802efbb3ccc302ec4f1d2d9e9c6aa0dce5edab19c7d",
+  "server": {
+    "label": "spindle",
+    "homeserver": "http://127.0.0.1:18108",
+    "typed": "http://127.0.0.1:18108",
+    "user": "alice",
+    "devices_before": [
+      "OBSERVER",
+      "TUNA17F9FA5209D0"
+    ]
+  },
+  "steps": [
+    {
+      "id": "preflight",
+      "title": "Homeserver reachable from the guest, no account yet",
+      "started": "2026-12-09T14:32:12+00:00",
+      "checks": [
+        {
+          "name": "guest reaches the homeserver on its own loopback",
+          "ok": true,
+          "observed": "200"
+        },
+        {
+          "name": "server offers OAuth 2.0 sign-in (auth_metadata)",
+          "ok": true,
+          "observed": {
+            "issuer": "http://127.0.0.1:18108/",
+            "authorization_endpoint": "http://127.0.0.1:18108/oauth2/authorize",
+            "registration_endpoint": "http://127.0.0.1:18108/oauth2/registration",
+            "revocation_endpoint": "http://127.0.0.1:18108/oauth2/revoke",
+            "account_management_uri": "http://127.0.0.1:18108/account/"
+          }
+        },
+        {
+          "name": "observer session on the server",
+          "ok": true,
+          "observed": "@alice:127.0.0.1:18108"
+        },
+        {
+          "name": "no Matrix account in GOA yet",
+          "ok": true,
+          "observed": []
+        },
+        {
+          "name": "the image carries the Matrix provider",
+          "ok": true,
+          "observed": "1 client_uri strings"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-01-preflight.png",
+      "frame_sha256": "5d86da984dcdb723e29082c9640c7b997d76fe6fac8ebadfa3a44e191b6762e4",
+      "journal": [
+        "[39893.873772] tuna-q-accounts-1546b systemd[2482]: Started run-p16247-i3908.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ..."
+      ],
+      "finished": "2026-12-09T14:32:34+00:00"
+    },
+    {
+      "id": "session",
+      "title": "Logged in to the Tuna session",
+      "started": "2026-12-09T14:32:34+00:00",
+      "checks": [
+        {
+          "name": "test user session on seat0, unlocked",
+          "ok": true,
+          "observed": {
+            "Desktop": "",
+            "Type": "wayland",
+            "Class": "user",
+            "State": "active",
+            "LockedHint": "no"
+          }
+        },
+        {
+          "name": "idle lock off for the run",
+          "ok": true,
+          "observed": "idle-delay 0"
+        },
+        {
+          "name": "tuna-shell-gtk running",
+          "ok": true,
+          "observed": "pgrep tuna-shell-gtk"
+        },
+        {
+          "name": "goa-daemon running",
+          "ok": true,
+          "observed": "pgrep goa-daemon"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-02-session.png",
+      "frame_sha256": "5d86da984dcdb723e29082c9640c7b997d76fe6fac8ebadfa3a44e191b6762e4",
+      "journal": [],
+      "finished": "2026-12-09T14:32:50+00:00"
+    },
+    {
+      "id": "settings",
+      "title": "Settings > Online Accounts open",
+      "started": "2026-12-09T14:32:50+00:00",
+      "checks": [
+        {
+          "name": "no browser running before sign-in",
+          "ok": true,
+          "observed": "firefox"
+        },
+        {
+          "name": "Settings runs with the Online Accounts panel",
+          "ok": true,
+          "observed": "gnome-control-center online-accounts"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-03-settings.png",
+      "frame_sha256": "1cc4febba6d5f0ee684f87d059ec622d0104006b21670d9f59327e5b8fcefebe",
+      "journal": [
+        "[39931.625082] tuna-q-accounts-1546b systemd[2482]: Started accounts-journey-settings-spindle.service - [systemd-run] gnome-control-center online-accounts.",
+        "[39931.778559] tuna-q-accounts-1546b gnome-control-center[16386]: Vulkan: ../src/intel/vulkan/anv_physical_device.c:2836: Unable to open device : No such file or directory (VK_ERROR_INCOMPATIBLE_DRIVER)",
+        "[39931.778731] tuna-q-accounts-1546b gnome-control-center[16386]: Vulkan: ../src/intel/vulkan/anv_physical_device.c:2836: Unable to open device : No such file or directory (VK_ERROR_INCOMPATIBLE_DRIVER)",
+        "[39931.793045] tuna-q-accounts-1546b gnome-control-center[16386]: MESA-EGL: warning: failed to get driver name for fd -1",
+        "[39931.793361] tuna-q-accounts-1546b gnome-control-center[16386]: MESA-EGL: warning: MESA-LOADER: failed to retrieve device information",
+        "[39931.793361] tuna-q-accounts-1546b gnome-control-center[16386]: MESA-EGL: warning: failed to get driver name for fd -1",
+        "[39931.812821] tuna-q-accounts-1546b gnome-control-center[16386]: MESA: error: ZINK: failed to choose pdev",
+        "[39931.812821] tuna-q-accounts-1546b gnome-control-center[16386]: MESA-EGL: warning: egl: failed to create dri2 screen"
+      ],
+      "finished": "2026-12-09T14:33:08+00:00"
+    },
+    {
+      "id": "provider",
+      "title": "Matrix chosen under Connect an Account",
+      "started": "2026-12-09T14:33:08+00:00",
+      "checks": [
+        {
+          "name": "session on screen (not locked)",
+          "ok": true,
+          "observed": "LockedHint=no"
+        },
+        {
+          "name": "Settings still running",
+          "ok": true,
+          "observed": "pgrep"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-04-provider.png",
+      "frame_sha256": "ccf4b8cbf91e1ab2444620f382ee503f6e606a7bac8ab8fecdf838a78c328c0f",
+      "journal": [],
+      "finished": "2026-12-09T14:34:26+00:00"
+    },
+    {
+      "id": "sign-in",
+      "title": "Matrix ID entered; Sign In opens the browser on the server",
+      "started": "2026-12-09T14:34:26+00:00",
+      "checks": [
+        {
+          "name": "the browser opens the server's authorization endpoint",
+          "ok": true,
+          "observed": "http://127.0.0.1:18108/oauth2/authorize"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-05-sign-in.png",
+      "frame_sha256": "bd3cacc9550bc920b8dd41b4cc82c577bfffb5295a4ade6a5a2e024de0aa7f8a",
+      "journal": [
+        "[40068.352519] tuna-q-accounts-1546b gnome-control-center[16386]: GtkText - did not receive a focus-out event.",
+        "[40068.389307] tuna-q-accounts-1546b systemd[2482]: Started app-flatpak-org.mozilla.firefox-3663491391.scope.",
+        "[40068.412512] tuna-q-accounts-1546b org.mozilla.firefox.desktop[16502]: [2] Sandbox: CanCreateUserNamespace() clone() failure: EPERM"
+      ],
+      "finished": "2026-12-09T14:35:54+00:00"
+    },
+    {
+      "id": "browser",
+      "title": "Sign-in page completed in the browser",
+      "started": "2026-12-09T14:35:54+00:00",
+      "checks": [
+        {
+          "name": "session on screen (not locked)",
+          "ok": true,
+          "observed": "LockedHint=no"
+        },
+        {
+          "name": "goa-daemon holds one Matrix account",
+          "ok": true,
+          "observed": [
+            "@alice:127.0.0.1:18108"
+          ]
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-06-browser.png",
+      "frame_sha256": "e2f48e123fb00ea120e27e84c9b7b539c572f9b1680f20cb1a762b89c271fddd",
+      "journal": [
+        "[40273.131672] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:38:34.283491Z  INFO oo7_daemon::service: Client :1.55 (goa-daemon[2916]) connected, session: /org/freedesktop/secrets/session/s0",
+        "[40273.136564] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:38:34.288350Z  INFO create_item{label=\"GOA matrix credentials for identity account_1796827114_0\" replace=false}: oo7::file::unlocked_keyring: Successfully created item",
+        "[40273.136564] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:38:34.288476Z  INFO oo7_daemon::collection: Item `/org/freedesktop/secrets/collection/login/1` created by :1.55 (goa-daemon[2916]).",
+        "[40288.677490] tuna-q-accounts-1546b systemd[2482]: Started run-p16991-i20831.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ..."
+      ],
+      "finished": "2026-12-09T14:39:03+00:00"
+    },
+    {
+      "id": "account",
+      "title": "Account in Settings and on D-Bus with the Matrix properties",
+      "started": "2026-12-09T14:39:03+00:00",
+      "checks": [
+        {
+          "name": "provider type matrix",
+          "ok": true,
+          "observed": "matrix"
+        },
+        {
+          "name": "Matrix.UserId is the signed-in user",
+          "ok": true,
+          "observed": "@alice:127.0.0.1:18108"
+        },
+        {
+          "name": "Matrix.HomeserverUrl",
+          "ok": true,
+          "observed": "http://127.0.0.1:18108"
+        },
+        {
+          "name": "Matrix.DeviceId is a device of the user on the server",
+          "ok": true,
+          "observed": {
+            "DeviceId": "TUNA8HM2AMLF2AH4",
+            "server": [
+              "OBSERVER",
+              "TUNA17F9FA5209D0",
+              "TUNA8HM2AMLF2AH4"
+            ]
+          }
+        },
+        {
+          "name": "Matrix.AccountManagementUrl is the server's account_management_uri",
+          "ok": true,
+          "observed": "http://127.0.0.1:18108/account/"
+        },
+        {
+          "name": "Chat and OAuth2Based interfaces",
+          "ok": true,
+          "observed": [
+            "org.gnome.OnlineAccounts.Account",
+            "org.gnome.OnlineAccounts.Chat",
+            "org.gnome.OnlineAccounts.Matrix",
+            "org.gnome.OnlineAccounts.OAuth2Based"
+          ]
+        },
+        {
+          "name": "no attention needed",
+          "ok": true,
+          "observed": false
+        },
+        {
+          "name": "Settings is still open on the panel",
+          "ok": true,
+          "observed": "gnome-control-center online-accounts"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-07-account.png",
+      "frame_sha256": "4ffe6dc2f3aab8fb95c32b7d60e34d1524ff5b5dee6848eaec0fd05412d56a7d",
+      "journal": [
+        "[40346.705945] tuna-q-accounts-1546b systemd[2482]: app-flatpak-org.mozilla.firefox-3663491391.scope: Consumed 9.021s CPU time over 4min 38.316s wall clock time, 707.9M memory peak."
+      ],
+      "finished": "2026-12-09T14:40:20+00:00"
+    },
+    {
+      "id": "token",
+      "title": "GetAccessToken returns a working token",
+      "started": "2026-12-09T14:40:20+00:00",
+      "checks": [
+        {
+          "name": "GetAccessToken returns a token",
+          "ok": true,
+          "observed": {
+            "sha256": "472be20c7ed623d9",
+            "expires_in": 3494,
+            "error": null
+          }
+        },
+        {
+          "name": "whoami with it: the same user and device",
+          "ok": true,
+          "observed": {
+            "status": 200,
+            "user_id": "@alice:127.0.0.1:18108",
+            "device_id": "TUNA8HM2AMLF2AH4"
+          }
+        },
+        {
+          "name": "a second call returns the same unexpired token",
+          "ok": true,
+          "observed": "472be20c7ed623d9"
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-08-token.png",
+      "frame_sha256": "4ffe6dc2f3aab8fb95c32b7d60e34d1524ff5b5dee6848eaec0fd05412d56a7d",
+      "journal": [
+        "[40379.013715] tuna-q-accounts-1546b systemd[2482]: Started run-p17056-i4095.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ...",
+        "[40379.199454] tuna-q-accounts-1546b systemd[2482]: Started run-p17079-i12104.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ..."
+      ],
+      "finished": "2026-12-09T14:40:36+00:00"
+    },
+    {
+      "id": "refresh",
+      "title": "Expired token: GetAccessToken refreshes and rotates",
+      "started": "2026-12-09T14:40:36+00:00",
+      "checks": [
+        {
+          "name": "stored expiry moved to the past (keyring)",
+          "ok": true,
+          "observed": {
+            "goa_identity": "matrix:gen0:account_1796827114_0",
+            "keys": [
+              "access_token",
+              "access_token_expires_at",
+              "refresh_token"
+            ],
+            "expires_at_before_us": 1796830714272197,
+            "expires_at_now_us": 1796827176536094
+          }
+        },
+        {
+          "name": "GetAccessToken after expiry returns a new token",
+          "ok": true,
+          "observed": {
+            "sha256": "27f335db92a66c77",
+            "expires_in": 3600,
+            "error": null
+          }
+        },
+        {
+          "name": "the new token works, for the same device",
+          "ok": true,
+          "observed": {
+            "status": 200,
+            "device_id": "TUNA8HM2AMLF2AH4"
+          }
+        },
+        {
+          "name": "the refresh token was rotated",
+          "ok": true,
+          "observed": {
+            "before": "9e87b4fc2c3ff3bb",
+            "after": "20612a0bbf84c0f0"
+          }
+        },
+        {
+          "name": "the rotated-out refresh token is refused",
+          "ok": true,
+          "observed": {
+            "status": 400,
+            "error": "invalid_grant"
+          }
+        },
+        {
+          "name": "the device is unchanged on the server",
+          "ok": true,
+          "observed": [
+            "OBSERVER",
+            "TUNA17F9FA5209D0",
+            "TUNA8HM2AMLF2AH4"
+          ]
+        },
+        {
+          "name": "Account.EnsureCredentials",
+          "ok": true,
+          "observed": {
+            "ok": true,
+            "expires_in": 3599
+          }
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-09-refresh.png",
+      "frame_sha256": "4ffe6dc2f3aab8fb95c32b7d60e34d1524ff5b5dee6848eaec0fd05412d56a7d",
+      "journal": [
+        "[40395.120978] tuna-q-accounts-1546b systemd[2482]: Started run-p17107-i20874.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ...",
+        "[40395.297443] tuna-q-accounts-1546b systemd[2482]: Started run-p17131-i20881.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ...",
+        "[40395.389541] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:40:36.541425Z  INFO create_item{label=\"GOA matrix credentials for identity account_1796827114_0\" replace=true}: oo7::file::unlocked_keyring: Successfully created item",
+        "[40395.518790] tuna-q-accounts-1546b systemd[2482]: Started run-p17152-i20886.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ...",
+        "[40395.623306] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:40:36.775209Z  INFO create_item{label=\"GOA matrix credentials for identity account_1796827114_0\" replace=true}: oo7::file::unlocked_keyring: Successfully created item",
+        "[40395.623427] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:40:36.775270Z  INFO oo7_daemon::collection: Item `/org/freedesktop/secrets/collection/login/1` created by :1.55 (goa-daemon[2916]).",
+        "[40395.720556] tuna-q-accounts-1546b systemd[2482]: Started run-p17173-i24597.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ...",
+        "[40395.902188] tuna-q-accounts-1546b systemd[2482]: Started run-p17193-i24602.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ..."
+      ],
+      "finished": "2026-12-09T14:40:50+00:00"
+    },
+    {
+      "id": "remove",
+      "title": "Removing the account in Settings revokes the device",
+      "started": "2026-12-09T14:40:50+00:00",
+      "checks": [
+        {
+          "name": "session on screen (not locked)",
+          "ok": true,
+          "observed": "LockedHint=no"
+        },
+        {
+          "name": "account removed (Settings: account row, Remove\u2026, Remove)",
+          "ok": true,
+          "observed": "Settings: account row, Remove\u2026, Remove"
+        },
+        {
+          "name": "the device is gone from the server's device list",
+          "ok": true,
+          "observed": {
+            "device": "TUNA8HM2AMLF2AH4",
+            "server": [
+              "OBSERVER",
+              "TUNA17F9FA5209D0"
+            ]
+          }
+        },
+        {
+          "name": "the first access token is refused",
+          "ok": true,
+          "observed": {
+            "status": 401,
+            "errcode": "M_UNKNOWN_TOKEN"
+          }
+        },
+        {
+          "name": "the refreshed access token is refused",
+          "ok": true,
+          "observed": {
+            "status": 401,
+            "errcode": "M_UNKNOWN_TOKEN"
+          }
+        }
+      ],
+      "result": "pass",
+      "frame": "spindle-10-remove.png",
+      "frame_sha256": "0c529f832e0447c7cef378ddc021460e594b165763753859a7d854166f2847a7",
+      "journal": [
+        "[40483.940914] tuna-q-accounts-1546b oo7-daemon[2634]: 2026-12-09T14:42:05.092832Z  INFO oo7_daemon::item: Item `/org/freedesktop/secrets/collection/login/1` deleted by :1.55 (goa-daemon[2916]).",
+        "[40499.928140] tuna-q-accounts-1546b systemd[2482]: Started run-p17229-i16916.service - [systemd-run] sh -c \"python3 -c <scripts/lib/goa_matrix_guest.py> ..."
+      ],
+      "finished": "2026-12-09T14:42:43+00:00"
+    }
+  ],
+  "observer_user_id": "@alice:127.0.0.1:18108",
+  "image_os_release": [
+    "PRETTY_NAME=\"Ohio\"",
+    "IMAGE_VERSION=\"20261209\""
+  ],
+  "booted_digest": "sha256:b6cb376b5cc5ef6552833802efbb3ccc302ec4f1d2d9e9c6aa0dce5edab19c7d",
+  "account": {
+    "id": "account_1796827114_0",
+    "identity": "@alice:127.0.0.1:18108",
+    "presentation_identity": "@alice:127.0.0.1:18108",
+    "matrix": {
+      "UserId": "@alice:127.0.0.1:18108",
+      "HomeserverUrl": "http://127.0.0.1:18108",
+      "DeviceId": "TUNA8HM2AMLF2AH4",
+      "AccountManagementUrl": "http://127.0.0.1:18108/account/"
+    }
+  },
+  "unconfirmed_input_events": 12,
+  "finished": "2026-12-09T14:42:43+00:00",
+  "result": "pass",
+  "frames_note": "Frames were re-saved losslessly with Pillow (optimize=True) after the run; frame_sha256 is of the committed file. Journal lines of the guest helper's own systemd-run units are shortened to the unit name (they carried the helper's source)."
+}
