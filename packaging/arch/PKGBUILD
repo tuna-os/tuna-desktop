@@ -104,7 +104,8 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp \
+        -p tuna-dictation
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -115,7 +116,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -208,6 +209,15 @@ package() {
     # install, upgrade and removal.
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    # The opt-in dictation input method (#1915, docs/dictation.md): the
+    # engine ibus-daemon starts when "Dictation (Tuna)" is selected, its
+    # IBus component file and its settings. Nothing runs until the person
+    # adds the input source.
+    install -Dm0755 "$target/tuna-dictation-engine" "$pkgdir/usr/libexec/tuna-dictation-engine"
+    install -Dm0644 "$root/share/ibus/component/tuna-dictation.xml" \
+        "$pkgdir/usr/share/ibus/component/tuna-dictation.xml"
+    install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" \
+        "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
     # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
     install -Dm0644 "$root/share/gnome-control-center/keybindings/50-tuna-shell.xml" \
         "$pkgdir/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"

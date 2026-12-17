@@ -231,6 +231,15 @@ through GIO and the extension manifests through the extension API's discovery. I
 server, toolkit, control protocol or D-Bus stack, so an agent's tool call can never reach the
 compositor or the shell except through the settings they already watch."""
 
+name = "input-method-engine"
+crates = ["tuna-dictation"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11", "@processes"]
+allow = ["tuna-ibus"]
+reason = """The dictation engine (#1915) is an IBus engine process ibus-daemon starts: it speaks
+IBus's D-Bus through GIO (and the shared IBus wire values in tuna-ibus), records through a
+pw-record child rather than linking PipeWire, and sends audio over HTTP. It links no display
+server, toolkit, shell, control protocol or other workspace crate."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -239,7 +248,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
           "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
           "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
-          "tuna-identityd", "tuna-mcp"]
+          "tuna-identityd", "tuna-mcp", "tuna-dictation"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
 their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""

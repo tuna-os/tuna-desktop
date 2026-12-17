@@ -12,6 +12,7 @@ members = [
     "crates/greeter",
     "crates/identityd",
     "crates/ibus",
+    "crates/dictation",
     "crates/osk",
     "crates/output",
     "crates/shell-control-schema",
