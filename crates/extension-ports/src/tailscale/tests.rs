@@ -651,3 +651,53 @@ fn a_wedged_daemon_does_not_stop_the_heartbeat() {
     );
     write_frame(&mut out, &Event::Shutdown).unwrap();
 }
+
+#[test]
+fn taildrop_notice_offers_show_in_files() {
+    let names = vec!["photo.jpg".to_owned()];
+    let notice = received_notice(&names).unwrap();
+    let Request::Notify {
+        ref title,
+        ref id,
+        ref actions,
+        ..
+    } = notice
+    else {
+        panic!("{notice:?}");
+    };
+    assert_eq!(title, "Received photo.jpg");
+    assert_eq!(id, TAILDROP_NOTICE);
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        (actions[0].id.as_str(), actions[0].label.as_str()),
+        (SHOW_RECEIVED, "Show in Files")
+    );
+    // The broker takes it as sent, button and all.
+    let (mut s, now) = session();
+    let mut frame = Vec::new();
+    write_frame(&mut frame, &notice).unwrap();
+    assert!(matches!(
+        s.handle_frame(&frame[4..], now),
+        Ok(Outcome::Notify { ref actions, .. }) if actions.len() == 1
+    ));
+    // Nothing saved, no notice.
+    assert!(received_notice(&[]).is_none());
+    // The button shows the last batch; anything else does nothing.
+    let saved = vec![PathBuf::from("/home/u/Downloads/photo.jpg")];
+    assert_eq!(
+        notification_action(TAILDROP_NOTICE, SHOW_RECEIVED, &saved),
+        Action::ShowReceived(saved.clone())
+    );
+    assert_eq!(
+        notification_action(TAILDROP_NOTICE, SHOW_RECEIVED, &[]),
+        Action::Nothing
+    );
+    assert_eq!(
+        notification_action("other", SHOW_RECEIVED, &saved),
+        Action::Nothing
+    );
+    assert_eq!(
+        notification_action(TAILDROP_NOTICE, "open", &saved),
+        Action::Nothing
+    );
+}
