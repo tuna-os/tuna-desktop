@@ -473,8 +473,8 @@ what each key holds.
 | App Indicators | `org.tuna.shell.tray enabled` | none |
 | Fuzzy App Search | `org.tuna.shell.search fuzzy-app-search` | none |
 | Gradia Screenshots | `org.tuna.shell.screenshot gradia-integration` | none |
-| Store Pages | `org.tuna.shell.app-menu flatpak-store-pages` | none; shown once the Bazaar built-in installs its key |
-| Screen Brightness | none | `org.tuna.shell.brightness floor`; shown once the key is installed (#1664) |
+| Store Pages | `org.tuna.shell.app-menu flatpak-store-pages` | `store-app-id` |
+| Screen Brightness | none | `org.tuna.shell.brightness floor` (#1664) |
 | Sound Outputs | none | each output in `available-output-names` (and any already hidden or renamed): a switch writing `excluded-output-names` and a name writing `output-names-map` |
 
 The Dock and Blur switches show Tuna's own key. A GNOME
@@ -533,7 +533,7 @@ schema default are reset, not written. Upstream's Hello world default in
 
 The shipped ports declare these pages:
 
-- Custom Command Menu: button type, text and icon, plus the command list.
+- Custom Command Menu: button type, text, icon, menu location and position, plus the command list.
 - Sync Folder: service name, port and icon.
 - BudsLink: battery level text.
 - Valent: device indicators.
