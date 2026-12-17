@@ -41,8 +41,10 @@
 //! - `format_time_span` uses integer floors for both the number and the plural
 //!   form. GNOME's float counts can render "1 minutes" for 90 s; that quirk is
 //!   not reproduced.
-//! - Parental-controls (malcontent) session limits are out of scope: Tuna has no
-//!   malcontent integration, so only the wellbeing daily limit is implemented.
+//! - Parental-controls (malcontent) session limits live in
+//!   `parental_limits.rs` (#1637): the state machine, 60 s warning and the
+//!   refusing lock mode. The `MalcontentTimer1` client and lock-screen wiring
+//!   are not connected yet, so only the wellbeing limit is enforced at run time.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
