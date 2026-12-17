@@ -6023,13 +6023,15 @@ mod clipboard_consent_wire_tests {
     use super::*;
 
     #[test]
-    fn clipboard_consent_follows_rotate_monitor_and_bounds_clients() {
+    fn clipboard_consent_follows_set_overview_blur_and_bounds_clients() {
         let tag = |bytes: &[u8]| bytes[0];
         let mut buffer = [0_u8; 64];
-        let activities = tag(postcard::to_slice(
-            &CommandKind::SetActivitiesBounds {
-                start: 0,
-                width: 100,
+        // 0.82 appends after 0.81's SetOverviewBlur.
+        let blur = tag(postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: true,
+                sigma: 15,
+                brightness_milli: 600,
             },
             &mut buffer,
         )
@@ -6040,7 +6042,7 @@ mod clipboard_consent_wire_tests {
         };
         assert_eq!(
             tag(postcard::to_slice(&clients, &mut buffer).unwrap()),
-            activities + 2
+            blur + 1
         );
         let consent_cmd = CommandKind::ClipboardConsent {
             request: 42,
@@ -6048,7 +6050,7 @@ mod clipboard_consent_wire_tests {
         };
         assert_eq!(
             tag(postcard::to_slice(&consent_cmd, &mut buffer).unwrap()),
-            activities + 3
+            blur + 2
         );
         for kind in [clients, consent_cmd] {
             let message = Message::Command { id: 9, kind };
