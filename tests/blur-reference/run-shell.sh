@@ -12,6 +12,14 @@
 #   overview      the overview open: GNOME's see-through bar, the dash
 #   near          a maximized window reaches the bar
 #   on-again      the window is gone
+#   static-empty  Dash to Dock's dock on (shown, no strut) and the bar kept
+#                 blurred near windows: both blurred static (Blur my
+#                 Shell's static-blur defaults), over the wallpaper only
+#   static        a maximized solid white window under the dock
+#   static-later  the same after pointer motion repainted frames (its
+#                 json has the compositor's static_blur counters)
+#   dynamic       static-blur off for the bar and the dock: the window
+#                 shows through the dock's live blur
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -119,6 +127,48 @@ kill "$client"
 wait_for ".windows | length == 0"
 wait_for "$PANEL | .blur_region != null"
 capture on-again
+# Blur my Shell's static blur: the dock over a white window. Windows
+# cannot go under the bar (its strip is outside the work area), but they
+# do under a dock that is always shown without a strut.
+gsettings set org.tuna.shell.blur panel-opaque-near-windows false
+gsettings set org.tuna.shell.dock intellihide false
+gsettings set org.tuna.shell.dock autohide false
+gsettings set org.tuna.shell.dock enabled true
+wait_for "($DASH | .blur_region != null) and ($DASH | .blur_static) and ($PANEL | .blur_static)"
+capture_state() {
+    jq '{layers, windows: [.windows[] | {app_id, rect}], static_blur}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+}
+sleep 2
+scrot -o "$OUT/shell-static-empty.png"
+capture_state static-empty
+WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" white >"$OUT/shell-white.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for ".windows | any(.app_id == \"org.tuna.BlurProbe.White\")"
+wait_for "$PANEL | .blur_region != null"
+sleep 2
+scrot -o "$OUT/shell-static.png"
+capture_state static
+# Frames drawn with the static blur (pointer motion repaints the cursor),
+# with no new blurred copy and no live blur pass.
+for x in 300 600 900 1200 900 600; do
+    xdotool mousemove "$x" 600
+    sleep 0.3
+done
+sleep 1
+scrot -o "$OUT/shell-static-later.png"
+capture_state static-later
+gsettings set org.tuna.shell.blur-my-shell.panel static-blur false
+gsettings set org.tuna.shell.blur-my-shell.dash-to-dock static-blur false
+wait_for "($DASH | .blur_static | not) and ($PANEL | .blur_static | not)"
+sleep 2
+scrot -o "$OUT/shell-dynamic.png"
+capture_state dynamic
+kill "$client"
+wait_for ".windows | length == 0"
+gsettings reset org.tuna.shell.blur-my-shell.panel static-blur
+gsettings reset org.tuna.shell.blur-my-shell.dash-to-dock static-blur
+gsettings reset org.tuna.shell.dock enabled
 gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again

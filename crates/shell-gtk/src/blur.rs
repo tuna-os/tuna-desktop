@@ -132,6 +132,30 @@ pub fn window_blur(apps: Option<&gio::Settings>, on: bool) -> WindowBlur {
         except: list("blacklist"),
     }
 }
+/// Blur my Shell's `static-blur` per part, for `SetStaticBlur`: the
+/// compositor draws the wallpaper blurred once behind these instead of
+/// blurring the live scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StaticParts {
+    pub panel: bool,
+    pub dash: bool,
+    pub popups: bool,
+    pub windows: bool,
+}
+
+/// The `static-blur` keys of Blur my Shell's parts (`bms`) and its
+/// applications (`apps`), with the extension's defaults: the bar and
+/// the dock static, pop-ups and windows live.
+pub fn static_parts(bms: &BlurMyShell, apps: Option<&gio::Settings>) -> StaticParts {
+    use crate::blur_my_shell::flag;
+    StaticParts {
+        panel: flag(bms.panel.as_ref(), "static-blur", true),
+        dash: flag(bms.dash.as_ref(), "static-blur", true),
+        popups: flag(bms.popup.as_ref(), "static-blur", false),
+        windows: flag(apps, "static-blur", false),
+    }
+}
+
 /// GNOME's high contrast key lives here.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 /// The class a blurred part carries.
@@ -695,6 +719,10 @@ pub struct ShellBlur {
     /// The overview's blurred backdrop now, as `SetOverviewBlur` carries
     /// it (sigma, brightness in thousandths), or `None`.
     overview: Cell<Option<(u32, u32)>>,
+    /// Blur my Shell's static-blur parts now, for `SetStaticBlur`.
+    statics: Cell<StaticParts>,
+    /// GIO's power profile: Power Saver pauses the blur (`power-saver`).
+    power: Option<gio::PowerProfileMonitor>,
     /// The [`css_for`] rules loaded now.
     css: std::cell::RefCell<String>,
     /// The windows blurred behind now ([`window_blur`]).
@@ -734,6 +762,8 @@ impl ShellBlur {
             bms: BlurMyShell::open(),
             interface: crate::settings(INTERFACE_SCHEMA),
             overview: Cell::new(None),
+            statics: Cell::default(),
+            power: Some(gio::PowerProfileMonitor::get_default()),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -799,6 +829,14 @@ impl ShellBlur {
                 });
             }
         }
+        if let Some(power) = &blur.power {
+            let weak = weak.clone();
+            power.connect_power_saver_enabled_notify(move |_| {
+                if let Some(blur) = weak.upgrade() {
+                    blur.apply();
+                }
+            });
+        }
         if let Some(a11y) = &blur.a11y {
             a11y.connect_changed(Some("high-contrast"), move |_, _| {
                 if let Some(blur) = weak.upgrade() {
@@ -830,6 +868,11 @@ impl ShellBlur {
     /// sigma and brightness (thousandths), or `None` for GNOME's flat one.
     pub fn overview_blur(&self) -> Option<(u32, u32)> {
         self.overview.get()
+    }
+
+    /// Blur my Shell's static-blur parts now, for `SetStaticBlur`.
+    pub fn static_blur(&self) -> StaticParts {
+        self.statics.get()
     }
 
     /// The windows blurred behind as a whole now.
@@ -895,6 +938,18 @@ impl ShellBlur {
         let mut prefs = Prefs::read(self.settings.as_ref()).with_blur_my_shell(&self.bms);
         prefs.enabled |=
             crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
+        // Blur my Shell's power-saver: Power Saver turns every blur off.
+        let saving = self
+            .power
+            .as_ref()
+            .is_some_and(|power| power.is_power_saver_enabled());
+        if prefs.enabled && crate::blur_my_shell::paused(self.style_settings.as_ref(), saving) {
+            prefs.enabled = false;
+        }
+        let statics = static_parts(&self.bms, self.apps.as_ref());
+        if self.statics.replace(statics) != statics {
+            eprintln!("tuna-shell-gtk: static blur: {statics:?}");
+        }
         let mut now = self.now.get();
         now.high_contrast = self.a11y.as_ref().is_some_and(|a11y| {
             a11y.settings_schema()

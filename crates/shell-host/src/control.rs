@@ -815,6 +815,29 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Blur my Shell's `static-blur`: the parts the compositor draws the
+    /// wallpaper blurred once behind, instead of the live scene. Returns
+    /// the request id.
+    pub fn set_static_blur(
+        &mut self,
+        panel: bool,
+        dash: bool,
+        popups: bool,
+        windows: bool,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetStaticBlur {
+                panel,
+                dash,
+                popups,
+                windows,
+            },
+        })?;
+        Ok(id)
+    }
+
     /// Send the wellbeing grayscale/fade pair in one protocol command.
     pub fn set_wellbeing_effects(
         &mut self,

@@ -595,6 +595,9 @@ type SentBlurStyle = (u64, (u32, u32));
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
 
+/// The static-blur parts last sent: connection generation, parts.
+type SentStaticBlur = (u64, blur::StaticParts);
+
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
 
@@ -4743,6 +4746,7 @@ fn build(app: &adw::Application) {
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
@@ -5147,6 +5151,21 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Blur my Shell's static-blur parts.
+                            let parts = shell_blur.static_blur();
+                            let key = (control.connection_generation(), parts);
+                            if static_blur_sent.get() != Some(key)
+                                && control
+                                    .set_static_blur(
+                                        parts.panel,
+                                        parts.dash,
+                                        parts.popups,
+                                        parts.windows,
+                                    )
+                                    .is_ok()
+                            {
+                                static_blur_sent.set(Some(key));
                             }
                         }
                     }

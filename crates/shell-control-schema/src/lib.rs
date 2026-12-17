@@ -348,9 +348,13 @@ impl ProtocolVersion {
     /// `0.80` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
     /// overview component, the wallpaper blurred behind the overview.
     /// Positional postcard peers must ship together.
+    /// `0.81` appends `CommandKind::SetStaticBlur`: Blur my Shell's
+    /// `static-blur`, the wallpaper blurred once behind the parts it names
+    /// instead of the live scene. Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 80,
+        minor: 81,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -737,6 +741,19 @@ pub enum CommandKind {
         enabled: bool,
         sigma: u32,
         brightness_milli: u32,
+    },
+    /// Since 0.81: Blur my Shell's `static-blur`. Behind the parts named,
+    /// the compositor draws the output's wallpaper blurred once (cached
+    /// per output, look and scale) instead of blurring the live scene
+    /// each frame: windows beneath them do not show through. `panel` is
+    /// the top bar, `dash` the dash and dock, `popups` the shell's other
+    /// surfaces and their pop-ups, `windows` the windows of
+    /// `SetBlurWindows`. Other clients' blur regions stay live.
+    SetStaticBlur {
+        panel: bool,
+        dash: bool,
+        popups: bool,
+        windows: bool,
     },
 }
 
@@ -3519,11 +3536,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_80() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
-        // A 0.79 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_81() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 81));
+        // A 0.80 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5743,6 +5760,33 @@ mod input_panel_wire_tests {
             rotate + 1
         );
         let message = Message::Command { id: 5, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_static_blur_follows_set_overview_blur_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let overview = postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: true,
+                sigma: 15,
+                brightness_milli: 600,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetStaticBlur {
+            panel: true,
+            dash: true,
+            popups: false,
+            windows: false,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            overview + 1
+        );
+        let message = Message::Command { id: 6, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }

@@ -242,6 +242,16 @@
         Empty by default: Tuna's own look.
       </description>
     </key>
+    <key name="power-saver" type="b">
+      <default>true</default>
+      <summary>Turn the blur off in Power Saver mode</summary>
+      <description>
+        While the power profile is Power Saver, nothing is blurred: the
+        shell turns opaque, no window is blurred behind and the overview
+        keeps GNOME's flat backdrop, as Blur my Shell does. The lock
+        screen keeps GNOME's own blur.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's per-part keys, at the extension's dconf paths with
        its key names, types and defaults, read with org.tuna.shell.blur's
@@ -267,6 +277,15 @@
       <default>'pipeline_default'</default>
       <summary>The pipeline in the dark style</summary>
     </key>
+    <key name="static-blur" type="b">
+      <default>true</default>
+      <summary>Blur only the wallpaper behind the top bar</summary>
+      <description>
+        Behind the bar the compositor draws the wallpaper blurred once,
+        instead of blurring what lies under the bar each frame: windows
+        beneath it do not show through.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.dash-to-dock" path="/org/gnome/shell/extensions/blur-my-shell/dash-to-dock/">
     <key name="blur" type="b">
@@ -291,7 +310,11 @@
     </key>
     <key name="static-blur" type="b">
       <default>true</default>
-      <summary>Blur only the wallpaper (not read: Tuna's blur is live)</summary>
+      <summary>Blur only the wallpaper behind the dash and dock</summary>
+      <description>
+        Behind the dock the compositor draws the wallpaper blurred once,
+        instead of blurring the windows under it each frame.
+      </description>
     </key>
     <key name="style-dash-to-dock" type="i">
       <default>3</default>
@@ -346,6 +369,10 @@
     <key name="blur-dialogs" type="b">
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
+    </key>
+    <key name="static-blur" type="b">
+      <default>false</default>
+      <summary>Blur only the wallpaper behind the shell's pop-ups</summary>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
@@ -424,6 +451,14 @@
     <key name="blacklist" type="as">
       <default>['Plank', 'Conky']</default>
       <summary>Apps never blurred behind, even with enable-all</summary>
+    </key>
+    <key name="static-blur" type="b">
+      <default>false</default>
+      <summary>Blur only the wallpaper behind application windows</summary>
+      <description>
+        Behind a blurred window the compositor draws the wallpaper blurred
+        once, instead of the windows under it: they do not show through.
+      </description>
     </key>
   </schema>
   <!-- Tuna's built-in Dash to Dock. Every key but "enabled" is the

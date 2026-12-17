@@ -368,6 +368,8 @@ pub struct Session<'a> {
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
+    /// Blur my Shell's `static-blur` parts, when the shell changed them.
+    static_blur: Option<crate::background_effect::StaticBlur>,
     dock_pressure: Option<u32>,
     activities_bounds: Option<(u32, u32)>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
@@ -505,6 +507,7 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             overview_blur: None,
+            static_blur: None,
             dock_pressure: None,
             activities_bounds: None,
             clipboard_settings: None,
@@ -1143,6 +1146,28 @@ impl<'a> Session<'a> {
                     },
             } => {
                 self.overview_blur = Some(enabled.then_some((sigma, brightness_milli)));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetStaticBlur {
+                        panel,
+                        dash,
+                        popups,
+                        windows,
+                    },
+            } => {
+                self.static_blur = Some(crate::background_effect::StaticBlur {
+                    panel,
+                    dash,
+                    popups,
+                    windows,
+                });
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2087,6 +2112,7 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetOverviewBlur { .. }
+        | CommandKind::SetStaticBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetClipboardHistory { .. }
@@ -2155,6 +2181,8 @@ pub struct PollOutcome {
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
+    /// Blur my Shell's `static-blur` parts, when changed.
+    pub static_blur: Option<crate::background_effect::StaticBlur>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
     /// Where the shell drew Activities (`start`, `width`), when sent.
@@ -3315,6 +3343,9 @@ impl ControlHub {
                     }
                     if let Some(blur) = session.overview_blur.take() {
                         outcome.overview_blur = Some(blur);
+                    }
+                    if let Some(parts) = session.static_blur.take() {
+                        outcome.static_blur = Some(parts);
                     }
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);
