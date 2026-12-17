@@ -21,8 +21,10 @@ actions stay safe without the normal shell.
   owns a finite restart budget with capped backoff, and kills the child
   on compositor exit. A systemd user unit is deferred to production
   work (004/006) and explicitly out of slice 1.
-- Env hygiene for nested-session safety: unique socket name
-  (e.g. `tuna-nested-<pid>`), `WAYLAND_DISPLAY` set for the child only,
+- Env hygiene for nested-session safety: a socket name no other
+  compositor holds (originally `tuna-nested-<pid>`; since 2026-12 the
+  first free `wayland-N`, as Mutter picks it, so a login session is
+  `wayland-0`), `WAYLAND_DISPLAY` set for the child only,
   parent host environment never mutated; nested window carries an
   identifying title; host grab/ungrab escape key documented.
 - Recovery affordance for slice 1: compositor-owned emergency overlay

@@ -17,6 +17,9 @@ then asserts from outside the guest:
              width at y=5, over a non-uniform desktop (not a blank or
              splash screen)
   V-NOPANIC  no "panicked" anywhere in the serial log
+  V-WAYLAND-0  the login session's compositor listens on wayland-0 and hands
+             its shell WAYLAND_DISPLAY=wayland-0, as GNOME's does (source-built
+             image only: published packages before it used tuna-nested-<pid>)
   V-NO-UPDATER  the test layer's masked updaters never started, only vetted
              timers armed or fired, and the serial journal shows no updater
              or update notification (no gate depends on the time of day)
@@ -944,6 +947,17 @@ def strict_published_repeat(repeat, final_boot, expected_boots=5):
                 or type(outcome.get("returncode")) is not int or outcome["returncode"] != 0):
             return False
     return boots[-1] == final_boot
+
+
+def record_wayland_0(owner, record):
+    """V-WAYLAND-0: the login session is wayland-0, where libwayland clients
+    with no WAYLAND_DISPLAY (scripts, SSH-launched tools, test harnesses)
+    connect, as under GNOME. The compositor binds the first free wayland-N."""
+    displays = owner.get("wayland_display") or {}
+    ok = displays.get("compositor") == ["wayland-0"] and displays.get("shell") == ["wayland-0"]
+    record("V-WAYLAND-0", ok,
+           f"compositor listens on {displays.get('compositor')}, shell WAYLAND_DISPLAY "
+           f"{displays.get('shell')}; GNOME's login session is wayland-0")
 
 
 def record_datetime_gates(result, published, record):
@@ -5279,6 +5293,8 @@ def main():
                                          for p in owner["processes"]))
                 with open(os.path.join(out, "session-owner.json"), "w") as stream:
                     json.dump(owner, stream, indent=2)
+                if not a.published:
+                    record_wayland_0(owner, record)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 log(f"guest session ownership probe failed: {error}")
             finally:
@@ -5411,6 +5427,8 @@ def main():
            "tuna-shell-gtk started under supervision" if shell
            else "no tuna-shell-gtk: keybindings line")
     results.setdefault("V-PANEL", (False, "session never came up, no screendump checked"))
+    if not a.published:
+        results.setdefault("V-WAYLAND-0", (False, "the session's socket was never read"))
     if a.profile == "colour":
         results.setdefault("V-COLOUR", (False, "native session never admitted; required colour consumer did not run"))
     if a.tour:
