@@ -23,6 +23,9 @@ Gates (assertions.txt):
                      (percentage, then state or time left); the Adwaita
                      icon is hidden
   G-BATGAUGE-PILL    the quick-settings battery pill draws the gauge too
+  G-BATGAUGE-HIGH-CONTRAST  with org.gnome.desktop.a11y.interface high-contrast
+                     on, the gauge switches from the mockup palette to GTK's
+                     system colours (@success_color, @error_color)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -165,7 +168,7 @@ def pixels(name, box):
     from PIL import Image
     image = Image.open(art / f"{name}.png").convert("RGB").crop(box)
     image.save(art / f"{name}-crop.png")
-    counts = {"green": 0, "yellow": 0, "red": 0}
+    counts = {"green": 0, "yellow": 0, "red": 0, "hc_error": 0, "hc_success": 0}
     for r, g, b in image.getdata():
         if g > 150 and g > r + 60 and g > b + 40:
             counts["green"] += 1
@@ -173,6 +176,10 @@ def pixels(name, box):
             counts["yellow"] += 1
         elif r > 170 and g < 110 and b < 120:
             counts["red"] += 1
+        if r > 195 and g >= 90 and r > g + 50:
+            counts["hc_error"] += 1
+        if g > 200 and r >= 105 and b >= 140 and g > r + 50:
+            counts["hc_success"] += 1
     return counts
 
 
@@ -235,8 +242,14 @@ try:
     schemas = art / "schemas"
     schemas.mkdir(exist_ok=True)
     shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    if subprocess.run(["gsettings", "range", "org.gnome.desktop.a11y.interface", "high-contrast"],
+                      env=env, capture_output=True).returncode:
+        shutil.copy(root / "tests/settings/gnome51-a11y-interface.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
-    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+    prev_schema_dir = env.get("GSETTINGS_SCHEMA_DIR", "")
+    env["GSETTINGS_SCHEMA_DIR"] = f"{schemas}:{prev_schema_dir}".rstrip(":")
+    subprocess.run(["gsettings", "set", "org.gnome.desktop.a11y.interface", "high-contrast", "false"],
+                   env=env, check=True)
 
     # A private system bus with UPower's DisplayDevice: a battery,
     # charging at 37 %.
@@ -305,6 +318,22 @@ try:
     assert pill["red"] > 10, f"the quick-settings pill shows no gauge: {pill}"
     results.append(f"G-BATGAUGE-PILL pass quick-settings pill draws the critical gauge {pill}")
     subprocess.run(["xdotool", "key", "Escape"], env=env, check=False)
+    time.sleep(0.5)
+
+    # High contrast: switch from the mockup palette to GTK's system colours
+    # (@error_color for critical, @success_color for charging).
+    assert cr["hc_error"] == 0 and c["hc_success"] == 0, f"normal palette leaked high-contrast tones: cr={cr} c={c}"
+    subprocess.run(["gsettings", "set", "org.gnome.desktop.a11y.interface", "high-contrast", "true"],
+                   env=env, check=True)
+    time.sleep(1.5)
+    hc_critical = panel("08-hc-critical-3")
+    battery(37.0, 1)
+    hc_charging = panel("09-hc-charging-37")
+    assert hc_critical["hc_error"] > 10, f"high-contrast critical did not use system @error_color: {hc_critical}"
+    assert hc_charging["hc_success"] > 10, f"high-contrast charging did not use system @success_color: {hc_charging}"
+    results.append(f"G-BATGAUGE-HIGH-CONTRAST pass critical {hc_critical}, charging {hc_charging}")
+    subprocess.run(["gsettings", "set", "org.gnome.desktop.a11y.interface", "high-contrast", "false"],
+                   env=env, check=False)
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor or shell panicked"

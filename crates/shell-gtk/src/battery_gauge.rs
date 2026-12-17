@@ -22,14 +22,18 @@ use std::cell::Cell;
 use std::f64::consts::PI;
 use std::rc::Rc;
 
+use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
+use libadwaita as adw;
 
 use crate::battery::{Battery, CHARGING, EMPTY, FULLY_CHARGED};
 
 /// Tuna's switch for the gauge.
 pub const SCHEMA: &str = "org.tuna.shell.panel";
 pub const KEY: &str = "battery-gauge";
+const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
+const HIGH_CONTRAST_KEY: &str = "high-contrast";
 
 /// At or below these percentages, discharging: low, very low, critical.
 pub const LOW: f64 = 20.0;
@@ -63,6 +67,79 @@ pub enum Level {
     Low,
     VeryLow,
     Critical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColourRole {
+    Foreground,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Resolved colours used to draw the gauge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub fg: (f64, f64, f64),
+    pub bg: (f64, f64, f64, f64),
+    pub success: (f64, f64, f64),
+    pub warning: (f64, f64, f64),
+    pub error: (f64, f64, f64),
+}
+
+fn relative_luminance((r, g, b): (f64, f64, f64)) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn approx_eq(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4 && (a.2 - b.2).abs() < 1e-4
+}
+
+impl Palette {
+    /// Standard mockup palette on the panel with foreground colour `fg`.
+    pub fn standard(fg: (f64, f64, f64)) -> Self {
+        Self {
+            fg,
+            bg: (0.0, 0.0, 0.0, 0.7),
+            success: GREEN,
+            warning: YELLOW,
+            error: RED,
+        }
+    }
+
+    /// High-contrast palette resolved from the system theme colours, falling
+    /// back to `fg` and an opaque contrasting background when absent.
+    pub fn high_contrast(
+        fg: (f64, f64, f64),
+        bg: Option<(f64, f64, f64)>,
+        success: Option<(f64, f64, f64)>,
+        warning: Option<(f64, f64, f64)>,
+        error: Option<(f64, f64, f64)>,
+    ) -> Self {
+        let bg_rgb = bg.filter(|c| !approx_eq(*c, fg)).unwrap_or_else(|| {
+            if relative_luminance(fg) > 0.5 {
+                (0.0, 0.0, 0.0)
+            } else {
+                (1.0, 1.0, 1.0)
+            }
+        });
+        Self {
+            fg,
+            bg: (bg_rgb.0, bg_rgb.1, bg_rgb.2, 1.0),
+            success: success.unwrap_or(fg),
+            warning: warning.unwrap_or(fg),
+            error: error.unwrap_or(fg),
+        }
+    }
+
+    pub fn resolve(&self, role: ColourRole) -> (f64, f64, f64) {
+        match role {
+            ColourRole::Foreground => self.fg,
+            ColourRole::Success => self.success,
+            ColourRole::Warning => self.warning,
+            ColourRole::Error => self.error,
+        }
+    }
 }
 
 /// What the gauge shows for a battery.
@@ -101,22 +178,23 @@ impl Look {
         }
     }
 
-    /// The bar's colour, or the "!"'s while it [`Look::warns`]; `None`
-    /// is the foreground colour.
-    pub fn fill_colour(&self) -> Option<(f64, f64, f64)> {
+    pub fn fill_role(&self) -> ColourRole {
         if self.charging {
-            return Some(GREEN);
+            return ColourRole::Success;
         }
         match self.level {
-            Level::Normal => None,
-            Level::Low => Some(YELLOW),
-            Level::VeryLow | Level::Critical => Some(RED),
+            Level::Normal => ColourRole::Foreground,
+            Level::Low => ColourRole::Warning,
+            Level::VeryLow | Level::Critical => ColourRole::Error,
         }
     }
 
-    /// The outline's colour; `None` is the foreground colour.
-    pub fn outline_colour(&self) -> Option<(f64, f64, f64)> {
-        (self.level == Level::Critical && !self.charging).then_some(RED)
+    pub fn outline_role(&self) -> ColourRole {
+        if self.level == Level::Critical && !self.charging {
+            ColourRole::Error
+        } else {
+            ColourRole::Foreground
+        }
     }
 
     /// Very low and critical carry a "!".
@@ -140,6 +218,45 @@ pub struct Gauge {
     pub area: gtk::DrawingArea,
     icon: gtk::Image,
     look: Rc<Cell<Option<Look>>>,
+    _a11y: Option<gio::Settings>,
+}
+
+fn rgba_rgb(c: gtk::gdk::RGBA) -> (f64, f64, f64) {
+    (
+        f64::from(c.red()),
+        f64::from(c.green()),
+        f64::from(c.blue()),
+    )
+}
+
+fn colour_probe(parent: &gtk::Box, class: &str) -> gtk::Box {
+    let probe = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    probe.add_css_class("tuna-colour-probe");
+    probe.add_css_class(class);
+    probe.set_accessible_role(gtk::AccessibleRole::Presentation);
+    probe.set_can_target(false);
+    probe.set_visible(false);
+    parent.append(&probe);
+    probe
+}
+
+fn high_contrast_enabled(a11y: Option<&gio::Settings>) -> bool {
+    let gsettings = a11y.is_some_and(|s| {
+        s.settings_schema()
+            .is_some_and(|schema| schema.has_key(HIGH_CONTRAST_KEY))
+            && s.boolean(HIGH_CONTRAST_KEY)
+    });
+    gsettings || adw::StyleManager::default().is_high_contrast()
+}
+
+fn sync_high_contrast(area: &gtk::DrawingArea, a11y: Option<&gio::Settings>) -> bool {
+    let hc = high_contrast_enabled(a11y);
+    if hc {
+        area.add_css_class("high-contrast");
+    } else {
+        area.remove_css_class("high-contrast");
+    }
+    hc
 }
 
 impl Gauge {
@@ -153,23 +270,56 @@ impl Gauge {
         area.set_accessible_role(gtk::AccessibleRole::Img);
         area.set_visible(false);
         parent.insert_child_after(&area, Some(icon));
+        let probe_bg = colour_probe(parent, "bg");
+        let probe_success = colour_probe(parent, "success");
+        let probe_warning = colour_probe(parent, "warning");
+        let probe_error = colour_probe(parent, "error");
+        let a11y = crate::settings(A11Y_INTERFACE_SCHEMA);
+        sync_high_contrast(&area, a11y.as_ref());
+        if let Some(a11y_ref) = &a11y {
+            if a11y_ref
+                .settings_schema()
+                .is_some_and(|schema| schema.has_key(HIGH_CONTRAST_KEY))
+            {
+                let area_weak = area.downgrade();
+                a11y_ref.connect_changed(Some(HIGH_CONTRAST_KEY), move |s, _| {
+                    if let Some(area) = area_weak.upgrade() {
+                        sync_high_contrast(&area, Some(s));
+                        area.queue_draw();
+                    }
+                });
+            }
+        }
+        {
+            let area_weak = area.downgrade();
+            let a11y_hc = a11y.clone();
+            adw::StyleManager::default().connect_high_contrast_notify(move |_| {
+                if let Some(area) = area_weak.upgrade() {
+                    sync_high_contrast(&area, a11y_hc.as_ref());
+                    area.queue_draw();
+                }
+            });
+        }
         let look: Rc<Cell<Option<Look>>> = Rc::default();
         {
             let look = look.clone();
+            let a11y_draw = a11y.clone();
             area.set_draw_func(move |area, cr, w, h| {
                 if let Some(look) = look.get() {
-                    let fg = area.color();
-                    draw(
-                        cr,
-                        f64::from(w),
-                        f64::from(h),
-                        &look,
-                        (
-                            f64::from(fg.red()),
-                            f64::from(fg.green()),
-                            f64::from(fg.blue()),
-                        ),
-                    );
+                    let fg = rgba_rgb(area.color());
+                    let palette = if sync_high_contrast(area, a11y_draw.as_ref()) {
+                        Palette::high_contrast(
+                            fg,
+                            Some(rgba_rgb(probe_bg.color())),
+                            Some(rgba_rgb(probe_success.color())),
+                            Some(rgba_rgb(probe_warning.color())),
+                            Some(rgba_rgb(probe_error.color())),
+                        )
+                    } else {
+                        Palette::standard(fg)
+                    };
+                    let rtl = area.direction() == gtk::TextDirection::Rtl;
+                    draw(cr, f64::from(w), f64::from(h), &look, &palette, rtl);
                 }
             });
         }
@@ -177,6 +327,7 @@ impl Gauge {
             area,
             icon: icon.clone(),
             look,
+            _a11y: a11y,
         })
     }
 
@@ -196,6 +347,49 @@ impl Gauge {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Geometry {
+    bx: f64,
+    by: f64,
+    bw: f64,
+    bh: f64,
+    nub_x: f64,
+    bar_x: f64,
+    bar_w: f64,
+    cx: f64,
+    cy: f64,
+}
+
+impl Geometry {
+    fn compute(w: f64, h: f64, look: &Look, rtl: bool) -> Self {
+        let (by, bw, bh) = ((h - 11.0) / 2.0, w - 5.0, 11.0);
+        let inner = bw - 5.0;
+        let bar_w = if look.warns() {
+            0.0
+        } else {
+            look.bar_width(inner)
+        };
+        let (bx, nub_x, bar_x) = if rtl {
+            let bx = 4.0;
+            (bx, 1.0, bx + bw - 2.5 - bar_w)
+        } else {
+            let bx = 1.0;
+            (bx, bx + bw + 1.0, bx + 2.5)
+        };
+        Self {
+            bx,
+            by,
+            bw,
+            bh,
+            nub_x,
+            bar_x,
+            bar_w,
+            cx: bx + bw / 2.0,
+            cy: by + bh / 2.0,
+        }
+    }
+}
+
 fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.new_sub_path();
     cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
@@ -205,52 +399,59 @@ fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
-/// Draw the gauge into a `w` x `h` area with foreground colour `fg`.
-fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, look: &Look, fg: (f64, f64, f64)) {
+/// Draw the gauge into a `w` x `h` area using `palette`.
+fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, look: &Look, palette: &Palette, rtl: bool) {
     let set = |c: (f64, f64, f64)| cr.set_source_rgb(c.0, c.1, c.2);
-    // Body: a rounded rectangle with a nub on the right.
-    let (bx, by, bh) = (1.0, (h - 11.0) / 2.0, 11.0);
-    let bw = w - 5.0;
-    set(look.outline_colour().unwrap_or(fg));
+    let geom = Geometry::compute(w, h, look, rtl);
+    // Body: a rounded rectangle with a nub on the trailing side.
+    set(palette.resolve(look.outline_role()));
     cr.set_line_width(1.5);
-    rounded(cr, bx + 0.75, by + 0.75, bw - 1.5, bh - 1.5, 3.0);
+    rounded(
+        cr,
+        geom.bx + 0.75,
+        geom.by + 0.75,
+        geom.bw - 1.5,
+        geom.bh - 1.5,
+        3.0,
+    );
     let _ = cr.stroke();
-    rounded(cr, bx + bw + 1.0, by + 3.5, 2.0, bh - 7.0, 1.0);
+    rounded(cr, geom.nub_x, geom.by + 3.5, 2.0, geom.bh - 7.0, 1.0);
     let _ = cr.fill();
     // The bar, inset by 2.5 px. Very low and critical show the "!"
     // instead, as the mockup draws them.
-    let inner = bw - 5.0;
-    let bar = if look.warns() {
-        0.0
-    } else {
-        look.bar_width(inner)
-    };
-    if bar > 0.0 {
-        set(look.fill_colour().unwrap_or(fg));
-        rounded(cr, bx + 2.5, by + 2.5, bar, bh - 5.0, 1.5);
+    if geom.bar_w > 0.0 {
+        set(palette.resolve(look.fill_role()));
+        rounded(
+            cr,
+            geom.bar_x,
+            geom.by + 2.5,
+            geom.bar_w,
+            geom.bh - 5.0,
+            1.5,
+        );
         let _ = cr.fill();
     }
-    let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0);
     if look.charging {
-        // A bolt over the bar, edged in black so it reads on green.
-        cr.move_to(cx + 1.5, cy - 5.0);
-        cr.line_to(cx - 3.0, cy + 1.0);
-        cr.line_to(cx - 0.2, cy + 1.0);
-        cr.line_to(cx - 1.5, cy + 5.0);
-        cr.line_to(cx + 3.0, cy - 1.0);
-        cr.line_to(cx + 0.2, cy - 1.0);
+        // A bolt over the bar, edged in the background colour so it reads on green.
+        cr.move_to(geom.cx + 1.5, geom.cy - 5.0);
+        cr.line_to(geom.cx - 3.0, geom.cy + 1.0);
+        cr.line_to(geom.cx - 0.2, geom.cy + 1.0);
+        cr.line_to(geom.cx - 1.5, geom.cy + 5.0);
+        cr.line_to(geom.cx + 3.0, geom.cy - 1.0);
+        cr.line_to(geom.cx + 0.2, geom.cy - 1.0);
         cr.close_path();
-        set(fg);
+        set(palette.fg);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.7);
+        let (br, bg, bb, ba) = palette.bg;
+        cr.set_source_rgba(br, bg, bb, ba);
         cr.set_line_width(0.8);
         let _ = cr.stroke();
     } else if look.warns() {
-        // A red "!".
-        set(RED);
-        cr.rectangle(cx - 0.9, cy - 3.5, 1.8, 4.5);
+        // An error "!".
+        set(palette.error);
+        cr.rectangle(geom.cx - 0.9, geom.cy - 3.5, 1.8, 4.5);
         let _ = cr.fill();
-        cr.rectangle(cx - 0.9, cy + 2.0, 1.8, 1.6);
+        cr.rectangle(geom.cx - 0.9, geom.cy + 2.0, 1.8, 1.6);
         let _ = cr.fill();
     }
 }
@@ -285,18 +486,18 @@ mod tests {
         // Discharging at normal levels: the foreground colour, no glyph.
         let normal = at(60.0, DISCHARGING);
         assert_eq!(
-            (normal.fill_colour(), normal.outline_colour()),
-            (None, None)
+            (normal.fill_role(), normal.outline_role()),
+            (ColourRole::Foreground, ColourRole::Foreground)
         );
         assert!(!normal.charging && !normal.warns());
-        assert_eq!(at(15.0, DISCHARGING).fill_colour(), Some(YELLOW));
+        assert_eq!(at(15.0, DISCHARGING).fill_role(), ColourRole::Warning);
         let very_low = at(8.0, DISCHARGING);
-        assert_eq!(very_low.fill_colour(), Some(RED));
-        assert_eq!(very_low.outline_colour(), None);
+        assert_eq!(very_low.fill_role(), ColourRole::Error);
+        assert_eq!(very_low.outline_role(), ColourRole::Foreground);
         assert!(very_low.warns());
         // Critical: the whole indicator red.
         let critical = at(3.0, DISCHARGING);
-        assert_eq!(critical.outline_colour(), Some(RED));
+        assert_eq!(critical.outline_role(), ColourRole::Error);
         assert!(critical.warns());
     }
 
@@ -305,8 +506,8 @@ mod tests {
         for percentage in [3.0, 15.0, 37.0, 99.0] {
             let look = at(percentage, CHARGING);
             assert!(look.charging);
-            assert_eq!(look.fill_colour(), Some(GREEN));
-            assert_eq!(look.outline_colour(), None);
+            assert_eq!(look.fill_role(), ColourRole::Success);
+            assert_eq!(look.outline_role(), ColourRole::Foreground);
             assert!(!look.warns());
         }
         // Plugged in but held by a charge threshold: not charging.
@@ -325,6 +526,54 @@ mod tests {
         assert_eq!(at(100.0, DISCHARGING).bar_width(16.0), 16.0);
         assert_eq!(at(1.0, DISCHARGING).bar_width(16.0), 2.0);
         assert_eq!(at(0.0, DISCHARGING).bar_width(16.0), 0.0);
+    }
+
+    #[test]
+    fn high_contrast_palette_uses_system_colours() {
+        let fg = (0.95, 0.95, 0.95);
+        let bg = (0.05, 0.05, 0.05);
+        let success = (0.56, 0.94, 0.64);
+        let warning = (0.97, 0.89, 0.36);
+        let error = (1.0, 0.48, 0.39);
+        let palette =
+            Palette::high_contrast(fg, Some(bg), Some(success), Some(warning), Some(error));
+        assert_eq!(palette.fg, fg);
+        assert_eq!(palette.bg, (bg.0, bg.1, bg.2, 1.0));
+        assert_eq!(palette.resolve(at(37.0, CHARGING).fill_role()), success);
+        assert_eq!(palette.resolve(at(60.0, DISCHARGING).fill_role()), fg);
+        assert_eq!(palette.resolve(at(15.0, DISCHARGING).fill_role()), warning);
+        assert_eq!(palette.resolve(at(8.0, DISCHARGING).fill_role()), error);
+        assert_eq!(palette.resolve(at(8.0, DISCHARGING).outline_role()), fg);
+        assert_eq!(palette.resolve(at(3.0, DISCHARGING).outline_role()), error);
+    }
+
+    #[test]
+    fn high_contrast_palette_falls_back_when_system_colours_missing() {
+        let light_fg = (1.0, 1.0, 1.0);
+        let dark_bg_fallback = Palette::high_contrast(light_fg, Some(light_fg), None, None, None);
+        assert_eq!(dark_bg_fallback.bg, (0.0, 0.0, 0.0, 1.0));
+        assert_eq!(dark_bg_fallback.success, light_fg);
+        assert_eq!(dark_bg_fallback.warning, light_fg);
+        assert_eq!(dark_bg_fallback.error, light_fg);
+
+        let dark_fg = (0.0, 0.0, 0.0);
+        let light_bg_fallback = Palette::high_contrast(dark_fg, None, None, None, None);
+        assert_eq!(light_bg_fallback.bg, (1.0, 1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn rtl_geometry_mirrors_body_and_bar() {
+        let half = at(50.0, DISCHARGING);
+        let ltr = Geometry::compute(f64::from(WIDTH), f64::from(HEIGHT), &half, false);
+        let rtl = Geometry::compute(f64::from(WIDTH), f64::from(HEIGHT), &half, true);
+        assert_eq!(ltr.nub_x, 23.0);
+        assert_eq!(ltr.bar_x, 3.5);
+        assert_eq!(ltr.bar_w, 8.0);
+        // RTL places the nub on the leading (left) edge and grows the bar from the right.
+        assert_eq!(rtl.nub_x, 1.0);
+        assert_eq!(rtl.bx, 4.0);
+        assert_eq!(rtl.bar_w, 8.0);
+        assert_eq!(rtl.bar_x + rtl.bar_w, rtl.bx + rtl.bw - 2.5);
     }
 
     #[test]
