@@ -481,6 +481,12 @@ impl ControlClient {
         !matches!(framing::complete_frame_len(&self.read_buf), Ok(None))
     }
 
+    /// The workspaces as the compositor last described them (names
+    /// included), in its order.
+    pub fn workspace_infos(&self) -> &[WorkspaceInfo] {
+        &self.shadow_workspaces
+    }
+
     /// Session-lock display value from the latest snapshot (false before
     /// the first one). Mirrors the compositor-owned flag; the shell
     /// renders from it and never flips it.
