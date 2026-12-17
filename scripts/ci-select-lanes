@@ -391,6 +391,12 @@ OWNED = [
     ("scripts/lib/release-deb-ownership*", ["journey"]),
     ("scripts/lib/transition-package-policy*", ["journey"]),
     ("scripts/lib/legacy-upgrade-*", ["journey"]),
+    # The Tailscale extension's Nautilus plugin: check runs its suite on the
+    # source, journey on the copy in the built .deb, and the
+    # Arch package ships it too.
+    ("share/nautilus-python/*", ["journey", "arch-package"]),
+    ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
+    ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
