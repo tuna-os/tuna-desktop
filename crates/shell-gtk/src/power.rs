@@ -1367,7 +1367,7 @@ impl PowerUi {
                 None,
                 gio::DBusSignalFlags::NONE,
                 move |signal| {
-                    if is_accounts_user_properties_changed(&signal.parameters) {
+                    if is_accounts_user_properties_changed(signal.parameters) {
                         if let Some(me) = weak.upgrade() {
                             me.handle_user_changed(signal.object_path);
                         }
