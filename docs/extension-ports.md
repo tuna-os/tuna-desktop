@@ -271,6 +271,50 @@ Proof `G-TAILSCALE-INDICATOR` (`scripts/tuna-gtk-shell-proof`) runs it
 in a nested session against a stand-in LocalAPI
 (`scripts/lib/tuna-tailscale-mock.py`).
 
+#### Nautilus: Send to Tailscale Device, Share on Tailnet
+
+A nautilus-python plugin ships next to the extension
+(`share/nautilus-python/extensions/tuna-tailscale.py`, installed as
+`/usr/share/nautilus-python/extensions/tuna-tailscale.py` by the .deb
+and Arch recipes). It uses the same LocalAPI socket, with Python's standard
+library and PyGObject only:
+
+| Selection | Menu | LocalAPI |
+|---|---|---|
+| Regular local files | **Send to Tailscale Device** ▸ one row per target, sorted by name | `GET /localapi/v0/file-targets`, leaving out nodes whose `Online` is false; each file is sent with `PUT /localapi/v0/file-put/<StableID>/<escaped name>`, streamed with its `Content-Length`, in a background thread |
+| One local folder, not shared | **Share on Tailnet** | `PUT /localapi/v0/drive/shares` with `{"name", "path"}` |
+| One local folder, shared | **Stop Sharing on Tailnet** | `DELETE /localapi/v0/drive/shares`, with the share's name as the raw body (tailscaled does not read it as JSON) |
+
+The share name is the folder's name in lowercase, with each character
+that tailscaled's `drive.NormalizeShareName` refuses replaced by `_`. A
+`_2`, `_3`… suffix keeps it from replacing another folder's share. A
+notification through `org.freedesktop.Notifications` reports each send
+and share, or the error tailscaled returned.
+
+The plugin adds no menu item unless all of these hold:
+
+- `org.tuna.extensions.Tailscale` is in `org.tuna.shell.extensions
+  enabled-extensions`. Without that schema it counts as off.
+- The socket exists and `GET /localapi/v0/status` answers within 0.3 s
+  with `BackendState` `Running`.
+- For sending, file targets exist or the node has
+  `https://tailscale.com/cap/file-sharing` in `Self.CapMap`. With the
+  capability and no online target, the submenu shows "No Devices Online".
+- For sharing, the node has `drive:share` in `Self.CapMap`.
+
+tailscaled's answers are cached for 5 s, so opening a context menu
+costs at most one short LocalAPI round trip. A daemon that does not
+answer adds no menu items for the next 5 s. `TUNA_TAILSCALE_SOCKET`
+overrides the socket path.
+
+Tests: `scripts/tests/test_nautilus_tailscale.py` (check job) runs the
+plugin against a fake LocalAPI (`scripts/lib/tuna_localapi_fake.py`).
+It covers targets, the file-put and drive/shares requests, and each
+gate. With PyGObject and Nautilus's typelib present, it also checks the
+`enabled-extensions` read and the `Nautilus.MenuItem` tree.
+The journey lane runs the same suite against the copy inside the built
+.deb, after `scripts/check-release-package` checks that the package ships it.
+
 <a id="valent-tuna-extension"></a>
 
 ### GSConnect (Tuna extension)

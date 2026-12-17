@@ -71,6 +71,7 @@ optdepends=(
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'
+    'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet)'
 )
 options=('!lto' '!debug')
 backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
@@ -174,6 +175,11 @@ package() {
     # theme, docs/extensions.md "Icons").
     install -d "$pkgdir/usr/share/tuna/extensions/icons"
     cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
+    # The Tailscale extension's Files menu (Send to Tailscale Device, Share
+    # on Tailnet; docs/extension-ports.md "Tailscale"), loaded by
+    # nautilus-python where it is installed and inert while the extension is off.
+    install -Dm0644 "$root/share/nautilus-python/extensions/tuna-tailscale.py" \
+        "$pkgdir/usr/share/nautilus-python/extensions/tuna-tailscale.py"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.

@@ -39,6 +39,7 @@ SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
+NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -143,6 +144,7 @@ int main(int argc, char **argv) {
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
+                           (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64
