@@ -1490,10 +1490,14 @@ window.tuna-lock .login-dialog-prompt-entry-area {
 }
 /* The entry: 12px corners, white at 11% (GNOME's focused mix) under a
    2px ring at 20%; right padding puts the peek icon where St puts it,
-   clear of the Submit arrow. */
+   clear of the Submit arrow. The 17px start inset is the text's margin,
+   not the entry's padding: GTK leaves an entry's start padding out of
+   the AT-SPI extents of its icons, so with padding the peek icon was
+   announced 17px left of where it is drawn and a click at its reported
+   centre landed in the text (V-LOCKDOWN-SHOW-PASSWORD). */
 window.tuna-lock entry.login-dialog-prompt-entry {
   min-height: 45px;
-  padding: 0 46px 0 17px;
+  padding: 0 46px 0 0;
   border-radius: 12px;
   background-color: rgba(250, 250, 251, 0.1);
   color: rgba(250, 250, 251, 0.7);
@@ -1505,6 +1509,9 @@ window.tuna-lock entry.login-dialog-prompt-entry:focus-within {
   color: #fafafb;
   box-shadow: inset 0 0 0 2px rgba(250, 250, 251, 0.2);
   outline: none;
+}
+window.tuna-lock entry.login-dialog-prompt-entry > text {
+  margin-left: 17px;
 }
 window.tuna-lock entry.login-dialog-prompt-entry text placeholder {
   color: rgba(250, 250, 251, 0.7);

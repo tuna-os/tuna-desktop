@@ -1968,4 +1968,43 @@ mod lock_retry_tests {
         );
         assert_eq!(lock_retry_delay(u32::MAX), Duration::from_secs(5));
     }
+
+    /// The prompt entry's start inset lives on its text, never on the
+    /// entry's padding. GTK leaves an entry's start padding out of the
+    /// AT-SPI extents it reports for the entry's icons, so a padded entry
+    /// announced the peek icon 17px left of where it is drawn: a click at
+    /// the reported centre landed in the text and never revealed the
+    /// password (V-LOCKDOWN-SHOW-PASSWORD on the installed image, and the
+    /// nested G-LOCKDOWN-SHOW-PASSWORD that clicks the same extents).
+    #[test]
+    fn prompt_entry_keeps_icon_extents_true_by_insetting_the_text() {
+        let css = include_str!("style.css");
+        let rule = |selector: &str| {
+            let start = css
+                .find(&format!("{selector} {{"))
+                .unwrap_or_else(|| panic!("no rule for {selector}"));
+            let body = &css[start..];
+            body[..body.find('}').expect("rule closes")].to_owned()
+        };
+        let entry = rule("window.tuna-lock entry.login-dialog-prompt-entry");
+        assert!(
+            entry.contains("padding: 0 46px 0 0;"),
+            "the entry must have no start padding: {entry}"
+        );
+        assert!(
+            rule("window.tuna-lock entry.login-dialog-prompt-entry > text")
+                .contains("margin-left: 17px;"),
+            "the text carries GNOME's 17px start inset"
+        );
+        for selector in [
+            "window.tuna-lock entry.login-dialog-prompt-entry:focus-within",
+            "window.tuna-lock entry.login-dialog-prompt-entry image",
+        ] {
+            let body = rule(selector);
+            assert!(
+                !body.contains("padding"),
+                "{selector} must not pad the entry"
+            );
+        }
+    }
 }
