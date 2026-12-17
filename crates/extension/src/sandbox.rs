@@ -71,17 +71,18 @@ impl Status {
         if self.none() {
             return "not sandboxed".into();
         }
-        let mut parts = Vec::new();
-        parts.push(if self.filesystem {
-            "filesystem confined"
-        } else {
-            "filesystem not confined"
-        });
-        parts.push(if self.network {
-            "network denied"
-        } else {
-            "network not confined"
-        });
+        let parts = [
+            if self.filesystem {
+                "filesystem confined"
+            } else {
+                "filesystem not confined"
+            },
+            if self.network {
+                "network denied"
+            } else {
+                "network not confined"
+            },
+        ];
         parts.join(", ")
     }
 }
