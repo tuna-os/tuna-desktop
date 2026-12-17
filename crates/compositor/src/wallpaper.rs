@@ -1472,14 +1472,12 @@ impl Wallpaper {
     /// ([`overview_element`](Self::overview_element)): one per URI, output
     /// size and look, made once on a worker. `None` while it is being made
     /// or without a picture: the blur stays live meanwhile.
-    #[allow(clippy::too_many_arguments)]
     pub fn static_element(
         &mut self,
         renderer: &mut GlesRenderer,
         (w, h): (i32, i32),
         geometry: Geometry,
-        sigma: f32,
-        brightness: f32,
+        (sigma, brightness): (f32, f32),
         source: Rectangle<i32, Physical>,
         alpha: f32,
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {

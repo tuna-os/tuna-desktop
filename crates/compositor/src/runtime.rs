@@ -10859,8 +10859,7 @@ fn install_static_blur(
             renderer,
             (size.w, size.h),
             geometry,
-            blur.static_sigma(),
-            blur.brightness,
+            (blur.static_sigma(), blur.brightness),
             source,
             blur.alpha,
         ) else {
