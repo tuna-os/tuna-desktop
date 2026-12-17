@@ -336,6 +336,10 @@ Design proposals, not yet decisions:
 - [design/mdm.md](design/mdm.md) — device management, future: policy
   surfaces, enrolment, compliance reporting and candidate servers.
   Research.
+- [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
+  attended help over p2panda: invitations, verified identity, consent on
+  the existing portal path, and the relay and unattended-access decisions
+  it leaves open (#1825). Proposed.
 
 ## Releases
 
