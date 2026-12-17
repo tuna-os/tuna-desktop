@@ -20583,6 +20583,30 @@ mod client_resize {
     }
 
     #[test]
+    fn a_strip_client_drawing_its_own_size_is_told_its_column_once_more() {
+        let mut f = two_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        let column = size(&f, f.id_a);
+        assert_eq!(f.client_a.configure_sizes.last(), Some(&column));
+        f.client_a.configure_sizes.clear();
+
+        for _ in 0..3 {
+            draw(
+                &mut f.comp,
+                &f.conn_a,
+                &mut f.queue_a,
+                &mut f.client_a,
+                (column.0 + 300, column.1 - 200),
+            );
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        }
+        assert_eq!(size(&f, f.id_a), column, "the column keeps its size");
+        assert_eq!(f.client_a.configure_sizes, vec![column]);
+    }
+
+    #[test]
     fn a_client_that_resizes_itself_again_keeps_getting_what_it_drew() {
         // Run 46196257385: Papers grew to 1280x1280 for a document, then
         // drew 600x600 again; its rect stayed the first adopted size.
