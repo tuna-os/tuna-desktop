@@ -15,6 +15,7 @@ The register distinguishes decided choices from remaining release gates. Record 
 | UI toolkit based on overview/layer-surface/AT-SPI/IME/RTL/resource evidence | 002 implementation | Decided: GTK4 + libadwaita ([0006](0006-gtk4-libadwaita-shell.md)) |
 | Production lock/auth and portal/capture grant lifecycle | 004 implementation | Proposed (#1162); owner decision pending ([0011](0011-lock-auth-and-capture-grant-lifecycle.md)). 1.0 release blocker until decided |
 | Out-of-process panel applet contract (first slice of spek 005) | 005 extensions | Proposed (#1364); owner decision pending ([0012](0012-out-of-process-panel-applet-contract.md)). Post-1.0 |
+| Coding-agent access to desktop settings (skill and allowlisted MCP server) | #1914 | Proposed; owner decision pending ([0013](0013-coding-agent-tools.md)) |
 | Settings compatibility map and notification/service ownership | 002/004 | Open; blocks truthful integration behavior |
 | Tiling requirement for 1.0 | Release scope review | Proposed later; promote only by evidence-backed scope change |
 | Package/session upgrade rollback per distro | 006 release | Open; blocks daily-driver release |
