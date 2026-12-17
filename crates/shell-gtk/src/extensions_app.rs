@@ -15,14 +15,21 @@
 //! Tuna's built-in features that replace GNOME Shell extensions (Dock,
 //! Blur, Caffeine…), gets a settings page bound to the keys the shell
 //! and the extension watch (`extension_settings.rs`).
+//!
+//! It also serves `org.gnome.Shell.SearchProvider2`, so the overview finds
+//! extensions, built-in features and their settings by name, and opens
+//! the window on the page that holds one (`extensions_search.rs`, #1923).
+//! `tuna-extensions --extension <id>` opens on a page directly.
 
 mod extension_settings;
+mod extensions_search;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use extension_settings::{Notify, Store};
+use extensions_search::Page;
 use tuna_extension::manifest::SettingsSpec;
 
 use gtk4 as gtk;
@@ -40,41 +47,74 @@ thread_local! {
     static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
 }
 
+const SEARCH_PATH: &str = "/org/tuna/Extensions/SearchProvider";
+const SEARCH_IFACE: &str = "org.gnome.Shell.SearchProvider2";
+const SEARCH_XML: &str = r#"<node>
+  <interface name="org.gnome.Shell.SearchProvider2">
+    <method name="GetInitialResultSet">
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="as" name="results" direction="out"/>
+    </method>
+    <method name="GetSubsearchResultSet">
+      <arg type="as" name="previous_results" direction="in"/>
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="as" name="results" direction="out"/>
+    </method>
+    <method name="GetResultMetas">
+      <arg type="as" name="identifiers" direction="in"/>
+      <arg type="aa{sv}" name="metas" direction="out"/>
+    </method>
+    <method name="ActivateResult">
+      <arg type="s" name="identifier" direction="in"/>
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="u" name="timestamp" direction="in"/>
+    </method>
+    <method name="LaunchSearch">
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="u" name="timestamp" direction="in"/>
+    </method>
+  </interface>
+</node>"#;
+const SEARCH_ICON: &str = "application-x-addon-symbolic";
+
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    app.connect_activate(activate);
-    // The running instance gets every launch's arguments.
+    // Started by D-Bus for a search, it leaves soon after the last call.
+    app.set_inactivity_timeout(10_000);
+    app.connect_startup(serve_search);
+    app.connect_activate(|app| show(app, None));
+    // The running instance gets every launch's arguments: `--show ID` (the
+    // shell's notice about a failed extension) or `--extension ID` (a
+    // search result; also `builtin:<id>`). Read by hand: with no options
+    // registered, GApplication passes unknown ones through.
     app.connect_command_line(|app, line| {
         let args: Vec<String> = line
             .arguments()
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        activate(app);
-        if let Some(id) = show_arg(&args) {
-            UI.with(|ui| {
-                if let Some(ui) = ui.borrow().as_ref() {
-                    ui.show(&id);
-                }
-            });
+        let page = option_value(&args, "--extension").and_then(|text| Page::parse(&text));
+        show(app, page.as_ref());
+        if let Some(id) = option_value(&args, "--show") {
+            show_row(&id);
         }
         glib::ExitCode::SUCCESS
     });
     app.run()
 }
 
-/// `--show ID` (or `--show=ID`) among the arguments.
-fn show_arg(args: &[String]) -> Option<String> {
+/// `FLAG VALUE` (or `FLAG=VALUE`) among the arguments.
+fn option_value(args: &[String], flag: &str) -> Option<String> {
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
-        if a == "--show" {
+        if a == flag {
             return it.next().cloned();
         }
-        if let Some(id) = a.strip_prefix("--show=") {
-            return Some(id.to_owned());
+        if let Some(value) = a.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+            return Some(value.to_owned());
         }
     }
     None
@@ -116,6 +156,137 @@ fn journal_argv(id: &str, uid: u32) -> Vec<String> {
     .map(str::to_owned)
     .chain([format!("_UID={uid}"), format!("SYSLOG_IDENTIFIER={id}")])
     .collect()
+
+thread_local! {
+    /// How to open each page of the window, by [`Page::key`]; rebuilt
+    /// with the rows.
+    static OPENERS: RefCell<HashMap<String, Rc<dyn Fn()>>> = RefCell::new(HashMap::new());
+    static NAV: RefCell<Option<adw::NavigationView>> = const { RefCell::new(None) };
+}
+
+fn set_opener(page: Page, open: Rc<dyn Fn()>) {
+    OPENERS.with(|o| o.borrow_mut().insert(page.key(), open));
+}
+
+/// Present the window, built on first use, on `page` when given.
+fn show(app: &adw::Application, page: Option<&Page>) {
+    let window = app.active_window().unwrap_or_else(|| build(app));
+    if let Some(page) = page {
+        NAV.with(|nav| {
+            if let Some(nav) = nav.borrow().as_ref() {
+                nav.pop_to_tag("extensions");
+            }
+        });
+        let open = OPENERS.with(|o| o.borrow().get(&page.key()).cloned());
+        match (open, page) {
+            (Some(open), _) => open(),
+            // No settings page: its row, opened.
+            (None, Page::Extension(id)) => show_row(id),
+            (None, Page::Builtin(_)) => {}
+        }
+    }
+    window.present();
+}
+
+/// Expand extension `id`'s row, and keep it expanded across rebuilds
+/// until the window closes.
+fn show_row(id: &str) {
+    UI.with(|ui| {
+        if let Some(ui) = ui.borrow().as_ref() {
+            ui.show(id);
+        }
+    });
+}
+
+/// The searchable index, read fresh: installed extensions and built-ins.
+fn search_index() -> Vec<extensions_search::Item> {
+    let found = tuna_extension::discovery::discover(&tuna_extension::discovery::default_dirs());
+    let manifests: Vec<&tuna_extension::Manifest> =
+        found.extensions.values().map(|e| &e.manifest).collect();
+    let builtins = extension_settings::builtins();
+    let infos: Vec<extensions_search::BuiltinInfo<'_>> = builtins
+        .iter()
+        .map(|b| extensions_search::BuiltinInfo {
+            id: b.id,
+            title: b.title,
+            description: b.description,
+            rows: b.rows.iter().map(|(_, row)| row).collect(),
+        })
+        .collect();
+    extensions_search::index(&manifests, &infos)
+}
+
+fn strings(v: &glib::Variant) -> Vec<String> {
+    v.get::<Vec<String>>().unwrap_or_default()
+}
+
+/// `org.gnome.Shell.SearchProvider2` on the application's own connection.
+fn serve_search(app: &adw::Application) {
+    let Some(conn) = app.dbus_connection() else {
+        return;
+    };
+    let Ok(node) = gio::DBusNodeInfo::for_xml(SEARCH_XML) else {
+        return;
+    };
+    let Some(info) = node.lookup_interface(SEARCH_IFACE) else {
+        return;
+    };
+    let weak = app.downgrade();
+    let registered =
+        conn.register_object(SEARCH_PATH, &info)
+            .method_call(move |_, _, _, _, method, params, invocation| {
+                let Some(app) = weak.upgrade() else {
+                    invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", "exiting");
+                    return;
+                };
+                // Each call restarts the inactivity timeout.
+                let _hold = app.hold();
+                match method {
+                    "GetInitialResultSet" => {
+                        let terms = strings(&params.child_value(0));
+                        let hits = extensions_search::search(&search_index(), &terms);
+                        invocation.return_value(Some(&(hits,).to_variant()));
+                    }
+                    "GetSubsearchResultSet" => {
+                        let previous = strings(&params.child_value(0));
+                        let terms = strings(&params.child_value(1));
+                        let hits = extensions_search::subsearch(&search_index(), &previous, &terms);
+                        invocation.return_value(Some(&(hits,).to_variant()));
+                    }
+                    "GetResultMetas" => {
+                        let items = search_index();
+                        let metas: Vec<HashMap<String, glib::Variant>> =
+                            strings(&params.child_value(0))
+                                .iter()
+                                .filter_map(|id| extensions_search::find(&items, id))
+                                .map(|item| {
+                                    HashMap::from([
+                                        ("id".to_owned(), item.id.to_variant()),
+                                        ("name".to_owned(), item.title.to_variant()),
+                                        ("description".to_owned(), item.description.to_variant()),
+                                        ("gicon".to_owned(), SEARCH_ICON.to_variant()),
+                                    ])
+                                })
+                                .collect();
+                        invocation.return_value(Some(&(metas,).to_variant()));
+                    }
+                    "ActivateResult" => {
+                        let id = params.child_value(0).str().unwrap_or("").to_owned();
+                        show(&app, Page::parse(&id).as_ref());
+                        invocation.return_value(None);
+                    }
+                    "LaunchSearch" => {
+                        show(&app, None);
+                        invocation.return_value(None);
+                    }
+                    _ => invocation
+                        .return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method),
+                }
+            })
+            .build();
+    if let Err(e) = registered {
+        eprintln!("tuna-extensions: {SEARCH_PATH}: {e}");
+    }
 }
 
 fn settings() -> Option<gio::Settings> {
@@ -223,6 +394,7 @@ struct Ui {
 
 impl Ui {
     fn refresh(self: &Rc<Self>) {
+        OPENERS.with(|o| o.borrow_mut().retain(|k, _| !k.starts_with("extension:")));
         if let Some(group) = self.group.borrow_mut().take() {
             self.page.remove(&group);
         }
@@ -384,11 +556,13 @@ impl Ui {
                 let button = extension_settings::settings_button(&name);
                 let sub = extension_settings::subpage(&name, &id, &page.page);
                 let nav = self.nav.clone();
-                button.connect_clicked(move |_| {
-                    // `page` (and the editors it owns) lives with the button.
+                let open: Rc<dyn Fn()> = Rc::new(move || {
+                    // `page` (and the editors it owns) lives with the opener.
                     let _ = &page;
                     nav.push(&sub);
                 });
+                set_opener(Page::Extension(id.clone()), open.clone());
+                button.connect_clicked(move |_| open());
                 row.add_suffix(&button);
             }
         }
@@ -629,11 +803,13 @@ fn builtins_group(
         let open: Option<Rc<dyn Fn()>> = page.map(|page| {
             let sub = extension_settings::subpage(builtin.title, builtin.id, &page.page);
             let nav = nav.clone();
-            Rc::new(move || {
+            let open = Rc::new(move || {
                 // `page` (and the editors it owns) lives with the row.
                 let _ = &page;
                 nav.push(&sub);
-            }) as Rc<dyn Fn()>
+            }) as Rc<dyn Fn()>;
+            set_opener(Page::Builtin(builtin.id.to_owned()), open.clone());
+            open
         });
         if let Some((row, _)) = extension_settings::builtin_row(store, &builtin, open) {
             group.add(&row);
@@ -642,15 +818,13 @@ fn builtins_group(
     group
 }
 
-fn activate(app: &adw::Application) {
-    if let Some(window) = app.active_window() {
-        window.present();
-        return;
-    }
+/// The window, with every page's opener registered.
+fn build(app: &adw::Application) -> gtk::Window {
     let page = adw::PreferencesPage::new();
     let settings = settings();
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
     let nav = adw::NavigationView::new();
+    NAV.with(|n| *n.borrow_mut() = Some(nav.clone()));
     let toasts = adw::ToastOverlay::new();
     let notify: Notify = {
         let toasts = toasts.clone();
@@ -727,7 +901,7 @@ fn activate(app: &adw::Application) {
         .height_request(294)
         .content(&toasts)
         .build();
-    window.present();
+    window.upcast()
 }
 
 #[cfg(test)]
@@ -745,8 +919,15 @@ mod tests {
     }
 
     #[test]
-    fn show_takes_the_next_argument_or_an_equals_value() {
+    fn options_take_the_next_argument_or_an_equals_value() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let show_arg = |a: &[String]| option_value(a, "--show");
+        assert_eq!(
+            option_value(&args(&["tuna-extensions", "--extension=builtin:dock"]), "--extension"),
+            Some("builtin:dock".into())
+        );
+        // A longer option that starts with the flag is not it.
+        assert_eq!(option_value(&args(&["tuna-extensions", "--showing=x"]), "--show"), None);
         assert_eq!(
             show_arg(&args(&[
                 "tuna-extensions",

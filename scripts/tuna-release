@@ -96,6 +96,10 @@ done
 install -m0755 target/release/tuna-extensions "$STAGE/usr/bin/tuna-extensions"
 install -Dm0644 share/applications/org.tuna.Extensions.desktop \
     "$STAGE/usr/share/applications/org.tuna.Extensions.desktop"
+install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
+    "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+install -Dm0644 share/dbus-1/services/org.tuna.Extensions.service \
+    "$STAGE/usr/share/dbus-1/services/org.tuna.Extensions.service"
 # Extension ports (docs/extension-ports.md): one binary and manifest per
 # port, and the upstream schemas they read in place, compiled into their
 # own directory.
