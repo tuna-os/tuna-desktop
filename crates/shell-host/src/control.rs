@@ -798,9 +798,39 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send each Blur my Shell part's look: its pipeline's blur and its
+    /// effects other than blur. Returns the request id.
+    pub fn set_blur_styles(
+        &mut self,
+        styles: Vec<tuna_shell_control::PartBlurStyle>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyles { styles },
+        })?;
+        Ok(id)
+    }
+
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.
+    /// Blur my Shell's lockscreen blur (`SetLockBlur`): sigma and
+    /// brightness in thousandths, or `None` for GNOME 51's.
+    pub fn set_lock_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        let (sigma, brightness_milli) = blur.unwrap_or((0, 1000));
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetLockBlur {
+                enabled: blur.is_some(),
+                sigma,
+                brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
     pub fn set_overview_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         let (sigma, brightness_milli) = blur.unwrap_or((0, 1000));
@@ -810,6 +840,29 @@ impl ControlClient {
                 enabled: blur.is_some(),
                 sigma,
                 brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
+    /// Blur my Shell's `static-blur`: the parts the compositor draws the
+    /// wallpaper blurred once behind, instead of the live scene. Returns
+    /// the request id.
+    pub fn set_static_blur(
+        &mut self,
+        panel: bool,
+        dash: bool,
+        popups: bool,
+        windows: bool,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetStaticBlur {
+                panel,
+                dash,
+                popups,
+                windows,
             },
         })?;
         Ok(id)

@@ -589,11 +589,14 @@ struct Shell {
     pill_state: Vec<bool>,
 }
 
-/// The blur style last sent: connection generation, sigma, brightness.
-type SentBlurStyle = (u64, (u32, u32));
+/// The blur styles last sent: connection generation, each part's look.
+type SentBlurStyles = (u64, Vec<tuna_shell_control::PartBlurStyle>);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
+
+/// The static-blur parts last sent: connection generation, parts.
+type SentStaticBlur = (u64, blur::StaticParts);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -4741,8 +4744,10 @@ fn build(app: &adw::Application) {
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
-        let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let blur_styles_sent: Rc<std::cell::RefCell<Option<SentBlurStyles>>> = Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let lock_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
@@ -5133,12 +5138,13 @@ fn build(app: &adw::Application) {
                             {
                                 *blur_windows_sent.borrow_mut() = Some(key);
                             }
-                            let style = shell_blur.blur_style();
-                            let key = (control.connection_generation(), style);
-                            if blur_style_sent.get() != Some(key)
-                                && control.set_blur_style(style.0, style.1).is_ok()
+                            // Each Blur my Shell part's pipeline: its
+                            // blur and its other effects.
+                            let key = (control.connection_generation(), shell_blur.blur_styles());
+                            if blur_styles_sent.borrow().as_ref() != Some(&key)
+                                && control.set_blur_styles(key.1.clone()).is_ok()
                             {
-                                blur_style_sent.set(Some(key));
+                                *blur_styles_sent.borrow_mut() = Some(key);
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
@@ -5147,6 +5153,28 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Blur my Shell's lockscreen pipeline, or GNOME's.
+                            let key = (control.connection_generation(), shell_blur.lock_blur());
+                            if lock_blur_sent.get() != Some(key)
+                                && control.set_lock_blur(key.1).is_ok()
+                            {
+                                lock_blur_sent.set(Some(key));
+                            }
+                            // Blur my Shell's static-blur parts.
+                            let parts = shell_blur.static_blur();
+                            let key = (control.connection_generation(), parts);
+                            if static_blur_sent.get() != Some(key)
+                                && control
+                                    .set_static_blur(
+                                        parts.panel,
+                                        parts.dash,
+                                        parts.popups,
+                                        parts.windows,
+                                    )
+                                    .is_ok()
+                            {
+                                static_blur_sent.set(Some(key));
                             }
                         }
                     }

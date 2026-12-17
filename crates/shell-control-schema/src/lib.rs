@@ -15,12 +15,14 @@
 //! `docs/api-stability.md` in the repository.
 
 pub mod app_grid;
+pub mod blur_effect;
 pub mod framing;
 pub mod gl;
 #[cfg(feature = "gio")]
 pub mod gsettings;
 pub mod introspect;
 pub mod motion;
+pub use blur_effect::{BlurEffect, BlurPart, PartBlurStyle, MAX_BLUR_EFFECTS};
 pub use motion::{MotionLevel, MotionPolicy};
 
 use serde::{Deserialize, Serialize};
@@ -348,9 +350,21 @@ impl ProtocolVersion {
     /// `0.80` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
     /// overview component, the wallpaper blurred behind the overview.
     /// Positional postcard peers must ship together.
+    /// `0.81` appends `CommandKind::SetLockBlur`: Blur my Shell's
+    /// lockscreen pipeline for the lock screen's blur. Positional postcard
+    /// peers must ship together.
+    /// `0.82` appends `CommandKind::SetBlurStyles`: one look per Blur my
+    /// Shell part (panel, dash-to-dock, popup, appfolder, applications),
+    /// each its pipeline's blur and its `color`, `noise` and `luminosity`
+    /// effects ([`blur_effect`]). Positional postcard peers must ship
+    /// together.
+    /// `0.83` appends `CommandKind::SetStaticBlur`: Blur my Shell's
+    /// `static-blur`, the wallpaper blurred once behind the parts it names
+    /// instead of the live scene. Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 80,
+        minor: 83,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -737,6 +751,37 @@ pub enum CommandKind {
         enabled: bool,
         sigma: u32,
         brightness_milli: u32,
+    },
+    /// Since 0.81: Blur my Shell's lockscreen component. With `enabled`,
+    /// the lock screen's wallpaper is blurred with a gaussian of `sigma`
+    /// logical pixels (clamped to 100) and multiplied by
+    /// `brightness_milli` thousandths (clamped to 1000); without it,
+    /// GNOME 51's sigma 20 and brightness 0.65.
+    SetLockBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
+    /// Since 0.82: each Blur my Shell part's look, its pipeline resolved
+    /// by the shell: blur sigma and brightness as `SetBlurStyle`, then its
+    /// effects other than blur, drawn in order after the blur. A part
+    /// left out keeps its look; `SetBlurStyle` sets every part's blur and
+    /// drops their effects. At most one style per part and
+    /// [`MAX_BLUR_EFFECTS`] effects each, every value within
+    /// [`PartBlurStyle::valid`]'s bounds, or the frame is rejected.
+    SetBlurStyles { styles: Vec<PartBlurStyle> },
+    /// Since 0.83: Blur my Shell's `static-blur`. Behind the parts named,
+    /// the compositor draws the output's wallpaper blurred once (cached
+    /// per output, look and scale) instead of blurring the live scene
+    /// each frame: windows beneath them do not show through. `panel` is
+    /// the top bar, `dash` the dash and dock, `popups` the shell's other
+    /// surfaces and their pop-ups, `windows` the windows of
+    /// `SetBlurWindows`. Other clients' blur regions stay live.
+    SetStaticBlur {
+        panel: bool,
+        dash: bool,
+        popups: bool,
+        windows: bool,
     },
 }
 
@@ -2975,6 +3020,30 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::Command {
+            kind: CommandKind::SetBlurStyles { styles },
+            ..
+        } => {
+            if styles.len() > BlurPart::ALL.len() {
+                return Err(DecodeError::CollectionTooLong {
+                    len: styles.len(),
+                    max: BlurPart::ALL.len(),
+                });
+            }
+            for (i, style) in styles.iter().enumerate() {
+                if style.effects.len() > MAX_BLUR_EFFECTS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: style.effects.len(),
+                        max: MAX_BLUR_EFFECTS,
+                    });
+                }
+                if !style.valid() || styles[..i].iter().any(|s| s.part == style.part) {
+                    return Err(DecodeError::Malformed(
+                        postcard::Error::DeserializeBadEncoding,
+                    ));
+                }
+            }
+        }
+        Message::Command {
             kind: CommandKind::SetSwitcherThumbnails { thumbnails },
             ..
         } if thumbnails.len() > MAX_SWITCHER_THUMBNAILS => {
@@ -3519,11 +3588,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_80() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
-        // A 0.79 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_83() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 83));
+        // A 0.82 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5743,6 +5812,190 @@ mod input_panel_wire_tests {
             rotate + 1
         );
         let message = Message::Command { id: 5, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_lock_blur_follows_set_overview_blur_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let overview = postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: false,
+                sigma: 0,
+                brightness_milli: 0,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetLockBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            overview + 1
+        );
+        let message = Message::Command { id: 6, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    fn light_panel() -> PartBlurStyle {
+        PartBlurStyle {
+            part: BlurPart::Panel,
+            sigma: 15,
+            brightness_milli: 1000,
+            effects: vec![BlurEffect::Color {
+                rgba_milli: [1000, 1000, 1000, 500],
+                blend_mode: 3,
+            }],
+        }
+    }
+
+    #[test]
+    fn set_blur_styles_follows_set_lock_blur_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let overview = postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: false,
+                sigma: 0,
+                brightness_milli: 0,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetBlurStyles {
+            styles: vec![
+                light_panel(),
+                PartBlurStyle {
+                    part: BlurPart::Applications,
+                    sigma: 0,
+                    brightness_milli: 1000,
+                    effects: vec![
+                        BlurEffect::Luminosity {
+                            brightness_shift_milli: -1000,
+                            brightness_multiplicator_milli: 2000,
+                            contrast_milli: 0,
+                            contrast_center_milli: 1000,
+                            saturation_multiplicator_milli: 1100,
+                        },
+                        BlurEffect::Noise {
+                            noise_milli: 100,
+                            lightness_milli: 400,
+                        },
+                    ],
+                },
+            ],
+        };
+        let mut buffer = [0u8; 256];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            overview + 2
+        );
+        let message = Message::Command { id: 6, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_blur_styles_is_bounded_and_validated() {
+        let send = |styles: Vec<PartBlurStyle>| {
+            decode_frame(&encode_frame(&Message::Command {
+                id: 1,
+                kind: CommandKind::SetBlurStyles { styles },
+            }))
+        };
+        let all: Vec<PartBlurStyle> = BlurPart::ALL
+            .iter()
+            .map(|part| PartBlurStyle {
+                part: *part,
+                effects: vec![
+                    BlurEffect::Noise {
+                        noise_milli: 1000,
+                        lightness_milli: 2000,
+                    };
+                    MAX_BLUR_EFFECTS
+                ],
+                ..light_panel()
+            })
+            .collect();
+        assert!(send(all.clone()).is_ok());
+        let mut six = all.clone();
+        six.push(light_panel());
+        assert!(matches!(
+            send(six),
+            Err(DecodeError::CollectionTooLong { len: 6, max: 5 })
+        ));
+        // One part twice.
+        assert!(send(vec![light_panel(), light_panel()]).is_err());
+        let mut long = light_panel();
+        long.effects = vec![long.effects[0]; MAX_BLUR_EFFECTS + 1];
+        assert!(matches!(
+            send(vec![long]),
+            Err(DecodeError::CollectionTooLong { .. })
+        ));
+        for bad in [
+            PartBlurStyle {
+                sigma: 101,
+                ..light_panel()
+            },
+            PartBlurStyle {
+                brightness_milli: 2001,
+                ..light_panel()
+            },
+            PartBlurStyle {
+                effects: vec![BlurEffect::Color {
+                    rgba_milli: [0, 0, 0, 1001],
+                    blend_mode: 0,
+                }],
+                ..light_panel()
+            },
+            PartBlurStyle {
+                effects: vec![BlurEffect::Color {
+                    rgba_milli: [0; 4],
+                    blend_mode: 18,
+                }],
+                ..light_panel()
+            },
+            PartBlurStyle {
+                effects: vec![BlurEffect::Luminosity {
+                    brightness_shift_milli: 0,
+                    brightness_multiplicator_milli: 2001,
+                    contrast_milli: 1000,
+                    contrast_center_milli: 500,
+                    saturation_multiplicator_milli: 1000,
+                }],
+                ..light_panel()
+            },
+        ] {
+            assert!(send(vec![bad.clone()]).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn set_static_blur_follows_set_blur_styles_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let overview = postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: true,
+                sigma: 15,
+                brightness_milli: 600,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetStaticBlur {
+            panel: true,
+            dash: true,
+            popups: false,
+            windows: false,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            overview + 3
+        );
+        let message = Message::Command { id: 7, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }

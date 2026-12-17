@@ -216,15 +216,57 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `panel unblur-in-overview` | Always: the bar is see-through in the overview, as GNOME draws it |
 | `dash-to-dock blur` | `dash`: the overview's dash and the dock outside the overview |
 | `popup blur-quick-settings` | `quick-settings` (and `popup blur`) |
-| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Not yet: the IBus candidate popup, the on-screen keyboard, the screenshot UI, the window switcher's full-screen vignette |
+| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-candidates`, `blur-keyboard`, `blur-screenshot` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. `blur-candidates` is the IBus candidate popup, `blur-keyboard` the session's on-screen keyboard (the lock prompt's own stays opaque), `blur-screenshot` the screenshot UI's panel. Not yet: the window switcher's full-screen vignette |
+| `popup blur-behind-dialogs` | The dimmed screen behind modal dialogs (end session, polkit, run, network, mount and the other lightboxed dialogs) is blurred, GNOME's vignette drawn over the blur. It takes the shell's blur look: Blur my Shell's own `pipeline-dialog-backdrop` is not read |
+| `popup override-corner-radii`, `screenshot-corner-radius` | With `override-corner-radii` on, the blurred screenshot panel's corners; off (the default), GNOME's 32 px. The other `*-corner-radius` keys are not read |
+| `popup blur-resize-popups` | Not applicable: Tuna has no resize popup (GNOME's size hint while resizing a terminal by its character cells) |
 | `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-gtk/src/blur_my_shell.rs`) |
 | `dash-to-dock style-dash-to-dock` | 0 (transparent): the dock keeps only the tint its running dots need for 3:1. Other styles keep the dash's tint |
 | `sigma`, `brightness` | Honoured, as `org.tuna.shell.blur-my-shell` at the extension's root path with its key names and types, for the shell's own surfaces (bar, dash and dock, quick settings and menus) and the windows of `applications`: the blur radius is twice `sigma` (at most 200), and the blurred backdrop is multiplied by `brightness`. Tuna's defaults differ: `sigma` 12 and `brightness` 1 are Mutter's own blur (Blur my Shell's are 30 and 0.6), as the shell's tints already darken it. Apps that ask for a region themselves keep Mutter's look |
-| `pipelines`, per-part `pipeline`, `pipeline-auto-mode`, `pipeline-light`, `pipeline-dark` | Read: with any pipelines set (Blur my Shell 2), the blur's radius and brightness come from the first blur effect (`dual_kawase_blur` or a gaussian) of the top bar's pipeline, the light or dark one by `color-scheme` as GNOME picks the shell style; the overview uses its own. A pipeline that is gone is `pipeline_default`. The root `sigma` and `brightness` are then not read, as the extension ignores them. Not yet: one pipeline per part (the bar's applies to every shell surface), and the effects other than blur (`color` and its blend modes, `noise`, `luminosity`, `refraction`, `wave`) |
-| `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51 (its own sigma, not the pipeline's). The overview's backdrop is the wallpaper blurred with the overview pipeline's radius and brightness, fading in with the overview (`overview`, a cached CPU blur like the lock's); the app folder dialog is translucent and blurred (`app-folder`) |
-| Panel and dash tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast: Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
+| `pipelines`, per-part `pipeline`, `pipeline-auto-mode`, `pipeline-light`, `pipeline-dark` | Read: with any pipelines set (Blur my Shell 2), each part uses its own pipeline, the light or dark one by `color-scheme` as GNOME picks the shell style: the top bar (`panel`), the dash and dock (`dash-to-dock`), quick settings and the other pop-ups (`popup`), the app folder dialog (`appfolder`), the windows blurred behind (`applications`) and the overview. The blur's radius and brightness come from the pipeline's first blur effect (`dual_kawase_blur` or a gaussian); its `color`, `noise` and `luminosity` effects follow (see Effects). A pipeline that is gone is `pipeline_default`. The root `sigma` and `brightness` are then not read, as the extension ignores them. Not drawn: `refraction`, `wave` and the rarer effects |
+| `lockscreen blur`, `pipeline`, `pipeline-auto-mode`, `pipeline-light`, `pipeline-dark` | Read as `org.tuna.shell.blur-my-shell.lockscreen`. The lock screen keeps GNOME 51's blur (sigma 20, brightness 0.65) unless the shell blur is on, Blur my Shell has pipelines and its lockscreen `blur` is on: then the lockscreen pipeline's blur radius and brightness (`SetLockBlur`, control protocol 0.81) |
+| `overview style-components`, `override-overview-component-style` | While the overview's backdrop is blurred, its search entry, search results and app folder tiles take the style: 0 light (white at 58%, dark text), 1 dark, 2 transparent, 3 (default) light or dark by the shell's style. Dark keeps GNOME's entry grey and transparent plain black, each only as opaque as white text needs for 4.5:1 over a white wallpaper at the overview's brightness. `override-overview-component-style` off keeps GNOME's look |
+| `overview blur`, `appfolder blur` | The lock screen is blurred as in GNOME 51 (above). The overview's backdrop is the wallpaper blurred with the overview pipeline's radius and brightness, fading in with the overview (`overview`, a cached CPU blur like the lock's); the app folder dialog is translucent and blurred (`app-folder`) | | Panel and dash tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast: Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
 | `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). `blur` is off by default, as in Blur my Shell, so `enable-all` alone blurs nothing; Tuna's `whitelist` default holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
-| `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
+| `panel static-blur`, `dash-to-dock static-blur` (on), `popup static-blur`, `applications static-blur` (off) | Honoured, with the extension's defaults (`SetStaticBlur`, control protocol 0.83): behind those parts the compositor draws the output's wallpaper blurred once instead of the live scene, so windows beneath them do not show through. The copy is the overview backdrop's (`Wallpaper::static_element`), made on a worker per picture, output size, look (sigma, brightness) and scale, and drawn where the part lies (`background_blur::static_source`); a new wallpaper, mode, scale or look makes a new one. Until it is ready the blur stays live. Each part keeps its own look: the copy is blurred with its pipeline's sigma and brightness, then its saturation, grain and effects (`color`, `noise`, `luminosity`) composite over it each frame as over a live blur, with no blur pass. Apps that ask for a region themselves stay live |
+| `power-saver` | Honoured (on by default): while GNOME's power profile is Power Saver (`GPowerProfileMonitor`), nothing is blurred, as Blur my Shell pauses itself: the lock screen goes back to GNOME's own blur |
+
+### Effects
+
+Blur my Shell's effects other than blur are drawn by the compositor in
+its blur composite shader, after the blur and Mutter's saturation and
+grain, in pipeline order (`crates/compositor/src/background_blur.rs`):
+
+- `color`: an RGBA colour blended over the backdrop at its alpha, in any
+  of the extension's 18 blend modes (Normal, Multiply, Screen, Overlay,
+  Darken, Lighten, Plus darker, Plus lighter, Color dodge, Color burn,
+  Hard light, Soft light, Difference, Exclusion, Hue, Saturation, Color,
+  Luminosity), with upstream's formulas (`src/effects/color/color.glsl`).
+  The stock pipelines use Overlay (`pipeline_default_light`) and
+  Luminosity (`pipeline_classic_dark_background`).
+- `noise`: each pixel moves up to `noise` of the way to the grey
+  `lightness` (`texture/noise.glsl`).
+- `luminosity`: `brightness_shift`, `brightness_multiplicator`,
+  `contrast`, `contrast_center` and `saturation_multiplicator`
+  (`color/luminosity.glsl`).
+
+An effect placed before the blur in a pipeline is still drawn after it.
+A pipeline without a blur (`pipeline_liquid_glass`) draws its effects
+over the unblurred backdrop. With effects on, the backdrop is clamped to
+SDR first, as the extension's framebuffers are. `refraction` and `wave`
+are not drawn: refraction needs a displacement texture and wave an
+animated pass, both larger than this shader.
+
+The shell sends each part's look with `SetBlurStyles` (control protocol
+0.82): sigma, brightness and at most 8 effects, every value in
+thousandths and within upstream's bounds, or the frame is rejected. The
+CPU reference of the math is `tuna_shell_control::blur_effect`, unit-
+tested against the extension's formulas; the GPU test
+`effects_draw_as_their_cpu_reference_after_the_blur` draws every mode
+against it. Each part's tint keeps white text at 4.5:1 over the
+brightest backdrop its pipeline's effects can show (`Look::of`), so a
+light overlay keeps GNOME's opaque colours and a darkening one thins
+them.
 
 The shell sends the windows to blur behind with `SetBlurWindows`
 (control protocol 0.71); the compositor gives each matching toplevel a
@@ -237,14 +279,36 @@ behind application windows"; frames `blur-apps-*.png`): G-BLUR-APPS-OFF,
 G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE (brightness 0.5 darkens the
 backdrop; sigma 30 blurs with radius 60), G-BLUR-PIPELINE (Blur my
 Shell 2's pipelines win over the root sigma: radius 30 at brightness 0.6,
-the bar's own pipeline without auto mode) and G-BLUR-OVERVIEW (the
+the applications part's own pipeline without auto mode, untouched by the
+bar's), G-BLUR-EFFECTS (a pipeline's red `color` effect tints the
+blurred backdrop behind the window) and G-BLUR-OVERVIEW (the
 overview backdrop's blur follows the overview pipeline, and Blur my
 Shell's switch or Tuna's `overview` key turns it off; frame
-`blur-apps-overview.png`). The shell sends the look with `SetBlurStyle`
-(control protocol 0.72) and the overview's with `SetOverviewBlur` (0.80).
+`blur-apps-overview.png`). The shell sends each part's look with
+`SetBlurStyles` (control protocol 0.82; `SetBlurStyle`, 0.72, still sets
+every part's blur without effects) and the overview's with
+`SetOverviewBlur` (0.80).
 The pop-ups' rules, their tints at any brightness and the extension's
-switches are unit-tested (`blur::tests`, `blur_my_shell::tests`); their
-blur regions need GTK 4.24, which the gtk-shell lane does not have.
+switches are unit-tested (`blur::tests`, `blur_my_shell::tests`). Their
+blur regions need GTK 4.24, which the gtk-shell lane does not have; the
+blur-parity lane (`tests/blur-reference/run-shell.sh`, judged by
+`scripts/lib/tuna-shell-blur.py`) checks them: G-SHELL-BLUR-BANNER,
+G-SHELL-BLUR-DATE-MENU (the compositor's state lists layer popups in
+`layers[]` as `<namespace>/popup` with their `parent`),
+G-SHELL-BLUR-DIALOG-BACKDROP, G-SHELL-BLUR-SCREENSHOT, G-SHELL-BLUR-LOCK
+and G-SHELL-BLUR-COMPONENTS. The IBus candidate popup and the on-screen
+keyboard are unit-tested only.
+
+`tests/blur-reference/run-shell.sh` (CI: blur-parity, GTK 4.24, judged
+by `scripts/lib/tuna-shell-blur.py`) proves static blur as
+G-SHELL-BLUR-STATIC: with Dash to Dock's dock always shown and a solid
+white window maximized under it, the dock matches the blurred wallpaper
+it shows alone; with `static-blur` off the window shows through the live
+blur. Windows cannot go under the top bar (its strip is outside the work
+area), so the dock is the surface with a window under it. While the
+pointer repaints frames, the compositor's `static_blur` counters show no
+new blurred copy (`computed`), more static frames (`frames`) and no live
+blur pass (`live_passes`).
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.

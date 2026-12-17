@@ -31,7 +31,7 @@ libgweather.workspace = true
 gtk4-layer-shell.workspace = true
 gtk4-session-lock.workspace = true
 glib.workspace = true
-gio.workspace = true
+gio = { workspace = true, features = ["v2_70"] }
 jiff.workspace = true
 libc = "0.2"
 rustix.workspace = true
