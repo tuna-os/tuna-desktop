@@ -2215,8 +2215,14 @@ TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
 rm -f "$TUNA_ANIMATION_CLOCK"
 export TUNA_ANIMATION_CLOCK
 # G-WELLBEING-BEDTIME drives wellbeing wall time through this file;
-# while it is absent wellbeing uses real time.
-TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing-clock"
+# while it is absent wellbeing uses real time. It sits in a directory of
+# its own: the shell's GFileMonitor on it watches the parent directory,
+# and $ARTIFACTS (nested.log, compositor-state.json) changes many times a
+# second, which keeps GLib's shared inotify reader on its 100 ms poll and
+# delays every other monitor in the shell, the app grid's catalog
+# included (G-GRID-SHORT-PAGES reopens the grid within that window).
+mkdir -p "$ARTIFACTS/wellbeing"
+TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing/clock"
 rm -f "$TUNA_WELLBEING_CLOCK"
 export TUNA_WELLBEING_CLOCK
 # Only the ordinary complete clean source build can supply current-run media
