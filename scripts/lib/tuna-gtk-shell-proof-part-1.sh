@@ -244,7 +244,8 @@ motion_policy() {
     Off) want=off ;;
     FadesOnly) want='fade-only' ;;
     esac
-    cstate ".motion_policy == \"$want\"" "motion policy $want" || fail G-FOLDER-ZOOM "motion policy $want never arrived"
+    cstate ".motion_policy == \"$want\"" "motion policy $want" ||
+        fail "${2:-G-FOLDER-ZOOM}" "motion policy $want never arrived"
 }
 
 # GNOME's paged app grid: thirty more apps make a second page, with the
@@ -331,7 +332,7 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     grid_samples "$page_mark" next --from 0 --to 1 ||
         fail G-GRID-PAGE-ANIM "page-switch frames or page dots strayed from GNOME's 300 ms out-cubic ($ARTIFACTS/grid-anim-samples-next.txt)"
     # With animations off the switch and the arrows jump.
-    motion_policy Off
+    motion_policy Off G-GRID-PAGE-ANIM
     page_mark="$(log_mark)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-prev-off.json" 20 \
         --press "Previous Page" || fail G-GRID-PAGE-ANIM "could not press Previous Page"
@@ -339,13 +340,15 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
         fail G-GRID-PAGE-ANIM "with animations off the page switch still animated"
     log_has "$page_mark" "grid-anim page-switch start" &&
         fail G-GRID-PAGE-ANIM "with animations off a page slide started"
-    grid_samples "$page_mark" off --instant --to 0 ||
-        fail G-GRID-PAGE-ANIM "with animations off the pages or dots passed through between pages ($ARTIFACTS/grid-anim-samples-off.txt)"
+    log_wait "$page_mark" "grid-anim page-arrow instant motion=off" ||
+        fail G-GRID-PAGE-ANIM "with animations off the arrows did not jump"
+    grid_samples "$page_mark" off --motion off --to 0 ||
+        fail G-GRID-PAGE-ANIM "with animations off the page or arrows did not jump ($ARTIFACTS/grid-anim-samples-off.txt)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-page1-off.json" 20 ||
         fail G-GRID-PAGE-ANIM "accessibility dump failed"
     showing "$ARTIFACTS/a11y-grid-page1-off.json" "Previous Page" &&
         fail G-GRID-PAGE-ANIM "with animations off the Previous Page arrow lingered"
-    motion_policy Full
+    motion_policy Full G-GRID-PAGE-ANIM
     page_mark="$(log_mark)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-next-again.json" 20 \
         --press "Next Page" || fail G-GRID-PAGE-ANIM "could not return to page two"
@@ -388,6 +391,35 @@ a11y_settled() {
         sleep 0.1
     done
 }
+
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    # Tuna's reduced-motion policy keeps the arrow fades but snaps the
+    # pages and dots. Go to the first page and back to leave the drag
+    # proof on the second page, just as in the comparison slice.
+    motion_policy FadesOnly G-GRID-PAGE-REDUCED
+    for reduced_page in 0 1; do
+        case "$reduced_page" in
+            0) reduced_arrow="Previous Page"
+               reduced_visible='any(.[]; .showing and .name == "Next Page") and
+                           (any(.[]; .showing and .name == "Previous Page") | not)' ;;
+            1) reduced_arrow="Next Page"
+               reduced_visible='any(.[]; .showing and .name == "Previous Page")' ;;
+        esac
+        page_mark="$(log_mark)"
+        reduced_tree="$ARTIFACTS/a11y-grid-reduced-$reduced_page.json"
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$reduced_tree" 20 \
+            --press "$reduced_arrow" ||
+            fail G-GRID-PAGE-REDUCED "could not press $reduced_arrow"
+        log_wait "$page_mark" "grid-anim page-arrow settle" ||
+            fail G-GRID-PAGE-REDUCED "no arrow fade settled after $reduced_arrow"
+        a11y_until "$reduced_tree" "$reduced_visible" ||
+            fail G-GRID-PAGE-REDUCED "wrong arrows after $reduced_arrow"
+        grid_samples "$page_mark" "reduced-$reduced_page" --motion fade-only --to "$reduced_page" ||
+            fail G-GRID-PAGE-REDUCED "the page or arrows used the wrong motion after $reduced_arrow"
+    done
+    motion_policy Full G-GRID-PAGE-REDUCED
+    pass G-GRID-PAGE-REDUCED "pages and dots jump both ways while page arrows keep their 200 ms fades"
+fi
 
 # Bind this drag proof to the one supervised GTK child, never a same-name peer.
 grid_cancel_pid="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)" || fail G-GRID-DRAG-CANCEL "GTK child absent"

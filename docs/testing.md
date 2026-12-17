@@ -1093,8 +1093,17 @@ silence fails rather than resending a toggle that could undo a slow change.
 
 `G-GRID-PAGE-ANIM` keeps the raw frame and page-dot trace in `nested.log`
 and the matcher's combined output (including mismatch stderr) in
-`grid-anim-samples-{next,off,next-again}.txt`. On mismatch the proof also
-prints that output and its actual artifact path to stderr, without changing
+`grid-anim-samples-*.txt`. `G-GRID-PAGE-REDUCED` checks both directions:
+the pages and dots jump, the 200 ms arrow fades finish, and the arrow
+visibility changes in the live accessibility tree. This is Tuna's
+reduced-motion policy, not a GNOME parity claim. The full-motion timings
+come from GNOME Shell [51.0 `iconGrid.js`][grid-icon-source] and
+[`appDisplay.js`][grid-app-source] at `2177bdf9624b`.
+
+[grid-icon-source]: https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/2177bdf9624b2d285de7c1d34274073d3769d6b8/js/ui/iconGrid.js
+[grid-app-source]: https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/2177bdf9624b2d285de7c1d34274073d3769d6b8/js/ui/appDisplay.js
+
+On mismatch the proof prints that output and its actual artifact path to stderr, without changing
 the assertion or its exit status. The `gtk-shell` upload retains these files
 at its root. In the `journey` job the installed GTK proof writes them under
 `package-artifacts/installed/controls` (`tuna-deb-installed-proof`); the

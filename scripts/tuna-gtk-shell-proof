@@ -188,6 +188,8 @@
 #                   frame-clock sample on its out-cubic, the page dots
 #                   following) and the arrows fade over 200 ms; with
 #                   animations off, both jump
+#   G-GRID-PAGE-REDUCED page and dots jump both ways with Reduced Motion,
+#                   but page arrows still fade over 200 ms
 #   G-SEARCH-PROVIDER  typing lists a D-Bus search provider's result (#57)
 #   G-SEARCH-PROVIDER-RELOAD  the providers follow their settings without
 #                      a restart: switched off in

@@ -167,17 +167,34 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(samples.tick_diagnostics(switch_log()), [])
 
 
-class InstantTests(unittest.TestCase):
-    def test_off_jumps(self):
-        frames, dots = samples.parse(dots_line(0.0) + '\n')
-        self.assertEqual(samples.check_instant(frames, dots, 0.0), [])
+class SnapTests(unittest.TestCase):
+    def test_page_and_dots_jump_with_spatial_motion_suppressed(self):
+        for motion in ('off', 'fade-only'):
+            with self.subTest(motion=motion):
+                frames, dots = samples.parse(dots_line(0.0) + '\n')
+                self.assertEqual(samples.check_snap(frames, dots, 0.0, motion), [])
+                frames, dots = samples.parse(switch_log(start=1.0, end=0.0))
+                errors = samples.check_snap(frames, dots, 0.0, motion)
+                self.assertTrue(any('animated frame' in error for error in errors), errors)
+                self.assertTrue(any('the dots passed through' in error for error in errors), errors)
+                self.assertIn('no page-dots samples', samples.check_snap([], [], 0.0, motion))
 
-    def test_off_with_frames_or_passing_dots_fails(self):
-        frames, dots = samples.parse(switch_log(start=1.0, end=0.0))
-        errors = samples.check_instant(frames, dots, 0.0)
-        self.assertTrue(any('animations off' in e for e in errors), errors)
-        frames, dots = samples.parse('')
-        self.assertIn('no page-dots samples', samples.check_instant(frames, dots, 0.0))
+    def test_reduced_motion_needs_a_completed_arrow_fade(self):
+        start = ('start', '200', 'fade-only')
+        settle = ('settle', '217', '')
+        self.assertEqual(samples.check_arrow_policy([start, settle], 'fade-only'), [])
+        for trace in ([], [start], [settle, start], [start, ('settle', '199', '')],
+                      [('start', '199', 'fade-only'), settle], [('start', '200', 'full'), settle],
+                      [('instant', '', 'fade-only')]):
+            with self.subTest(trace=trace):
+                self.assertTrue(samples.check_arrow_policy(trace, 'fade-only'))
+
+    def test_off_requires_arrow_updates_without_a_fade(self):
+        instant = ('instant', '', 'off')
+        self.assertEqual(samples.check_arrow_policy([instant], 'off'), [])
+        self.assertTrue(samples.check_arrow_policy([], 'off'))
+        self.assertTrue(samples.check_arrow_policy([instant, ('start', '200', 'off')], 'off'))
+        self.assertTrue(samples.check_arrow_policy([('instant', '', 'fade-only')], 'off'))
 
 
 class CommandTests(unittest.TestCase):
@@ -190,6 +207,21 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(samples.main(['--log', log.name, '--offset', str(offset),
                                        '--from', '0', '--to', '1']), 0)
         Path(log.name).unlink()
+
+    def test_reduced_motion_cli_requires_both_snap_and_fade(self):
+        arrow_fade = (PREFIX + 'page-arrow start ms=200 motion=fade-only\n'
+                      + PREFIX + 'page-arrow settle ms=200\n')
+        arrow_snap = PREFIX + 'page-arrow instant motion=fade-only\n'
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'nested.log'
+            for text, status in ((dots_line(1.0) + '\n' + arrow_fade, 0),
+                                 (dots_line(1.0) + '\n' + arrow_snap, 1),
+                                 (switch_log() + arrow_fade, 1)):
+                log.write_text(text)
+                result = subprocess.run(
+                    [sys.executable, str(Path(samples.__file__)), '--log', str(log),
+                     '--to', '1', '--motion', 'fade-only'], capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, status, result.stderr)
 
 
 class RetentionTests(unittest.TestCase):
