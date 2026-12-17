@@ -120,8 +120,18 @@ pub struct Launched {
     pub socket: UnixStream,
 }
 
+/// Where an extension's output goes: its own journal stream, tagged
+/// with its id (#1924), or the shell's own output without journald.
+fn output(manifest: &Manifest, priority: u8) -> Stdio {
+    crate::journal::stream(&manifest.id, priority)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::inherit())
+}
+
 /// Spawn `manifest`'s binary with a fresh socket pair on its standard
-/// input. Standard output and error go to the shell's (the journal).
+/// input. Standard output and error go to the journal under the
+/// extension's id (`SYSLOG_IDENTIFIER`), or to the shell's own output
+/// where there is no journald.
 pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
     let (ours, theirs) = UnixStream::pair()?;
     let exec: &Path = &manifest.exec;
@@ -131,8 +141,8 @@ pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
         .envs(environment(manifest, |k| std::env::var_os(k)))
         .current_dir("/")
         .stdin(Stdio::from(OwnedFd::from(theirs)))
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .stdout(output(manifest, crate::journal::INFO))
+        .stderr(output(manifest, crate::journal::WARNING));
     let child = command.spawn()?;
     limit(&child);
     Ok(Launched {

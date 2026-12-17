@@ -59,6 +59,25 @@ const XML: &str = r#"<node>
   </interface>
 </node>"#;
 
+/// The Extensions window, open at extension `id` (`tuna-extensions
+/// --show ID`), launched as the shell launches apps.
+fn open_extensions_window(id: &str) {
+    let action = tuna_shell_host::apps::DesktopAction {
+        id: "show".into(),
+        name: "Details".into(),
+        argv: details_argv(id),
+        terminal: false,
+    };
+    if let Err(e) = tuna_shell_host::apps::launch_action("org.tuna.Extensions", &action) {
+        eprintln!("tuna-shell-gtk: opening Extensions: {e}");
+    }
+}
+
+/// `tuna-extensions --show ID`: one argument each, never a shell line.
+fn details_argv(id: &str) -> Vec<std::ffi::OsString> {
+    vec!["tuna-extensions".into(), "--show".into(), id.into()]
+}
+
 /// Adds a toggle and its optional menu to the Quick Settings grid.
 pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
 
@@ -385,9 +404,7 @@ impl Host {
                         }
                     });
                 }
-                Action::Notice { title, body } => {
-                    self.notify.post("Extensions", NOTICE_ICON, &title, &body);
-                }
+                Action::Notice { id, title, body } => self.notice(&id, &title, &body),
                 Action::TrayRules(rules) => crate::tray::set_superseding(rules),
             }
         }
@@ -485,8 +502,60 @@ impl Host {
         }
     }
 
+    /// "“X” was turned off", with Restart (a fresh budget, as the
+    /// Extensions window's button) and Details (the Extensions window at
+    /// that extension, with its logs).
+    fn notice(self: &Rc<Self>, id: &str, title: &str, body: &str) {
+        let _ = tuna_extension::journal::line(
+            id,
+            tuna_extension::journal::WARNING,
+            &format!("tuna-shell-gtk: {title}"),
+        );
+        let actions = [
+            ("restart".to_owned(), "Restart".to_owned()),
+            ("details".to_owned(), "Details".to_owned()),
+        ];
+        let Some(notice) = self.notify.post_with_actions(
+            "Extensions",
+            NOTICE_ICON,
+            title,
+            body,
+            &actions,
+            tuna_shell_host::notifications::Urgency::Normal,
+            None,
+        ) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let restart_id = id.to_owned();
+        self.notify.on_notification_action(
+            notice,
+            "restart",
+            Rc::new(move || {
+                if let Some(host) = weak.upgrade() {
+                    let actions = host.registry.borrow_mut().manual_restart(&restart_id);
+                    host.run(actions);
+                    host.changed();
+                }
+            }),
+        );
+        let details_id = id.to_owned();
+        self.notify.on_notification_action(
+            notice,
+            "details",
+            Rc::new(move || open_extensions_window(&details_id)),
+        );
+    }
+
     fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
         eprintln!("tuna-shell-gtk: extension {id} {fault}");
+        // The extension's own log (its journal identifier) says why the
+        // shell stopped it, beside what the extension printed.
+        let _ = tuna_extension::journal::line(
+            id,
+            tuna_extension::journal::WARNING,
+            &format!("tuna-shell-gtk: the extension {fault}"),
+        );
         let actions = self
             .registry
             .borrow_mut()
