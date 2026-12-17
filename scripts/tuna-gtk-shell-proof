@@ -4027,7 +4027,30 @@ EXT
         scrot "$ARTIFACTS/03i-decorate-fail.png" >/dev/null 2>&1 || true
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
         rm -f "$DEC_MANIFEST"
+        dec_close
         fail G-DECORATE-SHELL "$1"
+    }
+    # The power button lives inside the open Quick Settings menu and
+    # only shows with a battery (a desktop has none): present one over
+    # the proof's UPower stub and open the menu, so the button is
+    # showing to be decorated. Without both, the wait below can never
+    # see the description, decorated or not.
+    dec_battery() {
+        gdbus call --system --dest org.freedesktop.UPower \
+            --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+            --method org.freedesktop.DBus.Properties.Set \
+            org.freedesktop.UPower.Device IsPresent "<$1>" >/dev/null 2>&1 || true
+    }
+    dec_close() {
+        xdotool key Escape >/dev/null 2>&1 || true
+        sleep 1
+        dec_battery false
+    }
+    dec_qs_open() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$DEC_DUMP" 20 >/dev/null 2>&1 || return 1
+        showing "$DEC_DUMP" "Dark Style" && return 0
+        xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+        sleep 2
     }
     # Wait until a showing node whose accessible description is `$2`
     # exists (`$1` = present) or none does (`$1` = absent).
@@ -4042,6 +4065,8 @@ EXT
         done
         return 1
     }
+    dec_battery true
+    dec_qs_open || dec_fail "quick settings did not open"
     dec_wait absent "marked by Decorate, count 3" || dec_fail "the power button was decorated before the extension ran"
     gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Decorate']"
     dec_wait present "marked by Decorate, count 3" ||
@@ -4061,6 +4086,7 @@ EXT
     dec_wait absent "marked by Decorate, count 3" ||
         dec_fail "the decoration stayed after the extension was disabled"
     rm -f "$DEC_MANIFEST"
+    dec_close
     pass G-DECORATE-SHELL "an extension with decorate-shell marks the Quick Settings power control; the shell names the extension and its count in the accessible description, and a crash or disabling takes the mark off at once"
 }
 
