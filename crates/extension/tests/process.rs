@@ -232,10 +232,26 @@ fn landlock_net() -> bool {
     tuna_extension::sandbox::landlock_abi() >= 4
 }
 
+/// Skip when the kernel lacks the Landlock ABI a test needs, unless
+/// `TUNA_REQUIRE_LANDLOCK=1`, which makes the missing ABI a failure.
+fn skip_without_landlock(have: bool, what: &str) -> bool {
+    if have {
+        return false;
+    }
+    assert!(
+        std::env::var("TUNA_REQUIRE_LANDLOCK").as_deref() != Ok("1"),
+        "TUNA_REQUIRE_LANDLOCK=1 but the kernel lacks {what}"
+    );
+    eprintln!("skipped: no {what}");
+    true
+}
+
 #[test]
 fn home_is_unreadable_without_fs_read_and_readable_with_it() {
-    if tuna_extension::sandbox::landlock_abi() < 1 || std::env::var_os("HOME").is_none() {
-        eprintln!("skipped: no Landlock");
+    if skip_without_landlock(tuna_extension::sandbox::landlock_abi() >= 1, "Landlock") {
+        return;
+    }
+    if std::env::var_os("HOME").is_none() {
         return;
     }
     assert_eq!(probe("ReadHome", ""), 3);
@@ -244,8 +260,7 @@ fn home_is_unreadable_without_fs_read_and_readable_with_it() {
 
 #[test]
 fn loopback_connect_needs_net_connect() {
-    if !landlock_net() {
-        eprintln!("skipped: no Landlock TCP rules");
+    if skip_without_landlock(landlock_net(), "Landlock TCP rules (ABI 4)") {
         return;
     }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
