@@ -3810,7 +3810,7 @@ EXT
         ext_fail "the tray item was hidden again by a failing extension"
     # The "turned off" banner says so and offers Restart and Details
     # (#1924).
-    ext_retry ext_shows showing "“Hello” was turned off" || ext_fail "no banner said the extension was turned off"
+    ext_retry ext_shows showing $'\u201cHello\u201d was turned off' || ext_fail "no banner said the extension was turned off"
     # Its buttons show once it is expanded, as GNOME's banners.
     ext_dump --press "Expand" || ext_fail "could not expand the turned-off banner"
     sleep 0.5
@@ -3904,8 +3904,9 @@ EXT
 # safe mode"): the shell dies while it is showing a busy extension's data.
 # The restarted shell holds that extension back and keeps an idle one
 # running; Restart in Extensions brings it back.
-EXT_GUARD_FROM=""
-EXT_GUARD_TO=""
+# Read by scripts/lib/tuna-a11y-focus-proof.sh, which this proof sources.
+export EXT_GUARD_FROM=""
+export EXT_GUARD_TO=""
 ext_guard_state() {
     gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
         --method org.tuna.Shell.Extensions.List 2>/dev/null |
