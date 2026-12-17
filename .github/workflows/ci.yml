@@ -1215,7 +1215,11 @@ jobs:
     # main runs took 77 min (run 46802984341), and the Initial Setup proof
     # (#1431) pushed main past 80 min in the overview journey step (run
     # 46903265797). Merge-group runs skip this lane, so the queue missed it.
-    timeout-minutes: 100
+    # By 2026-12-17 green runs took 96-99 min (runs 49968129234,
+    # 49930322152, 49875431512), so main's run 49970109342 and #1997's
+    # 50051904481 were cancelled in the greeter proof after every earlier
+    # gate passed.
+    timeout-minutes: 130
     env:
       TUNA_CI_CHECKED_SHA: ${{ needs.check.outputs.tested_sha }}
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

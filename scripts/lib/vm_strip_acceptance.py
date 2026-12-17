@@ -1133,7 +1133,7 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         if {role: item['rect'][2:] for role, item in windows(returned, original, edge=edge).items()} != {role: item['rect'][2:] for role, item in current.items()}:
             raise RuntimeError('Super drag reorder changed actual column sizes')
         capture('08-super-drag-reorder', returned)
-        # niri's column chords on actual keys. Super+] puts the lone, focused
+        # niri's column chords on actual keys. Super+Shift+] puts the lone, focused
         # Alpha at the bottom of Beta's column (Beta's width), the two
         # sharing its height evenly.
         lone = windows(returned, original, edge=edge)
@@ -1141,7 +1141,7 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         if (lone['alpha']['rect'][0] >= lone['beta']['rect'][0]
                 or returned['inventory']['state']['focused'] != lone['alpha']['id']):
             raise RuntimeError('consume control is not a focused Alpha left of Beta')
-        chord('meta_l', 'bracket_right')
+        chord('meta_l', 'shift', 'bracket_right')
         column = {'width': lone['beta']['rect'][2], 'full': full, 'y': lone['beta']['rect'][1]}
         def focused(sample, found, role):
             return sample['inventory']['state']['focused'] == found[role]['id']
@@ -1157,23 +1157,23 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
             column_stack(found, 'beta', 'alpha', **column) and focused(sample, found, 'beta')))
         chord('meta_l', 'down')
         walked = ready('scroll', extra=shared)
-        # Super+[ expels the shared, focused Alpha into a new column on the
+        # Super+Shift+[ expels the shared, focused Alpha into a new column on the
         # left with the column's width; both are full height again.
-        chord('meta_l', 'bracket_left')
+        chord('meta_l', 'shift', 'bracket_left')
         def alpha_left(sample, found):
             return columns_apart(found, 'alpha', 'beta', **column) and focused(sample, found, 'alpha')
         expelled = ready('scroll', walked, extra=alpha_left)
-        # Super+, takes the next column's top window, Beta, to the bottom of
+        # Super+I takes the next column's top window, Beta, to the bottom of
         # the focused column.
-        chord('meta_l', 'comma')
+        chord('meta_l', 'i')
         taken = ready('scroll', expelled, extra=lambda sample, found: (
             column_stack(found, 'alpha', 'beta', **column) and focused(sample, found, 'alpha')))
-        # Super+. sends the focused column's bottom window, Beta, out to a new
+        # Super+O sends the focused column's bottom window, Beta, out to a new
         # column on the right; focus stays on Alpha.
-        chord('meta_l', 'dot')
+        chord('meta_l', 'o')
         sent = ready('scroll', taken, extra=alpha_left)
-        # Super+] again: the lone Alpha joins Beta's column, as above.
-        chord('meta_l', 'bracket_right')
+        # Super+Shift+] again: the lone Alpha joins Beta's column, as above.
+        chord('meta_l', 'shift', 'bracket_right')
         consumed = ready('scroll', sent, extra=shared)
         column_chords = True
         # Real GTK bottom-right grip of the top window (Beta): its bottom
@@ -1196,11 +1196,11 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         button(False)
         heights = ready('scroll', extra=heights_moved)
         capture('10-column-height', heights, 'beta', notification_control=True)
-        # Super+] on the shared, focused Beta expels it into a new column on
+        # Super+Shift+] on the shared, focused Beta expels it into a new column on
         # the right with the column's width; both are full height again.
         if heights['inventory']['state']['focused'] != stacked['beta']['id']:
             raise RuntimeError('expel control is not the focused Beta')
-        chord('meta_l', 'bracket_right')
+        chord('meta_l', 'shift', 'bracket_right')
         def apart(sample, found):
             alpha, beta = found['alpha']['rect'], found['beta']['rect']
             return (alpha[1] == beta[1] == top[1] and alpha[3] == beta[3] == full
@@ -1306,8 +1306,8 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         (destination / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     # Proven by its own endpoints even when a later strip step fails.
     record('V-STRIP-COLUMN-CHORDS', column_chords,
-           'Super+Up/Down walk focus inside a shared column; Super+[ expels left, Super+, takes the next '
-           "column's top window, Super+. sends the bottom one right, Super+] consumes back; widths and "
+           'Super+Up/Down walk focus inside a shared column; Super+Shift+[ expels left, Super+I takes the next '
+           "column's top window, Super+O sends the bottom one right, Super+Shift+] consumes back; widths and "
            'heights per niri' if column_chords else 'installed strip failed before the column chords completed')
     if primary is not None:
         record('V-STRIP-INSTALLED', False, 'actual installed strip input/identity/pixels/cleanup failed; receipt retained')

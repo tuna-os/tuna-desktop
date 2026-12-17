@@ -941,3 +941,14 @@ issues `XKillClient` for Force Quit when the client's pid is unknown
 (`meta_window_x11_kill`). Existing APIs are unchanged. The isolated diff is
 retained in X11-PING-API-PATCH.diff; the pinned version stays 0.7.0.
 
+
+Issue #1956's follow-up changes src/wayland/selection/data_device/device.rs
+and src/wayland/selection/primary_selection/device.rs: a set_selection from
+a client without keyboard focus is still refused, but its source is now
+cancelled, as Mutter's data device does (meta-wayland-data-device.c cancels
+the source of a selection it refuses). Upstream only logged the refusal, so
+the client kept believing it owned the clipboard, and a GTK client went on
+pasting its own copy (one made while the screen was locked survived "Clear
+clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
+crates/compositor/tests/data_device.rs covers it. The isolated diff is
+retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.

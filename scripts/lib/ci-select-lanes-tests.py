@@ -574,6 +574,9 @@ class CoreApps(unittest.TestCase):
     BEFORE = re.compile(r'^(scripts/lib/(core_apps|vm_native_desktop|vm_guest_agent|vm_strip_)'
                         r'|scripts/tuna-vm-strip-image'
                         r'|packaging/marlin/vm-lane/(core-apps|tuna-core-apps-install|tuna-native-session|Containerfile))')
+    # The consumer's own code, which alone selects it on a pull request
+    # until its legs pass (tuna-desktop#1881).
+    OWN = re.compile(r'^(scripts/lib/core_apps|packaging/marlin/vm-lane/(core-apps|tuna-core-apps-install))')
     SOURCES = ('scripts/lib/core_apps.py', 'scripts/lib/core_apps_legs.py', 'scripts/lib/core_apps_system.py',
                'scripts/lib/vm_native_desktop.py', 'scripts/lib/vm_guest_agent.py',
                'scripts/lib/vm_strip_image.py', 'scripts/lib/vm_strip_acceptance.py', 'scripts/tuna-vm-strip-image',
@@ -600,16 +603,21 @@ class CoreApps(unittest.TestCase):
         self.assertIn('marlin-vm', m.select('push', 0, 2, [])[0])
         self.assertFalse(self.selected('push'))
 
-    def test_pull_request_selects_it_exactly_when_the_single_leg_was_selected(self):
+    def test_pull_request_selects_it_only_for_its_own_code_until_its_legs_pass(self):
         for path in self.SOURCES + self.OTHERS:
             for run in range(len(m.ROTATION)):
                 lanes = pr(path, run=run)
-                before = 'marlin-vm' in lanes and self.BEFORE.search(path) is not None
+                before = 'marlin-vm' in lanes and self.OWN.search(path) is not None
                 with self.subTest(path=path, run=run):
                     self.assertEqual(m.core_apps('pull_request', lanes, [path]), before)
         for path in self.SOURCES:
-            self.assertTrue(self.selected('pull_request', path), path)
-            self.assertTrue(self.selected('pull_request', 'docs/x.md', path, 'crates/shell/src/lib.rs'), path)
+            own = self.OWN.search(path) is not None
+            self.assertEqual(self.selected('pull_request', path), own, path)
+            self.assertEqual(self.selected('pull_request', 'docs/x.md', path, 'crates/shell/src/lib.rs'), own, path)
+        # tuna-desktop#1881: until the legs pass, what they boot alone does
+        # not run them; drop this with the guard.
+        self.assertIn('marlin-vm', pr('scripts/lib/vm_strip_acceptance.py'))
+        self.assertFalse(self.selected('pull_request', 'scripts/lib/vm_strip_acceptance.py'))
         # marlin-vm alone (rotated or owned) never selects the Core consumer.
         rotated = next(run for run in range(len(m.ROTATION)) if 'marlin-vm' in m.rotation(run, 2))
         self.assertIn('marlin-vm', pr('crates/compositor/src/lib.rs', run=rotated))

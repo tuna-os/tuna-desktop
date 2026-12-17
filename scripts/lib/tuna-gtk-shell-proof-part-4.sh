@@ -132,6 +132,14 @@ floor_wait() { # PRIMARY OTHER
     [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
         [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ]
 }
+# The proof's keyfile GSettings backend tells the shell about a write only
+# when its file monitor fires, tens of milliseconds later; a key pressed or
+# a call made at once still meets the old value (a Cycle from 1010 then
+# wraps to GNOME's 10 and climbs, and dimming takes the old idle-brightness).
+floor_set() { # SCHEMA KEY VALUE
+    gsettings set "$1" "$2" "$3" || return 1
+    sleep 1
+}
 floor_dimming() {
     end=$(($(date +%s) + 10))
     until gdbus call --session --dest org.gnome.Shell.Brightness \
@@ -141,12 +149,12 @@ floor_dimming() {
         sleep 0.1
     done
 }
-gsettings set org.tuna.shell.brightness floor minimum ||
+floor_set org.tuna.shell.brightness floor minimum ||
     fail G-BRIGHTNESS-FLOOR "org.tuna.shell.brightness floor is not installed"
 echo 1010 >"$BACKLIGHT/brightness"
 floor_press XF86MonBrightnessCycle '[ "$(cat "$BACKLIGHT/brightness")" = 1 ]' ||
     fail G-BRIGHTNESS-FLOOR "floor=minimum: cycle wrapped to $(cat "$BACKLIGHT/brightness"), not raw 1"
-gsettings set org.tuna.shell.brightness floor off
+floor_set org.tuna.shell.brightness floor off
 floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
     fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down left $(cat "$BACKLIGHT/brightness"), not 0"
 [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] ||
@@ -156,14 +164,14 @@ floor_press XF86MonBrightnessUp '[ "$(cat "$BACKLIGHT/brightness")" != 0 ]' ||
 floor_lit="$(cat "$BACKLIGHT/brightness")"
 [ "$floor_lit" = 51 ] || fail G-BRIGHTNESS-FLOOR "floor=off: one step up from 0 is $floor_lit, not 51 (a twentieth of 0..1010)"
 floor_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
-gsettings set org.gnome.settings-daemon.plugins.power idle-brightness 0
+floor_set org.gnome.settings-daemon.plugins.power idle-brightness 0
 floor_dimming true || fail G-BRIGHTNESS-FLOOR "SetDimming(true) refused"
 floor_wait 1 1 ||
     fail G-BRIGHTNESS-FLOOR "floor=off, idle-brightness 0: dimming reached $(cat "$BACKLIGHT/brightness")/$(cat "$ARTIFACTS/backlight/aaa-other/brightness"), not the minimum 1/1"
 floor_dimming false || fail G-BRIGHTNESS-FLOOR "SetDimming(false) refused"
 floor_wait "$floor_lit" 700 ||
     fail G-BRIGHTNESS-FLOOR "undimming did not restore $floor_lit/700"
-gsettings set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
+floor_set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
 floor_wait "$floor_lit" 700 || fail G-BRIGHTNESS-FLOOR "restoring idle-brightness moved the backlight"
 floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
     fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down did not return to 0"

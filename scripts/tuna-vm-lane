@@ -4212,7 +4212,10 @@ def run_tour(qmp, out, serial_path, public_ui_observer=None):
             keys(media_key)
             wait(3)
         rec.mark("quick-settings")
-        qmp.click(WIDTH - 40, 12)
+        # Super+S, the keyboard path V-ORCA-SHELL-QUICK-SETTINGS proves: the
+        # click at the status area's right edge left it closed (an empty
+        # public view and an unconfirmed still on main since Dec 15).
+        keys("meta_l", "s")
         wait(4)
         rec.public_still("quick-settings", public_ui_observer)
         keys("esc")
